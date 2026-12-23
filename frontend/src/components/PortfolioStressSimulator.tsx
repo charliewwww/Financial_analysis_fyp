@@ -1,15 +1,19 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   EyeOff,
   ImageDown,
+  Layers,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -61,6 +65,34 @@ export interface NoStopItem {
   ticker: string;
   currencyPrefix: "$" | "HK$";
   stressedSpot: number;
+}
+
+export type HoldingStressStopStatus = "breached" | "safe" | "no_stop";
+
+export interface HoldingStressBreakdownRow {
+  ticker: string;
+  market: "hk" | "us";
+  localPrefix: "HK$" | "$";
+  shares: number;
+  baseSpot: number;
+  stressedSpot: number;
+  shockPct: number;
+  baseValueDisplay: number;
+  stressedValueDisplay: number;
+  deltaDisplay: number;
+  stopPrice: number | null;
+  stopStatus: HoldingStressStopStatus;
+}
+
+export interface HoldingStressBreakdownInput {
+  rows: readonly PortfolioStressRowInput[];
+  displayCurrency: PortfolioCurrency;
+  liveFxRate: number;
+  simulatedFxRate: number;
+  usShockPct: number;
+  hkShockPct: number;
+  idleCashUsd?: number;
+  idleCashHkd?: number;
 }
 
 export interface PortfolioStressResult {
@@ -500,6 +532,113 @@ export function computePortfolioStress({
   };
 }
 
+/**
+ * Pure per-holding stress impact breakdown helper.
+ * Computes stressed spot, display-currency cash delta, and stop breach status
+ * for each valid holding, sorted worst-hit first (`deltaDisplay` ascending,
+ * tie-breaking by `ticker` ascending).
+ */
+export function buildHoldingStressBreakdown({
+  rows,
+  displayCurrency,
+  liveFxRate,
+  simulatedFxRate,
+  usShockPct,
+  hkShockPct,
+}: HoldingStressBreakdownInput): HoldingStressBreakdownRow[] {
+  const safeBaseFx =
+    Number.isFinite(liveFxRate) && liveFxRate > 0
+      ? liveFxRate
+      : DEFAULT_USD_HKD_FX;
+  const safeSimFx =
+    Number.isFinite(simulatedFxRate) && simulatedFxRate > 0
+      ? simulatedFxRate
+      : safeBaseFx;
+  const safeUsShock = Number.isFinite(usShockPct) ? usShockPct : 0;
+  const safeHkShock = Number.isFinite(hkShockPct) ? hkShockPct : 0;
+
+  const breakdown: HoldingStressBreakdownRow[] = [];
+
+  for (const row of rows) {
+    const ticker = row.ticker.trim().toUpperCase();
+    if (
+      !ticker ||
+      !Number.isFinite(row.shares) ||
+      row.shares <= 0 ||
+      !Number.isFinite(row.spotPrice) ||
+      row.spotPrice <= 0
+    ) {
+      continue;
+    }
+
+    const isHk = row.currency === "HKD";
+    const market: "hk" | "us" = isHk ? "hk" : "us";
+    const localPrefix: "HK$" | "$" = isHk ? "HK$" : "$";
+    const rawShockPct = isHk ? safeHkShock : safeUsShock;
+    const shockPct = rawShockPct === 0 ? 0 : rawShockPct;
+
+    const baseSpot = round2(row.spotPrice);
+    const stressedSpot = Math.max(
+      0,
+      round2(row.spotPrice * (1 + shockPct / 100)),
+    );
+
+    const baseNative = row.shares * row.spotPrice;
+    const stressedNative = row.shares * stressedSpot;
+
+    const baseValueDisplay = round2(
+      toDisplayCurrency(baseNative, row.currency, displayCurrency, safeBaseFx),
+    );
+    const stressedValueDisplay = round2(
+      toDisplayCurrency(
+        stressedNative,
+        row.currency,
+        displayCurrency,
+        safeSimFx,
+      ),
+    );
+    const deltaDisplay = round2(stressedValueDisplay - baseValueDisplay);
+
+    const hasValidStop =
+      row.stopPrice != null &&
+      Number.isFinite(row.stopPrice) &&
+      row.stopPrice > 0;
+    const stopPrice = hasValidStop ? round2(row.stopPrice!) : null;
+    const stopStatus: HoldingStressStopStatus =
+      stopPrice === null
+        ? "no_stop"
+        : stressedSpot <= stopPrice + FLOAT_EPSILON
+          ? "breached"
+          : "safe";
+
+    breakdown.push({
+      ticker,
+      market,
+      localPrefix,
+      shares: row.shares,
+      baseSpot,
+      stressedSpot,
+      shockPct,
+      baseValueDisplay,
+      stressedValueDisplay,
+      deltaDisplay,
+      stopPrice,
+      stopStatus,
+    });
+  }
+
+  breakdown.sort((a, b) => {
+    if (Math.abs(a.deltaDisplay - b.deltaDisplay) > FLOAT_EPSILON) {
+      return a.deltaDisplay - b.deltaDisplay;
+    }
+    if (a.ticker < b.ticker) return -1;
+    if (a.ticker > b.ticker) return 1;
+    return 0;
+  });
+
+  return breakdown;
+}
+
 export function PortfolioStressSimulator({
   rows,
   idleCashUsd,
@@ -517,6 +656,7 @@ export function PortfolioStressSimulator({
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
   const [maskBalances, setMaskBalances] = useState<boolean>(true);
   const [savedShareCard, setSavedShareCard] = useState<boolean>(false);
+  const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -567,6 +707,26 @@ export function PortfolioStressSimulator({
       rows,
       idleCashUsd,
       idleCashHkd,
+      displayCurrency,
+      defaultFx,
+      simulatedFx,
+      effectiveUsShock,
+      effectiveHkShock,
+    ],
+  );
+
+  const breakdownRows = useMemo(
+    () =>
+      buildHoldingStressBreakdown({
+        rows,
+        displayCurrency,
+        liveFxRate: defaultFx,
+        simulatedFxRate: simulatedFx,
+        usShockPct: effectiveUsShock,
+        hkShockPct: effectiveHkShock,
+      }),
+    [
+      rows,
       displayCurrency,
       defaultFx,
       simulatedFx,
@@ -654,6 +814,11 @@ export function PortfolioStressSimulator({
 
   function handleToggleShareMask() {
     setMaskBalances((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleToggleBreakdown() {
+    setShowBreakdown((prev) => !prev);
     playDeskSound("tick");
   }
 
@@ -842,8 +1007,8 @@ export function PortfolioStressSimulator({
             onClick={handleToggleShareMask}
             title={
               maskBalances
-                ? "Privacy mask ON — exact dollar balances hidden on exported Stress Card PNG"
-                : "Privacy mask OFF — exact dollar balances included on exported Stress Card PNG"
+                ? "Privacy mask ON — exact dollar balances hidden in Per-Holding Breakdown & exported Stress Card PNG"
+                : "Privacy mask OFF — exact dollar balances shown in Per-Holding Breakdown & exported Stress Card PNG"
             }
             aria-label={
               maskBalances
@@ -1335,6 +1500,168 @@ export function PortfolioStressSimulator({
               <span>{item.ticker} — no stop set</span>
             </span>
           ))}
+        </div>
+      )}
+
+      {/* Expandable Per-Holding Stress Impact Breakdown */}
+      {breakdownRows.length > 0 && (
+        <div className="al-print-hide print:hidden min-w-0 max-w-full space-y-2.5 pt-0.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="stress-holding-breakdown-toggle"
+              aria-expanded={showBreakdown}
+              aria-controls="stress-holding-breakdown-table"
+              onClick={handleToggleBreakdown}
+              className={cn(
+                "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                showBreakdown
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+              )}
+            >
+              <Layers className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Per-Holding Impact ({breakdownRows.length})</span>
+              {showBreakdown ? (
+                <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+            </button>
+
+            {showBreakdown && (
+              <span
+                className="text-[11px] font-medium"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Sorted worst-hit first
+              </span>
+            )}
+          </div>
+
+          {showBreakdown && (
+            <div
+              id="stress-holding-breakdown-table"
+              data-testid="stress-holding-breakdown-table"
+              className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]"
+            >
+              {/* Desktop Column Header */}
+              <div
+                aria-hidden="true"
+                className="hidden md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1.4fr)_minmax(0,1.25fr)_auto] items-center gap-3 border-b border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                <span>Holding</span>
+                <span>Spot → Stressed Price</span>
+                <span className="text-right">Impact Delta</span>
+                <span className="min-w-[82px] text-right">Stop Status</span>
+              </div>
+
+              {/* Responsive Holding Rows */}
+              <div className="divide-y divide-[var(--al-outline)]">
+                {breakdownRows.map((row) => {
+                  const stopBadgeVariant =
+                    row.stopStatus === "breached"
+                      ? "red"
+                      : row.stopStatus === "safe"
+                        ? "green"
+                        : "gray";
+                  const stopBadgeLabel =
+                    row.stopStatus === "breached"
+                      ? "Breached"
+                      : row.stopStatus === "safe"
+                        ? "Safe"
+                        : "No Stop";
+                  const impactColor = polarityColor(
+                    maskBalances ? row.shockPct : row.deltaDisplay,
+                  );
+
+                  return (
+                    <div
+                      key={row.ticker}
+                      data-testid={`stress-holding-row-${row.ticker}`}
+                      className="grid min-w-0 max-w-full grid-cols-1 gap-2 px-3.5 py-3 transition-colors hover:bg-white dark:hover:bg-[#161e2e] md:grid-cols-[minmax(0,1.25fr)_minmax(0,1.4fr)_minmax(0,1.25fr)_auto] md:items-center md:gap-3"
+                    >
+                      {/* Col 1: Clickable Ticker Badge + Share Count */}
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <Link
+                          href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                          data-testid={`stress-holding-link-${row.ticker}`}
+                          className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        >
+                          {row.ticker}
+                        </Link>
+                        <span
+                          className="font-mono text-[11px] font-medium tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {row.shares.toLocaleString("en-US")} sh
+                        </span>
+                      </div>
+
+                      {/* Col 2: Spot → Stressed Price */}
+                      <div className="flex min-w-0 items-center justify-between gap-2 md:block">
+                        <span
+                          className="shrink-0 text-[11px] font-medium md:hidden"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Spot → Stressed
+                        </span>
+                        <span
+                          data-testid={`stress-holding-price-${row.ticker}`}
+                          className="min-w-0 truncate font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {fmtPrice(row.baseSpot, row.localPrefix)} →{" "}
+                          {fmtPrice(row.stressedSpot, row.localPrefix)}
+                        </span>
+                      </div>
+
+                      {/* Col 3: Impact Delta */}
+                      <div className="flex min-w-0 items-center justify-between gap-2 md:justify-end">
+                        <span
+                          className="shrink-0 text-[11px] font-medium md:hidden"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Impact Delta
+                        </span>
+                        <span
+                          data-testid={`stress-holding-delta-${row.ticker}`}
+                          data-masked={maskBalances ? "true" : "false"}
+                          className="min-w-0 truncate font-mono text-xs font-bold tabular-nums md:text-right"
+                          style={{ color: impactColor }}
+                        >
+                          {maskBalances
+                            ? `•••• (${fmtSignedPct(row.shockPct)})`
+                            : `${fmtSignedWholeMoney(row.deltaDisplay, displayPrefix)} (${fmtSignedPct(row.shockPct)})`}
+                        </span>
+                      </div>
+
+                      {/* Col 4: Stop Status Badge */}
+                      <div className="flex min-w-0 items-center justify-between gap-2 md:min-w-[82px] md:justify-end">
+                        <span
+                          className="shrink-0 text-[11px] font-medium md:hidden"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Stop Status
+                        </span>
+                        <Pill
+                          variant={stopBadgeVariant}
+                          data-testid={`stress-holding-stop-${row.ticker}`}
+                          title={
+                            row.stopPrice != null
+                              ? `Stop level ${fmtPrice(row.stopPrice, row.localPrefix)}`
+                              : "No stop-loss configured"
+                          }
+                        >
+                          {stopBadgeLabel}
+                        </Pill>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

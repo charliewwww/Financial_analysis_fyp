@@ -5191,7 +5191,7 @@ describe("TickerComparePanel Edge Summary Save-to-Note & Pin Winner (Cycle 111C)
           within(screen.getByTestId("compare-col-peer")).getByText("Microsoft"),
         ).toBeInTheDocument();
       });
-      const updatedSaveBtn = screen.getByTestId("compare-save-note-btn");
+      const updatedSaveBtn = await screen.findByTestId("compare-save-note-btn");
       expect(updatedSaveBtn).toHaveAttribute("data-saved", "false");
       expect(updatedSaveBtn.textContent).toBe("Save Edge to Note");
     } finally {

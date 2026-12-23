@@ -404,17 +404,19 @@ describe("KeyboardShortcuts unified solid-opaque documentation", () => {
     expect(dialog.className).not.toContain("backdrop-blur");
     expect(dialog.style.isolation).toBe("isolate");
 
-    // Workspace & 60s Blitz commands include J, K, I, R, ←, →
+    // Workspace & 60s Blitz commands include J, K, I, R, U, ←, →
     const commandsList = within(dialog).getByRole("list", {
       name: /available keyboard shortcuts/i,
     });
-    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(8);
     expect(within(commandsList).getByText("J")).toBeInTheDocument();
     expect(within(commandsList).getByText("K")).toBeInTheDocument();
     expect(within(commandsList).getByText("I")).toBeInTheDocument();
     expect(within(commandsList).getByText("R")).toBeInTheDocument();
+    expect(within(commandsList).getByText("U")).toBeInTheDocument();
     expect(within(commandsList).getByText("←")).toBeInTheDocument();
     expect(within(commandsList).getByText("→")).toBeInTheDocument();
+    expect(within(commandsList).getByText(/YOUR ARMED ALERTS/i)).toBeInTheDocument();
 
     // Quick Navigation Chords section lists G then H / D / L / R / P / A / S
     const chordsRegion = within(dialog).getByRole("region", {
@@ -449,6 +451,45 @@ describe("KeyboardShortcuts unified solid-opaque documentation", () => {
     expect(chordPill.className).not.toContain("al-glass");
     fireEvent.keyDown(document, { key: "d" });
     expect(mockPush).toHaveBeenCalledWith("/tickers");
+  });
+
+  it("supports live shortcut filtering (with layered Escape), U hotkey, YOUR ARMED ALERTS, and Copy Cheat-Sheet inside the live UnifiedKeyboardShortcutsHost", async () => {
+    const clipboardSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: clipboardSpy },
+      configurable: true,
+    });
+
+    render(<KeyboardShortcuts />);
+    fireEvent.keyDown(document, { key: "?" });
+
+    const dialog = screen.getByTestId("keyboard-shortcuts-modal");
+    const filterInput = within(dialog).getByTestId("shortcuts-filter-input");
+    fireEvent.change(filterInput, { target: { value: "unreviewed" } });
+
+    expect(within(dialog).getByText(/Jump to Next Unreviewed Stock/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Move Down \/ Up/i)).not.toBeInTheDocument();
+
+    // Layered Escape clears filter first without closing modal
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByTestId("keyboard-shortcuts-modal")).toBeInTheDocument();
+    expect(filterInput).toHaveValue("");
+
+    // Copy Cheat-Sheet copies Markdown including U + G chords with single-check "Copied"
+    const copyBtn = within(dialog).getByTestId("shortcuts-copy-btn");
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(copyBtn.textContent).toBe("Copied");
+    });
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(clipboardSpy).toHaveBeenCalledTimes(1);
+    const copiedMd = String(clipboardSpy.mock.calls[0]?.[0] ?? "");
+    expect(copiedMd).toContain("Jump to Next Unreviewed Stock");
+    expect(copiedMd).toContain("Quick Navigation Chords");
+
+    // Second Escape closes modal
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
   });
 });
 

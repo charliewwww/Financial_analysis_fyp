@@ -11,6 +11,7 @@ import {
   CalendarPlus,
   Check,
   Copy,
+  NotebookPen,
   ShieldCheck,
 } from "lucide-react";
 
@@ -23,6 +24,10 @@ import {
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_CATALYST_HORIZON_DAYS = 45;
@@ -43,7 +48,12 @@ export interface PortfolioCatalystHoldingInput {
 
 export type HoldingCatalystEventType = "earnings" | "dividend";
 export type HoldingDividendKind = "ex_dividend" | "dividend";
-export type CatalystRadarFilter = "all" | "earnings" | "dividend" | "urgent";
+export type CatalystRadarFilter =
+  | "all"
+  | "earnings"
+  | "dividend"
+  | "urgent"
+  | "unprotected";
 
 export interface HoldingCatalystEvent {
   ticker: string;
@@ -655,6 +665,57 @@ export function buildPortfolioCatalystMarkdown(
   return lines.join("\n");
 }
 
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength: number = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const collapsed = collapseWhitespace(raw);
+  if (collapsed.length <= maxLength) return collapsed;
+  const budget = Math.max(1, maxLength - 1);
+  return `${collapsed.slice(0, budget).trimEnd()}…`;
+}
+
+/**
+ * Pure helper that builds a crisp single-line private ticker notebook reminder
+ * for a holding catalyst event, strictly capped at `TICKER_NOTE_MAX_LENGTH`
+ * (200 chars) with clean `…` truncation.
+ */
+export function buildCatalystEventNoteSummary(
+  event: HoldingCatalystEvent,
+): string {
+  const ticker = collapseWhitespace(event.ticker);
+  const date = collapseWhitespace(event.date);
+  const daysText =
+    !Number.isFinite(event.daysAway) || event.daysAway <= 0
+      ? "Today"
+      : `in ${Math.round(event.daysAway)}d`;
+  const sharesText = Number.isFinite(event.shares)
+    ? event.shares.toLocaleString("en-US")
+    : "0";
+
+  if (event.type === "earnings") {
+    const stopText = event.hasStopArmed ? "Stop armed" : "Verify stop";
+    const moveSegment =
+      event.estimatedMove8PctLocal != null &&
+      Number.isFinite(event.estimatedMove8PctLocal)
+        ? `±8% est. move ${fmtWholeMoney(event.estimatedMove8PctLocal, event.currencyPrefix)}`
+        : `${sharesText} sh position`;
+    const raw = `[Catalyst · Earnings ${date} (${daysText})] ${ticker} · ${moveSegment} · ${stopText}`;
+    return truncateToNoteLimit(raw, TICKER_NOTE_MAX_LENGTH);
+  }
+
+  const label = collapseWhitespace(
+    event.eventLabel ??
+      (event.dividendKind === "dividend" ? "Dividend" : "Ex-Div"),
+  );
+  const raw = `[Catalyst · ${label || "Ex-Div"} ${date} (${daysText})] ${ticker} · ${sharesText} sh position`;
+  return truncateToNoteLimit(raw, TICKER_NOTE_MAX_LENGTH);
+}
+
 export function PortfolioCatalystRadar({
   holdings,
   liveQuotesByTicker,
@@ -669,9 +730,11 @@ export function PortfolioCatalystRadar({
   const [activeFilter, setActiveFilter] = useState<CatalystRadarFilter>("all");
   const [savedIcs, setSavedIcs] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [savedRowKey, setSavedRowKey] = useState<string | null>(null);
 
   const icsTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -685,6 +748,10 @@ export function PortfolioCatalystRadar({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -947,6 +1014,9 @@ export function PortfolioCatalystRadar({
   const earningsCount = events.filter((event) => event.type === "earnings").length;
   const dividendCount = events.filter((event) => event.type === "dividend").length;
   const ambushCount = events.filter((event) => event.isAmbushRisk).length;
+  const unprotectedCount = events.filter(
+    (event) => event.type === "earnings" && !event.hasStopArmed,
+  ).length;
 
   const filterChips: Array<{
     id: CatalystRadarFilter;
@@ -963,6 +1033,15 @@ export function PortfolioCatalystRadar({
     ...(ambushCount > 0
       ? [{ id: "urgent" as const, label: "≤14d Urgent", count: ambushCount }]
       : []),
+    ...(unprotectedCount > 0
+      ? [
+          {
+            id: "unprotected" as const,
+            label: "Unprotected",
+            count: unprotectedCount,
+          },
+        ]
+      : []),
   ];
 
   // Show filter bar when >= 2 events and at least 2 distinct secondary buckets have items
@@ -977,7 +1056,9 @@ export function PortfolioCatalystRadar({
         ? "all"
         : activeFilter === "urgent" && ambushCount === 0
           ? "all"
-          : activeFilter;
+          : activeFilter === "unprotected" && unprotectedCount === 0
+            ? "all"
+            : activeFilter;
 
   const visibleEvents =
     effectiveFilter === "earnings"
@@ -986,7 +1067,11 @@ export function PortfolioCatalystRadar({
         ? events.filter((event) => event.type === "dividend")
         : effectiveFilter === "urgent"
           ? events.filter((event) => event.isAmbushRisk)
-          : events;
+          : effectiveFilter === "unprotected"
+            ? events.filter(
+                (event) => event.type === "earnings" && !event.hasStopArmed,
+              )
+            : events;
 
   function handleSelectFilter(nextFilter: CatalystRadarFilter) {
     if (nextFilter === effectiveFilter) {
@@ -997,6 +1082,26 @@ export function PortfolioCatalystRadar({
     }
     setActiveFilter(nextFilter);
     playDeskSound("tick");
+  }
+
+  function handleSaveCatalystNote(event: HoldingCatalystEvent) {
+    const summary = buildCatalystEventNoteSummary(event);
+    if (!summary) return;
+    const saved = saveTickerNote(event.ticker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+
+    const rowKey = `${event.ticker}:${event.type}:${event.date}`;
+    setSavedRowKey(rowKey);
+    if (saveNoteTimerRef.current !== null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedRowKey((current) => (current === rowKey ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
   }
 
   async function handleCopyBrief() {
@@ -1208,6 +1313,8 @@ export function PortfolioCatalystRadar({
       <div className="space-y-2">
         {visibleEvents.map((event) => {
           const isEarnings = event.type === "earnings";
+          const rowKey = `${event.ticker}:${event.type}:${event.date}`;
+          const isSavedRow = savedRowKey === rowKey;
           const showArmStop = !event.hasStopArmed && typeof onArmStop === "function";
           const isFirstArmForTicker =
             showArmStop && !seenArmStopTickers.has(event.ticker);
@@ -1326,6 +1433,35 @@ export function PortfolioCatalystRadar({
                     <span>Arm Stop</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  data-testid={`catalyst-save-note-${event.ticker}-${event.type}`}
+                  data-saved={isSavedRow ? "true" : "false"}
+                  onClick={() => handleSaveCatalystNote(event)}
+                  title={`Save ${event.ticker} catalyst reminder to private ticker notebook`}
+                  className={cn(
+                    "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isSavedRow &&
+                      "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                  )}
+                >
+                  {isSavedRow ? (
+                    <>
+                      <Check className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <NotebookPen
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Save Note</span>
+                    </>
+                  )}
+                </button>
 
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(event.ticker)}#trade-discipline-planner`}

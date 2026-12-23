@@ -18,10 +18,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildHoldingStressBreakdown,
   buildPortfolioStressMarkdown,
   computePortfolioStress,
   MACRO_STRESS_SCENARIOS,
   PortfolioStressSimulator,
+  type HoldingStressBreakdownRow,
   type PortfolioStressRowInput,
 } from "@/components/PortfolioStressSimulator";
 import * as api from "@/lib/api";
@@ -1807,5 +1809,508 @@ describe("Cycle 99B: Portfolio Stress-Test Survival Card (10th Retina PNG) UI co
     await act(async () => {
       vi.advanceTimersByTime(3000);
     });
+  });
+});
+
+// ── 7. Cycle 115B: Per-Holding Stress Impact Breakdown ───────────────────────
+
+describe("Cycle 115B: Per-Holding Stress Impact Breakdown", () => {
+  const breakdownTestRows: PortfolioStressRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 200,
+      avgCost: 340,
+      spotPrice: 350, // -12% -> 308 <= 318 (breached); -10% -> 315 <= 318 (breached); -4% -> 336 (safe)
+      stopPrice: 318,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 100,
+      avgCost: 130,
+      spotPrice: 140, // no stop set
+      stopPrice: null,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 10,
+      avgCost: 420,
+      spotPrice: 440, // -12% -> 387.2 <= 410 (breached); -4% -> 422.4 (safe)
+      stopPrice: 410,
+    },
+  ];
+
+  it("buildHoldingStressBreakdown computes US + HKEX split shock math, worst-hit sorting, and breached / safe / no_stop classification", () => {
+    const rowsWithExtraHk: PortfolioStressRowInput[] = [
+      ...breakdownTestRows,
+      {
+        ticker: "1299.HK",
+        currency: "HKD",
+        currencyPrefix: "HK$",
+        shares: 500,
+        avgCost: 68,
+        spotPrice: 70, // -12% -> 61.60 > 58 (safe)
+        stopPrice: 58,
+      },
+    ];
+
+    const result: HoldingStressBreakdownRow[] = buildHoldingStressBreakdown({
+      rows: rowsWithExtraHk,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      usShockPct: -4,
+      hkShockPct: -12,
+    });
+
+    // Worst-hit first (deltaDisplay ascending): 0700.HK (-8400), 1299.HK (-4200), NVDA (-3550.4), MSFT (-1115.84)
+    expect(result.map((r) => r.ticker)).toEqual([
+      "0700.HK",
+      "1299.HK",
+      "NVDA",
+      "MSFT",
+    ]);
+
+    expect(result[0]).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      localPrefix: "HK$",
+      shares: 200,
+      baseSpot: 350,
+      stressedSpot: 308,
+      shockPct: -12,
+      baseValueDisplay: 70000,
+      stressedValueDisplay: 61600,
+      deltaDisplay: -8400,
+      stopPrice: 318,
+      stopStatus: "breached",
+    });
+
+    expect(result[1]).toEqual({
+      ticker: "1299.HK",
+      market: "hk",
+      localPrefix: "HK$",
+      shares: 500,
+      baseSpot: 70,
+      stressedSpot: 61.6,
+      shockPct: -12,
+      baseValueDisplay: 35000,
+      stressedValueDisplay: 30800,
+      deltaDisplay: -4200,
+      stopPrice: 58,
+      stopStatus: "safe",
+    });
+
+    expect(result[2]).toEqual({
+      ticker: "NVDA",
+      market: "us",
+      localPrefix: "$",
+      shares: 100,
+      baseSpot: 140,
+      stressedSpot: 134.4,
+      shockPct: -4,
+      baseValueDisplay: 108920,
+      stressedValueDisplay: 105369.6,
+      deltaDisplay: -3550.4,
+      stopPrice: null,
+      stopStatus: "no_stop",
+    });
+
+    expect(result[3]).toEqual({
+      ticker: "MSFT",
+      market: "us",
+      localPrefix: "$",
+      shares: 10,
+      baseSpot: 440,
+      stressedSpot: 422.4,
+      shockPct: -4,
+      baseValueDisplay: 34232,
+      stressedValueDisplay: 33116.16,
+      deltaDisplay: -1115.84,
+      stopPrice: 410,
+      stopStatus: "safe",
+    });
+  });
+
+  it("buildHoldingStressBreakdown supports USD display currency, exact stop boundary breach, invalid row filtering, and ticker tie-break", () => {
+    const usdConverted = buildHoldingStressBreakdown({
+      rows: [
+        {
+          ticker: "0700.hk ",
+          currency: "HKD",
+          currencyPrefix: "HK$",
+          shares: 200,
+          avgCost: 340,
+          spotPrice: 350,
+          stopPrice: 315, // exact equality at -10% -> breached
+        },
+        {
+          ticker: "ZERO_SHARES",
+          currency: "USD",
+          currencyPrefix: "$",
+          shares: 0,
+          avgCost: 100,
+          spotPrice: 120,
+          stopPrice: 90,
+        },
+        {
+          ticker: "BAD_SPOT",
+          currency: "USD",
+          currencyPrefix: "$",
+          shares: 10,
+          avgCost: 100,
+          spotPrice: -5,
+          stopPrice: null,
+        },
+      ],
+      displayCurrency: "USD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.8,
+      usShockPct: 0,
+      hkShockPct: -10,
+    });
+
+    expect(usdConverted).toHaveLength(1);
+    expect(usdConverted[0]).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      localPrefix: "HK$",
+      shares: 200,
+      baseSpot: 350,
+      stressedSpot: 315,
+      shockPct: -10,
+      baseValueDisplay: 8997.43,
+      stressedValueDisplay: 8076.92,
+      deltaDisplay: -920.51,
+      stopPrice: 315,
+      stopStatus: "breached",
+    });
+
+    // Identical deltaDisplay (0%) tie-breaks deterministically by normalized ticker ascending
+    const tied = buildHoldingStressBreakdown({
+      rows: [
+        {
+          ticker: " nvda ",
+          currency: "USD",
+          currencyPrefix: "$",
+          shares: 10,
+          avgCost: 130,
+          spotPrice: 140,
+          stopPrice: null,
+        },
+        {
+          ticker: "0700.HK",
+          currency: "HKD",
+          currencyPrefix: "HK$",
+          shares: 100,
+          avgCost: 340,
+          spotPrice: 350,
+          stopPrice: 318,
+        },
+        {
+          ticker: "aapl",
+          currency: "USD",
+          currencyPrefix: "$",
+          shares: 15,
+          avgCost: 200,
+          spotPrice: 220,
+          stopPrice: 195,
+        },
+      ],
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.78,
+      usShockPct: 0,
+      hkShockPct: 0,
+    });
+    expect(tied.map((r) => r.ticker)).toEqual(["0700.HK", "AAPL", "NVDA"]);
+    expect(tied.every((r) => r.deltaDisplay === 0)).toBe(true);
+  });
+
+  it("renders Per-Holding Impact toggle collapsed by default and expands with brushed-gold active styling + tick audio on click", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioStressSimulator
+        rows={breakdownTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    const toggle = screen.getByTestId("stress-holding-breakdown-toggle");
+    expect(toggle).toHaveTextContent("Per-Holding Impact (3)");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.className).toContain("print:hidden");
+    expect(toggle.className).not.toContain("al-chip-btn");
+    expect(
+      screen.queryByTestId("stress-holding-breakdown-table"),
+    ).not.toBeInTheDocument();
+
+    // Expand -> plays tick, sets aria-expanded="true", applies brushed-gold active classes
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle.className).toContain("border-[var(--al-gold)]");
+    expect(toggle.className).toContain("bg-[#fef9eb]");
+    expect(toggle.className).toContain("text-[#7c5a00]");
+    expect(toggle.className).toContain("dark:bg-[#241d0c]");
+    expect(toggle.className).toContain("dark:text-[#f5d57a]");
+    expect(
+      screen.getByTestId("stress-holding-breakdown-table"),
+    ).toBeInTheDocument();
+
+    // Collapse back -> plays tick, hides table
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("stress-holding-breakdown-table"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders clickable /tickers?ticker=... links, spot-to-stressed prices, stop status badges, and worst-hit ordering", () => {
+    render(
+      <PortfolioStressSimulator
+        rows={breakdownTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    // Reveal cash deltas (turn Hide $ OFF) and expand breakdown table
+    fireEvent.click(screen.getByTestId("stress-share-mask-toggle"));
+    fireEvent.click(screen.getByTestId("stress-holding-breakdown-toggle"));
+
+    // Apply HK Tech Selloff (US -3%, HKEX -10%, FX 7.84)
+    fireEvent.click(screen.getByTestId("stress-scenario-hk-tech"));
+
+    const table = screen.getByTestId("stress-holding-breakdown-table");
+    const renderedRows = Array.from(
+      table.querySelectorAll<HTMLElement>('[data-testid^="stress-holding-row-"]'),
+    );
+    expect(renderedRows.map((el) => el.dataset.testid)).toEqual([
+      "stress-holding-row-0700.HK",
+      "stress-holding-row-NVDA",
+      "stress-holding-row-MSFT",
+    ]);
+
+    // Clickable ticker links pointing to /tickers?ticker=<encoded>
+    expect(screen.getByTestId("stress-holding-link-0700.HK")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK",
+    );
+    expect(screen.getByTestId("stress-holding-link-NVDA")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA",
+    );
+    expect(screen.getByTestId("stress-holding-link-MSFT")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=MSFT",
+    );
+
+    // Spot -> Stressed Price & share counts
+    expect(screen.getByTestId("stress-holding-row-0700.HK")).toHaveTextContent(
+      "200 sh",
+    );
+    expect(screen.getByTestId("stress-holding-price-0700.HK")).toHaveTextContent(
+      "HK$350.00 → HK$315.00",
+    );
+    expect(screen.getByTestId("stress-holding-price-NVDA")).toHaveTextContent(
+      "$140.00 → $135.80",
+    );
+    expect(screen.getByTestId("stress-holding-price-MSFT")).toHaveTextContent(
+      "$440.00 → $426.80",
+    );
+
+    // Unmasked Impact Deltas
+    expect(screen.getByTestId("stress-holding-delta-0700.HK")).toHaveTextContent(
+      "-HK$7,000 (-10.0%)",
+    );
+    expect(screen.getByTestId("stress-holding-delta-NVDA")).toHaveTextContent(
+      "-HK$2,453 (-3.0%)",
+    );
+    expect(screen.getByTestId("stress-holding-delta-MSFT")).toHaveTextContent(
+      "-HK$771 (-3.0%)",
+    );
+
+    // Semantic Stop Status badges
+    const stop0700 = screen.getByTestId("stress-holding-stop-0700.HK");
+    const stopNvda = screen.getByTestId("stress-holding-stop-NVDA");
+    const stopMsft = screen.getByTestId("stress-holding-stop-MSFT");
+    expect(stop0700).toHaveTextContent("Breached");
+    expect(stop0700).toHaveAttribute("data-variant", "red");
+    expect(stopNvda).toHaveTextContent("No Stop");
+    expect(stopNvda).toHaveAttribute("data-variant", "gray");
+    expect(stopMsft).toHaveTextContent("Safe");
+    expect(stopMsft).toHaveAttribute("data-variant", "green");
+  });
+
+  it("live-updates breakdown ordering, stressed spots, deltas, and stop statuses across macro scenarios and slider drags", () => {
+    render(
+      <PortfolioStressSimulator
+        rows={breakdownTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("stress-share-mask-toggle"));
+    fireEvent.click(screen.getByTestId("stress-holding-breakdown-toggle"));
+
+    const getOrderedTickers = () =>
+      Array.from(
+        screen
+          .getByTestId("stress-holding-breakdown-table")
+          .querySelectorAll<HTMLElement>('[data-testid^="stress-holding-row-"]'),
+      ).map((el) => el.dataset.testid?.replace("stress-holding-row-", ""));
+
+    // Baseline 0%: alphabetical tie-break
+    expect(getOrderedTickers()).toEqual(["0700.HK", "MSFT", "NVDA"]);
+
+    // Switch to US AI Correction (US -12% / HKEX -4% / FX 7.80) -> NVDA worst-hit, MSFT breached, 0700.HK safe
+    fireEvent.click(screen.getByTestId("stress-scenario-us-ai"));
+    expect(getOrderedTickers()).toEqual(["NVDA", "MSFT", "0700.HK"]);
+    expect(screen.getByTestId("stress-holding-delta-NVDA")).toHaveTextContent(
+      "-HK$12,824 (-12.0%)",
+    );
+    expect(screen.getByTestId("stress-holding-stop-MSFT")).toHaveTextContent(
+      "Breached",
+    );
+    expect(screen.getByTestId("stress-holding-stop-0700.HK")).toHaveTextContent(
+      "Safe",
+    );
+
+    // Drag split sliders to HKEX -12% / US -4% -> 0700.HK flips worst-hit & Breached, MSFT recovers to Safe
+    fireEvent.change(screen.getByTestId("portfolio-hk-shock-slider"), {
+      target: { value: "-12" },
+    });
+    fireEvent.change(screen.getByTestId("portfolio-us-shock-slider"), {
+      target: { value: "-4" },
+    });
+    expect(getOrderedTickers()).toEqual(["0700.HK", "NVDA", "MSFT"]);
+    expect(screen.getByTestId("stress-holding-price-0700.HK")).toHaveTextContent(
+      "HK$350.00 → HK$308.00",
+    );
+    expect(screen.getByTestId("stress-holding-delta-0700.HK")).toHaveTextContent(
+      "-HK$8,400 (-12.0%)",
+    );
+    expect(screen.getByTestId("stress-holding-stop-0700.HK")).toHaveTextContent(
+      "Breached",
+    );
+    expect(screen.getByTestId("stress-holding-stop-MSFT")).toHaveTextContent(
+      "Safe",
+    );
+
+    // Reset to 0% -> restores 0.0% deltas & Safe status while keeping drawer open
+    fireEvent.click(screen.getByTestId("portfolio-stress-reset-btn"));
+    expect(screen.getByTestId("stress-holding-delta-0700.HK")).toHaveTextContent(
+      "HK$0 (0.0%)",
+    );
+    expect(screen.getByTestId("stress-holding-stop-0700.HK")).toHaveTextContent(
+      "Safe",
+    );
+  });
+
+  it("respects Hide $ privacy mask: masks cash deltas to •••• (data-masked=true) while preserving % shock and stop status badges", () => {
+    render(
+      <PortfolioStressSimulator
+        rows={breakdownTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    const maskToggle = screen.getByTestId("stress-share-mask-toggle");
+    expect(maskToggle).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByTestId("stress-scenario-hk-tech"));
+    fireEvent.click(screen.getByTestId("stress-holding-breakdown-toggle"));
+
+    // Masked default ON -> cash amounts hidden behind ••••, % shock & stop pills preserved!
+    const delta0700 = screen.getByTestId("stress-holding-delta-0700.HK");
+    const deltaNvda = screen.getByTestId("stress-holding-delta-NVDA");
+    const deltaMsft = screen.getByTestId("stress-holding-delta-MSFT");
+
+    expect(delta0700).toHaveAttribute("data-masked", "true");
+    expect(delta0700).toHaveTextContent("•••• (-10.0%)");
+    expect(delta0700.textContent).not.toContain("7,000");
+
+    expect(deltaNvda).toHaveAttribute("data-masked", "true");
+    expect(deltaNvda).toHaveTextContent("•••• (-3.0%)");
+    expect(deltaNvda.textContent).not.toContain("2,453");
+
+    expect(deltaMsft).toHaveAttribute("data-masked", "true");
+    expect(deltaMsft).toHaveTextContent("•••• (-3.0%)");
+
+    // Stop badges remain fully visible under privacy mask
+    expect(screen.getByTestId("stress-holding-stop-0700.HK")).toHaveTextContent(
+      "Breached",
+    );
+    expect(screen.getByTestId("stress-holding-stop-NVDA")).toHaveTextContent(
+      "No Stop",
+    );
+    expect(screen.getByTestId("stress-holding-stop-MSFT")).toHaveTextContent(
+      "Safe",
+    );
+
+    // Toggle Hide $ OFF -> reveals exact cash deltas with data-masked="false"
+    fireEvent.click(maskToggle);
+    expect(maskToggle).toHaveAttribute("aria-pressed", "false");
+    expect(delta0700).toHaveAttribute("data-masked", "false");
+    expect(delta0700).toHaveTextContent("-HK$7,000 (-10.0%)");
+    expect(deltaNvda).toHaveAttribute("data-masked", "false");
+    expect(deltaNvda).toHaveTextContent("-HK$2,453 (-3.0%)");
+
+    // Toggle Hide $ back ON -> re-masks immediately
+    fireEvent.click(maskToggle);
+    expect(delta0700).toHaveAttribute("data-masked", "true");
+    expect(delta0700).toHaveTextContent("•••• (-10.0%)");
+  });
+
+  it("enforces zero .al-glass tokens, solid opaque breakdown surfaces, and mobile-safe overflow classes when expanded", () => {
+    const { container } = render(
+      <PortfolioStressSimulator
+        rows={breakdownTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("stress-holding-breakdown-toggle"));
+
+    // Strictly zero .al-glass anywhere in the expanded simulator
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+
+    const table = screen.getByTestId("stress-holding-breakdown-table");
+    expect(table.className).toContain("bg-slate-50");
+    expect(table.className).toContain("dark:bg-[#1e293b]");
+    expect(table.className).toContain("min-w-0");
+    expect(table.className).toContain("max-w-full");
+    expect(table.className).toContain("overflow-hidden");
+
+    // Each holding renders exactly once (no duplicate mobile/desktop testids) with mobile-safe classes
+    for (const ticker of ["0700.HK", "NVDA", "MSFT"]) {
+      const row = screen.getByTestId(`stress-holding-row-${ticker}`);
+      expect(row.className).toContain("min-w-0");
+      expect(row.className).toContain("max-w-full");
+      expect(row.className).toContain("grid-cols-1");
+    }
   });
 });

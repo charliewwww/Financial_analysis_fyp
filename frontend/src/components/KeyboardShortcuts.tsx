@@ -8,7 +8,9 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Check,
   Compass,
+  Copy,
   Home,
   Keyboard,
   Search,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 const CHORD_TIMEOUT_MS = 900;
@@ -127,10 +130,6 @@ function closeKeyboardShortcutsModalForNavigation(): void {
   notifyShortcutsStore();
 }
 
-function toggleKeyboardShortcutsModal(): void {
-  setKeyboardShortcutsModalOpen(!shortcutsModalOpen);
-}
-
 /** Programmatically toggle the global Keyboard Shortcuts overlay (e.g. from the footer `? Shortcuts` button). */
 export function triggerKeyboardShortcutsModal(): void {
   if (typeof window !== "undefined") {
@@ -163,7 +162,7 @@ const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
     separator: "/",
     title: "Bilingual Ticker, Pair Compare & Workflow Palette",
     detail:
-      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), pairs (NVDA vs 0700.HK · NVDA vs MSFT), YOUR NOTES (筆記), PINNED IDEAS (書籤), and Guided Demo",
+      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), pairs (NVDA vs 0700.HK · NVDA vs MSFT), YOUR NOTES (筆記), PINNED IDEAS (書籤), YOUR ARMED ALERTS (止損/提醒), and Guided Demo",
     scope: "Global",
     accent: true,
   },
@@ -191,6 +190,15 @@ const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
     detail:
       "Mark stock reviewed & auto-advance inside 30s Instant Brief (Commute Blitz) · HKT daily sync",
     scope: "30s Blitz · HKT",
+  },
+  {
+    id: "commute-blitz-next-unreviewed",
+    keys: ["U"],
+    title: "Jump to Next Unreviewed Stock",
+    detail:
+      "Skip already-reviewed stocks and jump straight to the next unreviewed ticker inside the 30s Instant Brief drawer",
+    scope: "30s Blitz · HKT",
+    accent: true,
   },
   {
     id: "drawer-step",
@@ -347,6 +355,83 @@ function KeyCap({ children, accent = false }: { children: React.ReactNode; accen
   );
 }
 
+function formatUnifiedKeysMarkdown(entry: ShortcutEntry): string {
+  return entry.separator
+    ? entry.keys.join(` ${entry.separator} `)
+    : entry.keys.join(" ");
+}
+
+function escapeUnifiedMarkdownCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+function matchesUnifiedShortcutEntry(
+  entry: ShortcutEntry,
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedQuery) return true;
+  const haystack = [
+    ...entry.keys,
+    entry.title,
+    entry.detail,
+    entry.scope,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(normalizedQuery);
+}
+
+function matchesGoToShortcut(
+  item: GoToShortcut,
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedQuery) return true;
+  const haystack = [
+    `g ${item.key}`,
+    `g then ${item.key}`,
+    item.label,
+    item.description,
+    item.href,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(normalizedQuery);
+}
+
+function buildUnifiedShortcutsMarkdown(): string {
+  const lines: string[] = [
+    "# MarketPulse Keyboard Shortcuts Cheat-Sheet",
+    "",
+    "## Workspace & 60s Blitz Commands",
+    "",
+    "| Keys | Action | Scope | Details |",
+    "| --- | --- | --- | --- |",
+    ...WORKSPACE_BLITZ_SHORTCUTS.map(
+      (entry) =>
+        `| ${escapeUnifiedMarkdownCell(formatUnifiedKeysMarkdown(entry))} | ${escapeUnifiedMarkdownCell(entry.title)} | ${escapeUnifiedMarkdownCell(entry.scope)} | ${escapeUnifiedMarkdownCell(entry.detail)} |`,
+    ),
+    "",
+    "## Decision Desk & Private Notes",
+    "",
+    "| Keys | Action | Scope | Details |",
+    "| --- | --- | --- | --- |",
+    ...[...DECISION_DESK_SHORTCUTS, ...PRIVATE_NOTES_SHORTCUTS].map(
+      (entry) =>
+        `| ${escapeUnifiedMarkdownCell(formatUnifiedKeysMarkdown(entry))} | ${escapeUnifiedMarkdownCell(entry.title)} | ${escapeUnifiedMarkdownCell(entry.scope)} | ${escapeUnifiedMarkdownCell(entry.detail)} |`,
+    ),
+    "",
+    "## Quick Navigation Chords (G then key)",
+    "",
+    "| Keys | Destination | Route | Details |",
+    "| --- | --- | --- | --- |",
+    ...GO_TO_SHORTCUTS.map(
+      (item) =>
+        `| G then ${escapeUnifiedMarkdownCell(item.key)} | ${escapeUnifiedMarkdownCell(item.label)} | ${escapeUnifiedMarkdownCell(item.href)} | ${escapeUnifiedMarkdownCell(item.description)} |`,
+    ),
+  ];
+  return lines.join("\n");
+}
+
 /**
  * UnifiedKeyboardShortcutsHost — Router-free singleton modal host mounted by
  * both `AppNav` and `KeyboardShortcuts`. Only the primary mounted host binds
@@ -360,6 +445,45 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
     return nextHostId;
   });
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
+  const [filterQuery, setFilterQuery] = React.useState("");
+  const filterQueryRef = React.useRef("");
+  const [copiedCheatSheet, setCopiedCheatSheet] = React.useState(false);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  const updateFilterQuery = React.useCallback((next: string) => {
+    filterQueryRef.current = next;
+    setFilterQuery(next);
+  }, []);
+
+  const clearCopyState = React.useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedCheatSheet(false);
+  }, []);
+
+  const closeModal = React.useCallback(
+    (forNavigation = false) => {
+      updateFilterQuery("");
+      clearCopyState();
+      if (forNavigation) {
+        closeKeyboardShortcutsModalForNavigation();
+      } else {
+        setKeyboardShortcutsModalOpen(false);
+      }
+    },
+    [clearCopyState, updateFilterQuery],
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const isOpen = React.useSyncExternalStore(
     subscribeShortcutsStore,
@@ -386,7 +510,13 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
   // Listen for footer `? Shortcuts` toggle event and programmatic open event on the primary host only.
   React.useEffect(() => {
     if (!isPrimaryHost) return;
-    const handleToggleEvent = () => toggleKeyboardShortcutsModal();
+    const handleToggleEvent = () => {
+      if (getShortcutsModalOpen()) {
+        closeModal(false);
+      } else {
+        setKeyboardShortcutsModalOpen(true);
+      }
+    };
     const handleOpenEvent = () => setKeyboardShortcutsModalOpen(true);
     window.addEventListener(KEYBOARD_SHORTCUTS_EVENT, handleToggleEvent);
     window.addEventListener(OPEN_SHORTCUTS_EVENT, handleOpenEvent);
@@ -394,9 +524,9 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
       window.removeEventListener(KEYBOARD_SHORTCUTS_EVENT, handleToggleEvent);
       window.removeEventListener(OPEN_SHORTCUTS_EVENT, handleOpenEvent);
     };
-  }, [isPrimaryHost]);
+  }, [closeModal, isPrimaryHost]);
 
-  // Global `?` toggle & `Escape` dismissal (capture phase on primary host only).
+  // Global `?` toggle & layered `Escape` dismissal (capture phase on primary host only).
   React.useEffect(() => {
     if (!isPrimaryHost) return;
 
@@ -408,7 +538,11 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
       if (event.key === "Escape" && getShortcutsModalOpen()) {
         event.preventDefault();
         event.stopPropagation();
-        setKeyboardShortcutsModalOpen(false);
+        if (filterQueryRef.current.trim().length > 0) {
+          updateFilterQuery("");
+          return;
+        }
+        closeModal(false);
         return;
       }
 
@@ -423,13 +557,17 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
       if (event.key === "?") {
         event.preventDefault();
         event.stopPropagation();
-        toggleKeyboardShortcutsModal();
+        if (getShortcutsModalOpen()) {
+          closeModal(false);
+        } else {
+          setKeyboardShortcutsModalOpen(true);
+        }
       }
     }
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isPrimaryHost]);
+  }, [closeModal, isPrimaryHost, updateFilterQuery]);
 
   // Lock body scroll and focus the close button while open on the primary host.
   React.useEffect(() => {
@@ -445,6 +583,56 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
     };
   }, [isPrimaryHost, isOpen]);
 
+  const normalizedQuery = filterQuery.trim().toLowerCase();
+  const filteredWorkspaceShortcuts = React.useMemo(
+    () =>
+      WORKSPACE_BLITZ_SHORTCUTS.filter((entry) =>
+        matchesUnifiedShortcutEntry(entry, normalizedQuery),
+      ),
+    [normalizedQuery],
+  );
+  const filteredDeskShortcuts = React.useMemo(
+    () =>
+      DECISION_DESK_SHORTCUTS.filter((entry) =>
+        matchesUnifiedShortcutEntry(entry, normalizedQuery),
+      ),
+    [normalizedQuery],
+  );
+  const filteredNotesShortcuts = React.useMemo(
+    () =>
+      PRIVATE_NOTES_SHORTCUTS.filter((entry) =>
+        matchesUnifiedShortcutEntry(entry, normalizedQuery),
+      ),
+    [normalizedQuery],
+  );
+  const filteredGoToShortcuts = React.useMemo(
+    () =>
+      GO_TO_SHORTCUTS.filter((item) =>
+        matchesGoToShortcut(item, normalizedQuery),
+      ),
+    [normalizedQuery],
+  );
+  const totalMatches =
+    filteredWorkspaceShortcuts.length +
+    filteredDeskShortcuts.length +
+    filteredNotesShortcuts.length +
+    filteredGoToShortcuts.length;
+
+  const handleCopyCheatSheet = React.useCallback(async () => {
+    const markdown = buildUnifiedShortcutsMarkdown();
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok) return;
+    playDeskSound("tick");
+    setCopiedCheatSheet(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedCheatSheet(false);
+      copyTimerRef.current = null;
+    }, 1800);
+  }, []);
+
   if (!isClient || !isPrimaryHost || !isOpen) return null;
 
   return createPortal(
@@ -454,7 +642,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
         type="button"
         aria-label="Close keyboard shortcuts backdrop"
         data-testid="keyboard-shortcuts-backdrop"
-        onClick={() => setKeyboardShortcutsModalOpen(false)}
+        onClick={() => closeModal(false)}
         className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
       />
 
@@ -497,7 +685,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
           <button
             ref={closeButtonRef}
             type="button"
-            onClick={() => setKeyboardShortcutsModalOpen(false)}
+            onClick={() => closeModal(false)}
             aria-label="Close keyboard shortcuts"
             className={cn(
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700",
@@ -515,220 +703,291 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
           data-testid="keyboard-shortcuts-body"
           className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]"
         >
-          {/* Section 1: Workspace & 60s Blitz Commands */}
-          <section aria-label="Workspace and 60s Blitz commands" className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="al-eyebrow">Workspace &amp; 60s Blitz Commands</span>
-              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
-                Global &amp; Triage
-              </span>
-            </div>
+          {/* Live Instant Filter Input */}
+          <div className="relative min-w-0 max-w-full">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(event) => updateFilterQuery(event.target.value)}
+              data-testid="shortcuts-filter-input"
+              aria-label="Filter keyboard shortcuts"
+              placeholder="Filter shortcuts by key, action, or route…"
+              className={cn(
+                "min-h-9 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
+                "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                "dark:border-slate-700 dark:bg-[#0f172a]",
+              )}
+            />
+            {filterQuery.length > 0 ? (
+              <button
+                type="button"
+                data-testid="shortcuts-filter-clear"
+                aria-label="Clear shortcut filter"
+                onClick={() => updateFilterQuery("")}
+                className={cn(
+                  "absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md",
+                  "text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--al-on-surface)]",
+                  "dark:hover:bg-slate-700/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                )}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
 
+          {totalMatches === 0 ? (
             <div
-              role="list"
-              aria-label="Available keyboard shortcuts"
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+              data-testid="shortcuts-filter-empty"
+              className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center dark:border-slate-700 dark:bg-[#1e293b]"
             >
-              {WORKSPACE_BLITZ_SHORTCUTS.map((entry, entryIdx) => (
-                <div
-                  key={entry.id}
-                  role="listitem"
-                  className={cn(
-                    "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]",
-                    WORKSPACE_BLITZ_SHORTCUTS.length % 2 === 1 &&
-                      entryIdx === WORKSPACE_BLITZ_SHORTCUTS.length - 1
-                      ? "sm:col-span-2"
-                      : "",
-                  )}
-                >
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                      {entry.scope}
+              <p className="text-xs font-semibold text-[var(--al-on-surface)]">
+                No shortcuts matching &ldquo;{filterQuery.trim()}&rdquo;
+              </p>
+              <p className="text-[11px] text-[var(--al-on-surface-muted)]">
+                Try searching by key (U, R, B, ⌘K), route (/tickers, /signals), or action.
+              </p>
+              <button
+                type="button"
+                data-testid="shortcuts-filter-reset"
+                onClick={() => updateFilterQuery("")}
+                className="inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                Reset filter
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Section 1: Workspace & 60s Blitz Commands */}
+              {filteredWorkspaceShortcuts.length > 0 ? (
+                <section aria-label="Workspace and 60s Blitz commands" className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="al-eyebrow">Workspace &amp; 60s Blitz Commands</span>
+                    <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                      Global &amp; Triage
                     </span>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1">
-                      {entry.keys.map((keyLabel, idx) => (
-                        <React.Fragment key={keyLabel}>
-                          {idx > 0 && entry.separator ? (
-                            <span
-                              aria-hidden="true"
-                              className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
-                            >
-                              {entry.separator}
-                            </span>
-                          ) : null}
-                          <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
-                        </React.Fragment>
-                      ))}
-                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
-                      {entry.title}
-                    </div>
-                    <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
-                      {entry.detail}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
 
-          {/* Section 2: Decision Desk (/tickers) Power-User Shortcuts */}
-          <section
-            aria-label="Decision Desk shortcuts"
-            data-testid="keyboard-shortcuts-decision-desk"
-            className="space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="al-eyebrow">Decision Desk (/tickers)</span>
-              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
-                Single-Stock Desk
-              </span>
-            </div>
-
-            <div
-              role="list"
-              aria-label="Decision Desk shortcuts"
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-            >
-              {DECISION_DESK_SHORTCUTS.map((entry) => (
-                <div
-                  key={entry.id}
-                  role="listitem"
-                  className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                      {entry.scope}
-                    </span>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1">
-                      {entry.keys.map((keyLabel) => (
-                        <KeyCap key={keyLabel} accent={entry.accent}>
-                          {keyLabel}
-                        </KeyCap>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
-                      {entry.title}
-                    </div>
-                    <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
-                      {entry.detail}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div
-              role="list"
-              aria-label="Private ticker notes shortcuts"
-              className="grid grid-cols-1 gap-2.5"
-            >
-              {PRIVATE_NOTES_SHORTCUTS.map((entry) => (
-                <div
-                  key={entry.id}
-                  role="listitem"
-                  className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                      {entry.scope}
-                    </span>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1">
-                      {entry.keys.map((keyLabel, idx) => (
-                        <React.Fragment key={keyLabel}>
-                          {idx > 0 && entry.separator ? (
-                            <span
-                              aria-hidden="true"
-                              className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
-                            >
-                              {entry.separator}
-                            </span>
-                          ) : null}
-                          <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
-                      {entry.title}
-                    </div>
-                    <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
-                      {entry.detail}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* Section 3: Quick Navigation Chords (G then key) */}
-          <section aria-label="Workspace navigation chords" className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="al-eyebrow">Quick Navigation Chords</span>
-              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
-                Press G, then key
-              </span>
-            </div>
-
-            <div
-              role="list"
-              aria-label="Quick navigation chords"
-              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-            >
-              {GO_TO_SHORTCUTS.map((item, idx) => {
-                const Icon = item.icon;
-                return (
                   <div
-                    key={item.key}
-                    role="listitem"
-                    className={cn(
-                      "min-w-0",
-                      GO_TO_SHORTCUTS.length % 2 === 1 && idx === GO_TO_SHORTCUTS.length - 1
-                        ? "sm:col-span-2"
-                        : "",
-                    )}
+                    role="list"
+                    aria-label="Available keyboard shortcuts"
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
                   >
-                    <Link
-                      href={item.href}
-                      prefetch={false}
-                      onClick={closeKeyboardShortcutsModalForNavigation}
-                      className={cn(
-                        "group flex w-full min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition-colors duration-150",
-                        "hover:border-[var(--al-gold)]/45 hover:bg-slate-100",
-                        "dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <Icon
-                          className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
-                          aria-hidden
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold leading-tight text-[var(--al-on-surface)]">
-                            {item.label}
-                          </div>
-                          <div className="mt-0.5 truncate text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
-                            {item.description}
+                    {filteredWorkspaceShortcuts.map((entry, entryIdx) => (
+                      <div
+                        key={entry.id}
+                        role="listitem"
+                        className={cn(
+                          "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]",
+                          filteredWorkspaceShortcuts.length % 2 === 1 &&
+                            entryIdx === filteredWorkspaceShortcuts.length - 1
+                            ? "sm:col-span-2"
+                            : "",
+                        )}
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                          <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                            {entry.scope}
+                          </span>
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {entry.keys.map((keyLabel, idx) => (
+                              <React.Fragment key={keyLabel}>
+                                {idx > 0 && entry.separator ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
+                                  >
+                                    {entry.separator}
+                                  </span>
+                                ) : null}
+                                <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
+                              </React.Fragment>
+                            ))}
                           </div>
                         </div>
+                        <div className="min-w-0">
+                          <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                            {entry.title}
+                          </div>
+                          <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                            {entry.detail}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--al-on-surface-muted)]">
-                        <KeyCap>G</KeyCap>
-                        <span className="px-0.5 text-[10px]">then</span>
-                        <KeyCap accent>{item.key}</KeyCap>
-                      </div>
-                    </Link>
+                    ))}
                   </div>
-                );
-              })}
-            </div>
-          </section>
+                </section>
+              ) : null}
+
+              {/* Section 2: Decision Desk (/tickers) Power-User Shortcuts */}
+              {filteredDeskShortcuts.length > 0 || filteredNotesShortcuts.length > 0 ? (
+                <section
+                  aria-label="Decision Desk shortcuts"
+                  data-testid="keyboard-shortcuts-decision-desk"
+                  className="space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="al-eyebrow">Decision Desk (/tickers)</span>
+                    <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                      Single-Stock Desk
+                    </span>
+                  </div>
+
+                  {filteredDeskShortcuts.length > 0 ? (
+                    <div
+                      role="list"
+                      aria-label="Decision Desk shortcuts"
+                      className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                    >
+                      {filteredDeskShortcuts.map((entry) => (
+                        <div
+                          key={entry.id}
+                          role="listitem"
+                          className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                            <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                              {entry.scope}
+                            </span>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1">
+                              {entry.keys.map((keyLabel) => (
+                                <KeyCap key={keyLabel} accent={entry.accent}>
+                                  {keyLabel}
+                                </KeyCap>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                              {entry.title}
+                            </div>
+                            <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                              {entry.detail}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {filteredNotesShortcuts.length > 0 ? (
+                    <div
+                      role="list"
+                      aria-label="Private ticker notes shortcuts"
+                      className="grid grid-cols-1 gap-2.5"
+                    >
+                      {filteredNotesShortcuts.map((entry) => (
+                        <div
+                          key={entry.id}
+                          role="listitem"
+                          className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                            <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                              {entry.scope}
+                            </span>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1">
+                              {entry.keys.map((keyLabel, idx) => (
+                                <React.Fragment key={keyLabel}>
+                                  {idx > 0 && entry.separator ? (
+                                    <span
+                                      aria-hidden="true"
+                                      className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
+                                    >
+                                      {entry.separator}
+                                    </span>
+                                  ) : null}
+                                  <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                              {entry.title}
+                            </div>
+                            <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                              {entry.detail}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {/* Section 3: Quick Navigation Chords (G then key) */}
+              {filteredGoToShortcuts.length > 0 ? (
+                <section aria-label="Workspace navigation chords" className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="al-eyebrow">Quick Navigation Chords</span>
+                    <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                      Press G, then key
+                    </span>
+                  </div>
+
+                  <div
+                    role="list"
+                    aria-label="Quick navigation chords"
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                  >
+                    {filteredGoToShortcuts.map((item, idx) => {
+                      const Icon = item.icon;
+                      return (
+                        <div
+                          key={item.key}
+                          role="listitem"
+                          className={cn(
+                            "min-w-0",
+                            filteredGoToShortcuts.length % 2 === 1 &&
+                              idx === filteredGoToShortcuts.length - 1
+                              ? "sm:col-span-2"
+                              : "",
+                          )}
+                        >
+                          <Link
+                            href={item.href}
+                            prefetch={false}
+                            onClick={() => closeModal(true)}
+                            className={cn(
+                              "group flex w-full min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition-colors duration-150",
+                              "hover:border-[var(--al-gold)]/45 hover:bg-slate-100",
+                              "dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]",
+                              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                            )}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <Icon
+                                className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                                aria-hidden
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-semibold leading-tight text-[var(--al-on-surface)]">
+                                  {item.label}
+                                </div>
+                                <div className="mt-0.5 truncate text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                                  {item.description}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--al-on-surface-muted)]">
+                              <KeyCap>G</KeyCap>
+                              <span className="px-0.5 text-[10px]">then</span>
+                              <KeyCap accent>{item.key}</KeyCap>
+                            </div>
+                          </Link>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+            </>
+          )}
         </div>
 
         {/* Footer */}
@@ -737,10 +996,34 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <button
               type="button"
+              data-testid="shortcuts-copy-btn"
+              onClick={() => void handleCopyCheatSheet()}
+              className={cn(
+                "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
+                copiedCheatSheet
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b]",
+              )}
+            >
+              {copiedCheatSheet ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Copy Cheat-Sheet</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               data-testid="shortcuts-launch-cmdk"
               onClick={() => {
                 playDeskSound("tick");
-                closeKeyboardShortcutsModalForNavigation();
+                closeModal(true);
                 if (typeof document !== "undefined") {
                   document.dispatchEvent(
                     new KeyboardEvent("keydown", {
@@ -754,8 +1037,8 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
               }}
               className={cn(
                 "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
-                "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]",
-                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/15",
+                "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                "hover:opacity-90",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
               )}
             >

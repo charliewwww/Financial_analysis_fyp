@@ -315,12 +315,13 @@ describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
     expect(modal.className).not.toContain("al-glass");
     expect(modal.className).not.toContain("backdrop-blur");
 
-    // Verify all 7 live Superhuman shortcuts are rendered cleanly
+    // Verify all 8 live Superhuman shortcuts are rendered cleanly
     const list = within(modal).getByRole("list", { name: /available keyboard shortcuts/i });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(8);
 
     expect(within(list).getByText("⌘K")).toBeInTheDocument();
     expect(within(list).getByText("Ctrl+K")).toBeInTheDocument();
+    expect(within(list).getByText("U")).toBeInTheDocument();
     expect(within(list).getByText(/NVDA vs MSFT/i)).toBeInTheDocument();
 
     expect(within(list).getByText("J")).toBeInTheDocument();
@@ -437,8 +438,9 @@ describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
     const commandsList = within(modal).getByRole("list", {
       name: /available keyboard shortcuts/i,
     });
-    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(8);
     expect(within(commandsList).getByText("R")).toBeInTheDocument();
+    expect(within(commandsList).getByText("U")).toBeInTheDocument();
     expect(within(commandsList).getByText("←")).toBeInTheDocument();
     expect(within(commandsList).getByText("→")).toBeInTheDocument();
 
