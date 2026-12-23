@@ -45,6 +45,7 @@ import {
   buildDailyBriefShareCardSvg,
   buildDisciplineStreakShareCardSvg,
   buildJournalScorecardShareCardSvg,
+  buildPerformanceProofShareCardSvg,
   buildPortfolioHealthShareCardSvg,
   buildTradePlanShareCardSvg,
   buildWeeklyReviewShareCardSvg,
@@ -57,9 +58,11 @@ import {
   downloadCompareShareCardPng,
   downloadDailyBriefShareCardPng,
   downloadDisciplineStreakShareCardPng,
+  downloadPerformanceProofShareCardPng,
   downloadPortfolioHealthShareCardPng,
   downloadShareCardPng,
   downloadWeeklyReviewShareCardPng,
+  PERFORMANCE_PROOF_WATERMARK,
   PORTFOLIO_HEALTH_WATERMARK,
   portfolioHealthShareCardFilename,
   SHARE_CARD_WATERMARK,
@@ -68,6 +71,7 @@ import {
   type CompareShareCardInput,
   type DailyBriefShareCardInput,
   type DisciplineStreakShareCardCell,
+  type PerformanceProofShareCardInput,
   type PortfolioHealthShareCardInput,
   type WeeklyReviewShareCardInput,
 } from "@/lib/share-card-export";
@@ -2162,6 +2166,296 @@ describe("buildWeeklyReviewShareCardSvg & downloadWeeklyReviewShareCardPng", () 
       expect(revokeUrlPng).toHaveBeenCalledWith(
         "blob:mock-weekly-review-png-2",
       );
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
+    }
+  });
+});
+
+// ── 2C. Verified Track Record Proof Card (9th Retina 1200×630 Card) ──────────
+
+describe("buildPerformanceProofShareCardSvg & downloadPerformanceProofShareCardPng", () => {
+  it("builds well-formed 1200×630 US (Gross) and HKEX (Net after Broker Fees) Track Record Proof SVGs with alpha, 4 tiles, 2-bar comparison, and disclaimer", () => {
+    const usInput: PerformanceProofShareCardInput = {
+      marketLabel: "US Equities",
+      benchmarkLabel: "SPY",
+      currencyPrefix: "$",
+      startingCapital: 25_000,
+      endingEquity: 27_150,
+      netReturnPct: 8.6,
+      netPnl: 2_150,
+      benchmarkReturnPct: 3.1,
+      alphaReturnPct: 5.5,
+      winsCount: 9,
+      lossesCount: 3,
+      eligibleCount: 12,
+      maxDrawdownPct: 2.4,
+      positionSlicePct: 20,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+      totalEstFees: 0,
+      asOfDate: "2026-12-23",
+      now: FIXED_NOW,
+    };
+
+    const usSvg = buildPerformanceProofShareCardSvg(usInput);
+    expect(usSvg).toContain('width="1200"');
+    expect(usSvg).toContain('height="630"');
+    expect(usSvg).toContain('viewBox="0 0 1200 630"');
+    expect(usSvg).toContain("#0c1322");
+    expect(usSvg).toContain("#d4af37");
+    expect(usSvg).toContain("MARKETPULSE");
+    expect(usSvg).toContain("AUDITED TRACK RECORD PROOF");
+    expect(usSvg).toContain("2026-12-23 · 22:47 HKT");
+    expect(usSvg).toContain("US EQUITIES");
+    expect(usSvg).toContain("12 AUDITED CALLS");
+    expect(usSvg).toContain("$27,150");
+    expect(usSvg).toContain("+8.6%");
+    expect(usSvg).toContain("+$2,150");
+    expect(usSvg).toContain("ALPHA VS SPY");
+    expect(usSvg).toContain("+5.5%");
+    expect(usSvg).toContain("SPY Same-Slice: +3.1%");
+    expect(usSvg).toContain("WIN RATE");
+    expect(usSvg).toContain("75%");
+    expect(usSvg).toContain("9W / 3L (12 calls)");
+    expect(usSvg).toContain("MAX PAPER DRAWDOWN");
+    expect(usSvg).toContain("-2.4%");
+    expect(usSvg).toContain("SLICE SIZE");
+    expect(usSvg).toContain("20% / call");
+    expect(usSvg).toContain("EXECUTION MODE");
+    expect(usSvg).toContain("Gross Paper");
+    expect(usSvg).toContain("SPY Benchmark (Same 20% Slice)");
+    expect(usSvg).toContain(PERFORMANCE_PROOF_WATERMARK);
+
+    const parsedUs = new DOMParser().parseFromString(usSvg, "image/svg+xml");
+    expect(parsedUs.querySelector("parsererror")).toBeNull();
+    expect(parsedUs.querySelectorAll("script")).toHaveLength(0);
+    expect(
+      parsedUs.querySelectorAll("#performance-proof-metrics [data-metric-tile]"),
+    ).toHaveLength(4);
+    expect(
+      parsedUs.querySelector(
+        '#performance-proof-comparison [data-comparison-bar="strategy"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      parsedUs.querySelector(
+        '#performance-proof-comparison [data-comparison-bar="benchmark"]',
+      ),
+    ).not.toBeNull();
+
+    // HKEX Net after Broker Fees with ^HSI benchmark
+    const hkSvg = buildPerformanceProofShareCardSvg({
+      marketLabel: "HKEX Equities",
+      benchmarkLabel: "^HSI",
+      currencyPrefix: "HK$",
+      startingCapital: 250_000,
+      endingEquity: 268_400,
+      netReturnPct: 7.4,
+      netPnl: 18_400,
+      benchmarkReturnPct: 2.2,
+      alphaReturnPct: 5.2,
+      winsCount: 7,
+      lossesCount: 3,
+      eligibleCount: 10,
+      maxDrawdownPct: 3.1,
+      positionSlicePct: 33,
+      includeFees: true,
+      brokerLabel: "IBKR",
+      totalEstFees: 1_240,
+      asOfDate: "2026-12-23",
+    });
+
+    const parsedHk = new DOMParser().parseFromString(hkSvg, "image/svg+xml");
+    expect(parsedHk.querySelector("parsererror")).toBeNull();
+    expect(hkSvg).toContain("HKEX EQUITIES");
+    expect(hkSvg).toContain("HK$268,400");
+    expect(hkSvg).toContain("+7.4%");
+    expect(hkSvg).toContain("+HK$18,400");
+    expect(hkSvg).toContain("ALPHA VS ^HSI");
+    expect(hkSvg).toContain("+5.2%");
+    expect(hkSvg).toContain("^HSI Same-Slice: +2.2%");
+    expect(hkSvg).toContain("33% / call");
+    expect(hkSvg).toContain("Net after Broker Fees");
+    expect(hkSvg).toContain("IBKR · Est. HK$1,240");
+    expect(hkSvg).toContain("2026-12-23 · HKT");
+    expect(hkSvg).toContain(PERFORMANCE_PROOF_WATERMARK);
+  });
+
+  it("strictly XML-escapes special characters, strips executable <script> tags, and handles null benchmark gracefully", () => {
+    expect(shareCardFilename("performance-proof", "us", FIXED_NOW)).toBe(
+      "marketpulse-performance-proof-us-2026-12-23.png",
+    );
+
+    const svg = buildPerformanceProofShareCardSvg({
+      marketLabel: 'US <"Alpha"> & Desk',
+      benchmarkLabel: 'SPY & <"Bench">',
+      currencyPrefix: "$",
+      startingCapital: 10_000,
+      endingEquity: 9_650,
+      netReturnPct: -3.5,
+      netPnl: -350,
+      benchmarkReturnPct: null,
+      alphaReturnPct: null,
+      winsCount: 1,
+      lossesCount: 3,
+      eligibleCount: 4,
+      maxDrawdownPct: 4.8,
+      positionSlicePct: 10,
+      includeFees: true,
+      brokerLabel: '<script>alert("xss")</script> & Futu',
+      totalEstFees: 8.45,
+      asOfDate: '2026-12-23 <"HKT">',
+      now: FIXED_NOW,
+    });
+
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+    expect(svg).not.toContain("<script>");
+    expect(svg).toContain("&lt;&quot;ALPHA&quot;&gt; &amp; DESK");
+    expect(svg).toContain("&lt;script&gt;");
+    expect(svg).toContain("Unavailable");
+    expect(svg).toContain("-$350");
+    expect(svg).toContain("-3.5%");
+    expect(
+      parsed.querySelector(
+        '#performance-proof-comparison [data-comparison-bar="benchmark"]',
+      ),
+    ).toBeNull();
+  });
+
+  it("downloadPerformanceProofShareCardPng triggers .svg fallback in jsdom and 2× Retina PNG in Canvas mode with deterministic filenames", async () => {
+    vi.useFakeTimers();
+
+    const hkProofInput: PerformanceProofShareCardInput = {
+      marketLabel: "HKEX Equities",
+      benchmarkLabel: "^HSI",
+      currencyPrefix: "HK$",
+      startingCapital: 100_000,
+      endingEquity: 106_200,
+      netReturnPct: 6.2,
+      netPnl: 6_200,
+      benchmarkReturnPct: 1.9,
+      alphaReturnPct: 4.3,
+      winsCount: 4,
+      lossesCount: 1,
+      eligibleCount: 5,
+      maxDrawdownPct: 1.2,
+      positionSlicePct: 20,
+      includeFees: true,
+      brokerLabel: "Futu / Moomoo",
+      totalEstFees: 387,
+      asOfDate: "2026-12-23",
+      now: FIXED_NOW,
+    };
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-perf-proof-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback = await downloadPerformanceProofShareCardPng(hkProofInput);
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual([
+        "marketpulse-performance-proof-hkex-2026-12-23.svg",
+      ]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith("blob:mock-perf-proof-svg");
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode (US market)
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-perf-proof-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const scaleMock = vi.fn();
+    const drawImageMock = vi.fn();
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: scaleMock,
+        fillRect: vi.fn(),
+        drawImage: drawImageMock,
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadPerformanceProofShareCardPng({
+        ...hkProofInput,
+        marketLabel: "US Equities",
+        benchmarkLabel: "SPY",
+        currencyPrefix: "$",
+      });
+      expect(okPng).toBe(true);
+      expect(scaleMock).toHaveBeenCalledWith(2, 2);
+      expect(drawImageMock).toHaveBeenCalledWith(
+        expect.any(MockImage),
+        0,
+        0,
+        1200,
+        630,
+      );
+      expect(pngDownloads).toEqual([
+        "marketpulse-performance-proof-us-2026-12-23.png",
+      ]);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-perf-proof-png-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-perf-proof-png-2");
     } finally {
       vi.stubGlobal("Image", OriginalImage);
       toBlobSpy.mockRestore();

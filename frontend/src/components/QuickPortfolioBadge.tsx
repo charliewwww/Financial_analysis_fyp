@@ -258,14 +258,14 @@ export function QuickPortfolioBadge({
         href="/portfolio"
         data-testid="hero-in-portfolio-pill"
         title="Open in Personal Portfolio Co-Pilot"
-        className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-amber-600/40 bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-2xs transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+        className="inline-flex min-w-0 max-w-full shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-600/40 bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-2xs transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 max-sm:gap-1 max-sm:px-2 max-sm:py-1 max-sm:text-[11px] dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
       >
         <Briefcase
-          className="size-3.5 shrink-0"
+          className="size-3.5 shrink-0 max-sm:size-3"
           style={{ color: "var(--al-gold)" }}
           aria-hidden="true"
         />
-        <span className="tabular-nums">
+        <span className="shrink-0 whitespace-nowrap tabular-nums">
           In Book · {sharesFormatted} sh
         </span>
         {unrealized ? (
@@ -273,7 +273,7 @@ export function QuickPortfolioBadge({
             data-testid="hero-in-portfolio-pnl"
             data-pnl-polarity={unrealized.polarity}
             className={cn(
-              "font-mono text-[11px] font-bold tabular-nums",
+              "shrink-0 whitespace-nowrap font-mono text-[11px] font-bold tabular-nums max-sm:text-[10.5px]",
               unrealized.polarity === "positive"
                 ? "text-emerald-700 dark:text-emerald-400"
                 : unrealized.polarity === "negative"
@@ -287,7 +287,7 @@ export function QuickPortfolioBadge({
         {holding.thesisTag ? (
           <span
             data-testid="hero-in-portfolio-thesis"
-            className="rounded-full border border-amber-600/35 bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:border-[#d4af37]/40 dark:bg-[#161e2e] dark:text-[#e8c84a]"
+            className="shrink-0 whitespace-nowrap rounded-full border border-amber-600/35 bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 max-sm:px-1 max-sm:text-[9.5px] dark:border-[#d4af37]/40 dark:bg-[#161e2e] dark:text-[#e8c84a]"
           >
             {holding.thesisTag}
           </span>

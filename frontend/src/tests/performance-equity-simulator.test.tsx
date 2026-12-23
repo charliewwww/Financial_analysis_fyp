@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -29,6 +30,7 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import * as shareCardExport from "@/lib/share-card-export";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/performance",
@@ -120,6 +122,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   window.localStorage.clear();
   resetPersonalRiskProfile();
   vi.restoreAllMocks();
@@ -727,6 +730,104 @@ describe("PerformanceEquitySimulator component", () => {
 
     fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
     expect(strip).toHaveTextContent("MarketPulse Paper (Net of Est. Fees)");
+  });
+
+  it("exports Verified Track Record Proof Card via perf-sim-share-card-btn, plays complete sound, flips to 2s emerald Saved PNG with SVG Check and zero duplicate literal checkmark", async () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const exportSpy = vi
+      .spyOn(shareCardExport, "downloadPerformanceProofShareCardPng")
+      .mockResolvedValue(true);
+
+    render(<PerformanceEquitySimulator calls={sampleUsCalls} market="us" />);
+
+    // Customize capital ($25k), slice (33%), and fees ON before exporting
+    fireEvent.click(screen.getByTestId("perf-sim-cap-25000"));
+    fireEvent.click(screen.getByTestId("perf-sim-slice-33"));
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+
+    const shareBtn = screen.getByTestId("perf-sim-share-card-btn");
+    expect(shareBtn).toHaveTextContent("Share Proof Card");
+    expect(shareBtn).toHaveClass("print:hidden");
+    expect(shareBtn.className).not.toContain("al-glass");
+
+    await act(async () => {
+      fireEvent.click(shareBtn);
+    });
+
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    expect(exportSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        marketLabel: "US Equities",
+        benchmarkLabel: "SPY",
+        currencyPrefix: "$",
+        startingCapital: 25_000,
+        positionSlicePct: 33,
+        includeFees: true,
+        brokerLabel: "Futu / Moomoo",
+        winsCount: 3,
+        lossesCount: 1,
+        eligibleCount: 4,
+      }),
+    );
+    expect(soundSpy).toHaveBeenLastCalledWith("complete");
+
+    // Emerald Saved PNG confirmation with SVG Check icon and ZERO literal "✓"
+    expect(shareBtn).toHaveTextContent("Saved PNG");
+    expect(shareBtn.textContent).not.toContain("✓");
+    expect(shareBtn.querySelector("svg")).not.toBeNull();
+    expect(shareBtn.className).toContain("emerald");
+
+    // Stays active before 2000ms and reverts cleanly at 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(shareBtn).toHaveTextContent("Saved PNG");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(shareBtn).toHaveTextContent("Share Proof Card");
+  });
+
+  it("clears the 2s Saved PNG timer safely on unmount and ignores failed downloads without flipping state", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const exportSpy = vi
+      .spyOn(shareCardExport, "downloadPerformanceProofShareCardPng")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    const { unmount } = render(
+      <PerformanceEquitySimulator calls={sampleUsCalls} market="us" />,
+    );
+
+    const shareBtn = screen.getByTestId("perf-sim-share-card-btn");
+
+    // Failed export -> stays idle, does not chime complete
+    await act(async () => {
+      fireEvent.click(shareBtn);
+    });
+    expect(shareBtn).toHaveTextContent("Share Proof Card");
+    expect(soundSpy).not.toHaveBeenCalledWith("complete");
+
+    // Successful export -> arms 2s timer, unmount before expiry clears timeout cleanly
+    await act(async () => {
+      fireEvent.click(shareBtn);
+    });
+    expect(shareBtn).toHaveTextContent("Saved PNG");
+
+    const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length;
+    unmount();
+    expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+      clearsBeforeUnmount,
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(exportSpy).toHaveBeenCalledTimes(2);
   });
 });
 

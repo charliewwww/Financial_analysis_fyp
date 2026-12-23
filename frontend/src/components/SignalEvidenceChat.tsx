@@ -5,16 +5,23 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Check,
   Copy,
   ExternalLink,
   Loader2,
   MessageSquareText,
+  NotebookPen,
   Send,
   ShieldCheck,
 } from "lucide-react";
 
 import { askSignalEvidence } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type { SignalChatCitation, SignalChatTurn } from "@/types/api";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
@@ -432,6 +439,251 @@ export function buildEvidenceChatTranscriptMarkdown(
     .trim();
 }
 
+function resolveSaveableTicker(ticker?: string): string {
+  const normalized = ticker?.trim().toUpperCase() ?? "";
+  if (!normalized || normalized === "SIGNAL CARD") return "";
+  return normalized;
+}
+
+function stripMarkdownForNote(raw: string): string {
+  const unwrapped = sanitizeAssistantAnswerText(raw);
+  if (!unwrapped) return "";
+
+  const rawLines = unwrapped.replace(/\r\n/g, "\n").split("\n");
+  const cleanedParts: Array<{ text: string; isBullet: boolean }> = [];
+
+  for (const rawLine of rawLines) {
+    const trimmedLine = rawLine.trim();
+    if (!trimmedLine) continue;
+
+    const bulletMatch = trimmedLine.match(/^(?:[-•*+]|\d+[.)])\s+(.+)$/);
+    const isBullet = Boolean(bulletMatch);
+    let line = bulletMatch ? bulletMatch[1] : trimmedLine;
+
+    line = line.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "");
+    line = line.replace(/\[([^\]\r\n]+)\]\((?:https?:\/\/|\/)[^)\s]+\)/g, "$1");
+    line = line
+      .replace(/[ \t]*\[SOURCE:\s*[^\]\r\n]*(?:\]|$)/gi, "")
+      .replace(/[ \t]*\[\s*\d+(?:\s*,\s*\d+)*\s*\]/g, "");
+    line = line
+      .replace(/\*\*/g, "")
+      .replace(/__/g, "")
+      .replace(/~~/g, "")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1$2")
+      .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, "$1$2");
+    line = line
+      .replace(/[ \t]+([.,;:!?])/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (line) {
+      cleanedParts.push({ text: line, isBullet });
+    }
+  }
+
+  if (!cleanedParts.length) return "";
+
+  let combined = cleanedParts[0].text;
+  for (let i = 1; i < cleanedParts.length; i += 1) {
+    const prev = cleanedParts[i - 1];
+    const curr = cleanedParts[i];
+    const prevEndsWithPunct = /[.!?…:;—·]$/.test(prev.text);
+    const separator =
+      !prevEndsWithPunct && (curr.isBullet || prev.isBullet) ? " · " : " ";
+    combined += `${separator}${curr.text}`;
+  }
+
+  return combined.replace(/\s+/g, " ").trim();
+}
+
+function findLastSentenceEndWithin(text: string, maxLen: number): number {
+  const limit = Math.min(text.length, maxLen);
+  let lastEnd = -1;
+
+  for (let i = 0; i < limit; i += 1) {
+    const ch = text[i];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+
+    const nextCh = text[i + 1];
+    if (nextCh !== undefined && !/\s/.test(nextCh)) continue;
+
+    const prevCh = i > 0 ? text[i - 1] : "";
+    if (ch === "." && prevCh === ".") continue;
+
+    const before = text.slice(Math.max(0, i - 6), i);
+    if (
+      ch === "." &&
+      /(?:^|[\s(])(?:U\.S|e\.g|i\.e|vs|No|Co|Inc|Ltd)$/i.test(before)
+    ) {
+      continue;
+    }
+
+    if (i + 1 >= 24) {
+      lastEnd = i + 1;
+    }
+  }
+
+  return lastEnd;
+}
+
+function findLastClauseEndWithin(text: string, maxLen: number): number {
+  const limit = Math.min(text.length, maxLen);
+  const slice = text.slice(0, limit);
+  let best = -1;
+
+  const dotSepIdx = slice.lastIndexOf(" · ");
+  if (dotSepIdx >= 40) {
+    best = Math.max(best, dotSepIdx);
+  }
+
+  const semiIdx = slice.lastIndexOf(";");
+  if (semiIdx >= 40) {
+    best = Math.max(best, semiIdx);
+  }
+
+  return best;
+}
+
+/**
+ * Distills an assistant chat answer into a clean, single-line private ticker
+ * thesis reminder capped at `TICKER_NOTE_MAX_LENGTH` (200 chars).
+ */
+export function distillAnswerToTickerNote(content: string): string {
+  if (typeof content !== "string") return "";
+  const cleaned = stripMarkdownForNote(content);
+  if (!cleaned) return "";
+  if (cleaned.length <= TICKER_NOTE_MAX_LENGTH) {
+    return cleaned;
+  }
+
+  const sentenceEnd = findLastSentenceEndWithin(cleaned, TICKER_NOTE_MAX_LENGTH);
+  if (sentenceEnd > 0) {
+    return cleaned.slice(0, sentenceEnd).trim();
+  }
+
+  const clauseEnd = findLastClauseEndWithin(cleaned, TICKER_NOTE_MAX_LENGTH);
+  if (clauseEnd > 0) {
+    return cleaned.slice(0, clauseEnd).trim();
+  }
+
+  const maxBody = TICKER_NOTE_MAX_LENGTH - 1;
+  let head = cleaned.slice(0, maxBody);
+  const nextChar = cleaned[maxBody];
+  if (nextChar !== undefined && !/\s/.test(nextChar)) {
+    const lastSpace = head.lastIndexOf(" ");
+    if (lastSpace >= Math.floor(maxBody * 0.5)) {
+      head = head.slice(0, lastSpace);
+    }
+  }
+  head = head.replace(/[,;:\-–—(\s]+$/, "").trim();
+  if (!head) {
+    head = cleaned.slice(0, maxBody).trim();
+  }
+  return `${head}…`;
+}
+
+export interface ChatThreadMarkdownInput {
+  ticker?: string;
+  title?: string;
+  messages: ReadonlyArray<EvidenceChatExportMessage>;
+  now?: Date;
+}
+
+/**
+ * Formats an entire Evidence Chat conversation as clean portable Markdown
+ * with explicit `**You:**` and `**Analyst Desk:**` turns and cited sources.
+ */
+export function buildChatThreadMarkdown({
+  ticker,
+  title,
+  messages,
+  now,
+}: ChatThreadMarkdownInput): string {
+  if (!messages.length) return "";
+
+  const displayTicker = resolveSaveableTicker(ticker) || "Desk";
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const isoDate = safeDate.toISOString().slice(0, 10);
+
+  const cleanedTitle = title
+    ? stripSourceTags(stripBoldMarkers(title)).replace(/\s+/g, " ").trim()
+    : "";
+
+  const turnBlocks: string[] = [];
+
+  for (const message of messages) {
+    if (message.role === "user") {
+      const cleanedQuestion = stripSourceTags(message.content ?? "")
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join("\n");
+      if (!cleanedQuestion) continue;
+      turnBlocks.push(
+        cleanedQuestion.includes("\n")
+          ? `**You:**\n${cleanedQuestion}`
+          : `**You:** ${cleanedQuestion}`,
+      );
+      continue;
+    }
+
+    if (message.role === "assistant") {
+      const body = formatAnswerBodyForTranscript(
+        sanitizeAssistantAnswerText(message.content ?? ""),
+      );
+      const sourceBullets = (message.citations ?? [])
+        .map(formatCitationBullet)
+        .filter((line): line is string => Boolean(line));
+      const limitationBullets = (message.limitations ?? [])
+        .map((item) =>
+          stripSourceTags(stripBoldMarkers(item)).replace(/\s+/g, " ").trim(),
+        )
+        .filter(Boolean)
+        .map((item) => `- ${item}`);
+
+      if (!body && !sourceBullets.length && !limitationBullets.length) {
+        continue;
+      }
+
+      const parts: string[] = [];
+      if (body) {
+        const needsNewline = body.includes("\n") || body.startsWith("- ");
+        parts.push(
+          needsNewline ? `**Analyst Desk:**\n${body}` : `**Analyst Desk:** ${body}`,
+        );
+      } else {
+        parts.push("**Analyst Desk:**");
+      }
+
+      if (sourceBullets.length) {
+        parts.push(`Sources:\n${sourceBullets.join("\n")}`);
+      }
+      if (limitationBullets.length) {
+        parts.push(`Limitations:\n${limitationBullets.join("\n")}`);
+      }
+
+      turnBlocks.push(parts.join("\n\n"));
+    }
+  }
+
+  if (!turnBlocks.length) return "";
+
+  const headerLines = [`# MarketPulse Evidence Q&A — ${displayTicker} (${isoDate})`];
+  if (cleanedTitle) {
+    headerLines.push(`Context: ${cleanedTitle}`);
+  }
+
+  return [headerLines.join("\n"), ...turnBlocks]
+    .join("\n\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .trim();
+}
+
 function buildCitedAnswerDigest(
   message: Pick<LocalMessage, "content" | "citations">,
   ticker?: string,
@@ -523,30 +775,165 @@ function CopyAnswerButton({
   }
 
   return (
-    <div className="mt-2.5 flex items-center justify-end border-t border-[var(--al-outline)]/55 pt-2">
-      <button
-        type="button"
-        data-testid="chat-copy-answer-btn"
-        aria-label="Copy cited answer"
-        onClick={handleCopy}
-        className={cn(
-          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-          copied
-            ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-            : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-        )}
-      >
-        {copied ? (
-          <span>✓ Copied</span>
-        ) : (
-          <>
-            <Copy className="size-3 shrink-0" aria-hidden />
-            <span>Copy</span>
-          </>
-        )}
-      </button>
-    </div>
+    <button
+      type="button"
+      data-testid="chat-copy-answer-btn"
+      aria-label="Copy cited answer"
+      onClick={handleCopy}
+      className={cn(
+        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        copied
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+      )}
+    >
+      {copied ? (
+        <span>✓ Copied</span>
+      ) : (
+        <>
+          <Copy className="size-3 shrink-0" aria-hidden />
+          <span>Copy</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+function SaveToNoteButton({
+  message,
+  ticker,
+  index,
+}: {
+  message: LocalMessage;
+  ticker: string;
+  index: number;
+}) {
+  const [saved, setSaved] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  function handleSave() {
+    const distilled = distillAnswerToTickerNote(message.content);
+    if (!distilled) return;
+    const entry = saveTickerNote(ticker, distilled);
+    if (!entry) return;
+    playDeskSound("complete");
+    setSaved(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setSaved(false);
+      timerRef.current = null;
+    }, 2000);
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid={`chat-save-note-btn-${index}`}
+      aria-label={`Save answer to ${ticker} private note`}
+      title={`Save distilled takeaway to ${ticker} private note`}
+      onClick={handleSave}
+      className={cn(
+        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        saved
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+      )}
+    >
+      {saved ? (
+        <>
+          <Check className="size-3 shrink-0" aria-hidden="true" />
+          <span>Saved to Note</span>
+        </>
+      ) : (
+        <>
+          <NotebookPen className="size-3 shrink-0" aria-hidden="true" />
+          <span>Save to Note</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+function CopyThreadButton({
+  messages,
+  ticker,
+  title,
+}: {
+  messages: LocalMessage[];
+  ticker?: string;
+  title?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  async function handleCopy() {
+    const markdown = buildChatThreadMarkdown({
+      ticker,
+      title,
+      messages,
+    });
+    if (!markdown) return;
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok) return;
+    playDeskSound("tick");
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 2000);
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid="chat-copy-thread-btn"
+      aria-label="Copy full Q&A thread as Markdown"
+      onClick={handleCopy}
+      className={cn(
+        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        copied
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+      )}
+    >
+      {copied ? (
+        <>
+          <Check className="size-3 shrink-0" aria-hidden="true" />
+          <span>Copied thread</span>
+        </>
+      ) : (
+        <>
+          <Copy className="size-3 shrink-0" aria-hidden="true" />
+          <span>Copy Thread</span>
+        </>
+      )}
+    </button>
   );
 }
 
@@ -753,6 +1140,8 @@ export function SignalEvidenceChat({
     () => messages.some((message) => message.role === "assistant"),
     [messages],
   );
+  const canCopyThread = messages.length >= 2;
+  const saveableTicker = resolveSaveableTicker(ticker);
 
   function ask(question: string) {
     const trimmed = question.trim();
@@ -803,6 +1192,9 @@ export function SignalEvidenceChat({
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {canCopyThread ? (
+              <CopyThreadButton messages={messages} ticker={ticker} title={title} />
+            ) : null}
             {hasAssistantReply ? (
               <CopyTranscriptButton messages={messages} ticker={ticker} title={title} />
             ) : null}
@@ -812,9 +1204,14 @@ export function SignalEvidenceChat({
             </Pill>
           </div>
         </div>
-      ) : hasAssistantReply ? (
-        <div className="mb-2 flex items-center justify-end">
-          <CopyTranscriptButton messages={messages} ticker={ticker} title={title} />
+      ) : hasAssistantReply || canCopyThread ? (
+        <div className="mb-2 flex flex-wrap items-center justify-end gap-1.5 print:hidden">
+          {canCopyThread ? (
+            <CopyThreadButton messages={messages} ticker={ticker} title={title} />
+          ) : null}
+          {hasAssistantReply ? (
+            <CopyTranscriptButton messages={messages} ticker={ticker} title={title} />
+          ) : null}
         </div>
       ) : null}
 
@@ -829,7 +1226,7 @@ export function SignalEvidenceChat({
         aria-label="Evidence chat messages"
       >
         {messages.length ? (
-          messages.map((message) => (
+          messages.map((message, index) => (
             <div
               key={message.id}
               className={cn(
@@ -856,7 +1253,16 @@ export function SignalEvidenceChat({
               {message.role === "assistant" ? <CitationList citations={message.citations} /> : null}
               {message.role === "assistant" ? <Limitations limitations={message.limitations} /> : null}
               {message.role === "assistant" ? (
-                <CopyAnswerButton message={message} ticker={ticker} />
+                <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--al-outline)]/55 pt-2 print:hidden">
+                  {saveableTicker ? (
+                    <SaveToNoteButton
+                      message={message}
+                      ticker={saveableTicker}
+                      index={index}
+                    />
+                  ) : null}
+                  <CopyAnswerButton message={message} ticker={ticker} />
+                </div>
               ) : null}
             </div>
           ))

@@ -2277,3 +2277,192 @@ describe("Cycle 90C Milestone Cycle 90 Executive Proof Sync", () => {
     }
   });
 });
+
+describe("Cycle 95C Milestone Cycle 95 Executive Proof Sync", () => {
+  it("renders plans-cycle-95-proof with all 4 KPIs and 8 Cycles 91–95 deliverables, zero glued words after every </strong> in DOM & source, zero .al-glass, and strictly default-only Next.js 16 export", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const PlansModule = await import("@/app/plans/page");
+    expect(Object.keys(PlansModule)).toEqual(["default"]);
+    expect(typeof PlansModule.default).toBe("function");
+
+    const PlansPage = PlansModule.default;
+    const { container } = renderWithProviders(<PlansPage />);
+
+    // 100.0% zero .al-glass in rendered DOM and in plans/page.tsx source
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+    expect(plansSource).not.toMatch(/\bal-glass\b/);
+
+    // Preserves Cycle 80, Cycle 85 & Cycle 90 callouts alongside Milestone Cycle 95 callout
+    expect(screen.getByTestId("plans-cycle-80-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-85-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-90-proof")).toBeInTheDocument();
+
+    const cycle95Proof = screen.getByTestId("plans-cycle-95-proof");
+    expect(cycle95Proof).toBeInTheDocument();
+    expect(cycle95Proof.className).not.toContain("al-glass");
+
+    // 4 magnetic KPI tiles + header badge
+    expect(cycle95Proof.querySelectorAll(".al-magnetic-card")).toHaveLength(4);
+    expect(cycle95Proof).toHaveTextContent("MILESTONE CYCLE 95 · EXECUTIVE PROOF");
+    expect(cycle95Proof).toHaveTextContent("1,915+ Tests · 80+ Green CI Cycles");
+    expect(cycle95Proof).toHaveTextContent("1,100+ frontend");
+    expect(cycle95Proof).toHaveTextContent("100.0% Zero-Glass across all 25 routes");
+    expect(cycle95Proof).toHaveTextContent("9 Cards");
+    expect(cycle95Proof).toHaveTextContent("Audited Track Record Proof Card");
+    expect(cycle95Proof).toHaveTextContent("10/10 Surfaces");
+    expect(cycle95Proof).toHaveTextContent(
+      "100% App-Wide Portfolio, Pin & Private-Note Awareness",
+    );
+    expect(cycle95Proof).toHaveTextContent("Rule 501");
+    expect(cycle95Proof).toHaveTextContent("Official HKEX 11-Band Tick-Size Precision");
+
+    // All 8 Cycles 91–95 bullets
+    expect(cycle95Proof).toHaveTextContent("Live Pre-Buy Your Book Impact Guard");
+    expect(cycle95Proof).toHaveTextContent("Should I Buy Now?");
+    expect(cycle95Proof).toHaveTextContent("idle USD/HKD cash shortfall");
+    expect(cycle95Proof).toHaveTextContent(
+      "Interactive Paper-Equity Track Record Simulator + 9th Retina PNG Card",
+    );
+    expect(cycle95Proof).toHaveTextContent("$10k–$50k / HK$100k–$500k vs SPY/^HSI");
+    expect(cycle95Proof).toHaveTextContent("Share Proof Card");
+    expect(cycle95Proof).toHaveTextContent(
+      "Official HKEX Rule 501 Spread Table Tick Engine",
+    );
+    expect(cycle95Proof).toHaveTextContent("hkex-ticks.ts, 11 bands HK$0.001–HK$5.00");
+    expect(cycle95Proof).toHaveTextContent("FloatingEvidenceChat");
+    expect(cycle95Proof).toHaveTextContent(
+      "Evidence Chat 1-Click Save to Note & Copy Thread (.md)",
+    );
+    expect(cycle95Proof).toHaveTextContent(
+      "Discipline Habit Milestones (3d / 7d / 14d / 30d) & Quick Check-In",
+    );
+    expect(cycle95Proof).toHaveTextContent("/profile#discipline-heatmap");
+    expect(cycle95Proof).toHaveTextContent(
+      "Home Daily Queue 1-Click Arm Missing Stops (N)",
+    );
+    expect(cycle95Proof).toHaveTextContent("Portfolio Stress Macro Crash Scenarios");
+    expect(cycle95Proof).toHaveTextContent("HK Tech Selloff");
+    expect(cycle95Proof).toHaveTextContent("US AI Correction");
+    expect(cycle95Proof).toHaveTextContent("Fed Hawkish Shock");
+    expect(cycle95Proof).toHaveTextContent("Copy Stress Report (.md)");
+    expect(cycle95Proof).toHaveTextContent(
+      "Unified ? Keyboard Shortcuts Hub (Open Search ⌘K)",
+    );
+    expect(cycle95Proof).toHaveTextContent("Multi-Stock Basket Broker Fees");
+    expect(cycle95Proof).toHaveTextContent("0.10% HKEX Stamp Duty + Futu/IBKR");
+
+    // DOM-wide zero-glued-words guard after EVERY </strong> element across the rendered page
+    const allStrongNodes = Array.from(container.querySelectorAll("strong"));
+    expect(allStrongNodes.length).toBeGreaterThanOrEqual(30);
+    for (const strongEl of allStrongNodes) {
+      const next = strongEl.nextSibling;
+      if (next && next.nodeType === Node.TEXT_NODE) {
+        const trailingText = next.textContent ?? "";
+        if (trailingText.length > 0 && !/^[.,:;!?)\]]/.test(trailingText)) {
+          expect(
+            trailingText,
+            `Glued text after <strong>${strongEl.textContent}</strong>: "${trailingText.slice(0, 24)}"`,
+          ).toMatch(/^\s/);
+        }
+      }
+    }
+
+    // Source-wide SWC JSXText spacing guard across every </strong> in plans/page.tsx
+    const allStrongSourceMatches = Array.from(
+      plansSource.matchAll(/<\/strong>(.{0,8})/g),
+    );
+    expect(allStrongSourceMatches.length).toBeGreaterThanOrEqual(30);
+    for (const match of allStrongSourceMatches) {
+      const trailing = match[1] ?? "";
+      const isEndOfSpan =
+        trailing.trimStart().startsWith("</span") || trailing.length === 0;
+      if (!isEndOfSpan) {
+        expect(trailing).toContain('{" "}');
+      }
+    }
+  });
+
+  it("updates tier cards, comparison matrix, and Copy Executive Brief Markdown to Milestone Cycle 95 (9 Retina PNGs, 1,915+ tests, Rule 501, 10/10 surfaces & Cycles 91–95)", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      // Tier cards reflect 9 Retina PNG cards, 1,915+ tests, Rule 501 & Cycles 91–95 capabilities
+      for (const tierTestId of [
+        "tier-card-starter",
+        "tier-card-pro",
+        "tier-card-desk",
+      ] as const) {
+        const tierCard = screen.getByTestId(tierTestId);
+        expect(tierCard).toHaveTextContent("9 Shareable 1200×630 Retina PNG Cards");
+        expect(tierCard).toHaveTextContent("Audited Track Record Proof Card");
+        expect(tierCard).toHaveTextContent("1,915+ automated tests");
+        expect(tierCard).toHaveTextContent("Official HKEX Rule 501 Spread Table Tick Engine");
+        expect(tierCard).toHaveTextContent("100% App-Wide Portfolio, Pin & Private-Note Awareness");
+        expect(tierCard).toHaveTextContent("Save to Note & Copy Thread (.md)");
+      }
+
+      // Comparison matrix includes Cycle 95 rows (Rule 501, Book Impact, Stress Crash Scenarios, Paper-Equity Simulator, 9 Retina PNGs & 10/10 Surfaces)
+      const comparisonSection = screen.getByRole("region", {
+        name: /why marketpulse wins comparison matrix/i,
+      });
+      const table = within(comparisonSection).getByRole("table");
+      expect(table).toHaveTextContent(
+        "Official HKEX Rule 501 Ticks, Pre-Buy Book Impact & Stress Crash Scenarios",
+      );
+      expect(table).toHaveTextContent("11-Band Rule 501 · Book Impact · 3 Crash Shocks");
+      expect(table).toHaveTextContent(
+        "Paper-Equity Simulator, 9 Retina PNGs & 10/10 Portfolio/Pin/Note Surfaces",
+      );
+      expect(table).toHaveTextContent("vs SPY/^HSI · 9 PNGs · 10/10 Surfaces · Save Note");
+
+      // Copy Executive Brief Markdown includes full Milestone Cycle 95 proof section & 9 Retina PNG cards
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("## Milestone Cycle 95 Executive Proof (Cycles 91–95)");
+      expect(briefMd).toContain("Live Pre-Buy `Your Book Impact` Guard");
+      expect(briefMd).toContain("Interactive Paper-Equity Track Record Simulator + 9th Retina PNG Card");
+      expect(briefMd).toContain("`Share Proof Card`");
+      expect(briefMd).toContain("Official HKEX Rule 501 Spread Table Tick Engine");
+      expect(briefMd).toContain("`hkex-ticks.ts`");
+      expect(briefMd).toContain("Multi-Stock Basket Broker Fees (`0.10%` HKEX Stamp Duty + Futu/IBKR)");
+      expect(briefMd).toContain("100% App-Wide Portfolio, Pin & Private-Note Awareness (`10/10` Surfaces)");
+      expect(briefMd).toContain("`FloatingEvidenceChat`");
+      expect(briefMd).toContain("Evidence Chat 1-Click `Save to Note` & `Copy Thread (.md)`");
+      expect(briefMd).toContain("Discipline Habit Milestones (`3d / 7d / 14d / 30d`) & Quick Check-In");
+      expect(briefMd).toContain("Home Daily Queue 1-Click `Arm Missing Stops (N)`");
+      expect(briefMd).toContain("Portfolio Stress Macro Crash Scenarios (`HK Tech Selloff`, `US AI Correction`, `Fed Hawkish Shock`) & `Copy Stress Report (.md)`");
+      expect(briefMd).toContain("Unified `?` Keyboard Shortcuts Hub (`Open Search ⌘K`)");
+      expect(briefMd).toContain("9 Shareable `1200×630` Retina PNG Cards");
+      expect(briefMd).toContain("Audited Track Record Proof Card");
+      expect(briefMd).toContain("`1,915+` automated tests");
+      expect(briefMd).toContain("`1,100+` frontend");
+      expect(briefMd).toContain("80+ consecutive green CI cycles");
+      expect(briefMd).toContain("100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js routes");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});

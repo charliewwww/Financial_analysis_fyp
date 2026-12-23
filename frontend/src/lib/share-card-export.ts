@@ -28,6 +28,9 @@ export const DAILY_BRIEF_WATERMARK =
 export const WEEKLY_REVIEW_WATERMARK =
   "Privacy-Safe Weekly Process Scorecard · MarketPulse · Not financial advice";
 
+export const PERFORMANCE_PROOF_WATERMARK =
+  "Illustrative fixed-slice paper simulation on audited historical calls — not financial advice";
+
 export type ShareCardKind =
   | "plan"
   | "buy-check"
@@ -36,7 +39,8 @@ export type ShareCardKind =
   | "portfolio-health"
   | "compare"
   | "daily-brief"
-  | "weekly-review";
+  | "weekly-review"
+  | "performance-proof";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -297,6 +301,28 @@ export interface WeeklyReviewShareCardInput {
   stopProtectedCount: number;
   defaultRiskPct: number;
   preferredBroker: string;
+  asOfDate: string;
+  now?: Date;
+}
+
+export interface PerformanceProofShareCardInput {
+  marketLabel: string;
+  benchmarkLabel: string;
+  currencyPrefix: "$" | "HK$";
+  startingCapital: number;
+  endingEquity: number;
+  netReturnPct: number;
+  netPnl: number;
+  benchmarkReturnPct: number | null;
+  alphaReturnPct: number | null;
+  winsCount: number;
+  lossesCount: number;
+  eligibleCount: number;
+  maxDrawdownPct: number;
+  positionSlicePct: number;
+  includeFees: boolean;
+  brokerLabel: string;
+  totalEstFees: number;
   asOfDate: string;
   now?: Date;
 }
@@ -3160,6 +3186,403 @@ export async function downloadWeeklyReviewShareCardPng(
     "weekly-review",
     input.asOfDate || formatHktDateStamp(input.now).slice(0, 10),
     input.now,
+  );
+  return downloadShareCardPng(svg, filename);
+}
+
+function fmtProofWholeMoney(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const rounded = Math.round(value);
+  if (rounded < 0) {
+    return `-${prefix}${Math.abs(rounded).toLocaleString("en-US")}`;
+  }
+  return `${prefix}${rounded.toLocaleString("en-US")}`;
+}
+
+function fmtProofSignedMoney(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const rounded = Math.round(value);
+  if (rounded === 0) return `${prefix}0`;
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${prefix}${Math.abs(rounded).toLocaleString("en-US")}`;
+}
+
+function fmtProofFeeMoney(value: number, prefix: string): string {
+  if (!Number.isFinite(value) || value <= 0) return `${prefix}0`;
+  if (value < 10) {
+    return `${prefix}${value.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  return `${prefix}${Math.round(value).toLocaleString("en-US")}`;
+}
+
+function fmtProofSignedPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0%";
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  if (rounded === 0) return "0.0%";
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${Math.abs(rounded).toFixed(1)}%`;
+}
+
+function fmtProofDrawdownPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0%";
+  const mag = Math.abs(Math.round((value + Number.EPSILON) * 10) / 10);
+  if (mag === 0) return "0.0%";
+  return `-${mag.toFixed(1)}%`;
+}
+
+/**
+ * 9. Verified Track Record Proof Share Card (1200×630 SVG).
+ * Captures the `/performance` Interactive Paper-Equity Simulator state:
+ * ending paper equity, net return % & P&L, alpha vs SPY/^HSI, 4 metric tiles
+ * (Win Rate, Max Paper Drawdown, Slice Size, Execution Mode), 2-bar visual
+ * return comparison, and transparent paper-simulation disclaimer.
+ */
+export function buildPerformanceProofShareCardSvg(
+  input: PerformanceProofShareCardInput,
+): string {
+  const prefix = input.currencyPrefix === "HK$" ? "HK$" : "$";
+  const isHk =
+    prefix === "HK$" || input.marketLabel.toUpperCase().includes("HK");
+  const marketLabel =
+    input.marketLabel?.trim() || (isHk ? "HKEX Equities" : "US Equities");
+  const benchmarkLabel =
+    input.benchmarkLabel?.trim() || (isHk ? "^HSI" : "SPY");
+  const brokerLabel = input.brokerLabel?.trim() || "Broker";
+
+  const startingCapital =
+    Number.isFinite(input.startingCapital) && input.startingCapital > 0
+      ? input.startingCapital
+      : 0;
+  const endingEquity =
+    Number.isFinite(input.endingEquity) && input.endingEquity >= 0
+      ? input.endingEquity
+      : 0;
+  const netReturnPct = Number.isFinite(input.netReturnPct)
+    ? input.netReturnPct
+    : 0;
+  const netPnl = Number.isFinite(input.netPnl) ? input.netPnl : 0;
+  const benchmarkReturnPct =
+    typeof input.benchmarkReturnPct === "number" &&
+    Number.isFinite(input.benchmarkReturnPct)
+      ? input.benchmarkReturnPct
+      : null;
+  const alphaReturnPct =
+    typeof input.alphaReturnPct === "number" &&
+    Number.isFinite(input.alphaReturnPct)
+      ? input.alphaReturnPct
+      : null;
+
+  const winsCount = clampNonNegativeInt(input.winsCount, 0);
+  const lossesCount = clampNonNegativeInt(input.lossesCount, 0);
+  const eligibleCount = Math.max(
+    clampNonNegativeInt(input.eligibleCount, 0),
+    winsCount + lossesCount,
+  );
+  const winRatePct =
+    eligibleCount > 0 ? Math.round((winsCount / eligibleCount) * 100) : null;
+  const maxDrawdownPct =
+    Number.isFinite(input.maxDrawdownPct) && input.maxDrawdownPct > 0
+      ? input.maxDrawdownPct
+      : 0;
+  const positionSlicePct =
+    Number.isFinite(input.positionSlicePct) && input.positionSlicePct > 0
+      ? Math.round(input.positionSlicePct)
+      : 20;
+  const totalEstFees =
+    Number.isFinite(input.totalEstFees) && input.totalEstFees > 0
+      ? input.totalEstFees
+      : 0;
+
+  const cleanAsOfDate =
+    input.asOfDate?.trim() || formatHktDateStamp(input.now).slice(0, 10);
+  const headerStamp = input.now
+    ? formatHktDateStamp(input.now)
+    : `${cleanAsOfDate} · HKT`;
+
+  const netPositive = netReturnPct > 0.04;
+  const netNegative = netReturnPct < -0.04;
+  const netTone = netPositive
+    ? {
+        accent: COLORS.emerald,
+        bg: COLORS.emeraldBg,
+        border: COLORS.emeraldBorder,
+        text: COLORS.emeraldText,
+      }
+    : netNegative
+      ? {
+          accent: COLORS.crimson,
+          bg: COLORS.crimsonBg,
+          border: COLORS.crimsonBorder,
+          text: COLORS.crimsonText,
+        }
+      : {
+          accent: COLORS.gold,
+          bg: COLORS.panelDeep,
+          border: COLORS.frameSoft,
+          text: COLORS.textPrimary,
+        };
+
+  const alphaPositive = alphaReturnPct !== null && alphaReturnPct > 0.04;
+  const alphaNegative = alphaReturnPct !== null && alphaReturnPct < -0.04;
+  const alphaTone = alphaPositive
+    ? {
+        accent: COLORS.emerald,
+        border: COLORS.emeraldBorder,
+        text: COLORS.emeraldText,
+        verdict: `Outperforming ${benchmarkLabel}`,
+      }
+    : alphaNegative
+      ? {
+          accent: COLORS.crimson,
+          border: COLORS.crimsonBorder,
+          text: COLORS.crimsonText,
+          verdict: `Trailing ${benchmarkLabel}`,
+        }
+      : {
+          accent: COLORS.gold,
+          border: COLORS.goldSoftBorder,
+          text:
+            alphaReturnPct !== null ? COLORS.textPrimary : COLORS.textMuted,
+          verdict:
+            benchmarkReturnPct !== null
+              ? `Inline with ${benchmarkLabel}`
+              : `No ${benchmarkLabel} benchmark in slice`,
+        };
+
+  const marketBadgeTone = isHk
+    ? {
+        bg: COLORS.goldSoftBg,
+        border: COLORS.goldSoftBorder,
+        color: COLORS.goldText,
+      }
+    : {
+        bg: COLORS.skyBg,
+        border: COLORS.skyBorder,
+        color: COLORS.sky,
+      };
+
+  const marketPillText = marketLabel.toUpperCase();
+  const marketPillW = Math.min(
+    182,
+    Math.max(108, estimatePillWidth(marketPillText, 11.5, 24)),
+  );
+  const samplePillText = `${eligibleCount} AUDITED ${eligibleCount === 1 ? "CALL" : "CALLS"}`;
+  const samplePillW = Math.min(
+    180,
+    Math.max(122, estimatePillWidth(samplePillText, 11, 22)),
+  );
+  const samplePillX = 72 + marketPillW + 10;
+
+  const startEquityStr = fmtProofWholeMoney(startingCapital, prefix);
+  const endingEquityStr = fmtProofWholeMoney(endingEquity, prefix);
+  const endingEquityFontSize = endingEquityStr.length > 10 ? 36 : 44;
+  const netReturnStr = fmtProofSignedPct(netReturnPct);
+  const netPnlStr = fmtProofSignedMoney(netPnl, prefix);
+  const alphaStr =
+    alphaReturnPct !== null ? fmtProofSignedPct(alphaReturnPct) : "—";
+  const benchmarkStr =
+    benchmarkReturnPct !== null
+      ? fmtProofSignedPct(benchmarkReturnPct)
+      : "Unavailable";
+
+  // 4 Metric Tiles (x=48..1152, w=264 each, gap=16, y=254..366)
+  const tileY = 254;
+  const tileH = 112;
+  const tileW = 264;
+  const tileGap = 16;
+  const tileX = (idx: number) => 48 + idx * (tileW + tileGap);
+
+  const winRateHero = winRatePct !== null ? `${winRatePct}%` : "—";
+  const winRateColor =
+    winRatePct === null
+      ? COLORS.textMuted
+      : winRatePct >= 50
+        ? COLORS.emeraldText
+        : COLORS.crimsonText;
+  const drawdownHero = fmtProofDrawdownPct(maxDrawdownPct);
+  const drawdownColor =
+    maxDrawdownPct > 0 ? COLORS.crimsonText : COLORS.emeraldText;
+  const executionHero = input.includeFees
+    ? "Net after Broker Fees"
+    : "Gross Paper";
+  const executionColor = input.includeFees
+    ? COLORS.amberText
+    : COLORS.textPrimary;
+  const executionSub = input.includeFees
+    ? `${brokerLabel} · Est. ${fmtProofFeeMoney(totalEstFees, prefix)}`
+    : `Zero-fee paper (${brokerLabel})`;
+
+  // 2-Bar Visual Comparison (y=382..556, track x=72, w=1056)
+  const barTrackX = 72;
+  const barTrackW = 1056;
+  const barTrackH = 16;
+  const maxAbsBar = Math.max(
+    Math.abs(netReturnPct),
+    Math.abs(benchmarkReturnPct ?? 0),
+    1,
+  );
+  const strategyBarW =
+    Math.abs(netReturnPct) > 0.01
+      ? Math.max(
+          28,
+          Math.min(
+            barTrackW,
+            Math.round((Math.abs(netReturnPct) / maxAbsBar) * barTrackW),
+          ),
+        )
+      : 0;
+  const benchmarkBarW =
+    benchmarkReturnPct !== null && Math.abs(benchmarkReturnPct) > 0.01
+      ? Math.max(
+          28,
+          Math.min(
+            barTrackW,
+            Math.round((Math.abs(benchmarkReturnPct) / maxAbsBar) * barTrackW),
+          ),
+        )
+      : 0;
+
+  const strategyBarFill = netReturnPct >= 0 ? COLORS.emerald : COLORS.crimson;
+  const strategyBarLabel = `MarketPulse Paper (${input.includeFees ? "Net after Broker Fees" : "Gross Paper"})`;
+  const benchmarkBarLabel = `${benchmarkLabel} Benchmark (Same ${positionSlicePct}% Slice)`;
+
+  const bodySvg = [
+    `  <!-- Row 1: Hero Ending Paper Equity & Alpha vs Benchmark -->`,
+    `  <g id="performance-proof-hero" data-market="${escapeXml(marketLabel)}" data-fees="${input.includeFees ? "net" : "gross"}">`,
+    `    <rect x="48" y="66" width="706" height="172" rx="16" fill="${COLORS.panel}" stroke="${netTone.border}" stroke-width="1.4" />`,
+    `    <rect x="84" y="66" width="634" height="3" rx="1.5" fill="${netTone.accent}" />`,
+    renderPill({
+      x: 72,
+      y: 84,
+      width: marketPillW,
+      height: 26,
+      text: marketPillText,
+      bg: marketBadgeTone.bg,
+      border: marketBadgeTone.border,
+      color: marketBadgeTone.color,
+      fontSize: 11,
+    }),
+    renderPill({
+      x: samplePillX,
+      y: 84,
+      width: samplePillW,
+      height: 26,
+      text: samplePillText,
+      bg: COLORS.panelDeep,
+      border: COLORS.frameSoft,
+      color: COLORS.textSecondary,
+      fontSize: 10.5,
+    }),
+    `    <text x="730" y="101" text-anchor="end" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${truncateAndEscape(`Start ${startEquityStr}`, 24)}</text>`,
+    `    <text x="72" y="132" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.5">ENDING PAPER EQUITY</text>`,
+    `    <text x="72" y="180" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="${endingEquityFontSize}" font-weight="800" letter-spacing="-0.8">${truncateAndEscape(endingEquityStr, 16)}</text>`,
+    `    <rect x="472" y="122" width="258" height="74" rx="12" fill="${netTone.bg}" stroke="${netTone.border}" stroke-width="1.2" />`,
+    `    <text x="601" y="156" text-anchor="middle" fill="${netTone.text}" font-family="${FONT_MONO}" font-size="28" font-weight="800">${escapeXml(netReturnStr)}</text>`,
+    `    <text x="601" y="181" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="13" font-weight="700">${truncateAndEscape(`Net P&L ${netPnlStr}`, 26)}</text>`,
+    `    <text x="72" y="218" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="13" font-weight="500">${truncateAndEscape(`From ${startEquityStr} starting capital · ${winsCount}W / ${lossesCount}L directional calls`, 66)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- Alpha vs Benchmark Callout -->`,
+    `  <g id="performance-proof-alpha" data-benchmark="${escapeXml(benchmarkLabel)}">`,
+    `    <rect x="770" y="66" width="382" height="172" rx="16" fill="${COLORS.panel}" stroke="${alphaTone.border}" stroke-width="1.4" />`,
+    `    <rect x="806" y="66" width="310" height="3" rx="1.5" fill="${alphaTone.accent}" />`,
+    `    <text x="794" y="100" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.4">${truncateAndEscape(`ALPHA VS ${benchmarkLabel.toUpperCase()}`, 26)}</text>`,
+    `    <text x="794" y="158" fill="${alphaTone.text}" font-family="${FONT_MONO}" font-size="44" font-weight="800" letter-spacing="-0.8">${escapeXml(alphaStr)}</text>`,
+    `    <line x1="794" y1="176" x2="1128" y2="176" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="794" y="200" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12.5" font-weight="700">${truncateAndEscape(`${benchmarkLabel} Same-Slice: ${benchmarkStr}`, 34)}</text>`,
+    `    <text x="794" y="222" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12.5" font-weight="500">${truncateAndEscape(alphaTone.verdict, 38)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- Row 2: 4 Clean Metric Tiles -->`,
+    `  <g id="performance-proof-metrics">`,
+    `    <!-- 1. Win Rate -->`,
+    `    <rect x="${tileX(0)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.1" data-metric-tile="win-rate" />`,
+    `    <text x="${tileX(0) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">WIN RATE</text>`,
+    `    <text x="${tileX(0) + 20}" y="${tileY + 68}" fill="${winRateColor}" font-family="${FONT_MONO}" font-size="26" font-weight="800">${escapeXml(winRateHero)}</text>`,
+    `    <text x="${tileX(0) + 20}" y="${tileY + 95}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(`${winsCount}W / ${lossesCount}L (${eligibleCount} calls)`)}</text>`,
+    ``,
+    `    <!-- 2. Max Paper Drawdown -->`,
+    `    <rect x="${tileX(1)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.1" data-metric-tile="max-drawdown" />`,
+    `    <text x="${tileX(1) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">MAX PAPER DRAWDOWN</text>`,
+    `    <text x="${tileX(1) + 20}" y="${tileY + 68}" fill="${drawdownColor}" font-family="${FONT_MONO}" font-size="26" font-weight="800">${escapeXml(drawdownHero)}</text>`,
+    `    <text x="${tileX(1) + 20}" y="${tileY + 95}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Peak-to-trough paper equity</text>`,
+    ``,
+    `    <!-- 3. Slice Size -->`,
+    `    <rect x="${tileX(2)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.goldSoftBorder}" stroke-width="1.1" data-metric-tile="slice-size" />`,
+    `    <text x="${tileX(2) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">SLICE SIZE</text>`,
+    `    <text x="${tileX(2) + 20}" y="${tileY + 68}" fill="${COLORS.goldText}" font-family="${FONT_MONO}" font-size="25" font-weight="800">${escapeXml(`${positionSlicePct}% / call`)}</text>`,
+    `    <text x="${tileX(2) + 20}" y="${tileY + 95}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Fixed-slice compounding</text>`,
+    ``,
+    `    <!-- 4. Execution Mode -->`,
+    `    <rect x="${tileX(3)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${input.includeFees ? COLORS.amberBorder : COLORS.frame}" stroke-width="1.1" data-metric-tile="execution-mode" />`,
+    `    <text x="${tileX(3) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">EXECUTION MODE</text>`,
+    `    <text x="${tileX(3) + 20}" y="${tileY + 66}" fill="${executionColor}" font-family="${FONT_SANS}" font-size="${input.includeFees ? "18.5" : "22"}" font-weight="800">${escapeXml(executionHero)}</text>`,
+    `    <text x="${tileX(3) + 20}" y="${tileY + 95}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${truncateAndEscape(executionSub, 30)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- Row 3: 2-Bar Visual Comparison -->`,
+    `  <g id="performance-proof-comparison">`,
+    `    <rect x="48" y="382" width="1104" height="174" rx="14" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+    `    <text x="72" y="410" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.5">SAME-SLICE RETURN COMPARISON</text>`,
+    `    <text x="1128" y="410" text-anchor="end" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="600">${truncateAndEscape(`${marketLabel} · ${positionSlicePct}% Slice · ${input.includeFees ? `Net (${brokerLabel})` : "Gross Paper"}`, 52)}</text>`,
+    `    <line x1="72" y1="424" x2="1128" y2="424" stroke="${COLORS.frame}" stroke-width="1" />`,
+    ``,
+    `    <!-- Bar 1: MarketPulse Paper -->`,
+    `    <text x="${barTrackX}" y="450" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="14" font-weight="700">${truncateAndEscape(strategyBarLabel, 56)}</text>`,
+    `    <text x="${barTrackX + barTrackW}" y="450" text-anchor="end" fill="${netTone.text}" font-family="${FONT_MONO}" font-size="14" font-weight="800">${truncateAndEscape(`${netReturnStr} · ${endingEquityStr}`, 28)}</text>`,
+    `    <rect x="${barTrackX}" y="462" width="${barTrackW}" height="${barTrackH}" rx="8" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    strategyBarW > 0
+      ? `    <rect x="${barTrackX}" y="462" width="${strategyBarW}" height="${barTrackH}" rx="8" fill="${strategyBarFill}" data-comparison-bar="strategy" />`
+      : "",
+    ``,
+    `    <!-- Bar 2: Benchmark -->`,
+    `    <text x="${barTrackX}" y="506" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="14" font-weight="600">${truncateAndEscape(benchmarkBarLabel, 56)}</text>`,
+    `    <text x="${barTrackX + barTrackW}" y="506" text-anchor="end" fill="${benchmarkReturnPct !== null ? COLORS.goldText : COLORS.textMuted}" font-family="${FONT_MONO}" font-size="14" font-weight="700">${escapeXml(benchmarkStr)}</text>`,
+    `    <rect x="${barTrackX}" y="518" width="${barTrackW}" height="${barTrackH}" rx="8" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    benchmarkBarW > 0
+      ? `    <rect x="${barTrackX}" y="518" width="${benchmarkBarW}" height="${barTrackH}" rx="8" fill="${COLORS.gold}" data-comparison-bar="benchmark" />`
+      : "",
+    `  </g>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return renderCardChrome({
+    eyebrow: "AUDITED TRACK RECORD PROOF",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: headerStamp,
+    footerLeft: PERFORMANCE_PROOF_WATERMARK,
+    footerRight: `${marketLabel.toUpperCase()} · ${eligibleCount} ${eligibleCount === 1 ? "CALL" : "CALLS"}`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Verified Track Record Proof PNG
+ * (`marketpulse-performance-proof-*.png`) with graceful `.svg` fallback.
+ */
+export async function downloadPerformanceProofShareCardPng(
+  input: PerformanceProofShareCardInput,
+): Promise<boolean> {
+  const svg = buildPerformanceProofShareCardSvg(input);
+  const marketSlug =
+    input.currencyPrefix === "HK$" ||
+    input.marketLabel.toUpperCase().includes("HK")
+      ? "hkex"
+      : "us";
+  const trimmedDate = input.asOfDate?.trim() ?? "";
+  const dateAnchor =
+    input.now ??
+    (/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)
+      ? new Date(`${trimmedDate}T00:00:00Z`)
+      : undefined);
+  const filename = shareCardFilename(
+    "performance-proof",
+    marketSlug,
+    dateAnchor,
   );
   return downloadShareCardPng(svg, filename);
 }

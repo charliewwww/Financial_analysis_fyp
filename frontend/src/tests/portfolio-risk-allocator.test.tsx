@@ -1643,4 +1643,34 @@ describe("PortfolioRiskAllocator Real Broker Fee Reality & HKEX Rule 501 Tick Pr
     expect(feeSummary.className).toContain("dark:bg-[#161e2e]");
     expect(feeSummary.className).not.toContain("al-glass");
   });
+
+  it("applies high-contrast solid brushed-gold Light & Dark Mode classes on active allocator-fee-toggle without conflicting al-chip-btn override", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    const feeToggle = screen.getByTestId("allocator-fee-toggle");
+    expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+    expect(feeToggle.className).toContain("al-chip-btn");
+
+    // Toggle ON -> explicit high-contrast solid editorial brushed-gold classes & ZERO conflicting al-chip-btn
+    fireEvent.click(feeToggle);
+
+    expect(feeToggle).toHaveAttribute("aria-pressed", "true");
+    expect(feeToggle.className).not.toContain("al-chip-btn");
+    expect(feeToggle.className).toContain("border-[var(--al-gold)]");
+    expect(feeToggle.className).toContain("bg-[#fef9eb]");
+    expect(feeToggle.className).toContain("text-[#7c5a00]");
+    expect(feeToggle.className).toContain("dark:bg-[#241d0c]");
+    expect(feeToggle.className).toContain("dark:text-[#f5d57a]");
+    expect(feeToggle.className).toContain("dark:border-[var(--al-gold)]");
+    expect(feeToggle.style.backgroundColor).toBe("");
+    expect(feeToggle.style.color).toBe("");
+  });
 });

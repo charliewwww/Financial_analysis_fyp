@@ -3575,17 +3575,12 @@ export function PortfolioRiskAllocator({
                   ? `Hide estimated basket fees (${brokerLabel})`
                   : `Include estimated ${isHk ? "HKEX stamp duty & " : ""}${brokerLabel} basket fees`
               }
-              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              style={
+              className={cn(
+                "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 includeBasketFees
-                  ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                    }
-                  : undefined
-              }
+                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:border-[var(--al-gold)] dark:hover:bg-[#2e2510]"
+                  : "al-chip-btn",
+              )}
             >
               <Receipt className="size-3 shrink-0" aria-hidden="true" />
               <span>

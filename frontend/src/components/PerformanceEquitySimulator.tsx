@@ -1,8 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { useMemo, useState } from "react";
-import { Calculator, Receipt, TrendingDown, TrendingUp } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Calculator,
+  Check,
+  ImageDown,
+  Receipt,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import type { PerformanceCall } from "@/lib/api";
@@ -15,6 +22,10 @@ import {
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  downloadPerformanceProofShareCardPng,
+  formatHktDateStamp,
+} from "@/lib/share-card-export";
 import { cn } from "@/lib/utils";
 
 export type PositionSlicePct = 10 | 20 | 33;
@@ -402,6 +413,20 @@ export function PerformanceEquitySimulator({
   const [positionSlicePct, setPositionSlicePct] =
     useState<PositionSlicePct>(20);
   const [includeFees, setIncludeFees] = useState<boolean>(false);
+  const [shareSaved, setShareSaved] = useState<boolean>(false);
+  const shareTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+        shareTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const presets = CAPITAL_PRESETS[market];
   const startingCapital =
@@ -482,6 +507,41 @@ export function PerformanceEquitySimulator({
     setIncludeFees((prev) => !prev);
   };
 
+  const handleShareProofCard = async () => {
+    const ok = await downloadPerformanceProofShareCardPng({
+      marketLabel: market === "hk" ? "HKEX Equities" : "US Equities",
+      benchmarkLabel: benchmarkSymbol,
+      currencyPrefix,
+      startingCapital: simulation.startingCapital,
+      endingEquity: simulation.endingEquity,
+      netReturnPct: simulation.netReturnPct,
+      netPnl: simulation.netPnl,
+      benchmarkReturnPct: simulation.benchmarkReturnPct,
+      alphaReturnPct: simulation.alphaReturnPct,
+      winsCount: simulation.winsCount,
+      lossesCount: simulation.lossesCount,
+      eligibleCount: simulation.eligibleCount,
+      maxDrawdownPct: simulation.maxDrawdownPct,
+      positionSlicePct,
+      includeFees,
+      brokerLabel,
+      totalEstFees: simulation.totalEstFees,
+      asOfDate: formatHktDateStamp().slice(0, 10),
+    });
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("complete");
+    setShareSaved(true);
+    if (shareTimerRef.current !== null) {
+      window.clearTimeout(shareTimerRef.current);
+    }
+    shareTimerRef.current = window.setTimeout(() => {
+      shareTimerRef.current = null;
+      if (isMountedRef.current) {
+        setShareSaved(false);
+      }
+    }, 2000);
+  };
+
   return (
     <section
       data-testid="performance-equity-simulator"
@@ -529,40 +589,67 @@ export function PerformanceEquitySimulator({
           </h2>
         </div>
 
-        <button
-          type="button"
-          data-testid="perf-sim-fee-toggle"
-          aria-pressed={includeFees}
-          data-active={includeFees}
-          onClick={handleToggleFees}
-          title={`Toggle estimated round-trip ${market === "hk" ? "HKEX stamp duty, levies & " : ""}${brokerLabel} broker fees`}
-          className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
-          style={
-            includeFees
-              ? {
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))",
-                  color: "var(--al-on-surface)",
-                }
-              : undefined
-          }
-        >
-          <Receipt
-            className="size-3.5 shrink-0"
-            style={{
-              color: includeFees
-                ? "var(--al-gold)"
-                : "var(--al-on-surface-muted)",
+        <div className="al-print-hide flex min-w-0 flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            data-testid="perf-sim-fee-toggle"
+            aria-pressed={includeFees}
+            data-active={includeFees}
+            onClick={handleToggleFees}
+            title={`Toggle estimated round-trip ${market === "hk" ? "HKEX stamp duty, levies & " : ""}${brokerLabel} broker fees`}
+            className={cn(
+              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              includeFees
+                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                : "al-chip-btn",
+            )}
+          >
+            <Receipt
+              className="size-3.5 shrink-0"
+              style={{
+                color: includeFees
+                  ? undefined
+                  : "var(--al-on-surface-muted)",
+              }}
+              aria-hidden="true"
+            />
+            <span>
+              Est. Fees · {brokerLabel}
+              {includeFees ? ": ON" : ""}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="perf-sim-share-card-btn"
+            onClick={() => {
+              void handleShareProofCard();
             }}
-            aria-hidden="true"
-          />
-          <span>
-            Est. Fees · {brokerLabel}
-            {includeFees ? ": ON" : ""}
-          </span>
-        </button>
+            title="Export 1200×630 Retina Track Record Proof Card PNG"
+            className={cn(
+              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              shareSaved
+                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/50 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors dark:border-emerald-500/50 dark:bg-emerald-950/80 dark:text-emerald-300"
+                : "al-chip-btn",
+            )}
+          >
+            {shareSaved ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved PNG</span>
+              </>
+            ) : (
+              <>
+                <ImageDown
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Share Proof Card</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Controls Strip: Starting Capital & Position Slice Presets */}

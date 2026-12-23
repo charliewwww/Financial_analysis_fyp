@@ -25,7 +25,12 @@ import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
-import { clearTickerNotes, saveTickerNote } from "@/lib/ticker-notes-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
 import type {
   AgentSummary,
@@ -1811,5 +1816,420 @@ describe("FloatingEvidenceChat (portfolio, pin & private-note awareness)", () =>
     expect(within(dialog).getByTestId("chat-active-note")).toHaveTextContent(
       `My note: ${hkNote}`,
     );
+  });
+});
+
+// ── SignalEvidenceChat (Cycle 95B: Save to Note & Copy Thread) ───────────────
+
+describe("SignalEvidenceChat (Cycle 95B: Save to Note & Copy Thread)", () => {
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+    clearPinnedTickers();
+    clearTickerNotes();
+    vi.restoreAllMocks();
+  });
+
+  it("distillAnswerToTickerNote strips markdown & citations, prefers crisp sentences within 200 chars, and truncates mid-thought cleanly with …", async () => {
+    const { distillAnswerToTickerNote } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+
+    // 1. Empty / tag-only input returns empty string
+    expect(distillAnswerToTickerNote("")).toBe("");
+    expect(distillAnswerToTickerNote("   \n  ")).toBe("");
+    expect(distillAnswerToTickerNote("[1] [SOURCE: HKEX Filing]")).toBe("");
+
+    // 2. Strips <think>, JSON wrapper, bold, bullets, numeric citations, [SOURCE: ...], and collapses newlines
+    const rawMessy =
+      '<think>Checking HKEX filing</think>\n{"answer": "**Tencent (0700.HK) levels [SOURCE: HKEX 2026]:**\\n- **Support:** HK$374.20 aligns with 50d SMA [1]\\n• **Invalidation:** Daily close below HK$365.00 [2]"}';
+    const distilledShort = distillAnswerToTickerNote(rawMessy);
+    expect(distilledShort).toBe(
+      "Tencent (0700.HK) levels: Support: HK$374.20 aligns with 50d SMA · Invalidation: Daily close below HK$365.00",
+    );
+    expect(distilledShort.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(distilledShort).not.toContain("**");
+    expect(distilledShort).not.toContain("[1]");
+    expect(distilledShort).not.toContain("[SOURCE:");
+    expect(distilledShort).not.toContain("\n");
+    expect(distilledShort.endsWith("…")).toBe(false);
+
+    // 3. Long multi-sentence answer (>200 chars) keeps complete sentence(s) <= 200 without adding … and preserves decimals & .HK symbols
+    const longMultiSentence =
+      "Tencent (0700.HK) holds key support at HK$374.20 with Southbound inflows rising 14.5% across five sessions [1]. Management maintained the HK$100B buyback pace ahead of Q2 earnings while cloud margins expanded [2]. Secondary watch items include macro ad-spend seasonality and regulatory headlines across gaming peers [SOURCE: Desk Memo].";
+    const distilledSentence = distillAnswerToTickerNote(longMultiSentence);
+    expect(distilledSentence.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(distilledSentence).toBe(
+      "Tencent (0700.HK) holds key support at HK$374.20 with Southbound inflows rising 14.5% across five sessions.",
+    );
+    expect(distilledSentence.endsWith("…")).toBe(false);
+
+    // 4. Long single-sentence run-on (>200 chars, no sentence or clause boundary) truncates at a word boundary with …
+    const longRunOn =
+      "NVIDIA CoWoS advanced packaging checks across Taiwan foundry partners confirm sustained hyperscaler rack allocation momentum through the fourth quarter while management reiterates gross margin durability above seventy percent despite ongoing export licensing reviews across international cloud channels";
+    const distilledRunOn = distillAnswerToTickerNote(longRunOn);
+    expect(distilledRunOn.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(distilledRunOn.endsWith("…")).toBe(true);
+    expect(distilledRunOn).not.toMatch(/\s…$/);
+    expect(distilledRunOn.startsWith("NVIDIA CoWoS advanced packaging checks")).toBe(
+      true,
+    );
+  });
+
+  it("buildChatThreadMarkdown formats header, You/Analyst Desk turns, citations, limitations, and Desk fallback cleanly", async () => {
+    const { buildChatThreadMarkdown } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+
+    const fixedDate = new Date("2026-12-23T08:15:00Z");
+
+    const md = buildChatThreadMarkdown({
+      ticker: "0700.hk",
+      title: "Latest 0700.HK card",
+      now: fixedDate,
+      messages: [
+        { role: "user", content: "Key HK$ support & invalidation?" },
+        {
+          role: "assistant",
+          grounded: true,
+          content:
+            "**Tencent (0700.HK) levels [SOURCE: HKEX 2026]:**\n- **Support:** HK$374.20 aligns with 50d SMA\n• **Invalidation:** Daily close below HK$365.00",
+          citations: [
+            {
+              label: "HKEX Filing",
+              source_type: "source",
+              source: "hkexnews.hk",
+              url: "https://hkexnews.hk/0700",
+              quote: "Buyback pace maintained.",
+            },
+            {
+              label: "Market Snapshot",
+              source_type: "snapshot",
+              source: "Yahoo Finance",
+              url: null,
+              quote: "Spot HK$388.40",
+            },
+          ],
+          limitations: ["Southbound flow lags 15 minutes."],
+        },
+        { role: "user", content: "What is the near-term catalyst?" },
+        {
+          role: "assistant",
+          grounded: true,
+          content: "Q2 gaming bookings and WeChat video ad load expansion.",
+          citations: [],
+          limitations: [],
+        },
+      ],
+    });
+
+    expect(
+      md.startsWith("# MarketPulse Evidence Q&A — 0700.HK (2026-12-23)\n"),
+    ).toBe(true);
+    expect(md).toContain("Context: Latest 0700.HK card");
+    expect(md).toContain("**You:** Key HK$ support & invalidation?");
+    expect(md).toContain("**Analyst Desk:**\nTencent (0700.HK) levels:");
+    expect(md).toContain("- Support: HK$374.20 aligns with 50d SMA");
+    expect(md).toContain("- Invalidation: Daily close below HK$365.00");
+    expect(md).toContain(
+      "Sources:\n- HKEX Filing: hkexnews.hk https://hkexnews.hk/0700\n- Market Snapshot: Yahoo Finance",
+    );
+    expect(md).toContain("Limitations:\n- Southbound flow lags 15 minutes.");
+    expect(md).toContain("**You:** What is the near-term catalyst?");
+    expect(md).toContain(
+      "**Analyst Desk:** Q2 gaming bookings and WeChat video ad load expansion.",
+    );
+    expect(md).not.toContain("[SOURCE:");
+    expect(md).not.toContain("**Tencent");
+    for (const line of md.split("\n")) {
+      expect(line).toBe(line.trimEnd());
+    }
+
+    // Fallback to "Desk" when ticker is omitted or "signal card"
+    const deskMd = buildChatThreadMarkdown({
+      ticker: "signal card",
+      now: fixedDate,
+      messages: [
+        { role: "user", content: "What changed?" },
+        { role: "assistant", content: "Order backlog rose 18% YoY." },
+      ],
+    });
+    expect(
+      deskMd.startsWith("# MarketPulse Evidence Q&A — Desk (2026-12-23)\n"),
+    ).toBe(true);
+    expect(deskMd).not.toContain("Context:");
+
+    // Empty messages yields empty string
+    expect(
+      buildChatThreadMarkdown({ ticker: "NVDA", messages: [], now: fixedDate }),
+    ).toBe("");
+  });
+
+  it("saves assistant reply to ticker-notes-store via chat-save-note-btn-1, live-updates chat-active-note in FloatingEvidenceChat, fires complete audio without duplicate ✓, and omits when ticker is absent", async () => {
+    mockedPathname = "/tickers";
+    window.history.replaceState({}, "", "/tickers?ticker=700.HK");
+
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const api = await import("@/lib/api");
+    const hkCard = makeCard({
+      id: 701,
+      ticker: "700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(hkCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [hkCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+    vi.mocked(api.askSignalEvidence).mockResolvedValue({
+      answer:
+        "**Support sits at HK$374.20** aligned with 50d SMA [1] [SOURCE: HKEX Filing]. Daily close below HK$365.00 invalidates the setup.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    const { unmount } = renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    await waitFor(() => {
+      expect(api.fetchLatestSignal).toHaveBeenCalledWith("700.HK");
+    });
+
+    // No active note yet before clicking Save to Note
+    expect(
+      within(dialog).queryByTestId("chat-active-note"),
+    ).not.toBeInTheDocument();
+
+    // Ask question and await assistant reply
+    fireEvent.click(
+      await within(dialog).findByRole("button", {
+        name: "Key HK$ support & invalidation?",
+      }),
+    );
+
+    const saveBtn = await within(dialog).findByTestId("chat-save-note-btn-1");
+    expect(saveBtn).toHaveTextContent("Save to Note");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("shrink-0");
+    expect(saveBtn.parentElement?.className).toContain("flex-wrap");
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+
+    vi.useFakeTimers();
+    try {
+      soundSpy.mockClear();
+      fireEvent.click(saveBtn);
+
+      // Persisted into ticker-notes-store under normalized 0700.HK key
+      const savedEntry = getTickerNote("0700.HK");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry?.ticker).toBe("0700.HK");
+      expect(savedEntry?.note).toBe(
+        "Support sits at HK$374.20 aligned with 50d SMA. Daily close below HK$365.00 invalidates the setup.",
+      );
+      expect(savedEntry?.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+      // Live-updates FloatingEvidenceChat's My note banner immediately
+      const noteBanner = within(dialog).getByTestId("chat-active-note");
+      expect(noteBanner).toHaveTextContent(`My note: ${savedEntry?.note}`);
+
+      // Fires complete audio cue and flips to emerald <Check /> Saved to Note with zero literal ✓
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveTextContent("Saved to Note");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+      expect(saveBtn.className).toContain("text-emerald-700");
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(saveBtn).toHaveTextContent("Save to Note");
+    } finally {
+      vi.useRealTimers();
+      unmount();
+    }
+
+    // Without ticker prop, Save to Note button is cleanly omitted while Copy stays rendered
+    vi.mocked(api.askSignalEvidence).mockResolvedValueOnce({
+      answer: "CoWoS demand remains tight through Q4.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    renderWithProviders(<SignalEvidenceChat cardId={702} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "What changed?" }));
+    expect(
+      await screen.findByTestId("chat-copy-answer-btn"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("chat-save-note-btn-1"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides chat-copy-thread-btn before 2 messages, copies full Markdown thread with tick audio and no duplicate ✓, cleans up timers on unmount, and keeps zero .al-glass", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let setTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
+    let clearTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const api = await import("@/lib/api");
+      let resolveReply!: (value: Awaited<ReturnType<typeof api.askSignalEvidence>>) => void;
+      const pendingReply = new Promise<
+        Awaited<ReturnType<typeof api.askSignalEvidence>>
+      >((resolve) => {
+        resolveReply = resolve;
+      });
+      vi.mocked(api.askSignalEvidence).mockReturnValueOnce(pendingReply);
+
+      const { SignalEvidenceChat } = await import(
+        "@/components/SignalEvidenceChat"
+      );
+      const { container, unmount } = renderWithProviders(
+        <SignalEvidenceChat
+          cardId={801}
+          ticker="NVDA"
+          title="NVDA Supply Chain Desk"
+        />,
+      );
+
+      // Zero .al-glass & hidden when messages.length === 0
+      expect(container.querySelector(".al-glass")).toBeNull();
+      expect(
+        screen.queryByTestId("chat-copy-thread-btn"),
+      ).not.toBeInTheDocument();
+
+      // Ask question -> messages.length === 1 (still hidden while reply pending)
+      fireEvent.click(screen.getByRole("button", { name: "What changed?" }));
+      expect(
+        screen.queryByTestId("chat-copy-thread-btn"),
+      ).not.toBeInTheDocument();
+
+      // Resolve assistant reply -> messages.length === 2, button appears
+      await act(async () => {
+        resolveReply({
+          answer: "**Blackwell demand** rose 25% QoQ [SOURCE: SEC 10-Q].",
+          citations: [
+            {
+              label: "SEC 10-Q",
+              source_type: "source",
+              source: "sec.gov",
+              url: "https://sec.gov/nvda-10q",
+              quote: "Data center demand remains supply constrained.",
+            },
+          ],
+          limitations: [],
+          grounded: true,
+          suggested_questions: [],
+        });
+      });
+
+      const copyThreadBtn = await screen.findByTestId("chat-copy-thread-btn");
+      expect(copyThreadBtn).toHaveTextContent("Copy Thread");
+      expect(copyThreadBtn.className).toContain("print:hidden");
+      expect(copyThreadBtn.className).toContain("shrink-0");
+      expect(copyThreadBtn.parentElement?.className).toContain("flex-wrap");
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      vi.useFakeTimers();
+      setTimeoutSpy = vi.spyOn(window, "setTimeout");
+      clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      // Click Copy Thread -> copies full Markdown thread, plays tick, flips to emerald <Check /> Copied thread with zero ✓
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyThreadBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const copiedThread = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(copiedThread).toMatch(
+        /^# MarketPulse Evidence Q&A — NVDA \(\d{4}-\d{2}-\d{2}\)\n/,
+      );
+      expect(copiedThread).toContain("Context: NVDA Supply Chain Desk");
+      expect(copiedThread).toContain("**You:** What changed?");
+      expect(copiedThread).toContain(
+        "**Analyst Desk:** Blackwell demand rose 25% QoQ.",
+      );
+      expect(copiedThread).toContain(
+        "Sources:\n- SEC 10-Q: sec.gov https://sec.gov/nvda-10q",
+      );
+      expect(copiedThread).not.toContain("[SOURCE:");
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyThreadBtn).toHaveTextContent("Copied thread");
+      expect(copyThreadBtn.textContent).not.toContain("✓");
+      expect(copyThreadBtn.querySelector("svg")).not.toBeNull();
+      expect(copyThreadBtn.className).toContain("text-emerald-700");
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyThreadBtn).toHaveTextContent("Copy Thread");
+
+      // Trigger again and unmount mid-timer -> clears exact 2000ms timeout cleanly with zero React warnings
+      setTimeoutSpy.mockClear();
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyThreadBtn);
+      });
+      expect(copyThreadBtn).toHaveTextContent("Copied thread");
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+      const scheduledTimerId = setTimeoutSpy.mock.results[0]?.value;
+      expect(scheduledTimerId).toBeDefined();
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(scheduledTimerId);
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy?.mockRestore();
+      clearTimeoutSpy?.mockRestore();
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
   });
 });
