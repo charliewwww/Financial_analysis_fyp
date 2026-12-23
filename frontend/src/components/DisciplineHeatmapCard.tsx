@@ -4,8 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
+  Award,
+  Check,
+  CheckCircle2,
   Flame,
   ImageDown,
+  Lock,
   Moon,
   ShieldCheck,
 } from "lucide-react";
@@ -15,8 +19,10 @@ import { playDeskSound } from "@/lib/desk-audio";
 import {
   computeDisciplineStreak,
   getDisciplineHktDateKey,
+  recordDailyDisciplineProgress,
   useDisciplineHistory,
   type DisciplineHeatmapCell,
+  type DisciplineStreakSummary,
 } from "@/lib/discipline-streak-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { downloadDisciplineStreakShareCardPng } from "@/lib/share-card-export";
@@ -27,6 +33,103 @@ export interface DisciplineHeatmapCardProps {
   todayHktKey?: string;
   /** Optional fixed Date override converted to Asia/Hong_Kong (`YYYY-MM-DD`). */
   now?: Date;
+}
+
+export interface DisciplineMilestone {
+  id: "spark3" | "week7" | "iron14" | "pro30";
+  label: string;
+  targetDays: number;
+  unlocked: boolean;
+}
+
+export interface DisciplineMilestonesSummary {
+  items: DisciplineMilestone[];
+  unlockedCount: number;
+  nextMilestone: DisciplineMilestone | null;
+  remainingDays: number;
+  progressPct: number;
+}
+
+const MILESTONE_DEFINITIONS: ReadonlyArray<{
+  id: DisciplineMilestone["id"];
+  label: string;
+  targetDays: number;
+}> = [
+  { id: "spark3", label: "3-Day Spark", targetDays: 3 },
+  { id: "week7", label: "7-Day Sleep-Well Week", targetDays: 7 },
+  { id: "iron14", label: "14-Day Iron Discipline", targetDays: 14 },
+  { id: "pro30", label: "30-Day Pro Routine", targetDays: 30 },
+];
+
+/**
+ * Computes unlocked status and next-milestone progress across the 4
+ * institutional Sleep-Well discipline milestones.
+ */
+export function computeDisciplineMilestones(
+  summary: DisciplineStreakSummary,
+): DisciplineMilestonesSummary {
+  const bestStreakDays = Math.max(
+    0,
+    Number.isFinite(summary.bestStreakDays) ? summary.bestStreakDays : 0,
+  );
+  const currentStreakDays = Math.max(
+    0,
+    Number.isFinite(summary.currentStreakDays) ? summary.currentStreakDays : 0,
+  );
+  const completedLast30Days = Math.max(
+    0,
+    Number.isFinite(summary.completedLast30Days)
+      ? summary.completedLast30Days
+      : 0,
+  );
+  const bestOrCurrent = Math.max(bestStreakDays, currentStreakDays);
+
+  const items: DisciplineMilestone[] = MILESTONE_DEFINITIONS.map((def) => ({
+    id: def.id,
+    label: def.label,
+    targetDays: def.targetDays,
+    unlocked:
+      def.id === "pro30"
+        ? bestOrCurrent >= 30 || completedLast30Days >= 30
+        : bestOrCurrent >= def.targetDays,
+  }));
+
+  const unlockedCount = items.filter((item) => item.unlocked).length;
+  const nextMilestone = items.find((item) => !item.unlocked) ?? null;
+
+  if (!nextMilestone) {
+    return {
+      items,
+      unlockedCount,
+      nextMilestone: null,
+      remainingDays: 0,
+      progressPct: 100,
+    };
+  }
+
+  const effectiveProgress =
+    nextMilestone.id === "pro30"
+      ? Math.max(bestOrCurrent, completedLast30Days)
+      : bestOrCurrent;
+  const remainingDays = Math.max(
+    1,
+    nextMilestone.targetDays - effectiveProgress,
+  );
+  const progressPct = Math.min(
+    99,
+    Math.max(
+      0,
+      Math.round((effectiveProgress / nextMilestone.targetDays) * 100),
+    ),
+  );
+
+  return {
+    items,
+    unlockedCount,
+    nextMilestone,
+    remainingDays,
+    progressPct,
+  };
 }
 
 const CELL_LEVEL_CLASS: Readonly<Record<0 | 1 | 2 | 3, string>> = {
@@ -86,6 +189,16 @@ export function DisciplineHeatmapCard({
     () => computeDisciplineStreak(history, resolvedTodayKey),
     [history, resolvedTodayKey],
   );
+
+  const milestones = useMemo(
+    () => computeDisciplineMilestones(summary),
+    [summary],
+  );
+
+  const handleQuickCheckIn = useCallback(() => {
+    recordDailyDisciplineProgress(resolvedTodayKey, 3);
+    playDeskSound("complete");
+  }, [resolvedTodayKey]);
 
   const completedLast7Days = useMemo(
     () => summary.cells.slice(-7).filter((cell) => cell.completed).length,
@@ -232,6 +345,23 @@ export function DisciplineHeatmapCard({
           </div>
 
           <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+            {!summary.todayCompleted ? (
+              <button
+                type="button"
+                data-testid="discipline-quick-checkin-btn"
+                onClick={handleQuickCheckIn}
+                title="Log today's 3/3 Sleep-Well discipline check-in"
+                className="al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/55 bg-[color-mix(in_srgb,var(--al-gold)_14%,var(--al-surface-elevated))] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[color-mix(in_srgb,var(--al-gold)_22%,var(--al-surface-elevated))] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <CheckCircle2
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Log Today&apos;s Check-In</span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               data-testid="discipline-share-streak-btn"
@@ -490,6 +620,134 @@ export function DisciplineHeatmapCard({
               </span>
               <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
             </Link>
+          </div>
+        </div>
+
+        {/* Habit Retention Engine: Institutional Discipline Milestones */}
+        <div
+          data-testid="discipline-milestones-strip"
+          aria-label="Institutional Discipline Milestones"
+          className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Award
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+                Discipline Milestones
+              </span>
+              <span className="rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]">
+                {milestones.unlockedCount}/4 unlocked
+              </span>
+            </div>
+
+            <div
+              data-testid="discipline-next-milestone"
+              aria-live="polite"
+              className={cn(
+                "min-w-0 break-words font-mono text-[11px] font-semibold tabular-nums",
+                milestones.nextMilestone === null
+                  ? "text-[var(--al-green-fg)]"
+                  : "text-[var(--al-on-surface-muted)]",
+              )}
+            >
+              {milestones.nextMilestone ? (
+                <span>
+                  {milestones.remainingDays} more{" "}
+                  {milestones.remainingDays === 1 ? "night" : "nights"} to
+                  unlock{" "}
+                  <span className="text-[var(--al-on-surface)]">
+                    {milestones.nextMilestone.label}
+                  </span>
+                </span>
+              ) : (
+                <span>All 4 Institutional Discipline Milestones Unlocked</span>
+              )}
+            </div>
+          </div>
+
+          <div
+            role="progressbar"
+            aria-label="Progress toward next discipline milestone"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={milestones.progressPct}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+          >
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{
+                width: `${milestones.progressPct}%`,
+                background:
+                  milestones.nextMilestone === null
+                    ? "linear-gradient(90deg, var(--al-bullish) 0%, var(--al-gold) 100%)"
+                    : "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+              }}
+            />
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-2 gap-2 sm:grid-cols-4">
+            {milestones.items.map((item) => (
+              <div
+                key={item.id}
+                data-testid={`discipline-milestone-${item.id}`}
+                data-unlocked={item.unlocked ? "true" : "false"}
+                className={cn(
+                  "flex min-w-0 flex-col justify-between gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
+                  item.unlocked
+                    ? "border-[color-mix(in_srgb,var(--al-gold)_55%,var(--al-outline))] bg-[color-mix(in_srgb,var(--al-gold)_12%,var(--al-surface-elevated))] text-[var(--al-on-surface)]"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]",
+                )}
+              >
+                <div className="flex min-w-0 items-center justify-between gap-1.5">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider tabular-nums",
+                      item.unlocked
+                        ? "text-[var(--al-gold)]"
+                        : "text-[var(--al-on-surface-muted)]",
+                    )}
+                  >
+                    {item.unlocked ? (
+                      <Check
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Lock
+                        className="size-2.5 shrink-0 opacity-70"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{item.targetDays}d</span>
+                  </span>
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide",
+                      item.unlocked
+                        ? "bg-[color-mix(in_srgb,var(--al-gold)_18%,var(--al-surface-elevated))] text-[var(--al-gold)]"
+                        : "bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)]",
+                    )}
+                  >
+                    {item.unlocked ? "Unlocked" : "Locked"}
+                  </span>
+                </div>
+                <div
+                  className={cn(
+                    "min-w-0 break-words text-[11.5px] font-semibold leading-tight",
+                    item.unlocked
+                      ? "text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  {item.label}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </div>

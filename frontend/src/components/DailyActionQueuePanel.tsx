@@ -1633,7 +1633,7 @@ export function DailyActionQueuePanel({
                           {justArmedStopsCount !== null ? (
                             <>
                               <Check className="size-3 shrink-0" aria-hidden />
-                              <span className="truncate">{`✓ Armed (${justArmedStopsCount})`}</span>
+                              <span className="truncate">{`Armed (${justArmedStopsCount})`}</span>
                             </>
                           ) : (
                             <>

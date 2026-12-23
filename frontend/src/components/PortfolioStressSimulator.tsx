@@ -5,10 +5,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  Check,
+  Copy,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Zap,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -18,6 +21,7 @@ import {
   DEFAULT_USD_HKD_FX,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export interface PortfolioStressRowInput {
@@ -77,6 +81,53 @@ export const SHOCK_PRESETS: readonly ShockPreset[] = [
   { id: "0", label: "Flat 0%", value: 0 },
   { id: "5", label: "Rally +5%", value: 5 },
 ] as const;
+
+export interface MacroStressScenario {
+  id: "hk-tech" | "us-ai" | "fed-shock";
+  label: string;
+  subtitle: string;
+  usShockPct: number;
+  hkShockPct: number;
+  fxRate: number;
+}
+
+export const MACRO_STRESS_SCENARIOS: readonly MacroStressScenario[] = [
+  {
+    id: "hk-tech",
+    label: "HK Tech Selloff",
+    subtitle: "US -3% · HKEX -10% · FX 7.84",
+    usShockPct: -3,
+    hkShockPct: -10,
+    fxRate: 7.84,
+  },
+  {
+    id: "us-ai",
+    label: "US AI Correction",
+    subtitle: "US -12% · HKEX -4% · FX 7.80",
+    usShockPct: -12,
+    hkShockPct: -4,
+    fxRate: 7.8,
+  },
+  {
+    id: "fed-shock",
+    label: "Fed Hawkish Shock",
+    subtitle: "US -8% · HKEX -8% · FX 7.85",
+    usShockPct: -8,
+    hkShockPct: -8,
+    fxRate: 7.85,
+  },
+] as const;
+
+export interface PortfolioStressMarkdownInput {
+  result: PortfolioStressResult;
+  displayCurrency: PortfolioCurrency;
+  usShockPct: number;
+  hkShockPct: number;
+  liveFxRate: number;
+  simulatedFxRate: number;
+  activeScenario?: Pick<MacroStressScenario, "id" | "label" | "subtitle"> | null;
+  now?: Date;
+}
 
 const MIN_FX = 7.75;
 const MAX_FX = 7.85;
@@ -163,6 +214,141 @@ function polarityColor(value: number): string {
   if (value > 0.005) return "var(--al-green-fg)";
   if (value < -0.005) return "var(--al-red-fg)";
   return "var(--al-on-surface-muted)";
+}
+
+function formatIsoDate(now?: Date): string {
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  return safeDate.toISOString().slice(0, 10);
+}
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function matchMacroStressScenario(
+  usShockPct: number,
+  hkShockPct: number,
+  simulatedFxRate: number,
+): MacroStressScenario | null {
+  return (
+    MACRO_STRESS_SCENARIOS.find(
+      (scenario) =>
+        Math.abs(usShockPct - scenario.usShockPct) < FLOAT_EPSILON &&
+        Math.abs(hkShockPct - scenario.hkShockPct) < FLOAT_EPSILON &&
+        Math.abs(simulatedFxRate - scenario.fxRate) < 0.004,
+    ) ?? null
+  );
+}
+
+/**
+ * Pure Markdown risk memo generator for the active Portfolio Stress Lab scenario.
+ */
+export function buildPortfolioStressMarkdown(
+  input: PortfolioStressMarkdownInput,
+): string {
+  const {
+    result,
+    displayCurrency,
+    usShockPct,
+    hkShockPct,
+    liveFxRate,
+    simulatedFxRate,
+    activeScenario,
+    now,
+  } = input;
+
+  const isoDate = formatIsoDate(now);
+  const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
+  const safeLiveFx =
+    Number.isFinite(liveFxRate) && liveFxRate > 0
+      ? liveFxRate
+      : DEFAULT_USD_HKD_FX;
+  const safeSimFx =
+    Number.isFinite(simulatedFxRate) && simulatedFxRate > 0
+      ? simulatedFxRate
+      : safeLiveFx;
+  const safeUsShock = Number.isFinite(usShockPct) ? usShockPct : 0;
+  const safeHkShock = Number.isFinite(hkShockPct) ? hkShockPct : 0;
+
+  const resolvedScenario =
+    activeScenario !== undefined
+      ? activeScenario
+      : matchMacroStressScenario(safeUsShock, safeHkShock, safeSimFx);
+
+  const isUnshocked =
+    Math.abs(safeUsShock) < FLOAT_EPSILON &&
+    Math.abs(safeHkShock) < FLOAT_EPSILON &&
+    Math.abs(safeSimFx - safeLiveFx) <= 0.004;
+
+  const scenarioLabel = resolvedScenario
+    ? resolvedScenario.label
+    : isUnshocked
+      ? "Baseline (0.0%)"
+      : "Custom Shock";
+
+  const fxLine =
+    Math.abs(safeSimFx - safeLiveFx) > 0.004
+      ? `${safeSimFx.toFixed(2)} (live ${safeLiveFx.toFixed(2)})`
+      : safeSimFx.toFixed(2);
+
+  const lines: string[] = [
+    `# MarketPulse Portfolio Stress Report (${isoDate})`,
+    "",
+    "## Active Shock Assumptions",
+    `- **Scenario:** ${scenarioLabel}`,
+    `- **US Equity Shock:** ${fmtShockLabel(safeUsShock)}`,
+    `- **HKEX Equity Shock:** ${fmtShockLabel(safeHkShock)}`,
+    `- **USD/HKD Rate:** ${fxLine}`,
+    `- **Display Currency:** ${displayCurrency}`,
+    "",
+    "## Stressed Equity & Drawdown Delta",
+    "| Metric | Value |",
+    "| --- | ---: |",
+    `| Base Equity | ${fmtWholeMoney(result.baseEquityDisplay, displayPrefix)} |`,
+    `| Stressed Equity | ${fmtWholeMoney(result.stressedEquityDisplay, displayPrefix)} |`,
+    `| Equity Delta | ${fmtSignedWholeMoney(result.deltaDisplay, displayPrefix)} (${fmtSignedPct(result.deltaPct)}) |`,
+    `| Stressed Unrealized P&L | ${fmtSignedMoney(result.stressedUnrealizedPnlDisplay, displayPrefix)} (${fmtSignedPct(result.stressedUnrealizedPnlPct)}) |`,
+    `| Stops Breached | ${result.breachedStops.length} / ${result.totalWithStops} |`,
+    "",
+    "## Breached Stops",
+  ];
+
+  if (result.breachedStops.length > 0) {
+    lines.push(
+      "| Ticker | Stop Level | Stressed Spot | Shock |",
+      "| --- | ---: | ---: | ---: |",
+    );
+    for (const item of result.breachedStops) {
+      lines.push(
+        `| ${escapeMarkdownCell(item.ticker)} | ${fmtPrice(item.stopPrice, item.currencyPrefix)} | ${fmtPrice(item.stressedSpot, item.currencyPrefix)} | ${fmtShockLabel(item.shockPct)} |`,
+      );
+    }
+  } else if (result.totalWithStops > 0) {
+    lines.push(
+      `_No stops breached (0 / ${result.totalWithStops} protected holdings triggered)._`,
+    );
+  } else {
+    lines.push("_No stop-loss levels configured across portfolio holdings._");
+  }
+
+  lines.push("", "## Unprotected Holdings (No Stop Set)");
+  if (result.noStopHoldings.length > 0) {
+    const count = result.noStopHoldings.length;
+    lines.push(
+      `> Warning: ${count} ${count === 1 ? "holding has" : "holdings have"} no stop-loss level configured.`,
+      "",
+    );
+    for (const item of result.noStopHoldings) {
+      lines.push(
+        `- **${item.ticker}** — Stressed Spot ${fmtPrice(item.stressedSpot, item.currencyPrefix)} (no stop set)`,
+      );
+    }
+  } else {
+    lines.push("_All holdings are protected by configured stop-loss levels._");
+  }
+
+  return lines.join("\n");
 }
 
 /**
@@ -320,18 +506,36 @@ export function PortfolioStressSimulator({
   const [splitMode, setSplitMode] = useState<boolean>(false);
   const [usShock, setUsShock] = useState<number>(0);
   const [hkShock, setHkShock] = useState<number>(0);
-  const [simulatedFx, setSimulatedFx] = useState<number>(defaultFx);
-  const fxTouchedRef = useRef<boolean>(false);
+  const [fxOverride, setFxOverride] = useState<number | null>(null);
+  const [copiedReport, setCopiedReport] = useState<boolean>(false);
 
-  // Sync default live FX rate unless the trader has manually moved the FX slider.
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+
   useEffect(() => {
-    if (!fxTouchedRef.current) {
-      setSimulatedFx(clampFx(liveFxRate));
-    }
-  }, [liveFxRate]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
+  const simulatedFx = fxOverride ?? defaultFx;
   const effectiveUsShock = splitMode ? usShock : unifiedShock;
   const effectiveHkShock = splitMode ? hkShock : unifiedShock;
+
+  const activeMacroScenario = useMemo(
+    () =>
+      matchMacroStressScenario(
+        effectiveUsShock,
+        effectiveHkShock,
+        simulatedFx,
+      ),
+    [effectiveUsShock, effectiveHkShock, simulatedFx],
+  );
 
   const stress = useMemo(
     () =>
@@ -377,18 +581,27 @@ export function PortfolioStressSimulator({
     playDeskSound("tick");
   }
 
+  function handleMacroScenarioClick(scenario: MacroStressScenario) {
+    const midpoint =
+      Math.round(((scenario.usShockPct + scenario.hkShockPct) / 2) * 2) / 2;
+    setSplitMode(true);
+    setUnifiedShock(midpoint);
+    setUsShock(scenario.usShockPct);
+    setHkShock(scenario.hkShockPct);
+    setFxOverride(clampFx(scenario.fxRate));
+    playDeskSound("tick");
+  }
+
   function handleToggleSplitMode() {
-    setSplitMode((prev) => {
-      const next = !prev;
-      if (next) {
-        setUsShock(unifiedShock);
-        setHkShock(unifiedShock);
-      } else {
-        const midpoint = Math.round(((usShock + hkShock) / 2) * 2) / 2;
-        setUnifiedShock(midpoint);
-      }
-      return next;
-    });
+    const next = !splitMode;
+    setSplitMode(next);
+    if (next) {
+      setUsShock(unifiedShock);
+      setHkShock(unifiedShock);
+    } else {
+      const midpoint = Math.round(((usShock + hkShock) / 2) * 2) / 2;
+      setUnifiedShock(midpoint);
+    }
     playDeskSound("tick");
   }
 
@@ -396,9 +609,33 @@ export function PortfolioStressSimulator({
     setUnifiedShock(0);
     setUsShock(0);
     setHkShock(0);
-    fxTouchedRef.current = false;
-    setSimulatedFx(defaultFx);
+    setFxOverride(null);
     playDeskSound("tick");
+  }
+
+  async function handleCopyReport() {
+    const markdown = buildPortfolioStressMarkdown({
+      result: stress,
+      displayCurrency,
+      usShockPct: effectiveUsShock,
+      hkShockPct: effectiveHkShock,
+      liveFxRate: defaultFx,
+      simulatedFxRate: simulatedFx,
+      activeScenario: activeMacroScenario,
+    });
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedReport(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedReport(false);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
   }
 
   return (
@@ -435,17 +672,52 @@ export function PortfolioStressSimulator({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="portfolio-split-shock-toggle"
             data-active={splitMode ? "true" : "false"}
             aria-pressed={splitMode}
             onClick={handleToggleSplitMode}
-            className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
           >
             <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{splitMode ? "Split US / HKEX: ON" : "Split US / HKEX"}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="stress-copy-report-btn"
+            onClick={() => void handleCopyReport()}
+            title="Copy Portfolio Stress Report as Markdown"
+            aria-label={
+              copiedReport
+                ? "Copied Portfolio Stress Report as Markdown"
+                : "Copy Portfolio Stress Report as Markdown"
+            }
+            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              copiedReport
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedReport ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied report</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Report</span>
+              </>
+            )}
           </button>
 
           {showResetButton && (
@@ -453,7 +725,7 @@ export function PortfolioStressSimulator({
               type="button"
               data-testid="portfolio-stress-reset-btn"
               onClick={handleReset}
-              className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>Reset to 0%</span>
@@ -475,12 +747,66 @@ export function PortfolioStressSimulator({
               data-testid={`portfolio-shock-preset-${preset.id}`}
               data-active={isActive ? "true" : "false"}
               onClick={() => handlePresetClick(preset.value)}
-              className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               {preset.label}
             </button>
           );
         })}
+      </div>
+
+      {/* 3 One-Click HK/US Macro Crash Scenario Presets */}
+      <div
+        data-testid="stress-scenario-presets"
+        role="group"
+        aria-label="HK/US Macro Crash Scenarios"
+        className="al-print-hide print:hidden min-w-0 max-w-full space-y-1.5"
+      >
+        <div className="flex items-center gap-1.5">
+          <Zap
+            className="size-3 shrink-0 text-[var(--al-gold)]"
+            aria-hidden="true"
+          />
+          <span className="al-eyebrow">HK/US Macro Crash Scenarios</span>
+        </div>
+        <div className="flex min-w-0 max-w-full flex-wrap items-stretch gap-2">
+          {MACRO_STRESS_SCENARIOS.map((scenario) => {
+            const isActive = activeMacroScenario?.id === scenario.id;
+            return (
+              <button
+                key={scenario.id}
+                type="button"
+                data-testid={`stress-scenario-${scenario.id}`}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                onClick={() => handleMacroScenarioClick(scenario)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 flex-col items-start gap-0.5 rounded-xl border px-3 py-2 text-left transition-all cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "al-gold-gradient border-transparent"
+                    : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50",
+                )}
+              >
+                <span className="text-xs font-bold leading-tight">
+                  {scenario.label}
+                </span>
+                <span
+                  className={cn(
+                    "font-mono text-[10px] font-medium tabular-nums leading-tight",
+                    isActive && "opacity-90",
+                  )}
+                  style={
+                    isActive
+                      ? undefined
+                      : { color: "var(--al-on-surface-muted)" }
+                  }
+                >
+                  {scenario.subtitle}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Sliders Grid */}
@@ -639,8 +965,7 @@ export function PortfolioStressSimulator({
             onChange={(e) => {
               const val = Number(e.target.value);
               if (Number.isFinite(val)) {
-                fxTouchedRef.current = true;
-                setSimulatedFx(clampFx(val));
+                setFxOverride(clampFx(val));
               }
             }}
             className="h-2 w-full cursor-pointer accent-[var(--al-gold)]"

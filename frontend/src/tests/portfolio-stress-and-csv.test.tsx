@@ -18,12 +18,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildPortfolioStressMarkdown,
   computePortfolioStress,
+  MACRO_STRESS_SCENARIOS,
   PortfolioStressSimulator,
   type PortfolioStressRowInput,
 } from "@/components/PortfolioStressSimulator";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import {
   clearAllLevelAlerts,
   LEVEL_ALERTS_STORAGE_KEY,
@@ -792,6 +795,393 @@ describe("PortfolioCopilotPanel CSV Export/Import modal & Stress Simulator wirin
       shares: 400,
       avgCost: 350,
       currency: "HKD",
+    });
+  });
+});
+
+// ── 4. Cycle 93C: Macro Crash Scenarios & Copy Stress Report (.md) ───────────
+
+describe("Cycle 93C: Macro Crash Scenarios & Copy Stress Report (.md)", () => {
+  const macroTestRows: PortfolioStressRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 200,
+      avgCost: 340,
+      spotPrice: 350, // -10% -> 315 <= 318 (breached); -8% -> 322 (safe); -4% -> 336 (safe)
+      stopPrice: 318,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 100,
+      avgCost: 130,
+      spotPrice: 140, // unprotected (no stop)
+      stopPrice: null,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 10,
+      avgCost: 420,
+      spotPrice: 440, // -12% -> 387.2 <= 410 (breached); -8% -> 404.8 <= 410 (breached); -3% -> 426.8 (safe)
+      stopPrice: 410,
+    },
+  ];
+
+  it("activates Split US/HKEX mode with exact shocks, FX peg, live equity/stops, aria-pressed, and tick audio for all 3 macro crash scenarios", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioStressSimulator
+        rows={macroTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    expect(MACRO_STRESS_SCENARIOS.map((s) => s.id)).toEqual([
+      "hk-tech",
+      "us-ai",
+      "fed-shock",
+    ]);
+
+    const presetsContainer = screen.getByTestId("stress-scenario-presets");
+    expect(presetsContainer).toBeInTheDocument();
+    expect(presetsContainer.className).toContain("print:hidden");
+
+    const hkTechBtn = screen.getByTestId("stress-scenario-hk-tech");
+    const usAiBtn = screen.getByTestId("stress-scenario-us-ai");
+    const fedShockBtn = screen.getByTestId("stress-scenario-fed-shock");
+
+    // Baseline: none matched
+    expect(hkTechBtn).toHaveAttribute("aria-pressed", "false");
+    expect(usAiBtn).toHaveAttribute("aria-pressed", "false");
+    expect(fedShockBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 1. HK Tech Selloff: Split ON -> US -3%, HKEX -10%, USD/HKD 7.84 -> 0700.HK stop breached, MSFT safe
+    fireEvent.click(hkTechBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      screen.getByTestId("portfolio-split-shock-toggle"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      (screen.getByTestId("portfolio-us-shock-slider") as HTMLInputElement).value,
+    ).toBe("-3");
+    expect(
+      (screen.getByTestId("portfolio-hk-shock-slider") as HTMLInputElement).value,
+    ).toBe("-10");
+    expect(
+      Number(
+        (screen.getByTestId("portfolio-fx-slider") as HTMLInputElement).value,
+      ),
+    ).toBeCloseTo(7.84, 2);
+    expect(screen.getByTestId("portfolio-us-shock-readout")).toHaveTextContent(
+      "-3.0%",
+    );
+    expect(screen.getByTestId("portfolio-hk-shock-readout")).toHaveTextContent(
+      "-10.0%",
+    );
+    expect(screen.getByTestId("portfolio-fx-readout")).toHaveTextContent("7.84");
+    expect(hkTechBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hkTechBtn).toHaveAttribute("data-active", "true");
+    expect(hkTechBtn.className).toContain("al-gold-gradient");
+    expect(usAiBtn).toHaveAttribute("aria-pressed", "false");
+    expect(fedShockBtn).toHaveAttribute("aria-pressed", "false");
+
+    const expectedHkTech = computePortfolioStress({
+      rows: macroTestRows,
+      idleCashUsd: 10000,
+      idleCashHkd: 50000,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      usShockPct: -3,
+      hkShockPct: -10,
+    });
+    expect(screen.getByTestId("portfolio-stress-equity")).toHaveTextContent(
+      `HK$${Math.round(expectedHkTech.stressedEquityDisplay).toLocaleString("en-US")}`,
+    );
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("1 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-breach-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-stress-breach-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // 2. US AI Correction: Split ON -> US -12%, HKEX -4%, USD/HKD 7.80 -> MSFT stop breached, 0700.HK safe
+    fireEvent.click(usAiBtn);
+    expect(
+      (screen.getByTestId("portfolio-us-shock-slider") as HTMLInputElement).value,
+    ).toBe("-12");
+    expect(
+      (screen.getByTestId("portfolio-hk-shock-slider") as HTMLInputElement).value,
+    ).toBe("-4");
+    expect(
+      Number(
+        (screen.getByTestId("portfolio-fx-slider") as HTMLInputElement).value,
+      ),
+    ).toBeCloseTo(7.8, 2);
+    expect(screen.getByTestId("portfolio-fx-readout")).toHaveTextContent("7.80");
+    expect(usAiBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hkTechBtn).toHaveAttribute("aria-pressed", "false");
+    expect(fedShockBtn).toHaveAttribute("aria-pressed", "false");
+
+    const expectedUsAi = computePortfolioStress({
+      rows: macroTestRows,
+      idleCashUsd: 10000,
+      idleCashHkd: 50000,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.8,
+      usShockPct: -12,
+      hkShockPct: -4,
+    });
+    expect(screen.getByTestId("portfolio-stress-equity")).toHaveTextContent(
+      `HK$${Math.round(expectedUsAi.stressedEquityDisplay).toLocaleString("en-US")}`,
+    );
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("1 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-breach-MSFT"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-stress-breach-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    // 3. Fed Hawkish Shock: Split ON -> US -8%, HKEX -8%, USD/HKD 7.85 (weak-side peg) -> MSFT breached, 0700.HK safe
+    fireEvent.click(fedShockBtn);
+    expect(
+      (screen.getByTestId("portfolio-us-shock-slider") as HTMLInputElement).value,
+    ).toBe("-8");
+    expect(
+      (screen.getByTestId("portfolio-hk-shock-slider") as HTMLInputElement).value,
+    ).toBe("-8");
+    expect(
+      Number(
+        (screen.getByTestId("portfolio-fx-slider") as HTMLInputElement).value,
+      ),
+    ).toBeCloseTo(7.85, 2);
+    expect(screen.getByTestId("portfolio-fx-readout")).toHaveTextContent("7.85");
+    expect(fedShockBtn).toHaveAttribute("aria-pressed", "true");
+    expect(usAiBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkTechBtn).toHaveAttribute("aria-pressed", "false");
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+
+    const expectedFedShock = computePortfolioStress({
+      rows: macroTestRows,
+      idleCashUsd: 10000,
+      idleCashHkd: 50000,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.85,
+      usShockPct: -8,
+      hkShockPct: -8,
+    });
+    expect(screen.getByTestId("portfolio-stress-equity")).toHaveTextContent(
+      `HK$${Math.round(expectedFedShock.stressedEquityDisplay).toLocaleString("en-US")}`,
+    );
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("1 / 2 stops breached");
+
+    // Dragging a slider away un-highlights active macro scenario cleanly
+    fireEvent.change(screen.getByTestId("portfolio-us-shock-slider"), {
+      target: { value: "-6" },
+    });
+    expect(fedShockBtn).toHaveAttribute("aria-pressed", "false");
+    expect(fedShockBtn).toHaveAttribute("data-active", "false");
+  });
+
+  it("buildPortfolioStressMarkdown produces accurate assumptions, stressed equity, breached stops table, and unprotected holdings warning", () => {
+    const result = computePortfolioStress({
+      rows: macroTestRows,
+      idleCashUsd: 10000,
+      idleCashHkd: 50000,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      usShockPct: -3,
+      hkShockPct: -10,
+    });
+
+    const markdown = buildPortfolioStressMarkdown({
+      result,
+      displayCurrency: "HKD",
+      usShockPct: -3,
+      hkShockPct: -10,
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      now: new Date("2026-12-23T08:00:00Z"),
+    });
+
+    expect(markdown).toContain(
+      "# MarketPulse Portfolio Stress Report (2026-12-23)",
+    );
+    expect(markdown).toContain("**Scenario:** HK Tech Selloff");
+    expect(markdown).toContain("**US Equity Shock:** -3.0%");
+    expect(markdown).toContain("**HKEX Equity Shock:** -10.0%");
+    expect(markdown).toContain("**USD/HKD Rate:** 7.84 (live 7.78)");
+    expect(markdown).toContain(
+      `| Base Equity | HK$${Math.round(result.baseEquityDisplay).toLocaleString("en-US")} |`,
+    );
+    expect(markdown).toContain(
+      `| Stressed Equity | HK$${Math.round(result.stressedEquityDisplay).toLocaleString("en-US")} |`,
+    );
+    expect(markdown).toContain("| Stops Breached | 1 / 2 |");
+    expect(markdown).toContain("| 0700.HK | HK$318.00 | HK$315.00 | -10.0% |");
+    expect(markdown).toContain(
+      "> Warning: 1 holding has no stop-loss level configured.",
+    );
+    expect(markdown).toContain(
+      "- **NVDA** — Stressed Spot $135.80 (no stop set)",
+    );
+  });
+
+  it("buildPortfolioStressMarkdown handles all-protected zero-breach USD portfolios cleanly", () => {
+    const protectedRows: PortfolioStressRowInput[] = [
+      {
+        ticker: "MSFT",
+        currency: "USD",
+        currencyPrefix: "$",
+        shares: 20,
+        avgCost: 400,
+        spotPrice: 440,
+        stopPrice: 380,
+      },
+    ];
+
+    const result = computePortfolioStress({
+      rows: protectedRows,
+      idleCashUsd: 5000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      liveFxRate: 7.8,
+      simulatedFxRate: 7.8,
+      usShockPct: 0,
+      hkShockPct: 0,
+    });
+
+    const markdown = buildPortfolioStressMarkdown({
+      result,
+      displayCurrency: "USD",
+      usShockPct: 0,
+      hkShockPct: 0,
+      liveFxRate: 7.8,
+      simulatedFxRate: 7.8,
+      now: new Date("2026-12-23T00:00:00Z"),
+    });
+
+    expect(markdown).toContain("**Scenario:** Baseline (0.0%)");
+    expect(markdown).toContain("**USD/HKD Rate:** 7.80");
+    expect(markdown).toContain("**Display Currency:** USD");
+    expect(markdown).toContain(
+      "_No stops breached (0 / 1 protected holdings triggered)._",
+    );
+    expect(markdown).toContain(
+      "_All holdings are protected by configured stop-loss levels._",
+    );
+  });
+
+  it("copies live Markdown reflecting active macro scenario, flips to emerald Copied report with zero duplicate checkmark text, fires tick audio, and has zero al-glass", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    const { container } = render(
+      <PortfolioStressSimulator
+        rows={macroTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    // Zero .al-glass invariant across entire rendered simulator subtree
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+
+    const copyBtn = screen.getByTestId("stress-copy-report-btn");
+    expect(copyBtn).toHaveTextContent("Copy Report");
+    expect(copyBtn.className).toContain("print:hidden");
+
+    // Select HK Tech Selloff first, then click Copy Report
+    fireEvent.click(screen.getByTestId("stress-scenario-hk-tech"));
+    soundSpy.mockClear();
+
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copiedMarkdown).toContain("# MarketPulse Portfolio Stress Report (");
+    expect(copiedMarkdown).toContain("**Scenario:** HK Tech Selloff");
+    expect(copiedMarkdown).toContain("**US Equity Shock:** -3.0%");
+    expect(copiedMarkdown).toContain("**HKEX Equity Shock:** -10.0%");
+    expect(copiedMarkdown).toContain("**USD/HKD Rate:** 7.84 (live 7.78)");
+    expect(copiedMarkdown).toContain("0700.HK");
+    expect(copiedMarkdown).toContain("NVDA");
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(copyBtn).toHaveTextContent("Copied report");
+    // Strictly ZERO duplicate literal checkmark next to SVG <Check /> icon
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelector("svg")).not.toBeNull();
+    expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+    // After 2 seconds, cleanly resets back to Copy Report
+    await act(async () => {
+      vi.advanceTimersByTime(2050);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Report");
+    expect(copyBtn.style.backgroundColor).toBe("");
+  });
+
+  it("cleans up pending Copy Report feedback timeout cleanly on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+
+    const { unmount } = render(
+      <PortfolioStressSimulator
+        rows={macroTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("stress-copy-report-btn");
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copyBtn).toHaveTextContent("Copied report");
+    expect(vi.getTimerCount()).toBe(1);
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Advancing past the 2s timer after unmount should never throw or warn
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
     });
   });
 });

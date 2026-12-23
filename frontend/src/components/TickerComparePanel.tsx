@@ -10,6 +10,7 @@ import {
   Bell,
   BellRing,
   BookmarkPlus,
+  Briefcase,
   Calendar,
   Check,
   ClipboardCheck,
@@ -17,10 +18,12 @@ import {
   ImageDown,
   MessageSquareText,
   Minus,
+  NotebookPen,
   Scale,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
   TrendingDown,
   TrendingUp,
   X,
@@ -40,11 +43,26 @@ import {
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker } from "@/lib/market-context";
 import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
   extractPriceLevels,
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
 import { downloadCompareShareCardPng } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   useTradeJournal,
@@ -2126,6 +2144,50 @@ function resolveLegJournalStance(metrics: ColumnMetrics): Signal {
   return "NEUTRAL";
 }
 
+function formatShares(shares: number): string {
+  if (!Number.isFinite(shares) || shares <= 0) return "0";
+  return Number.isInteger(shares)
+    ? shares.toLocaleString("en-US")
+    : shares.toLocaleString("en-US", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      });
+}
+
+function extractHkexNumericCode(rawTicker: string): number | null {
+  const compact = normalizePortfolioTicker(rawTicker);
+  if (!compact) return null;
+  const match = compact.match(/^(\d{1,5})(?:\.HK)?$/);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(num) || num <= 0 || num > 99999) return null;
+  return num;
+}
+
+function formatCanonicalHkexCode(num: number): string {
+  const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+  return `${padded}.HK`;
+}
+
+function lookupHoldingByTicker(
+  holdingByTicker: ReadonlyMap<string, PortfolioHolding>,
+  ticker: string,
+): PortfolioHolding | null {
+  const normalized = normalizePortfolioTicker(ticker);
+  if (!normalized) return null;
+  const exact = holdingByTicker.get(normalized);
+  if (exact) return exact;
+  const hkNum = extractHkexNumericCode(normalized);
+  if (hkNum != null) {
+    return (
+      holdingByTicker.get(formatCanonicalHkexCode(hkNum)) ??
+      holdingByTicker.get(`${hkNum}.HK`) ??
+      null
+    );
+  }
+  return null;
+}
+
 function CompareColumnCard({
   role,
   metrics,
@@ -2133,6 +2195,9 @@ function CompareColumnCard({
   activeJournalCount = 0,
   catalystPill = null,
   move1dPill = null,
+  ownedHolding = null,
+  isPinned = false,
+  savedNote = null,
   loading = false,
   onSelectPrimary,
   onOpenTradePlan,
@@ -2143,6 +2208,9 @@ function CompareColumnCard({
   activeJournalCount?: number;
   catalystPill?: CompareCatalystPill | null;
   move1dPill?: CompareMove1dPill | null;
+  ownedHolding?: PortfolioHolding | null;
+  isPinned?: boolean;
+  savedNote?: TickerNoteEntry | null;
   loading?: boolean;
   onSelectPrimary?: (ticker: string) => void;
   onOpenTradePlan: (
@@ -2221,6 +2289,13 @@ function CompareColumnCard({
   const isJustLogged = loggedTicker === metrics.ticker;
   const hasActiveJournalPlan = activeJournalCount > 0;
   const showLogPlan = !loading && hasCards && tradePlanDraft != null;
+
+  function handleToggleLegPin() {
+    const sym = normalizePinnedTicker(metrics.ticker);
+    if (!sym) return;
+    togglePinnedTicker(sym);
+    playDeskSound("tick");
+  }
 
   function handleToggleLegAlerts() {
     if (!metrics.ticker) return;
@@ -2330,27 +2405,79 @@ function CompareColumnCard({
         }}
       />
 
-      {/* Column Header: Ticker + Subtitle + Role Pill + Arm Alerts + Ask Chat */}
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-[120px] max-w-full flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-mono text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
-              {metrics.ticker}
-            </h3>
-            <Pill
-              variant={isPrimary ? "gold" : "gray"}
-              className="normal-case"
-            >
-              {isPrimary ? "Primary" : "Peer"}
-            </Pill>
+      {/* Column Header: Ticker + Role + In Book + Subtitle + Pin + Arm Alerts + Log Plan + Ask Chat */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-[120px] max-w-full flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="font-mono text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+                {metrics.ticker}
+              </h3>
+              <Pill
+                variant={isPrimary ? "gold" : "gray"}
+                className="shrink-0 whitespace-nowrap normal-case"
+              >
+                {isPrimary ? "Primary" : "Peer"}
+              </Pill>
+              {ownedHolding ? (
+                <Link
+                  href="/portfolio"
+                  data-testid={`compare-in-book-${metrics.ticker}`}
+                  title={`${metrics.ticker} in Personal Portfolio (${formatShares(ownedHolding.shares)} sh) — Open Portfolio`}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-600/40 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+                >
+                  <Briefcase
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="tabular-nums">
+                    {`In Book · ${formatShares(ownedHolding.shares)} sh`}
+                  </span>
+                </Link>
+              ) : null}
+            </div>
+            <p className="mt-0.5 truncate text-xs text-[var(--al-on-surface-muted)]">
+              {metrics.subtitle}
+            </p>
           </div>
-          <p className="mt-0.5 truncate text-xs text-[var(--al-on-surface-muted)]">
-            {metrics.subtitle}
-          </p>
-        </div>
 
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-          {showArmAlerts ? (
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            {metrics.ticker ? (
+              <button
+                type="button"
+                data-testid={`compare-pin-btn-${metrics.ticker}`}
+                aria-pressed={isPinned}
+                aria-label={
+                  isPinned
+                    ? `Unpin ${metrics.ticker} from Pinned Ideas`
+                    : `Pin ${metrics.ticker} to Pinned Ideas`
+                }
+                onClick={handleToggleLegPin}
+                title={
+                  isPinned
+                    ? `Unpin ${metrics.ticker}`
+                    : `Pin ${metrics.ticker} to Pinned Ideas`
+                }
+                style={isPinned ? { color: "var(--al-gold)" } : undefined}
+                className={cn(
+                  "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isPinned
+                    ? "border-[var(--al-gold)]/65 bg-[#fef9eb] hover:border-[var(--al-gold)] dark:border-[#d4af37]/60 dark:bg-[#241d0c]"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                )}
+              >
+                <Star
+                  className={cn("size-3 shrink-0", isPinned && "fill-current")}
+                  fill={isPinned ? "currentColor" : "none"}
+                  style={isPinned ? { color: "var(--al-gold)" } : undefined}
+                  aria-hidden="true"
+                />
+                <span>{isPinned ? "Pinned" : "Pin"}</span>
+              </button>
+            ) : null}
+
+            {showArmAlerts ? (
             <button
               type="button"
               data-testid={`compare-arm-alerts-${role}`}
@@ -2477,6 +2604,28 @@ function CompareColumnCard({
             <span>Ask Chat</span>
           </button>
         </div>
+        </div>
+
+        {/* Saved Private Thesis Note Snippet (hidden when absent) */}
+        {savedNote ? (
+          <div
+            data-testid={`compare-note-${metrics.ticker}`}
+            title={savedNote.note}
+            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-amber-600/35 bg-[#fef9eb] px-2.5 py-1.5 text-[11.5px] leading-snug text-slate-900 dark:border-[#d4af37]/40 dark:bg-[#241d0c] dark:text-slate-100"
+          >
+            <NotebookPen
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 line-clamp-1 break-words">
+              <span className="font-semibold">My note:</span>{" "}
+              <span className="text-[var(--al-on-surface-muted)]">
+                {savedNote.note}
+              </span>
+            </span>
+          </div>
+        ) : null}
       </div>
 
       {loading ? (
@@ -3356,6 +3505,60 @@ export function TickerComparePanel({
   );
 
   const journalEntries = useTradeJournal();
+  const portfolioState = usePortfolioState();
+  const holdingByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const normalized = normalizePortfolioTicker(holding.ticker);
+      if (!normalized) continue;
+      map.set(normalized, holding);
+      const hkNum = extractHkexNumericCode(normalized);
+      if (hkNum != null) {
+        const paddedKey = formatCanonicalHkexCode(hkNum);
+        const shortKey = `${hkNum}.HK`;
+        if (!map.has(paddedKey)) map.set(paddedKey, holding);
+        if (!map.has(shortKey)) map.set(shortKey, holding);
+      }
+    }
+    return map;
+  }, [portfolioState.holdings]);
+
+  const primaryHolding = useMemo(
+    () => lookupHoldingByTicker(holdingByTicker, normalizedPrimary),
+    [holdingByTicker, normalizedPrimary],
+  );
+  const peerHolding = useMemo(
+    () => lookupHoldingByTicker(holdingByTicker, peerTicker),
+    [holdingByTicker, peerTicker],
+  );
+
+  const pinnedTickers = usePinnedTickers();
+  const pinnedSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const sym of pinnedTickers) {
+      const normalized = normalizePinnedTicker(sym);
+      if (normalized) set.add(normalized);
+    }
+    return set;
+  }, [pinnedTickers]);
+
+  const primaryPinned = Boolean(
+    normalizedPrimary && pinnedSet.has(normalizePinnedTicker(normalizedPrimary)),
+  );
+  const peerPinned = Boolean(
+    peerTicker && pinnedSet.has(normalizePinnedTicker(peerTicker)),
+  );
+
+  const tickerNotes = useTickerNotes();
+  const primarySavedNote = useMemo<TickerNoteEntry | null>(() => {
+    const key = normalizeNoteTicker(normalizedPrimary);
+    return key ? (tickerNotes[key] ?? null) : null;
+  }, [tickerNotes, normalizedPrimary]);
+  const peerSavedNote = useMemo<TickerNoteEntry | null>(() => {
+    const key = normalizeNoteTicker(peerTicker);
+    return key ? (tickerNotes[key] ?? null) : null;
+  }, [tickerNotes, peerTicker]);
   const primaryActiveJournalCount = useMemo(() => {
     if (!normalizedPrimary) return 0;
     let count = 0;
@@ -3832,6 +4035,9 @@ export function TickerComparePanel({
           activeJournalCount={primaryActiveJournalCount}
           catalystPill={primaryCatalystPill}
           move1dPill={primaryMove1dPill}
+          ownedHolding={primaryHolding}
+          isPinned={primaryPinned}
+          savedNote={primarySavedNote}
           loading={primaryLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}
@@ -3843,6 +4049,9 @@ export function TickerComparePanel({
           activeJournalCount={peerActiveJournalCount}
           catalystPill={peerCatalystPill}
           move1dPill={peerMove1dPill}
+          ownedHolding={peerHolding}
+          isPinned={peerPinned}
+          savedNote={peerSavedNote}
           loading={peerSignalsQuery.isLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}

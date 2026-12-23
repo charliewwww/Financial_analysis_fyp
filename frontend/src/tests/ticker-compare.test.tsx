@@ -4445,3 +4445,444 @@ describe("TickerComparePanel Share Compare PNG Card, Magnetic Hover & Opt-In Aud
     }
   });
 });
+
+// ── 12. Portfolio, Pin & Private-Note Awareness on Compare Legs (Cycle 93A) ──
+
+describe("TickerComparePanel Portfolio, Pin & Private-Note Awareness (Cycle 93A)", () => {
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+  const fetchMarketQuotesMock = vi.fn();
+
+  async function createIsolatedCompareWrapper() {
+    const { MarketProvider: FreshMarketProvider } = await import(
+      "@/lib/market-context"
+    );
+    const { OvernightProvider: FreshOvernightProvider } = await import(
+      "@/components/overnight/OvernightContext"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function IsolatedCompareWrapper({
+      children,
+    }: {
+      children: React.ReactNode;
+    }) {
+      return (
+        <QueryClientProvider client={qc}>
+          <FreshMarketProvider>
+            <FreshOvernightProvider>{children}</FreshOvernightProvider>
+          </FreshMarketProvider>
+        </QueryClientProvider>
+      );
+    };
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    window.localStorage.clear();
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    fetchMarketQuotesMock.mockReset();
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [],
+    });
+    fetchMarketQuotesMock.mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766448000,
+      count: 0,
+      rows: [],
+    });
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CARDS,
+          total: TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+    vi.doMock("@/lib/api", () => ({
+      fetchSignals: fetchSignalsMock,
+      fetchSignalCard: fetchSignalCardMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+      fetchMarketQuotes: fetchMarketQuotesMock,
+    }));
+  });
+
+  afterEach(() => {
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  it("toggles compare-pin-btn live on both US (NVDA) and HKEX (0700.HK) legs, syncs pinned-tickers-store, plays playDeskSound('tick'), respects print:hidden, and has zero nested a button", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    pinnedStore.clearPinnedTickers();
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      const { container } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Tencent 騰訊",
+        ),
+      ).toBeInTheDocument();
+
+      const nvdaPinBtn = screen.getByTestId("compare-pin-btn-NVDA");
+      const hkPinBtn = screen.getByTestId("compare-pin-btn-0700.HK");
+
+      // Unpinned initial state + mobile/print invariants + zero nested <button> inside <a>
+      for (const [btn, sym] of [
+        [nvdaPinBtn, "NVDA"],
+        [hkPinBtn, "0700.HK"],
+      ] as const) {
+        expect(btn).toHaveAttribute("aria-pressed", "false");
+        expect(btn).toHaveAttribute("aria-label", `Pin ${sym} to Pinned Ideas`);
+        expect(btn).toHaveTextContent("Pin");
+        expect(btn).not.toHaveTextContent("Pinned");
+        expect(btn.className).toContain("print:hidden");
+        expect(btn.className).toContain("shrink-0");
+        expect(btn.className).toContain("whitespace-nowrap");
+        expect(btn.closest("a")).toBeNull();
+        const starSvg = btn.querySelector("svg");
+        expect(starSvg).not.toBeNull();
+        expect(starSvg).toHaveAttribute("fill", "none");
+      }
+      expect(container.querySelector("a button")).toBeNull();
+
+      // Click Pin on US leg (NVDA)
+      fireEvent.click(nvdaPinBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(nvdaPinBtn).toHaveAttribute(
+        "aria-label",
+        "Unpin NVDA from Pinned Ideas",
+      );
+      expect(nvdaPinBtn).toHaveTextContent("Pinned");
+      expect(nvdaPinBtn.querySelector("svg")).toHaveAttribute(
+        "fill",
+        "currentColor",
+      );
+      expect(pinnedStore.readPinnedTickers()).toEqual(["NVDA"]);
+      expect(hkPinBtn).toHaveAttribute("aria-pressed", "false");
+
+      // Click Pin on HKEX leg (0700.HK)
+      playSoundSpy.mockClear();
+      fireEvent.click(hkPinBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(hkPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(hkPinBtn).toHaveAttribute(
+        "aria-label",
+        "Unpin 0700.HK from Pinned Ideas",
+      );
+      expect(hkPinBtn).toHaveTextContent("Pinned");
+      expect(hkPinBtn.querySelector("svg")).toHaveAttribute(
+        "fill",
+        "currentColor",
+      );
+      expect(pinnedStore.readPinnedTickers()).toEqual(["0700.HK", "NVDA"]);
+
+      // Click Unpin on NVDA -> only 0700.HK remains pinned
+      playSoundSpy.mockClear();
+      fireEvent.click(nvdaPinBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(nvdaPinBtn).toHaveTextContent("Pin");
+      expect(pinnedStore.readPinnedTickers()).toEqual(["0700.HK"]);
+
+      // External store sync updates compare leg live
+      act(() => {
+        pinnedStore.togglePinnedTicker("0700.HK");
+      });
+      expect(hkPinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(hkPinBtn).toHaveTextContent("Pin");
+    } finally {
+      playSoundSpy.mockRestore();
+      pinnedStore.clearPinnedTickers();
+    }
+  });
+
+  it("renders compare-in-book pill live for owned US and HKEX holdings (including 700.hk -> 0700.HK normalization) and hides cleanly when portfolio is empty", async () => {
+    const portfolioStore = await import("@/lib/portfolio-store");
+    portfolioStore.clearPortfolioState();
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      const { container } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Tencent 騰訊",
+        ),
+      ).toBeInTheDocument();
+
+      // Empty portfolio -> both In Book pills strictly hidden
+      expect(
+        screen.queryByTestId("compare-in-book-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-in-book-0700.HK"),
+      ).not.toBeInTheDocument();
+
+      // Add US holding (NVDA) and unpadded lowercase HKEX holding (700.hk -> should match 0700.HK leg!)
+      act(() => {
+        portfolioStore.upsertPortfolioHolding({
+          ticker: "nvda",
+          shares: 15,
+          avgCost: 136.5,
+        });
+        portfolioStore.upsertPortfolioHolding({
+          ticker: "700.hk",
+          shares: 200,
+          avgCost: 352.0,
+        });
+      });
+
+      const nvdaInBook = await screen.findByTestId("compare-in-book-NVDA");
+      const hkInBook = await screen.findByTestId("compare-in-book-0700.HK");
+
+      expect(nvdaInBook).toHaveTextContent("In Book · 15 sh");
+      expect(hkInBook).toHaveTextContent("In Book · 200 sh");
+      expect(nvdaInBook).toHaveAttribute("href", "/portfolio");
+      expect(hkInBook).toHaveAttribute("href", "/portfolio");
+
+      for (const pill of [nvdaInBook, hkInBook]) {
+        expect(pill.className).toContain("shrink-0");
+        expect(pill.className).toContain("whitespace-nowrap");
+        expect(pill.className).toContain("bg-[#fef9eb]");
+        expect(pill.className).toContain("dark:bg-[#241d0c]");
+        expect(pill.className).not.toContain("al-glass");
+      }
+      expect(container.querySelector("a button")).toBeNull();
+      expect(container.querySelector("button a")).toBeNull();
+
+      // Clearing portfolio hides both pills live
+      act(() => {
+        portfolioStore.clearPortfolioState();
+      });
+      expect(
+        screen.queryByTestId("compare-in-book-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-in-book-0700.HK"),
+      ).not.toBeInTheDocument();
+    } finally {
+      portfolioStore.clearPortfolioState();
+    }
+  });
+
+  it("renders compare-note private thesis snippets on either leg (with HKEX normalization, line-clamp-1, title, and zero al-glass) and hides when absent", async () => {
+    const notesStore = await import("@/lib/ticker-notes-store");
+    notesStore.clearTickerNotes();
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      const { container } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Tencent 騰訊",
+        ),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(fetchMarketCatalystsMock).toHaveBeenCalled();
+        expect(fetchMarketQuotesMock).toHaveBeenCalled();
+      });
+
+      // No saved notes -> strictly hidden on both legs
+      expect(
+        screen.queryByTestId("compare-note-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-note-0700.HK"),
+      ).not.toBeInTheDocument();
+
+      // Save notes for both NVDA and short-code 700.hk (normalized to 0700.HK)
+      const nvdaThesis = "Wait for 20d SMA pullback before sizing into Blackwell ramp";
+      const hkThesis = "Core WeChat Video Accounts compounder; hold through HKEX dip";
+      act(() => {
+        notesStore.saveTickerNote("nvda", nvdaThesis);
+        notesStore.saveTickerNote("700.hk", hkThesis);
+      });
+
+      const nvdaNote = await screen.findByTestId("compare-note-NVDA");
+      const hkNote = await screen.findByTestId("compare-note-0700.HK");
+
+      expect(nvdaNote).toHaveAttribute("title", nvdaThesis);
+      expect(nvdaNote).toHaveTextContent(`My note: ${nvdaThesis}`);
+      expect(nvdaNote.querySelector("svg")).not.toBeNull();
+      expect(nvdaNote.querySelector(".line-clamp-1")).not.toBeNull();
+      expect(nvdaNote.className).toContain("bg-[#fef9eb]");
+      expect(nvdaNote.className).toContain("dark:bg-[#241d0c]");
+
+      expect(hkNote).toHaveAttribute("title", hkThesis);
+      expect(hkNote).toHaveTextContent(`My note: ${hkThesis}`);
+      expect(hkNote.querySelector("svg")).not.toBeNull();
+      expect(hkNote.querySelector(".line-clamp-1")).not.toBeNull();
+
+      // Zero .al-glass anywhere in the rendered panel
+      expect(container.querySelector(".al-glass")).toBeNull();
+      expect(
+        screen.getByTestId("ticker-compare-panel").innerHTML,
+      ).not.toContain("al-glass");
+
+      // Removing a single leg's note hides only that leg's callout
+      act(() => {
+        notesStore.removeTickerNote("NVDA");
+      });
+      expect(
+        screen.queryByTestId("compare-note-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("compare-note-0700.HK")).toBeInTheDocument();
+    } finally {
+      notesStore.clearTickerNotes();
+    }
+  });
+
+  it("updates In Book, Pin, and Private Note context cleanly when switching peer chip from 0700.HK to MSFT", async () => {
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    const notesStore = await import("@/lib/ticker-notes-store");
+    portfolioStore.clearPortfolioState();
+    pinnedStore.clearPinnedTickers();
+    notesStore.clearTickerNotes();
+
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 10,
+      avgCost: 438.0,
+    });
+    pinnedStore.togglePinnedTicker("MSFT");
+    notesStore.saveTickerNote("MSFT", "Azure AI margin expansion anchor");
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Tencent 騰訊",
+        ),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(fetchMarketCatalystsMock).toHaveBeenCalled();
+        expect(fetchMarketQuotesMock).toHaveBeenCalled();
+      });
+      expect(
+        screen.queryByTestId("compare-in-book-0700.HK"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-note-0700.HK"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("compare-pin-btn-0700.HK")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+
+      // Switch peer chip to MSFT -> MSFT's In Book, Pinned, and Private Note surface immediately
+      fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Microsoft",
+        ),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(fetchMarketCatalystsMock).toHaveBeenCalledWith(["MSFT"]);
+      });
+      expect(screen.getByTestId("compare-in-book-MSFT")).toHaveTextContent(
+        "In Book · 10 sh",
+      );
+      expect(screen.getByTestId("compare-pin-btn-MSFT")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByTestId("compare-pin-btn-MSFT")).toHaveTextContent(
+        "Pinned",
+      );
+      expect(screen.getByTestId("compare-note-MSFT")).toHaveTextContent(
+        "My note: Azure AI margin expansion anchor",
+      );
+      expect(
+        screen.queryByTestId("compare-pin-btn-0700.HK"),
+      ).not.toBeInTheDocument();
+    } finally {
+      portfolioStore.clearPortfolioState();
+      pinnedStore.clearPinnedTickers();
+      notesStore.clearTickerNotes();
+    }
+  });
+});

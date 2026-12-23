@@ -947,7 +947,9 @@ describe("DailyActionQueuePanel UI & persistence", () => {
     fireEvent.click(armBtn);
 
     expect(soundSpy).toHaveBeenCalledWith("arm");
-    expect(armBtn).toHaveTextContent("✓ Armed (2)");
+    expect(armBtn).toHaveTextContent("Armed (2)");
+    expect(armBtn.textContent).not.toContain("✓");
+    expect(armBtn.querySelector("svg")).not.toBeNull();
     expect(armBtn.className).toContain("bg-[var(--al-green-bg)]");
     expect(armBtn.className).toContain("text-[var(--al-green-fg)]");
 

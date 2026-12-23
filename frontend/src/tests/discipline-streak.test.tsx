@@ -2,7 +2,10 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DisciplineHeatmapCard } from "@/components/DisciplineHeatmapCard";
+import {
+  DisciplineHeatmapCard,
+  computeDisciplineMilestones,
+} from "@/components/DisciplineHeatmapCard";
 import * as deskAudio from "@/lib/desk-audio";
 import {
   DISCIPLINE_STREAK_EVENT,
@@ -422,5 +425,199 @@ describe("DisciplineHeatmapCard UI", () => {
       revokeObjectUrlSpy.mockRestore();
       createObjectUrlSpy.mockRestore();
     }
+  });
+
+  it("computes discipline milestones accurately across 0d, 5d, 14d, and 30d histories", () => {
+    function buildConsecutiveHistory(days: number, todayKey = "2026-06-15") {
+      const history: Record<string, DailyDisciplineRecord> = {};
+      const [y, m, d] = todayKey.split("-").map(Number);
+      const todayMs = Date.UTC(y, m - 1, d);
+      for (let i = 0; i < days; i += 1) {
+        const dt = new Date(todayMs - i * 86_400_000);
+        const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+        history[key] = makeRecord(3);
+      }
+      return history;
+    }
+
+    // 0d history -> 0 unlocked, 3 nights to 3-Day Spark, 0%
+    const m0 = computeDisciplineMilestones(
+      computeDisciplineStreak({}, "2026-06-15"),
+    );
+    expect(m0.unlockedCount).toBe(0);
+    expect(m0.items.map((i) => [i.id, i.unlocked])).toEqual([
+      ["spark3", false],
+      ["week7", false],
+      ["iron14", false],
+      ["pro30", false],
+    ]);
+    expect(m0.nextMilestone?.id).toBe("spark3");
+    expect(m0.nextMilestone?.label).toBe("3-Day Spark");
+    expect(m0.remainingDays).toBe(3);
+    expect(m0.progressPct).toBe(0);
+
+    // 5d history -> spark3 unlocked, 2 nights to 7-Day Sleep-Well Week, 71%
+    const m5 = computeDisciplineMilestones(
+      computeDisciplineStreak(buildConsecutiveHistory(5), "2026-06-15"),
+    );
+    expect(m5.unlockedCount).toBe(1);
+    expect(m5.items.map((i) => [i.id, i.unlocked])).toEqual([
+      ["spark3", true],
+      ["week7", false],
+      ["iron14", false],
+      ["pro30", false],
+    ]);
+    expect(m5.nextMilestone?.id).toBe("week7");
+    expect(m5.nextMilestone?.label).toBe("7-Day Sleep-Well Week");
+    expect(m5.remainingDays).toBe(2);
+    expect(m5.progressPct).toBe(71);
+
+    // 14d history -> spark3, week7, iron14 unlocked; 16 nights to 30-Day Pro Routine, 47%
+    const m14 = computeDisciplineMilestones(
+      computeDisciplineStreak(buildConsecutiveHistory(14), "2026-06-15"),
+    );
+    expect(m14.unlockedCount).toBe(3);
+    expect(m14.items.map((i) => [i.id, i.unlocked])).toEqual([
+      ["spark3", true],
+      ["week7", true],
+      ["iron14", true],
+      ["pro30", false],
+    ]);
+    expect(m14.nextMilestone?.id).toBe("pro30");
+    expect(m14.nextMilestone?.label).toBe("30-Day Pro Routine");
+    expect(m14.remainingDays).toBe(16);
+    expect(m14.progressPct).toBe(47);
+
+    // 30d history -> all 4 unlocked, nextMilestone null, remainingDays 0, 100%
+    const m30 = computeDisciplineMilestones(
+      computeDisciplineStreak(buildConsecutiveHistory(30), "2026-06-15"),
+    );
+    expect(m30.unlockedCount).toBe(4);
+    expect(m30.items.every((i) => i.unlocked)).toBe(true);
+    expect(m30.nextMilestone).toBeNull();
+    expect(m30.remainingDays).toBe(0);
+    expect(m30.progressPct).toBe(100);
+  });
+
+  it("renders discipline-milestones-strip with 4 responsive badges, next-milestone progress copy, and zero al-glass", () => {
+    // 5-day streak ending today -> 3-Day Spark unlocked, 2 more nights to unlock 7-Day Sleep-Well Week
+    const days = [
+      "2026-06-11",
+      "2026-06-12",
+      "2026-06-13",
+      "2026-06-14",
+      "2026-06-15",
+    ];
+    for (const day of days) {
+      recordDailyDisciplineProgress(day, 3);
+    }
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-06-15" />);
+
+    const strip = screen.getByTestId("discipline-milestones-strip");
+    expect(strip.className).not.toContain("al-glass");
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.innerHTML).not.toContain("backdrop-blur");
+    expect(strip.querySelector(".grid-cols-2.sm\\:grid-cols-4")).not.toBeNull();
+
+    expect(strip).toHaveTextContent("1/4 unlocked");
+    expect(screen.getByTestId("discipline-next-milestone")).toHaveTextContent(
+      "2 more nights to unlock 7-Day Sleep-Well Week",
+    );
+
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveAttribute(
+      "data-unlocked",
+      "true",
+    );
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveTextContent(
+      "3-Day Spark",
+    );
+    expect(screen.getByTestId("discipline-milestone-week7")).toHaveAttribute(
+      "data-unlocked",
+      "false",
+    );
+    expect(screen.getByTestId("discipline-milestone-iron14")).toHaveAttribute(
+      "data-unlocked",
+      "false",
+    );
+    expect(screen.getByTestId("discipline-milestone-pro30")).toHaveAttribute(
+      "data-unlocked",
+      "false",
+    );
+  });
+
+  it("displays All 4 Institutional Discipline Milestones Unlocked when all 30 rolling days are completed", () => {
+    const todayMs = Date.UTC(2026, 5, 15);
+    for (let i = 0; i < 30; i += 1) {
+      const dt = new Date(todayMs - i * 86_400_000);
+      const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+      recordDailyDisciplineProgress(key, 3);
+    }
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-06-15" />);
+
+    const strip = screen.getByTestId("discipline-milestones-strip");
+    expect(strip).toHaveTextContent("4/4 unlocked");
+    expect(screen.getByTestId("discipline-next-milestone")).toHaveTextContent(
+      "All 4 Institutional Discipline Milestones Unlocked",
+    );
+    for (const id of ["spark3", "week7", "iron14", "pro30"] as const) {
+      expect(screen.getByTestId(`discipline-milestone-${id}`)).toHaveAttribute(
+        "data-unlocked",
+        "true",
+      );
+    }
+    expect(
+      screen.queryByTestId("discipline-quick-checkin-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("logs today's Sleep-Well check-in in 1 click via discipline-quick-checkin-btn, plays complete sound, updates KPIs/milestones live, and hides once completed", () => {
+    // 2 completed days ending yesterday -> today is not yet completed, 1 more night to unlock 3-Day Spark
+    recordDailyDisciplineProgress("2026-06-13", 3);
+    recordDailyDisciplineProgress("2026-06-14", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-06-15" />);
+
+    const card = screen.getByTestId("discipline-heatmap-card");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    const checkInBtn = screen.getByTestId("discipline-quick-checkin-btn");
+    expect(checkInBtn).toHaveTextContent("Log Today's Check-In");
+    expect(checkInBtn.className).toContain("print:hidden");
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("2d");
+    expect(screen.getByTestId("discipline-next-milestone")).toHaveTextContent(
+      "1 more night to unlock 3-Day Spark",
+    );
+    expect(screen.getByTestId("heatmap-cell-2026-06-15")).toHaveAttribute(
+      "data-level",
+      "0",
+    );
+
+    fireEvent.click(checkInBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(getDisciplineHistory()["2026-06-15"]).toMatchObject({
+      stepsDone: 3,
+      completed: true,
+    });
+    expect(screen.getByTestId("heatmap-cell-2026-06-15")).toHaveAttribute(
+      "data-level",
+      "3",
+    );
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("3d");
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveAttribute(
+      "data-unlocked",
+      "true",
+    );
+    expect(screen.getByTestId("discipline-next-milestone")).toHaveTextContent(
+      "4 more nights to unlock 7-Day Sleep-Well Week",
+    );
+    expect(
+      screen.queryByTestId("discipline-quick-checkin-btn"),
+    ).not.toBeInTheDocument();
   });
 });
