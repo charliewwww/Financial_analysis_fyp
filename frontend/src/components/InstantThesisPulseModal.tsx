@@ -43,6 +43,11 @@ import {
 } from "@/lib/level-alerts-store";
 import { marketForTicker } from "@/lib/market-context";
 import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   normalizePortfolioTicker,
   usePortfolioState,
 } from "@/lib/portfolio-store";
@@ -2103,6 +2108,12 @@ export function InstantThesisPulseModal({
     return buildBriefPriceLevels(telemetryPool, normalizedTicker);
   }, [telemetryPool, normalizedTicker]);
 
+  const pinnedTickers = usePinnedTickers();
+  const isPinned = React.useMemo(() => {
+    const sym = normalizePinnedTicker(normalizedTicker);
+    return Boolean(sym) && pinnedTickers.includes(sym);
+  }, [pinnedTickers, normalizedTicker]);
+
   const portfolioState = usePortfolioState();
   const portfolioHolding = React.useMemo(() => {
     if (!normalizedTicker) return null;
@@ -2494,6 +2505,12 @@ export function InstantThesisPulseModal({
   );
   const compareHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeer)}`;
   const dossierHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#research-dossier-panel`;
+
+  function handleTogglePin() {
+    if (!normalizedTicker) return;
+    togglePinnedTicker(normalizedTicker);
+    playDeskSound("tick");
+  }
 
   async function handleToggleWatchlist() {
     if (!normalizedTicker) return;
@@ -2902,6 +2919,32 @@ export function InstantThesisPulseModal({
                     ) : null}
                   </Link>
                 ) : null}
+                <button
+                  type="button"
+                  data-testid="pulse-pin-btn"
+                  aria-pressed={isPinned}
+                  onClick={handleTogglePin}
+                  title={
+                    isPinned
+                      ? `Unpin ${normalizedTicker}`
+                      : `Pin ${normalizedTicker} to Pinned Ideas`
+                  }
+                  style={isPinned ? { color: "var(--al-gold)" } : undefined}
+                  className={cn(
+                    "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    isPinned
+                      ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                  )}
+                >
+                  <Star
+                    className={cn("size-3 shrink-0", isPinned && "fill-current")}
+                    fill={isPinned ? "currentColor" : "none"}
+                    style={isPinned ? { color: "var(--al-gold)" } : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{isPinned ? "Pinned" : "Pin"}</span>
+                </button>
               </div>
             </div>
 

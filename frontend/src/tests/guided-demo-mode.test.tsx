@@ -49,6 +49,12 @@ import {
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
+  PINNED_TICKERS_STORAGE_KEY,
+  clearPinnedTickers,
+  readPinnedTickers,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   PORTFOLIO_STORAGE_KEY,
   clearPortfolioState,
   getPortfolioState,
@@ -135,6 +141,7 @@ function ReactiveStoresProbe() {
   const history = useDisciplineHistory();
   const riskProfile = usePersonalRiskProfile();
   const alerts = useLevelAlerts();
+  const pinnedTickers = usePinnedTickers();
   const streak = computeDisciplineStreak(history);
 
   return (
@@ -150,6 +157,8 @@ function ReactiveStoresProbe() {
       <span data-testid="probe-risk-hk">{riskProfile.hkAccountHkd}</span>
       <span data-testid="probe-risk-cap">{riskProfile.maxSingleNameCapPct}</span>
       <span data-testid="probe-alerts">{alerts.length}</span>
+      <span data-testid="probe-pinned-count">{pinnedTickers.length}</span>
+      <span data-testid="probe-pinned-list">{pinnedTickers.join(",")}</span>
     </div>
   );
 }
@@ -168,6 +177,7 @@ afterEach(() => {
   clearAllLevelAlerts();
   clearDisciplineHistory();
   resetPersonalRiskProfile();
+  clearPinnedTickers();
   window.localStorage.clear();
   vi.clearAllMocks();
 });
@@ -188,11 +198,13 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(window.localStorage.getItem(DISCIPLINE_STREAK_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(RISK_PROFILE_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(PINNED_TICKERS_STORAGE_KEY)).toBeNull();
 
     expect(getPortfolioState().holdings).toHaveLength(0);
     expect(readTradeJournal()).toHaveLength(0);
     expect(Object.keys(getDisciplineHistory())).toHaveLength(0);
     expect(readPersonalRiskProfile()).toEqual(DEFAULT_RISK_PROFILE);
+    expect(readPinnedTickers()).toEqual([]);
 
     expect(screen.getByTestId("probe-demo-active")).toHaveTextContent("false");
     expect(screen.getByTestId("probe-holdings")).toHaveTextContent("0");
@@ -200,6 +212,8 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(screen.getByTestId("probe-streak")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-risk-customized")).toHaveTextContent("false");
     expect(screen.getByTestId("probe-alerts")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("");
 
     const launcher = screen.getByTestId("guided-demo-launcher");
     expect(launcher).toHaveAttribute("data-demo-active", "false");
@@ -247,6 +261,8 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
       expect(screen.getByTestId("probe-risk-hk")).toHaveTextContent("350000");
       expect(screen.getByTestId("probe-risk-cap")).toHaveTextContent("25");
       expect(screen.getByTestId("probe-alerts")).toHaveTextContent("2");
+      expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("2");
+      expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("LLY,9988.HK");
 
       // 1. Portfolio holdings
       const portfolio = getPortfolioState();
@@ -310,6 +326,17 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
         true,
       );
 
+      // 6. Stalking Pinned Stock Ideas (LLY & 9988.HK, strictly distinct from the 4 owned holdings)
+      const pinned = readPinnedTickers();
+      expect(pinned).toEqual(["LLY", "9988.HK"]);
+      const ownedSet = new Set(portfolio.holdings.map((h) => h.ticker));
+      for (const sym of pinned) {
+        expect(ownedSet.has(sym)).toBe(false);
+      }
+      expect(window.localStorage.getItem(PINNED_TICKERS_STORAGE_KEY)).toBe(
+        JSON.stringify(["LLY", "9988.HK"]),
+      );
+
       // Weekly Review Packet lights up cleanly
       const weekly = computeWeeklyReviewSummary({
         riskProfile,
@@ -370,6 +397,7 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(window.localStorage.getItem(DISCIPLINE_STREAK_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(RISK_PROFILE_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(PINNED_TICKERS_STORAGE_KEY)).toBeNull();
 
     expect(getPortfolioState()).toEqual({
       holdings: [],
@@ -379,6 +407,7 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(readTradeJournal()).toHaveLength(0);
     expect(Object.keys(getDisciplineHistory())).toHaveLength(0);
     expect(readPersonalRiskProfile()).toEqual(DEFAULT_RISK_PROFILE);
+    expect(readPinnedTickers()).toEqual([]);
 
     expect(screen.getByTestId("probe-demo-active")).toHaveTextContent("false");
     expect(screen.getByTestId("probe-holdings")).toHaveTextContent("0");
@@ -388,6 +417,8 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(screen.getByTestId("probe-streak")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-risk-customized")).toHaveTextContent("false");
     expect(screen.getByTestId("probe-alerts")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("");
 
     const launcher = screen.getByTestId("guided-demo-launcher");
     expect(launcher).toHaveAttribute("data-demo-active", "false");
@@ -409,12 +440,15 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
       "2026-06-14",
       "2026-06-15",
     ]);
+    expect(first.pinnedTickers).toEqual(["LLY", "9988.HK"]);
 
-    // Calling twice must not duplicate holdings, journal trades, or alerts
+    // Calling twice must not duplicate holdings, journal trades, alerts, or pinned ideas
     const second = seedGuidedHkUsDemoWorkspace(fixedNow);
     expect(second.portfolio.holdings).toHaveLength(4);
     expect(readTradeJournal()).toHaveLength(4);
     expect(second.alerts).toHaveLength(2);
+    expect(second.pinnedTickers).toEqual(["LLY", "9988.HK"]);
+    expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
     expect(computeDisciplineStreak(getDisciplineHistory(), expectedTodayKey).currentStreakDays).toBe(
       5,
     );

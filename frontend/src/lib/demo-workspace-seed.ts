@@ -13,6 +13,11 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearPortfolioState,
   loadSampleHkUsPortfolio,
   type PortfolioState,
@@ -50,6 +55,11 @@ export const GUIDED_DEMO_RISK_PROFILE: Readonly<{
   preferredBroker: "Futu / Moomoo",
 });
 
+export const GUIDED_DEMO_PINNED_TICKERS: readonly string[] = Object.freeze([
+  "LLY",
+  "9988.HK",
+]);
+
 export interface GuidedDemoSeedSummary {
   active: boolean;
   portfolio: PortfolioState;
@@ -58,6 +68,7 @@ export interface GuidedDemoSeedSummary {
   streakDateKeys: string[];
   riskProfile: PersonalRiskProfile;
   alerts: LevelAlertRule[];
+  pinnedTickers: string[];
 }
 
 let memoryFallbackActive = false;
@@ -247,9 +258,10 @@ function setGuidedDemoActiveFlag(active: boolean): void {
 }
 
 /**
- * Atomically populates all 5 personal local stores (Portfolio, Trade Journal,
- * 5-Day Discipline Streak, Personal Risk Profile, and 2 Armed Protective Stop Alerts)
- * via their official store helpers so every `useSyncExternalStore` subscriber updates live.
+ * Atomically populates all 6 personal local stores (Portfolio, Trade Journal,
+ * 5-Day Discipline Streak, Personal Risk Profile, 2 Armed Protective Stop Alerts,
+ * and 2 Stalking Pinned Stock Ideas) via their official store helpers so every
+ * `useSyncExternalStore` subscriber updates live.
  *
  * Only invoked on explicit user click — never called on mount.
  */
@@ -311,6 +323,12 @@ export function seedGuidedHkUsDemoWorkspace(now?: Date): GuidedDemoSeedSummary {
   });
   if (nvdaStop) alerts.push(nvdaStop);
 
+  // 6. Pinned Stock Ideas (2 stalking ideas distinct from the 4 owned holdings: LLY & 9988.HK)
+  clearPinnedTickers();
+  togglePinnedTicker("9988.HK");
+  togglePinnedTicker("LLY");
+  const pinnedTickers = readPinnedTickers();
+
   // Mark Guided Demo active and notify subscribers
   setGuidedDemoActiveFlag(true);
 
@@ -322,11 +340,12 @@ export function seedGuidedHkUsDemoWorkspace(now?: Date): GuidedDemoSeedSummary {
     streakDateKeys,
     riskProfile,
     alerts,
+    pinnedTickers,
   };
 }
 
 /**
- * Cleanly wipes all 5 personal local stores back to empty/default state,
+ * Cleanly wipes all 6 personal local stores back to empty/default state,
  * clears the Guided Demo marker, and dispatches `"mp-guided-demo-change"`.
  */
 export function resetGuidedDemoWorkspace(): void {
@@ -335,5 +354,6 @@ export function resetGuidedDemoWorkspace(): void {
   clearAllLevelAlerts();
   clearDisciplineHistory();
   resetPersonalRiskProfile();
+  clearPinnedTickers();
   setGuidedDemoActiveFlag(false);
 }

@@ -41,6 +41,7 @@ import { CommuteBriefPanel } from "@/components/CommuteBriefPanel";
 import { DailyActionQueuePanel } from "@/components/DailyActionQueuePanel";
 import { GuidedDemoLauncher } from "@/components/GuidedDemoLauncher";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import { PinnedIdeasRibbon } from "@/components/PinnedIdeasRibbon";
 
 const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   us: ["NVDA", "MSFT", "LLY"],
@@ -688,6 +689,14 @@ export default function HomePage() {
     [signalsQuery.data?.items],
   );
 
+  const cardsByTicker = useMemo(() => {
+    const map = new Map<string, SignalCard[]>();
+    for (const [ticker, summary] of allGroupedByTicker.entries()) {
+      map.set(ticker, summary.deskCards);
+    }
+    return map;
+  }, [allGroupedByTicker]);
+
   const { usSummaries, hkSummaries } = useMemo(() => {
     const us: TickerPulseSummary[] = [];
     const hk: TickerPulseSummary[] = [];
@@ -1019,6 +1028,13 @@ export default function HomePage() {
         cards={signalsQuery.data?.items ?? []}
         activeMarket={market}
         onQuickBrief={handleOpenQuickBrief}
+      />
+
+      {/* ★ Pinned Stock Ideas Quick-Watch Ribbon (zero chrome when empty) */}
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={handleOpenQuickBrief}
+        onSelectTicker={(sym) => setMarket(marketForTicker(sym))}
       />
 
       {/* 60-Second Commute Brief & HK/US Action Triage */}

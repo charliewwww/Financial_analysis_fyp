@@ -15,6 +15,7 @@ import { playDeskSound } from "@/lib/desk-audio";
 import { useDisciplineHistory } from "@/lib/discipline-streak-store";
 import { useLevelAlerts } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { useTradeJournal } from "@/lib/trade-journal-store";
@@ -52,6 +53,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const disciplineHistory = useDisciplineHistory();
   const riskProfile = usePersonalRiskProfile();
   const levelAlerts = useLevelAlerts();
+  const pinnedTickers = usePinnedTickers();
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   const [savedBackup, setSavedBackup] = useState(false);
@@ -79,6 +81,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       trades: journalEntries.length,
       streakDays: countCompletedDisciplineDays(disciplineHistory),
       alerts: levelAlerts.length,
+      pinnedTickers: pinnedTickers.length,
       riskCustomized: Boolean(riskProfile.customized),
     }),
     [
@@ -86,6 +89,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       journalEntries.length,
       disciplineHistory,
       levelAlerts.length,
+      pinnedTickers.length,
       riskProfile.customized,
     ],
   );
@@ -208,10 +212,10 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               Export your portfolio holdings, trade journal, discipline streak,
-              risk defaults, price alerts, and commute routine to a single
-              local <code className="font-mono font-semibold">.json</code>{" "}
-              file — or restore instantaneously on any browser with zero server
-              upload.
+              risk defaults, price alerts, pinned ideas, and commute routine to
+              a single local{" "}
+              <code className="font-mono font-semibold">.json</code> file — or
+              restore instantaneously on any browser with zero server upload.
             </p>
           </div>
 
@@ -239,7 +243,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   liveCounts.holdings > 0 ||
                   liveCounts.trades > 0 ||
                   liveCounts.streakDays > 0 ||
-                  liveCounts.alerts > 0
+                  liveCounts.alerts > 0 ||
+                  liveCounts.pinnedTickers > 0
                     ? "var(--al-gold)"
                     : "var(--al-on-surface-muted)",
               }}

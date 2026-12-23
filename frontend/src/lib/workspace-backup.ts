@@ -15,6 +15,13 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  MAX_PINNED_TICKERS,
+  normalizePinnedTicker,
+  PINNED_TICKERS_CHANGE_EVENT,
+  PINNED_TICKERS_STORAGE_KEY,
+  readPinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   getPortfolioState,
   inferPortfolioCurrency,
   normalizePortfolioTicker,
@@ -71,6 +78,7 @@ export interface WorkspaceBackupStores {
   riskProfile: PersonalRiskProfile;
   levelAlerts: LevelAlertRule[];
   commuteRoutine?: WorkspaceCommuteRoutine;
+  pinnedTickers?: string[];
 }
 
 export interface WorkspaceBackupSnapshot {
@@ -85,6 +93,7 @@ export interface WorkspaceBackupCounts {
   trades: number;
   streakDays: number;
   alerts: number;
+  pinnedTickers: number;
   riskCustomized: boolean;
 }
 
@@ -564,6 +573,23 @@ function sanitizeCommuteRoutine(raw: unknown): WorkspaceCommuteRoutine {
   };
 }
 
+function sanitizePinnedTickers(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const sym = normalizePinnedTicker(item);
+    if (!sym || seen.has(sym)) continue;
+    seen.add(sym);
+    out.push(sym);
+    if (out.length >= MAX_PINNED_TICKERS) break;
+  }
+
+  return out;
+}
+
 function readStoredLevelAlerts(): LevelAlertRule[] {
   if (typeof window === "undefined") return [];
   try {
@@ -612,7 +638,12 @@ export function countCompletedDisciplineDays(
 export function computeWorkspaceBackupCounts(
   stores: Pick<
     WorkspaceBackupStores,
-    "portfolio" | "tradeJournal" | "disciplineStreak" | "riskProfile" | "levelAlerts"
+    | "portfolio"
+    | "tradeJournal"
+    | "disciplineStreak"
+    | "riskProfile"
+    | "levelAlerts"
+    | "pinnedTickers"
   >,
 ): WorkspaceBackupCounts {
   return {
@@ -620,13 +651,16 @@ export function computeWorkspaceBackupCounts(
     trades: stores.tradeJournal.length,
     streakDays: countCompletedDisciplineDays(stores.disciplineStreak),
     alerts: stores.levelAlerts.length,
+    pinnedTickers: Array.isArray(stores.pinnedTickers)
+      ? stores.pinnedTickers.length
+      : 0,
     riskCustomized: Boolean(stores.riskProfile.customized),
   };
 }
 
 /**
  * Formats a concise, human-readable item-count summary string
- * (e.g. "4 holdings · 4 trades · 5 streak days · 2 alerts").
+ * (e.g. "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned").
  */
 export function formatWorkspaceBackupCounts(
   counts: WorkspaceBackupCounts,
@@ -635,7 +669,10 @@ export function formatWorkspaceBackupCounts(
   const tradesText = `${counts.trades} ${counts.trades === 1 ? "trade" : "trades"}`;
   const streakText = `${counts.streakDays} ${counts.streakDays === 1 ? "streak day" : "streak days"}`;
   const alertsText = `${counts.alerts} ${counts.alerts === 1 ? "alert" : "alerts"}`;
-  return `${holdingsText} · ${tradesText} · ${streakText} · ${alertsText}`;
+  const base = `${holdingsText} · ${tradesText} · ${streakText} · ${alertsText}`;
+  return counts.pinnedTickers > 0
+    ? `${base} · ${counts.pinnedTickers} pinned`
+    : base;
 }
 
 /**
@@ -681,6 +718,7 @@ export function createWorkspaceBackupSnapshot(
     ...rule,
   }));
   const commuteRoutine: WorkspaceCommuteRoutine = readStoredCommuteRoutine();
+  const pinnedTickers: string[] = readPinnedTickers();
 
   const stores: WorkspaceBackupStores = {
     portfolio,
@@ -689,6 +727,7 @@ export function createWorkspaceBackupSnapshot(
     riskProfile,
     levelAlerts,
     commuteRoutine,
+    pinnedTickers,
   };
 
   const snapshot: WorkspaceBackupSnapshot = {
@@ -849,6 +888,17 @@ function validateParsedBackupObject(
     };
   }
 
+  if (
+    rawStores.pinnedTickers !== undefined &&
+    !Array.isArray(rawStores.pinnedTickers)
+  ) {
+    return {
+      ok: false,
+      error:
+        'Invalid backup payload: "stores.pinnedTickers" must be an array.',
+    };
+  }
+
   const exportedAt =
     typeof parsed.exportedAt === "string" && parsed.exportedAt.trim()
       ? parsed.exportedAt.trim()
@@ -862,6 +912,9 @@ function validateParsedBackupObject(
     levelAlerts: sanitizeLevelAlerts(rawStores.levelAlerts),
     ...(rawStores.commuteRoutine !== undefined
       ? { commuteRoutine: sanitizeCommuteRoutine(rawStores.commuteRoutine) }
+      : {}),
+    ...(rawStores.pinnedTickers !== undefined
+      ? { pinnedTickers: sanitizePinnedTickers(rawStores.pinnedTickers) }
       : {}),
   };
 
@@ -977,6 +1030,16 @@ export function restoreWorkspaceBackupSnapshot(
     });
   }
 
+  if (stores.pinnedTickers !== undefined) {
+    operations.push({
+      key: PINNED_TICKERS_STORAGE_KEY,
+      value:
+        stores.pinnedTickers.length === 0
+          ? null
+          : JSON.stringify(stores.pinnedTickers),
+    });
+  }
+
   const previousValues = new Map<string, string | null>();
   for (const op of operations) {
     previousValues.set(op.key, window.localStorage.getItem(op.key));
@@ -1015,6 +1078,9 @@ export function restoreWorkspaceBackupSnapshot(
   ];
   if (stores.commuteRoutine !== undefined) {
     eventsToDispatch.push(COMMUTE_ROUTINE_CHANGE_EVENT);
+  }
+  if (stores.pinnedTickers !== undefined) {
+    eventsToDispatch.push(PINNED_TICKERS_CHANGE_EVENT);
   }
 
   for (const eventName of eventsToDispatch) {

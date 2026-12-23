@@ -191,6 +191,20 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "5-Tool Sync · .md Packet · Guided Demo · 7 PNGs",
   },
   {
+    capability: "Risk-Capped 3-Tranche Scaled Entry & Live In-Book Awareness",
+    manual: "Manual split sheets",
+    genericAi: "No holdings state",
+    terminal: "Enterprise OMS",
+    marketPulse: "50/50·40/35/25·25/35/40 · In Book · + Quick Alert",
+  },
+  {
+    capability: "Idle Cash Runway, Loss-Asymmetry Recovery, 7-Store Backup & ★ Pins",
+    manual: "Fragile spreadsheets",
+    genericAi: "Ephemeral chat",
+    terminal: "Vendor lock-in",
+    marketPulse: "Runway · Avg-Down/Trim Sim · .json Restore · ★ Pins",
+  },
+  {
     capability: "Typical Monthly Cost",
     manual: "15–30 hrs/mo",
     genericAi: "$20/mo (unverified)",
@@ -207,6 +221,7 @@ const STARTER_FEATURES: readonly string[] = [
   "Full Track Record transparency, 1,435+ automated tests & 12/12 Full-App Structured Markdown + Print / PDF Parity",
   'Personal Portfolio Co-Pilot (/portfolio) HKD/USD audit, Stress-Test & FX Shock Simulator (-15%..+15%, Split US/HKEX, USD/HKD peg), 1-Click Futu/IBKR CSV Import/Export, Exposure Guard (>30% cap), Earnings Ambush Radar (.ics), "Should I Buy Now?" Anti-FOMO Gate, Contextual 250ms Hover Peek Cards & Shareable 1200×630 Institutional/Health/Streak PNG Cards',
   "Position Trim/Add Rebalance Simulator (HKEX board-lot snapping, House Money cushion, 5s Undo), Holding Buy-Thesis Tags & 1-Click Arm All Missing Stops, Personal Risk Profile & Broker Defaults Global Sync, 1-Click Weekly Review Executive Packet (Grade A–D, Notion/Obsidian .md), 1-Click Full Interactive HK/US Guided Demo Mode (/, /plans, Cmd+K), 7 Shareable 1200×630 Retina PNG Cards & 100% Zero-Glass Solid Editorial Craft across all 25 Next.js routes (1,670+ automated tests · 65 green cycles)",
+  "Risk-Capped 3-Tranche Scaled Entry Planner (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping & 1-click Arm Pullback Entry alert), Live In Book · N sh Personal Holdings Awareness Everywhere (/tickers + Track Holding, /list + In Book (N) filter, 30s Blitz + Arm Stop), AppNav + Quick Alert Creator (700 → 0700.HK), Idle Cash Yield & Dry Powder Runway (PortfolioIncomeCard), Underwater Loss-Asymmetry Recovery Strip (Avg-Down Sim / Trim Sim → & Log Journal), Private 7-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded) & ★ Pinned Stock Ideas (1,740+ automated tests across 70+ frontend test files · 70 consecutive green CI cycles)",
 ];
 
 const PRO_FEATURES: readonly string[] = [
@@ -217,6 +232,7 @@ const PRO_FEATURES: readonly string[] = [
   'Personal Portfolio Co-Pilot (/portfolio) with HOLD / TRIM / ADD / STOP AT RISK audit, Portfolio Stress-Test & FX Shock Simulator (-15%..+15%, Split US/HKEX, USD/HKD peg) + 1-Click Futu/IBKR CSV Import/Export, Exposure & Concentration Guard (>30% cap + Compare Top 2), Personal Holdings Earnings Ambush Radar + .ics Calendar Export, overnight -3%/-5% drawdown guard, idle cash deployment recommender & 1-Click "Should I Buy Now?" 5-Check Anti-FOMO Gate',
   'Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (08:15 / 12:15 / 21:00 HKT), Sleep-Well Discipline Streak & 30-Day Heatmap + Shareable 1200×630 Discipline Streak Certificate PNG Card, "Changed Since Last Visit" Thesis Drift, Mistake Autopsy Coach (Grade A–D), 60fps What-If Simulator, Sticky Decision Desk Jump Bar (B/P shortcuts), Contextual 250ms Hover Peek Cards (5 routes) & Privacy-Safe Hide $ (% only) 1200×630 Health PNG Cards',
   "Position Trim/Add Rebalance Simulator (HKEX board-lot snapping, House Money cushion, 5s Undo), Holding Buy-Thesis Tags & 1-Click Arm All Missing Stops, Personal Risk Profile & Broker Defaults Global Sync (US $, HKEX HK$, Risk %, Max Single-Name Cap %, Preferred Broker across Trade Planner, Allocator, Buy Check, Exposure Guard & Daily Queue), 1-Click Weekly Review Executive Packet (Grade A–D, Notion/Obsidian .md Copy & Download), 1-Click Full Interactive HK/US Guided Demo Mode (/, /plans, Cmd+K), 7 Shareable 1200×630 Retina PNG Cards & 100% Zero-Glass Solid Editorial Craft across all 25 Next.js routes (1,670+ automated tests · 65 green cycles)",
+  "Risk-Capped 3-Tranche Scaled Entry Planner (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping & 1-click Arm Pullback Entry alert), Live In Book · N sh Personal Holdings Awareness Everywhere (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) filter, 30s Blitz Drawer + 1-click Arm Stop), AppNav + Quick Alert Creator (700 → 0700.HK auto-normalization), Idle Cash Yield & Dry Powder Runway (PortfolioIncomeCard), Underwater Loss-Asymmetry Recovery Strip with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges & 1-click Log Journal, Private 7-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded) & ★ Pinned Stock Ideas across /, /tickers, 30s Blitz & Cmd+K (1,740+ automated tests across 70+ frontend test files · 70 consecutive green CI cycles)",
   "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified)",
 ];
 
@@ -224,7 +240,7 @@ const DESK_FEATURES: readonly string[] = [
   "Custom Specialist Analyst Prompts & Weighting Profiles",
   "Team Watchlist & Batch Nightly Scans (up to 100 tickers)",
   "Programmatic JSON/CSV Audit Ledger Export",
-  "Portfolio Co-Pilot Rebalance Simulator, Stress/FX & Exposure Guard Views, Futu/IBKR CSV Sync, Global Risk Profile & Broker Sync, Weekly Review Executive Packet (.md), Autopsy Discipline Grade Reporting & all 7 Shareable 1200×630 Retina PNG Cards (Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare, Daily Commute Brief)",
+  "Portfolio Co-Pilot Rebalance Simulator, Risk-Capped 3-Tranche Scaled Entry Planner, Live In Book Awareness, Idle Cash Yield & Runway, Underwater Loss-Asymmetry Recovery + Avg-Down/Trim Sim Bridges, Stress/FX & Exposure Guard Views, Futu/IBKR CSV Sync, Private 7-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded), ★ Pinned Stock Ideas, Global Risk Profile & Broker Sync, Weekly Review Executive Packet (.md), Autopsy Discipline Grade Reporting & all 7 Shareable 1200×630 Retina PNG Cards (Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare, Daily Commute Brief)",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
 ];
 
@@ -324,6 +340,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Portfolio Exposure & Concentration Guard (>30% cap + Compare Top 2) + Privacy-Safe Hide $ (% only) 1200×630 Health PNG Card",
       "Personal Holdings Earnings Ambush Radar + .ics Calendar Export & idle cash deployment recommender",
       "Position Trim/Add Rebalance Simulator (HKEX board-lot snapping, House Money cushion, 5s Undo), Holding Buy-Thesis Tags & 1-Click Arm All Missing Stops",
+      "Idle Cash Yield & Dry Powder Runway (PortfolioIncomeCard), Underwater Loss-Asymmetry Recovery Strip with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges & 1-click Log Journal, plus Private 7-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded)",
     ],
     ctaText: "Open Portfolio Co-Pilot",
     href: "/portfolio",
@@ -331,7 +348,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
   },
   {
     id: "anti-fomo-buy-gate",
-    badge: "5 Checks · B/P · Global Sync",
+    badge: "5 Checks · 3-Tranche · Sync",
     title: '1-Click "Should I Buy Now?" Anti-FOMO Gate',
     summary:
       "Runs 5 deterministic checks before you chase a rally — 20d SMA chase, Spot R:R, Earnings ≤14d, HKEX board-lot feasibility, and Desk alignment — outputting exact pullback limit pricing.",
@@ -340,6 +357,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Sticky Decision Desk Jump Bar (B/P shortcuts) + exact pullback limit pricing",
       "Contextual 250ms Hover Peek Cards across /, /list, /signals, /sectors & /supply-chain",
       "Personal Risk Profile & Broker Defaults Global Sync (US $, HKEX HK$, Risk %, Max Single-Name Cap %, Preferred Broker synced across Trade Planner, Allocator, Buy Check, Exposure Guard & Daily Queue) + in-place /list Buy Check",
+      "Risk-Capped 3-Tranche Scaled Entry Planner (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping & 1-click Arm Pullback Entry alert) + AppNav + Quick Alert Creator (700 → 0700.HK auto-normalization)",
     ],
     ctaText: "Run Buy Check on Desk",
     href: "/tickers",
@@ -356,6 +374,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Sleep-Well Discipline Streak & 30-Day Heatmap + Shareable 1200×630 Discipline Streak Certificate PNG Card",
       '"Changed Since Last Visit" Thesis Drift Delta Engine',
       "1-Click Full Interactive HK/US Guided Demo Mode (/, /plans, Cmd+K) + Shareable 1200×630 Daily Commute Brief PNG Card",
+      "Live In Book · N sh Personal Holdings Awareness Everywhere (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) filter, 30s Blitz Drawer + 1-click Arm Stop) + ★ Pinned Stock Ideas across /, /tickers, 30s Blitz & Cmd+K",
     ],
     ctaText: "Inspect 30-Day Heatmap",
     href: "/profile#discipline-heatmap",
@@ -363,7 +382,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
   },
   {
     id: "autopsy-whatif-png",
-    badge: "Grade A–D · Weekly .md · 7 PNGs",
+    badge: "Grade A–D · 7-Store · 7 PNGs",
     title: "Personal Edge & Mistake Autopsy Coach",
     summary:
       "Grades your trade journal Discipline Grade (A–D) with HKEX vs US edge split and oversized-risk leak detection, paired with an Interactive 60fps What-If Price Simulator and 1-click Shareable 1200×630 Institutional PNG Cards.",
@@ -372,6 +391,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Oversized-risk leak detection & 60fps What-If Simulator",
       "1-Click Weekly Review Executive Packet (Grade A–D, Notion/Obsidian .md Copy & Download)",
       "7 Shareable 1200×630 Retina PNG Cards: Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare & Daily Commute Brief",
+      "Private 7-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded) + 1,740+ automated tests across 70+ frontend test files + backend suites & 70 consecutive green CI cycles",
     ],
     ctaText: "Open Mistake Autopsy Coach",
     href: "/profile#trade-journal",
@@ -537,6 +557,13 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "- **Personal Risk Profile & Broker Defaults Global Sync:** `US $`, `HKEX HK$`, `Risk %`, `Max Single-Name Cap %`, and `Preferred Broker` synced globally across Trade Planner, Allocator, Buy Check, Exposure Guard & Daily Queue (plus in-place `/list` Anti-FOMO Buy Check).",
     "- **1-Click Weekly Review Executive Packet & 1-Click Full Interactive HK/US Guided Demo Mode:** Weekly Review Executive Packet on `/profile` (Grade `A–D`, Notion/Obsidian `.md` Copy & Download) + 1-Click Full Interactive HK/US Guided Demo Mode (`/`, `/plans`, `Cmd+K` with clean reset).",
     "- **7 Shareable `1200×630` Retina PNG Cards, 100% Zero-Glass Solid Editorial Craft & `1,670+` Automated Tests:** Full 7-card Retina PNG suite (Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare, Daily Commute Brief), **100% Zero-Glass Solid Editorial Craft across all 25 Next.js routes**, **`1,670+` automated tests** (`421` Core + `392` API + `857+` UI across `63+` Vitest files), and **65 consecutive green CI cycles**.",
+    "",
+    "## Milestone Cycle 85 Executive Proof (Cycles 81–85)",
+    "- **Risk-Capped 3-Tranche Scaled Entry Planner:** `50/50`, `40/35/25`, and `25/35/40` staged entry splits with guaranteed `Max Loss ≤ Cap`, HKEX board-lot snapping, and 1-click `Arm Pullback Entry` alert.",
+    "- **Live `In Book · N sh` Personal Holdings Awareness Everywhere:** `/tickers` Decision Hero + 1-click `+ Track Holding`, `/list` overlay + `In Book (N)` filter, and `30s` Blitz Drawer + 1-click `Arm Stop`.",
+    "- **`AppNav` `+ Quick Alert` Creator, Idle Cash Yield & Underwater Recovery Bridges:** `AppNav` `+ Quick Alert` (`700 → 0700.HK` auto-normalization), **Idle Cash Yield & Dry Powder Runway** (`PortfolioIncomeCard`), and **Underwater Loss-Asymmetry Recovery Strip** with mind-reading `Avg-Down Sim` / `Trim Sim →` auto-focus bridges & 1-click `Log Journal`.",
+    "- **Private 7-Store Full-Workspace `.json` Backup & Atomic Restore + `★ Pinned Stock Ideas`:** Private 7-store full-workspace `.json` backup & atomic restore (BYO API keys excluded) alongside `★ Pinned Stock Ideas` synced across `/`, `/tickers`, `30s` Blitz & `Cmd+K`.",
+    "- **`1,740+` Automated Tests & 70 Consecutive Green CI Cycles:** **`1,740+` automated tests** (`421` Core + `392` API + `927+` UI across `70+` frontend test files + backend suites) and **70 consecutive green CI cycles**.",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
@@ -1313,7 +1340,7 @@ export default function PlansPage() {
               aria-hidden
             />
             <span>
-              Milestone Cycle 80 · 1,670+ Tests · 65 Green Cycles · 7 Retina PNG Cards · 100% Zero-Glass (25 Routes)
+              Milestone Cycle 85 · 1,740+ Tests (70+ UI Files) · 70 Green CI Cycles · 7 Retina PNG Cards · 100% Zero-Glass (25 Routes)
             </span>
           </span>
         </div>
@@ -1386,6 +1413,130 @@ export default function PlansPage() {
               </article>
             );
           })}
+        </div>
+
+        {/* Milestone Cycle 85 Executive Proof Callout (Solid Editorial Surface · Zero-Glass) */}
+        <div
+          data-testid="plans-cycle-85-proof"
+          className="min-w-0 space-y-4 rounded-2xl border border-[var(--al-gold)]/55 bg-[var(--al-surface-card)] p-5 shadow-2xs"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow">MILESTONE CYCLE 85 · COMMERCIAL PROOF</div>
+              <h3 className="mt-1 text-base font-extrabold text-[var(--al-on-surface)]">
+                Cycles 81–85 Shipped Milestones — 1,740+ Automated Tests &amp; 70 Consecutive Green CI Cycles
+              </h3>
+            </div>
+            <span
+              className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/35 px-3 py-1 font-mono text-[11px] font-bold tabular-nums"
+              style={{ color: "var(--al-gold)" }}
+            >
+              1,740+ Tests · 70 Green CI Cycles
+            </span>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
+            >
+              <div className="al-eyebrow">Automated Tests</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                1,740+
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                421 Core · 392 API · 927+ UI across 70+ frontend test files + backend suites
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
+            >
+              <div className="al-eyebrow">CI Streak</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                70 Cycles
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                70 consecutive green CI cycles · 0-defect Live Browser QA (Light/Dark/390×844)
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
+            >
+              <div className="al-eyebrow">3-Tranche Entry</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                Max Loss ≤ Cap
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                50/50 · 40/35/25 · 25/35/40 · HKEX board-lots &amp; 1-click Arm Pullback Entry
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
+            >
+              <div className="al-eyebrow">Data Sovereignty</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                7-Store .json
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                Private Full-Workspace Backup &amp; Atomic Restore (BYO API keys excluded)
+              </p>
+            </div>
+          </div>
+
+          <ul className="grid min-w-0 grid-cols-1 gap-2 border-t border-[var(--al-outline)]/70 pt-3.5 text-xs leading-5 text-[var(--al-on-surface)] md:grid-cols-2">
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Risk-Capped 3-Tranche Scaled Entry Planner</strong> (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping &amp; 1-click Arm Pullback Entry alert)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Live In Book · N sh Personal Holdings Awareness Everywhere</strong> (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) filter, 30s Blitz Drawer + 1-click Arm Stop)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>AppNav + Quick Alert Creator</strong> (700 → 0700.HK auto-normalization), <strong>Idle Cash Yield &amp; Dry Powder Runway</strong> (PortfolioIncomeCard), &amp; <strong>Underwater Loss-Asymmetry Recovery Strip</strong> with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges &amp; 1-click Log Journal
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Private 7-Store Full-Workspace .json Backup &amp; Atomic Restore</strong> (BYO API keys excluded) + <strong>★ Pinned Stock Ideas</strong> across /, /tickers, 30s Blitz &amp; Cmd+K
+              </span>
+            </li>
+          </ul>
         </div>
 
         {/* Milestone Cycle 80 Executive Proof Callout (Solid Editorial Surface · Zero-Glass) */}

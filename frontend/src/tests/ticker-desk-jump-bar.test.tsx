@@ -489,6 +489,53 @@ describe("TickerDeskJumpBar", () => {
       window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
     }
   });
+
+  it("stacks section pills and action utilities into two zero-overlap rows on mobile (< md) and merges into a single row on desktop (md:flex-row)", () => {
+    render(
+      <TickerDeskJumpBar
+        ticker="0700.HK"
+        leadCardId={42}
+        onOpenBuyCheck={vi.fn()}
+      />,
+    );
+
+    const layout = screen.getByTestId("jump-bar-layout");
+    expect(layout.className).toContain("flex");
+    expect(layout.className).toContain("flex-col");
+    expect(layout.className).toContain("items-stretch");
+    expect(layout.className).toContain("gap-2");
+    expect(layout.className).toContain("md:flex-row");
+    expect(layout.className).toContain("md:items-center");
+    expect(layout.className).toContain("md:justify-between");
+    expect(layout.className).toContain("min-w-0");
+    expect(layout.className).toContain("max-w-full");
+
+    const sectionsRow = screen.getByTestId("jump-bar-sections-row");
+    expect(sectionsRow.className).toContain("w-full");
+    expect(sectionsRow.className).toContain("md:w-auto");
+    expect(sectionsRow.className).toContain("flex-wrap");
+    expect(sectionsRow.className).toContain("min-w-0");
+    expect(sectionsRow.className).toContain("max-w-full");
+    expect(
+      within(sectionsRow).getByTestId("jump-bar-pill-desk-specialist-cards"),
+    ).toHaveTextContent("4 Desks");
+
+    const actionsRow = screen.getByTestId("jump-bar-actions-row");
+    expect(actionsRow.className).toContain("w-full");
+    expect(actionsRow.className).toContain("md:w-auto");
+    expect(actionsRow.className).toContain("flex-wrap");
+    expect(actionsRow.className).toContain("items-center");
+    expect(actionsRow.className).toContain("justify-start");
+    expect(actionsRow.className).toContain("md:justify-end");
+    expect(actionsRow.className).toContain("gap-1.5");
+    expect(actionsRow.className).toContain("border-t");
+    expect(actionsRow.className).toContain("pt-2");
+    expect(actionsRow.className).toContain("md:border-t-0");
+    expect(actionsRow.className).toContain("md:pt-0");
+    expect(within(actionsRow).getByTestId("jump-bar-buy-check-btn")).toBeInTheDocument();
+    expect(within(actionsRow).getByTestId("jump-bar-ask-chat-btn")).toBeInTheDocument();
+    expect(within(actionsRow).getByTestId("jump-bar-pin-btn")).toBeInTheDocument();
+  });
 });
 
 // ── 2. TickerBoard Integration & Power-User Shortcuts (`B` & `P`) ─────────────

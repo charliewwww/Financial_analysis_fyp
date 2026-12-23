@@ -283,9 +283,15 @@ export function TickerDeskJumpBar({
       )}
       style={{ opacity: 1, isolation: "isolate" }}
     >
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+      <div
+        data-testid="jump-bar-layout"
+        className="flex min-w-0 max-w-full flex-col items-stretch gap-2 md:flex-row md:items-center md:justify-between"
+      >
         {/* Left: Compact ticker badge + section jump pills */}
-        <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1.5">
+        <div
+          data-testid="jump-bar-sections-row"
+          className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-1.5 md:w-auto md:flex-1"
+        >
           <span
             data-testid="jump-bar-ticker-badge"
             className="inline-flex shrink-0 items-center rounded-lg border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-2 py-1 font-mono text-xs font-bold tracking-tight text-[var(--al-gold)]"
@@ -329,7 +335,10 @@ export function TickerDeskJumpBar({
         </div>
 
         {/* Right: 1-click Buy Check, Ask Chat & Pin utility micro-buttons */}
-        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
+        <div
+          data-testid="jump-bar-actions-row"
+          className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-1.5 border-t border-slate-200/80 pt-2 dark:border-slate-700/80 md:w-auto md:shrink-0 md:justify-end md:border-t-0 md:pt-0"
+        >
           {onOpenBuyCheck ? (
             <button
               type="button"

@@ -1954,3 +1954,100 @@ describe("Cycle 80C Milestone Cycle 80 Executive Proof Sync", () => {
     }
   });
 });
+
+describe("Cycle 85C Milestone Cycle 85 Commercial Proof Sync", () => {
+  it("highlights Cycles 81–85 shipped capabilities, 1,740+ tests across 70+ frontend files, and 70 consecutive green CI cycles with zero .al-glass on /plans", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    const { container } = renderWithProviders(<PlansPage />);
+
+    // Zero legacy .al-glass containers anywhere on /plans
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Preserves Cycle 80 baseline callout alongside Milestone Cycle 85 proof callout
+    expect(screen.getByTestId("plans-cycle-80-proof")).toBeInTheDocument();
+
+    const cycle85Proof = screen.getByTestId("plans-cycle-85-proof");
+    expect(cycle85Proof).toBeInTheDocument();
+    expect(cycle85Proof.className).not.toContain("al-glass");
+    expect(cycle85Proof).toHaveTextContent("1,740+");
+    expect(cycle85Proof).toHaveTextContent("70+ frontend test files");
+    expect(cycle85Proof).toHaveTextContent("70 consecutive green CI cycles");
+    expect(cycle85Proof).toHaveTextContent(
+      "Risk-Capped 3-Tranche Scaled Entry Planner",
+    );
+    expect(cycle85Proof).toHaveTextContent("50/50, 40/35/25, 25/35/40");
+    expect(cycle85Proof).toHaveTextContent("Max Loss ≤ Cap");
+    expect(cycle85Proof).toHaveTextContent("Arm Pullback Entry");
+    expect(cycle85Proof).toHaveTextContent("In Book · N sh");
+    expect(cycle85Proof).toHaveTextContent("+ Track Holding");
+    expect(cycle85Proof).toHaveTextContent("In Book (N)");
+    expect(cycle85Proof).toHaveTextContent("Arm Stop");
+    expect(cycle85Proof).toHaveTextContent("AppNav + Quick Alert Creator");
+    expect(cycle85Proof).toHaveTextContent("700 → 0700.HK");
+    expect(cycle85Proof).toHaveTextContent(
+      "Idle Cash Yield & Dry Powder Runway",
+    );
+    expect(cycle85Proof).toHaveTextContent("PortfolioIncomeCard");
+    expect(cycle85Proof).toHaveTextContent(
+      "Underwater Loss-Asymmetry Recovery Strip",
+    );
+    expect(cycle85Proof).toHaveTextContent("Avg-Down Sim / Trim Sim →");
+    expect(cycle85Proof).toHaveTextContent("Log Journal");
+    expect(cycle85Proof).toHaveTextContent(
+      "Private 7-Store Full-Workspace .json Backup & Atomic Restore",
+    );
+    expect(cycle85Proof).toHaveTextContent("BYO API keys excluded");
+    expect(cycle85Proof).toHaveTextContent("★ Pinned Stock Ideas");
+  });
+
+  it("includes Milestone Cycle 85 (Cycles 81–85) capabilities and 1,740+ / 70 CI cycles in Copy Executive Brief Markdown", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("## Milestone Cycle 85 Executive Proof (Cycles 81–85)");
+      expect(briefMd).toContain("Risk-Capped 3-Tranche Scaled Entry Planner");
+      expect(briefMd).toContain("`Max Loss ≤ Cap`");
+      expect(briefMd).toContain("`Arm Pullback Entry`");
+      expect(briefMd).toContain("Live `In Book · N sh` Personal Holdings Awareness Everywhere");
+      expect(briefMd).toContain("`+ Track Holding`");
+      expect(briefMd).toContain("`In Book (N)`");
+      expect(briefMd).toContain("`Arm Stop`");
+      expect(briefMd).toContain("`AppNav` `+ Quick Alert`");
+      expect(briefMd).toContain("`700 → 0700.HK`");
+      expect(briefMd).toContain("Idle Cash Yield & Dry Powder Runway");
+      expect(briefMd).toContain("Underwater Loss-Asymmetry Recovery Strip");
+      expect(briefMd).toContain("`Avg-Down Sim` / `Trim Sim →`");
+      expect(briefMd).toContain("`Log Journal`");
+      expect(briefMd).toContain("Private 7-Store Full-Workspace `.json` Backup & Atomic Restore");
+      expect(briefMd).toContain("BYO API keys excluded");
+      expect(briefMd).toContain("`★ Pinned Stock Ideas`");
+      expect(briefMd).toContain("`1,740+` automated tests");
+      expect(briefMd).toContain("`70+` frontend test files");
+      expect(briefMd).toContain("70 consecutive green CI cycles");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});
