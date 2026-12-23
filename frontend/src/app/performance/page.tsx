@@ -43,6 +43,7 @@ import {
   formatChartDate,
   OutcomeStreakRibbon,
 } from "@/components/PerformanceCharts";
+import { PerformanceEquitySimulator } from "@/components/PerformanceEquitySimulator";
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 import {
   SignalQuickInspectDrawer,
@@ -2576,6 +2577,8 @@ export default function PerformancePage() {
           horizon={horizon}
         />
       </div>
+
+      <PerformanceEquitySimulator calls={visibleCalls} market={market} />
 
       <PerTickerAttribution
         rows={tickerAttributionRows}

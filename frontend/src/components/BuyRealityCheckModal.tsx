@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import {
@@ -8,6 +9,7 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Briefcase,
   Building2,
   Check,
   CheckCircle2,
@@ -19,6 +21,12 @@ import {
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import {
+  getPortfolioHoldingSector,
+  TECH_CLUSTER_CONCENTRATION_PCT,
+  TECH_CLUSTER_SECTORS,
+  type PortfolioSectorName,
+} from "@/components/PortfolioSectorBalanceStrip";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -32,6 +40,12 @@ import {
   togglePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import {
+  DEFAULT_USD_HKD_FX,
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioState,
+} from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import {
   buildBuyCheckShareCardSvg,
@@ -127,6 +141,37 @@ export interface BuyRealityCheckModalProps {
   initialBudget?: number;
 }
 
+export interface PreBuyPortfolioImpact {
+  isOwned: boolean;
+  existingShares: number;
+  sectorLabel: string;
+  isTechClusterTicker: boolean;
+  currentWeightPct: number;
+  postWeightPct: number;
+  exceedsSingleNameCap: boolean;
+  maxSingleNameCapPct: number;
+  currentTechClusterPct: number;
+  postTechClusterPct: number;
+  elevatesTechClusterWarning: boolean;
+  idleCashLocal: number;
+  buyCapitalLocal: number;
+  cashCovered: boolean;
+  cashShortfallLocal: number;
+}
+
+export interface ComputePreBuyPortfolioImpactInput {
+  ticker: string;
+  buyCapitalLocal: number;
+  isHk: boolean;
+  portfolioState: PortfolioState;
+  maxSingleNameCapPct: number;
+  fxRate?: number;
+}
+
+const TECH_CLUSTER_SECTOR_SET = new Set<PortfolioSectorName>(
+  TECH_CLUSTER_SECTORS,
+);
+
 const US_BUDGET_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
   { label: "$2k", value: 2_000 },
   { label: "$5k", value: 5_000 },
@@ -156,9 +201,22 @@ function useIsClient(): boolean {
   );
 }
 
+function round1(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
+}
+
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function canonicalPortfolioSymbol(raw: string): string {
+  const normalized = normalizePortfolioTicker(raw);
+  if (!normalized) return "";
+  const hkShortMatch = /^(\d{1,3})\.HK$/.exec(normalized);
+  return hkShortMatch ? `${hkShortMatch[1].padStart(4, "0")}.HK` : normalized;
 }
 
 function computeProfileDefaultBudget(
@@ -704,6 +762,128 @@ export function evaluateBuyRealityCheck(
 }
 
 /**
+ * Pure synchronous pre-buy portfolio guard calculator.
+ * Evaluates how adding `buyCapitalLocal` of `ticker` shifts single-name weight,
+ * combined Tech/AI & Internet cluster beta, and local idle cash coverage.
+ * Returns `null` when the portfolio has no holdings or `buyCapitalLocal <= 0`.
+ */
+export function computePreBuyPortfolioImpact({
+  ticker,
+  buyCapitalLocal,
+  isHk,
+  portfolioState,
+  maxSingleNameCapPct,
+  fxRate = DEFAULT_USD_HKD_FX,
+}: ComputePreBuyPortfolioImpactInput): PreBuyPortfolioImpact | null {
+  if (
+    !portfolioState ||
+    !Array.isArray(portfolioState.holdings) ||
+    portfolioState.holdings.length === 0 ||
+    !isPositiveFinite(buyCapitalLocal)
+  ) {
+    return null;
+  }
+
+  const targetSym = canonicalPortfolioSymbol(ticker);
+  if (!targetSym) return null;
+
+  const safeFx = isPositiveFinite(fxRate) ? fxRate : DEFAULT_USD_HKD_FX;
+  const safeMaxCap = isPositiveFinite(maxSingleNameCapPct)
+    ? maxSingleNameCapPct
+    : 30;
+
+  let currentInvestedUsd = 0;
+  let existingTargetUsd = 0;
+  let existingShares = 0;
+  let isOwned = false;
+  let currentTechClusterUsd = 0;
+
+  for (const holding of portfolioState.holdings) {
+    if (!holding) continue;
+    const hSym = canonicalPortfolioSymbol(holding.ticker);
+    if (!hSym) continue;
+    const shares = isPositiveFinite(holding.shares) ? holding.shares : 0;
+    const avgCost = isPositiveFinite(holding.avgCost) ? holding.avgCost : 0;
+    const nativeValue = shares * avgCost;
+    if (!(nativeValue > 0)) continue;
+
+    const holdingIsHk = holding.currency === "HKD" || hSym.endsWith(".HK");
+    const holdingUsd = holdingIsHk ? nativeValue / safeFx : nativeValue;
+
+    currentInvestedUsd += holdingUsd;
+    if (hSym === targetSym) {
+      isOwned = true;
+      existingShares += shares;
+      existingTargetUsd += holdingUsd;
+    }
+
+    const holdingSector = getPortfolioHoldingSector(hSym);
+    if (TECH_CLUSTER_SECTOR_SET.has(holdingSector)) {
+      currentTechClusterUsd += holdingUsd;
+    }
+  }
+
+  if (!(currentInvestedUsd > 0)) {
+    return null;
+  }
+
+  const cleanBuyCapitalLocal = round2(buyCapitalLocal);
+  const buyCapitalUsd = isHk ? buyCapitalLocal / safeFx : buyCapitalLocal;
+  const postTotalUsd = currentInvestedUsd + buyCapitalUsd;
+  const postTargetUsd = existingTargetUsd + buyCapitalUsd;
+
+  const sectorLabel = getPortfolioHoldingSector(targetSym);
+  const isTechClusterTicker = TECH_CLUSTER_SECTOR_SET.has(sectorLabel);
+  const postTechClusterUsd =
+    currentTechClusterUsd + (isTechClusterTicker ? buyCapitalUsd : 0);
+
+  const currentWeightPct = round1(
+    (existingTargetUsd / currentInvestedUsd) * 100,
+  );
+  const postWeightPct = round1((postTargetUsd / postTotalUsd) * 100);
+  const exceedsSingleNameCap = postWeightPct > safeMaxCap;
+
+  const currentTechClusterPct = round1(
+    (currentTechClusterUsd / currentInvestedUsd) * 100,
+  );
+  const postTechClusterPct = round1((postTechClusterUsd / postTotalUsd) * 100);
+  const elevatesTechClusterWarning =
+    postTechClusterPct > TECH_CLUSTER_CONCENTRATION_PCT && isTechClusterTicker;
+
+  const rawIdleCash = isHk
+    ? portfolioState.idleCashHkd
+    : portfolioState.idleCashUsd;
+  const idleCashLocal =
+    typeof rawIdleCash === "number" &&
+    Number.isFinite(rawIdleCash) &&
+    rawIdleCash > 0
+      ? round2(rawIdleCash)
+      : 0;
+  const cashCovered = idleCashLocal + FLOAT_EPSILON >= cleanBuyCapitalLocal;
+  const cashShortfallLocal = cashCovered
+    ? 0
+    : round2(Math.max(0, cleanBuyCapitalLocal - idleCashLocal));
+
+  return {
+    isOwned,
+    existingShares: round2(existingShares),
+    sectorLabel,
+    isTechClusterTicker,
+    currentWeightPct,
+    postWeightPct,
+    exceedsSingleNameCap,
+    maxSingleNameCapPct: safeMaxCap,
+    currentTechClusterPct,
+    postTechClusterPct,
+    elevatesTechClusterWarning,
+    idleCashLocal,
+    buyCapitalLocal: cleanBuyCapitalLocal,
+    cashCovered,
+    cashShortfallLocal,
+  };
+}
+
+/**
  * Safely reads optional portfolio holdings from localStorage (without importing
  * portfolio-store.ts) to compute existing position weight for concentration checks.
  */
@@ -900,6 +1080,7 @@ export function BuyRealityCheckModal({
 }: BuyRealityCheckModalProps) {
   const isClient = useIsClient();
   const riskProfile = usePersonalRiskProfile();
+  const portfolioState = usePortfolioState();
   const normalizedTicker = normalizeTickerSymbol(ticker) || "TICKER";
   const isHk = getHkexBoardLotSize(normalizedTicker) != null;
   const presets = isHk ? HK_BUDGET_PRESETS : US_BUDGET_PRESETS;
@@ -1053,8 +1234,34 @@ export function BuyRealityCheckModal({
       return existingHoldingWeightPct;
     }
     if (!open || !isClient) return null;
+    if (portfolioState.holdings.length > 0) {
+      const targetSym = canonicalPortfolioSymbol(normalizedTicker);
+      let totalUsd = 0;
+      let targetUsd = 0;
+      for (const holding of portfolioState.holdings) {
+        const hSym = canonicalPortfolioSymbol(holding.ticker);
+        const nativeVal = holding.shares * holding.avgCost;
+        if (!(nativeVal > 0)) continue;
+        const holdingIsHk =
+          holding.currency === "HKD" || hSym.endsWith(".HK");
+        const usd = holdingIsHk ? nativeVal / DEFAULT_USD_HKD_FX : nativeVal;
+        totalUsd += usd;
+        if (hSym === targetSym) targetUsd += usd;
+      }
+      if (totalUsd > 0 && targetUsd > 0) {
+        return round1((targetUsd / totalUsd) * 100);
+      }
+      return null;
+    }
     return readExistingWeightFromStorage(normalizedTicker, spot);
-  }, [existingHoldingWeightPct, open, isClient, normalizedTicker, spot]);
+  }, [
+    existingHoldingWeightPct,
+    open,
+    isClient,
+    portfolioState.holdings,
+    normalizedTicker,
+    spot,
+  ]);
 
   const result = React.useMemo(
     () =>
@@ -1245,6 +1452,31 @@ export function BuyRealityCheckModal({
     activeLimitPrice,
     activeBudget,
   ]);
+
+  const activeDeployedCapital =
+    activePullbackSizing.deployedCapital > 0
+      ? activePullbackSizing.deployedCapital
+      : result.deployedCapital > 0
+        ? result.deployedCapital
+        : activeBudget;
+
+  const portfolioImpact = React.useMemo(
+    () =>
+      computePreBuyPortfolioImpact({
+        ticker: normalizedTicker,
+        buyCapitalLocal: activeDeployedCapital,
+        isHk,
+        portfolioState,
+        maxSingleNameCapPct: riskProfile.maxSingleNameCapPct,
+      }),
+    [
+      normalizedTicker,
+      activeDeployedCapital,
+      isHk,
+      portfolioState,
+      riskProfile.maxSingleNameCapPct,
+    ],
+  );
 
   const currentLogKey = `${normalizedTicker}:${activeBudget}:${activeLimitPrice ?? "spot"}`;
   const isLogged = loggedKey === currentLogKey;
@@ -1793,6 +2025,216 @@ export function BuyRealityCheckModal({
               </div>
             </div>
           </div>
+
+          {/* Your Book Impact — Live Pre-Buy Portfolio Guard Strip */}
+          {portfolioImpact != null ? (
+            <section
+              data-testid="buy-check-portfolio-impact"
+              aria-label="Your Book Impact"
+              className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]"
+            >
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Briefcase
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="al-eyebrow text-[10px]">
+                    Your Book Impact
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                    {`· ${fmtCash(portfolioImpact.buyCapitalLocal, currencyPrefix)} ticket`}
+                  </span>
+                </div>
+
+                <Link
+                  href="/portfolio"
+                  data-testid="buy-check-portfolio-link"
+                  onClick={onClose}
+                  className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--al-outline)] bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                >
+                  <span>Portfolio →</span>
+                </Link>
+              </div>
+
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+                {/* Tile 1: Position Weight */}
+                <div
+                  data-testid="buy-check-impact-weight"
+                  data-warning={
+                    portfolioImpact.exceedsSingleNameCap ? "true" : "false"
+                  }
+                  className={cn(
+                    "flex min-w-0 flex-col justify-between gap-1.5 rounded-lg border bg-white p-2.5 dark:bg-[#161e2e]",
+                    portfolioImpact.exceedsSingleNameCap
+                      ? "border-amber-500/45 dark:border-amber-500/40"
+                      : "border-slate-200 dark:border-slate-700",
+                  )}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      Position Weight
+                    </span>
+                    {portfolioImpact.exceedsSingleNameCap ? (
+                      <span
+                        data-testid="buy-check-impact-cap-warning"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300"
+                      >
+                        <AlertTriangle
+                          className="size-2.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{`> ${portfolioImpact.maxSingleNameCapPct}% cap`}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="min-w-0 break-words font-mono text-xs font-bold tabular-nums leading-snug text-[var(--al-on-surface)]">
+                    {portfolioImpact.isOwned ? (
+                      <>
+                        <span>
+                          {`In Book · ${portfolioImpact.existingShares.toLocaleString("en-US")} sh `}
+                        </span>
+                        <span>
+                          {`(${portfolioImpact.currentWeightPct.toFixed(1)}% → `}
+                          <AnimatedNumber
+                            value={portfolioImpact.postWeightPct}
+                            durationMs={160}
+                            format={(val) => `${val.toFixed(1)}%`}
+                            testId="buy-check-impact-post-weight"
+                          />
+                          {")"}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{"New → "}</span>
+                        <AnimatedNumber
+                          value={portfolioImpact.postWeightPct}
+                          durationMs={160}
+                          format={(val) => `${val.toFixed(1)}%`}
+                          testId="buy-check-impact-post-weight"
+                        />
+                      </>
+                    )}
+                  </div>
+
+                  <div className="text-[10px] leading-tight text-[var(--al-on-surface-muted)]">
+                    {portfolioImpact.exceedsSingleNameCap
+                      ? `Exceeds ${portfolioImpact.maxSingleNameCapPct}% single-name cap`
+                      : `Within ${portfolioImpact.maxSingleNameCapPct}% single-name cap`}
+                  </div>
+                </div>
+
+                {/* Tile 2: Sector / Tech Beta */}
+                <div
+                  data-testid="buy-check-impact-sector"
+                  data-warning={
+                    portfolioImpact.elevatesTechClusterWarning
+                      ? "true"
+                      : "false"
+                  }
+                  className={cn(
+                    "flex min-w-0 flex-col justify-between gap-1.5 rounded-lg border bg-white p-2.5 dark:bg-[#161e2e]",
+                    portfolioImpact.elevatesTechClusterWarning
+                      ? "border-amber-500/45 dark:border-amber-500/40"
+                      : "border-slate-200 dark:border-slate-700",
+                  )}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      Sector / Tech Beta
+                    </span>
+                    {portfolioImpact.elevatesTechClusterWarning ? (
+                      <span
+                        data-testid="buy-check-impact-tech-warning"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300"
+                      >
+                        <AlertTriangle
+                          className="size-2.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{`>${TECH_CLUSTER_CONCENTRATION_PCT}% cluster`}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="min-w-0 break-words font-mono text-xs font-bold tabular-nums leading-snug text-[var(--al-on-surface)]">
+                    {`Tech/AI ${portfolioImpact.currentTechClusterPct.toFixed(1)}% → `}
+                    <AnimatedNumber
+                      value={portfolioImpact.postTechClusterPct}
+                      durationMs={160}
+                      format={(val) => `${val.toFixed(1)}%`}
+                      testId="buy-check-impact-post-tech"
+                    />
+                  </div>
+
+                  <div className="min-w-0 break-words text-[10px] leading-tight text-[var(--al-on-surface-muted)]">
+                    {portfolioImpact.sectorLabel}
+                  </div>
+                </div>
+
+                {/* Tile 3: Idle Cash Coverage */}
+                <div
+                  data-testid="buy-check-impact-cash"
+                  data-status={
+                    portfolioImpact.cashCovered ? "covered" : "shortfall"
+                  }
+                  className={cn(
+                    "flex min-w-0 flex-col justify-between gap-1.5 rounded-lg border bg-white p-2.5 dark:bg-[#161e2e]",
+                    portfolioImpact.cashCovered
+                      ? "border-emerald-500/35 dark:border-emerald-500/30"
+                      : "border-amber-500/45 dark:border-amber-500/40",
+                  )}
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      Idle Cash ({isHk ? "HKD" : "USD"})
+                    </span>
+                  </div>
+
+                  <div
+                    data-testid="buy-check-impact-cash-status"
+                    className={cn(
+                      "inline-flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs font-bold tabular-nums leading-snug",
+                      portfolioImpact.cashCovered
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-amber-800 dark:text-amber-300",
+                    )}
+                  >
+                    {portfolioImpact.cashCovered ? (
+                      <>
+                        <CheckCircle2
+                          className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {`Covered (${fmtCash(portfolioImpact.idleCashLocal, currencyPrefix)})`}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle
+                          className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {`Shortfall ${fmtCash(portfolioImpact.cashShortfallLocal, currencyPrefix)}`}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 break-words font-mono text-[10px] tabular-nums leading-tight text-[var(--al-on-surface-muted)]">
+                    {portfolioImpact.cashCovered
+                      ? `Covered by idle cash · ${fmtCash(Math.max(0, round2(portfolioImpact.idleCashLocal - portfolioImpact.buyCapitalLocal)), currencyPrefix)} left`
+                      : `Idle ${fmtCash(portfolioImpact.idleCashLocal, currencyPrefix)} vs ${fmtCash(portfolioImpact.buyCapitalLocal, currencyPrefix)} ticket`}
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           {/* 5-Row Responsive Institutional Checklist Grid */}
           <div

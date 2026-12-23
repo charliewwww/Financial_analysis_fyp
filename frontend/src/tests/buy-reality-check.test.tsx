@@ -10,6 +10,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -22,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   BuyRealityCheckModal,
+  computePreBuyPortfolioImpact,
   evaluateBuyRealityCheck,
   PORTFOLIO_HOLDINGS_STORAGE_KEY,
 } from "@/components/BuyRealityCheckModal";
@@ -35,6 +37,16 @@ import {
   clearPinnedTickers,
   readPinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  setPortfolioIdleCash,
+  upsertPortfolioHolding,
+  type PortfolioState,
+} from "@/lib/portfolio-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import {
   clearTradeJournal,
   readTradeJournal,
@@ -1085,5 +1097,434 @@ describe("TickerBoard Should I Buy Now? DecisionHero wiring", () => {
         screen.queryByTestId("buy-reality-check-modal"),
       ).not.toBeInTheDocument();
     });
+  });
+});
+
+// ── 4. Cycle 91A: Your Book Impact Pre-Buy Portfolio Guard Strip ──────────────
+
+describe("Cycle 91A: Your Book Impact pre-buy portfolio guard", () => {
+  beforeEach(() => {
+    clearPortfolioState();
+    resetPersonalRiskProfile();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+    resetPersonalRiskProfile();
+  });
+
+  it("computePreBuyPortfolioImpact returns null for empty portfolio or zero capital, and computes new non-tech vs already-owned Tech/AI cap & cluster breaches", () => {
+    const emptyState: PortfolioState = {
+      holdings: [],
+      idleCashUsd: 10_000,
+      idleCashHkd: 80_000,
+    };
+
+    expect(
+      computePreBuyPortfolioImpact({
+        ticker: "NVDA",
+        buyCapitalLocal: 5_000,
+        isHk: false,
+        portfolioState: emptyState,
+        maxSingleNameCapPct: 30,
+      }),
+    ).toBeNull();
+
+    const techHeavyBook: PortfolioState = {
+      holdings: [
+        {
+          id: "h-nvda",
+          ticker: "NVDA",
+          shares: 100,
+          avgCost: 100,
+          currency: "USD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "h-msft",
+          ticker: "MSFT",
+          shares: 25,
+          avgCost: 400,
+          currency: "USD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      idleCashUsd: 12_000,
+      idleCashHkd: 0,
+    };
+
+    expect(
+      computePreBuyPortfolioImpact({
+        ticker: "JPM",
+        buyCapitalLocal: 0,
+        isHk: false,
+        portfolioState: techHeavyBook,
+        maxSingleNameCapPct: 30,
+      }),
+    ).toBeNull();
+
+    // New non-tech diversifier (JPM) reduces Tech/AI cluster from 100% -> 80% without triggering Tech/AI elevation warning
+    const newDiversifier = computePreBuyPortfolioImpact({
+      ticker: "JPM",
+      buyCapitalLocal: 5_000,
+      isHk: false,
+      portfolioState: techHeavyBook,
+      maxSingleNameCapPct: 30,
+    });
+    expect(newDiversifier).toEqual({
+      isOwned: false,
+      existingShares: 0,
+      sectorLabel: "Financials & Insurance",
+      isTechClusterTicker: false,
+      currentWeightPct: 0,
+      postWeightPct: 20,
+      exceedsSingleNameCap: false,
+      maxSingleNameCapPct: 30,
+      currentTechClusterPct: 100,
+      postTechClusterPct: 80,
+      elevatesTechClusterWarning: false,
+      idleCashLocal: 12_000,
+      buyCapitalLocal: 5_000,
+      cashCovered: true,
+      cashShortfallLocal: 0,
+    });
+
+    // Already-owned Tech/AI holding (NVDA) breaching both single-name cap (>30%) & Tech/AI cluster (>65%) with cash shortfall
+    const balancedBook: PortfolioState = {
+      holdings: [
+        {
+          id: "h-nvda",
+          ticker: "NVDA",
+          shares: 50,
+          avgCost: 100, // $5,000 (25.0%)
+          currency: "USD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "h-msft",
+          ticker: "MSFT",
+          shares: 15,
+          avgCost: 400, // $6,000 (30.0%)
+          currency: "USD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "h-jpm",
+          ticker: "JPM",
+          shares: 45,
+          avgCost: 200, // $9,000 (45.0%)
+          currency: "USD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      idleCashUsd: 4_000,
+      idleCashHkd: 90_000,
+    };
+
+    const ownedBreach = computePreBuyPortfolioImpact({
+      ticker: "NVDA",
+      buyCapitalLocal: 6_000,
+      isHk: false,
+      portfolioState: balancedBook,
+      maxSingleNameCapPct: 30,
+    });
+    expect(ownedBreach).toEqual({
+      isOwned: true,
+      existingShares: 50,
+      sectorLabel: "Semiconductors & AI Hardware",
+      isTechClusterTicker: true,
+      currentWeightPct: 25,
+      postWeightPct: 42.3,
+      exceedsSingleNameCap: true,
+      maxSingleNameCapPct: 30,
+      currentTechClusterPct: 55,
+      postTechClusterPct: 65.4,
+      elevatesTechClusterWarning: true,
+      idleCashLocal: 4_000,
+      buyCapitalLocal: 6_000,
+      cashCovered: false,
+      cashShortfallLocal: 2_000,
+    });
+
+    // Stricter >25% single-name cap breach while Tech/AI stays below 65%
+    const stricterCap = computePreBuyPortfolioImpact({
+      ticker: "NVDA",
+      buyCapitalLocal: 2_000,
+      isHk: false,
+      portfolioState: balancedBook,
+      maxSingleNameCapPct: 25,
+    });
+    expect(stricterCap?.postWeightPct).toBe(31.8);
+    expect(stricterCap?.exceedsSingleNameCap).toBe(true);
+    expect(stricterCap?.postTechClusterPct).toBe(59.1);
+    expect(stricterCap?.elevatesTechClusterWarning).toBe(false);
+    expect(stricterCap?.cashCovered).toBe(true);
+    expect(stricterCap?.cashShortfallLocal).toBe(0);
+  });
+
+  it("computePreBuyPortfolioImpact handles HKEX (HK$) FX normalization, China Internet Tech/AI cluster, and idleCashHkd coverage vs shortfall", () => {
+    const hkBook: PortfolioState = {
+      holdings: [
+        {
+          id: "h-0700",
+          ticker: "0700.HK",
+          shares: 200,
+          avgCost: 350, // HK$70,000 (50%)
+          currency: "HKD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "h-1299",
+          ticker: "1299.HK",
+          shares: 1000,
+          avgCost: 70, // HK$70,000 (50%)
+          currency: "HKD",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      idleCashUsd: 1_000,
+      idleCashHkd: 50_000,
+    };
+
+    const hkShortfall = computePreBuyPortfolioImpact({
+      ticker: "700.HK",
+      buyCapitalLocal: 70_000,
+      isHk: true,
+      portfolioState: hkBook,
+      maxSingleNameCapPct: 30,
+      fxRate: 7.78,
+    });
+
+    expect(hkShortfall).toEqual({
+      isOwned: true,
+      existingShares: 200,
+      sectorLabel: "China Internet & Platform",
+      isTechClusterTicker: true,
+      currentWeightPct: 50,
+      postWeightPct: 66.7,
+      exceedsSingleNameCap: true,
+      maxSingleNameCapPct: 30,
+      currentTechClusterPct: 50,
+      postTechClusterPct: 66.7,
+      elevatesTechClusterWarning: true,
+      idleCashLocal: 50_000,
+      buyCapitalLocal: 70_000,
+      cashCovered: false,
+      cashShortfallLocal: 20_000,
+    });
+
+    const hkCovered = computePreBuyPortfolioImpact({
+      ticker: "0700.HK",
+      buyCapitalLocal: 33_600,
+      isHk: true,
+      portfolioState: hkBook,
+      maxSingleNameCapPct: 30,
+      fxRate: 7.78,
+    });
+    expect(hkCovered?.cashCovered).toBe(true);
+    expect(hkCovered?.cashShortfallLocal).toBe(0);
+    expect(hkCovered?.idleCashLocal).toBe(50_000);
+  });
+
+  it("BuyRealityCheckModal hides buy-check-portfolio-impact when portfolio is empty and renders live with zero .al-glass once holdings exist", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("buy-check-portfolio-impact"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 50, avgCost: 100 });
+      upsertPortfolioHolding({ ticker: "MSFT", shares: 15, avgCost: 400 });
+      upsertPortfolioHolding({ ticker: "JPM", shares: 45, avgCost: 200 });
+      setPortfolioIdleCash({ idleCashUsd: 6_000 });
+    });
+
+    const strip = screen.getByTestId("buy-check-portfolio-impact");
+    expect(strip).toBeInTheDocument();
+    expect(strip).toHaveTextContent("Your Book Impact");
+    expect(strip).toHaveTextContent("In Book · 50 sh");
+    expect(strip).toHaveTextContent("Semiconductors & AI Hardware");
+    expect(strip).toHaveTextContent("Covered ($6,000)");
+    expect(screen.getByTestId("buy-check-portfolio-link")).toHaveAttribute(
+      "href",
+      "/portfolio",
+    );
+
+    const modal = screen.getByTestId("buy-reality-check-modal");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+    expect(modal.innerHTML).not.toContain("al-glass");
+    expect(modal.innerHTML).not.toContain("backdrop-blur");
+  });
+
+  it("BuyRealityCheckModal reacts live to budget presets, Pullback Limit presets, and Personal Risk Profile single-name cap", () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 40, avgCost: 100 }); // $4,000 (20%)
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 20, avgCost: 300 }); // $6,000 (30%)
+    upsertPortfolioHolding({ ticker: "JPM", shares: 50, avgCost: 200 }); // $10,000 (50%)
+    setPortfolioIdleCash({ idleCashUsd: 6_000 });
+
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    // Default $5,000 @ Recommended $139.31 -> 35 sh = $4,875.85 deployed
+    // Post weight = (8875.85 / 24875.85) = 35.7% (> 30% cap); Tech/AI = 59.8% (<= 65%); Cash covered ($6,000)
+    expect(screen.getByTestId("buy-check-impact-weight")).toHaveAttribute(
+      "data-warning",
+      "true",
+    );
+    expect(screen.getByTestId("buy-check-impact-cap-warning")).toHaveTextContent(
+      "> 30% cap",
+    );
+    expect(screen.getByTestId("buy-check-impact-post-weight")).toHaveTextContent(
+      "35.7%",
+    );
+    expect(
+      screen.queryByTestId("buy-check-impact-tech-warning"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("buy-check-impact-cash")).toHaveAttribute(
+      "data-status",
+      "covered",
+    );
+
+    // Switch to $2k preset -> 14 sh = $1,950.34 deployed -> post weight 27.1% (within default 30% cap)
+    fireEvent.click(screen.getByTestId("buy-check-preset-2000"));
+    expect(screen.getByTestId("buy-check-impact-post-weight")).toHaveTextContent(
+      "27.1%",
+    );
+    expect(screen.getByTestId("buy-check-impact-weight")).toHaveAttribute(
+      "data-warning",
+      "false",
+    );
+    expect(
+      screen.queryByTestId("buy-check-impact-cap-warning"),
+    ).not.toBeInTheDocument();
+
+    // Lower Personal Risk Profile maxSingleNameCapPct to 25% -> 27.1% now triggers > 25% cap warning
+    act(() => {
+      savePersonalRiskProfile({ maxSingleNameCapPct: 25 });
+    });
+    fireEvent.click(screen.getByTestId("buy-check-preset-2000"));
+    expect(screen.getByTestId("buy-check-impact-weight")).toHaveAttribute(
+      "data-warning",
+      "true",
+    );
+    expect(screen.getByTestId("buy-check-impact-cap-warning")).toHaveTextContent(
+      "> 25% cap",
+    );
+
+    // Switch to $10k preset -> 71 sh @ $139.31 = $9,891.01 deployed
+    // Tech/AI jumps from 50.0% -> 66.5% (>65% cluster warning) & Idle Cash flips to Shortfall $3,891.01
+    fireEvent.click(screen.getByTestId("buy-check-preset-10000"));
+    expect(screen.getByTestId("buy-check-impact-sector")).toHaveAttribute(
+      "data-warning",
+      "true",
+    );
+    expect(
+      screen.getByTestId("buy-check-impact-tech-warning"),
+    ).toHaveTextContent(">65% cluster");
+    expect(screen.getByTestId("buy-check-impact-post-tech")).toHaveTextContent(
+      "66.5%",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash")).toHaveAttribute(
+      "data-status",
+      "shortfall",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Shortfall $3,891.01",
+    );
+
+    // Switch Pullback Limit Preset to -2% Dip ($147.00) -> 68 sh = $9,996 deployed -> Shortfall $3,996
+    fireEvent.click(screen.getByTestId("buy-check-limit-preset-dip-2pct"));
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Shortfall $3,996",
+    );
+  });
+
+  it("BuyRealityCheckModal renders HKEX (HK$) new-position book impact using idleCashHkd and updates live across HK$ presets & pullback anchors", () => {
+    upsertPortfolioHolding({ ticker: "1299.HK", shares: 1000, avgCost: 70 }); // HK$70,000
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 50, avgCost: 140 }); // $7,000
+    setPortfolioIdleCash({ idleCashUsd: 100, idleCashHkd: 40_000 });
+
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={35}
+      />,
+    );
+
+    const strip = screen.getByTestId("buy-check-portfolio-impact");
+    expect(strip).toHaveTextContent("New →");
+    expect(strip).toHaveTextContent("China Internet & Platform");
+    // Recommended limit HK$336 -> 1 lot (100 sh) = HK$33,600 <= idleCashHkd HK$40,000 (ignores idleCashUsd=$100)
+    expect(screen.getByTestId("buy-check-impact-cash")).toHaveAttribute(
+      "data-status",
+      "covered",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Covered (HK$40,000)",
+    );
+
+    // Click HK$100k -> 2 lots (200 sh) @ HK$336 = HK$67,200 -> Shortfall HK$27,200
+    fireEvent.click(screen.getByTestId("buy-check-preset-100000"));
+    expect(screen.getByTestId("buy-check-impact-cash")).toHaveAttribute(
+      "data-status",
+      "shortfall",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Shortfall HK$27,200",
+    );
+
+    // Switch pullback anchor to Near Support (+1%) = HK$323.20 -> 3 lots (300 sh) = HK$96,960 -> Shortfall HK$56,960
+    fireEvent.click(screen.getByTestId("buy-check-limit-preset-near-support"));
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Shortfall HK$56,960",
+    );
+
+    // Responsive 3-tile grid & zero glassmorphism
+    const grid = strip.querySelector(".grid");
+    expect(grid?.className).toContain("grid-cols-1");
+    expect(grid?.className).toContain("sm:grid-cols-3");
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.innerHTML).not.toContain("backdrop-blur");
   });
 });

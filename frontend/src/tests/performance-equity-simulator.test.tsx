@@ -1,0 +1,832 @@
+/**
+ * Unit & integration tests for Track 91B:
+ * Interactive Paper-Equity Track Record Simulator (`PerformanceEquitySimulator.tsx`)
+ * mounted cleanly on `/performance` (`frontend/src/app/performance/page.tsx`).
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  computePaperEquitySimulation,
+  PerformanceEquitySimulator,
+} from "@/components/PerformanceEquitySimulator";
+import type { PerformanceCall, PerformanceReport } from "@/lib/api";
+import { computeTradeFeeEstimate } from "@/lib/broker-fees";
+import * as deskAudio from "@/lib/desk-audio";
+import { MarketProvider } from "@/lib/market-context";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/performance",
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    fetchPerformance: vi.fn(),
+    resolveOutcomes: vi.fn(),
+  };
+});
+
+function makeCall(overrides: Partial<PerformanceCall> = {}): PerformanceCall {
+  return {
+    id: 1,
+    source: "analyst",
+    ticker: "NVDA",
+    agent_name: "Supply Chain Analyst",
+    direction: "BULLISH",
+    conviction: 4,
+    change_pct: 5.0,
+    excess_return_pct: 3.0,
+    correct: true,
+    created_at: "2026-12-05",
+    signal_card_id: 501,
+    market: "us",
+    ...overrides,
+  };
+}
+
+function makePerformanceReport(
+  calls: PerformanceCall[],
+): PerformanceReport {
+  return {
+    horizon_trading_days: 5,
+    meaningful_min: 30,
+    meaningful: false,
+    counts: {
+      calls: calls.length,
+      scored: calls.filter((c) => c.change_pct != null).length,
+      pending: calls.filter((c) => c.change_pct == null).length,
+      correct: calls.filter((c) => c.correct === true).length,
+      directional_scored: calls.filter((c) => c.change_pct != null).length,
+      directional_correct: calls.filter((c) => c.correct === true).length,
+    },
+    hit_rate: 0.75,
+    directional_hit_rate: 0.75,
+    wilson_low: 0.35,
+    wilson_high: 0.95,
+    p_value_vs_coin: 0.25,
+    significant: false,
+    avg_followed_return_pct: 3.5,
+    median_followed_return_pct: 3.5,
+    avg_excess_followed_pct: 2.0,
+    baselines: {
+      coin_flip: 0.5,
+      always_up: 0.5,
+      momentum: 0.5,
+      benchmark_avg_pct: 1.2,
+    },
+    brier_score: 0.18,
+    information_coefficient: 0.3,
+    calibration: [],
+    by_agent: [],
+    by_source: [],
+    by_market: [{ key: "us", n: calls.length, correct: 3, hit_rate: 0.75 }],
+    equity_curve: [
+      { date: null, equity: 1.0 },
+      { date: "2026-12-12", equity: 1.08 },
+    ],
+    max_drawdown_pct: 1.5,
+    sharpe: 1.6,
+    turnover: calls.length,
+    cost_per_correct_usd: 0.01,
+    estimated_cost_usd: 0.04,
+    alerts: [],
+    latest: {},
+    calls,
+  };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetPersonalRiskProfile();
+});
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+  resetPersonalRiskProfile();
+  vi.restoreAllMocks();
+});
+
+// ── 1. Pure Simulator Engine Math ────────────────────────────────────────────
+
+describe("computePaperEquitySimulation", () => {
+  it("handles BULLISH and BEARISH directional polarity, chronological ordering, peak-to-trough max drawdown, and skips pending/HOLD/NO_EDGE calls", () => {
+    // Passed out-of-order intentionally to verify chronological ascending sort
+    const calls: PerformanceCall[] = [
+      // Chronologically #3 (2026-12-10): BEARISH call where stock dropped -8% -> +8% strategy gain (WIN); bench = -8 - (-6) = -2%
+      makeCall({
+        id: 3,
+        ticker: "TSLA",
+        direction: "BEARISH",
+        change_pct: -8.0,
+        excess_return_pct: -6.0,
+        correct: true,
+        created_at: "2026-12-10",
+      }),
+      // Excluded: pending call with null change_pct
+      makeCall({
+        id: 99,
+        ticker: "AAPL",
+        direction: "BULLISH",
+        change_pct: null,
+        excess_return_pct: null,
+        correct: null,
+        created_at: "2026-12-11",
+      }),
+      // Excluded: non-directional HOLD call
+      makeCall({
+        id: 98,
+        ticker: "MSFT",
+        direction: "HOLD",
+        change_pct: 1.2,
+        excess_return_pct: 0.2,
+        correct: true,
+        created_at: "2026-12-06",
+      }),
+      // Excluded: abstention NO_EDGE
+      makeCall({
+        id: 97,
+        ticker: "AMD",
+        direction: "NO_EDGE",
+        change_pct: -3.0,
+        excess_return_pct: -4.0,
+        correct: null,
+        created_at: "2026-12-07",
+      }),
+      // Chronologically #1 (2026-12-01): BULLISH +10% -> +10% gain (WIN); bench = 10 - 7 = +3%
+      makeCall({
+        id: 1,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 10.0,
+        excess_return_pct: 7.0,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      // Chronologically #2 (2026-12-05): BEARISH call where stock rose +5% -> -5% strategy loss (LOSS); bench = 5 - 4 = +1%
+      makeCall({
+        id: 2,
+        ticker: "META",
+        direction: "BEARISH",
+        change_pct: 5.0,
+        excess_return_pct: 4.0,
+        correct: false,
+        created_at: "2026-12-05",
+      }),
+    ];
+
+    const res = computePaperEquitySimulation({
+      calls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+
+    // Step 1: 10,000 + 2,000 * 0.10 = 10,200 (peak 10,200)
+    // Step 2: 10,200 + 2,040 * (-0.05) = 10,098 (dd = 102 / 10,200 = 1.00%)
+    // Step 3: 10,098 + 2,019.6 * 0.08 = 10,259.568 -> 10,259.57
+    expect(res.eligibleCount).toBe(3);
+    expect(res.winsCount).toBe(2);
+    expect(res.lossesCount).toBe(1);
+    expect(res.startingCapital).toBe(10_000);
+    expect(res.endingEquity).toBeCloseTo(10_259.57, 2);
+    expect(res.netPnl).toBeCloseTo(259.57, 2);
+    expect(res.netReturnPct).toBeCloseTo(2.6, 2);
+    expect(res.maxDrawdownPct).toBeCloseTo(1.0, 2);
+    expect(res.totalEstFees).toBe(0);
+
+    // Parallel benchmark (20% slice):
+    // Step 1 (+3%): 10,000 + 2,000 * 0.03 = 10,060
+    // Step 2 (+1%): 10,060 + 2,012 * 0.01 = 10,080.12
+    // Step 3 (-2%): 10,080.12 + 2,016.024 * (-0.02) = 10,039.80
+    expect(res.benchmarkEndingEquity).toBeCloseTo(10_039.8, 2);
+    expect(res.benchmarkReturnPct).toBeCloseTo(0.4, 2);
+    expect(res.alphaReturnPct).toBeCloseTo(2.2, 2);
+    expect(res.alphaPnl).toBeCloseTo(219.77, 2);
+  });
+
+  it("compounds accurately across 10%, 20%, and 33% position slices and returns null benchmark metrics when excess/benchmark data is absent", () => {
+    const calls: PerformanceCall[] = [
+      makeCall({
+        id: 1,
+        direction: "BUY",
+        change_pct: 10.0,
+        excess_return_pct: null,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 2,
+        direction: "SELL",
+        change_pct: -10.0,
+        excess_return_pct: null,
+        correct: true,
+        created_at: "2026-12-08",
+      }),
+    ];
+
+    const res10 = computePaperEquitySimulation({
+      calls,
+      startingCapital: 10_000,
+      positionSlicePct: 10,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    const res20 = computePaperEquitySimulation({
+      calls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    const res33 = computePaperEquitySimulation({
+      calls,
+      startingCapital: 10_000,
+      positionSlicePct: 33,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+
+    // 10%: 10,000 * 1.01 * 1.01 = 10,201.00
+    expect(res10.endingEquity).toBe(10_201);
+    expect(res10.netReturnPct).toBe(2.01);
+    // 20%: 10,000 * 1.02 * 1.02 = 10,404.00
+    expect(res20.endingEquity).toBe(10_404);
+    expect(res20.netReturnPct).toBe(4.04);
+    // 33%: 10,000 * 1.033 * 1.033 = 10,670.89
+    expect(res33.endingEquity).toBeCloseTo(10_670.89, 2);
+    expect(res33.netReturnPct).toBeCloseTo(6.71, 2);
+
+    // No benchmark/excess values -> all benchmark & alpha outputs are null
+    expect(res20.benchmarkEndingEquity).toBeNull();
+    expect(res20.benchmarkReturnPct).toBeNull();
+    expect(res20.alphaReturnPct).toBeNull();
+    expect(res20.alphaPnl).toBeNull();
+    expect(res20.maxDrawdownPct).toBe(0);
+  });
+
+  it("applies real US vs HKEX round-trip broker fee drag via computeTradeFeeEstimate when includeFees is true", () => {
+    const usCalls: PerformanceCall[] = [
+      makeCall({
+        id: 1,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 6.0,
+        excess_return_pct: 4.0,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "us",
+      }),
+      makeCall({
+        id: 2,
+        ticker: "LLY",
+        direction: "BULLISH",
+        change_pct: 4.0,
+        excess_return_pct: 2.5,
+        correct: true,
+        created_at: "2026-12-08",
+        market: "us",
+      }),
+    ];
+
+    const usGross = computePaperEquitySimulation({
+      calls: usCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    const usNet = computePaperEquitySimulation({
+      calls: usCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "futu",
+      market: "us",
+    });
+
+    const expectedUsFee1 = computeTradeFeeEstimate({
+      market: "US",
+      notional: 2_000,
+      shares: 20,
+      broker: "futu",
+      sideCount: 2,
+    }).roundTripCost;
+    expect(expectedUsFee1).toBeGreaterThan(0);
+    expect(usNet.totalEstFees).toBeCloseTo(expectedUsFee1 * 2, 1);
+    expect(usNet.endingEquity).toBeLessThan(usGross.endingEquity);
+    expect(usNet.alphaReturnPct!).toBeLessThan(usGross.alphaReturnPct!);
+
+    // HKEX includes 0.10% stamp duty + SFC/AFRC/HKEX/CCASS levies + HK$15 Futu fee per side
+    const hkCalls: PerformanceCall[] = [
+      makeCall({
+        id: 10,
+        ticker: "0700.HK",
+        direction: "BULLISH",
+        change_pct: 6.0,
+        excess_return_pct: 4.0,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "hk",
+      }),
+      makeCall({
+        id: 11,
+        ticker: "9988.HK",
+        direction: "BULLISH",
+        change_pct: 4.0,
+        excess_return_pct: 2.5,
+        correct: true,
+        created_at: "2026-12-08",
+        market: "hk",
+      }),
+    ];
+
+    const hkGross = computePaperEquitySimulation({
+      calls: hkCalls,
+      startingCapital: 100_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "hk",
+    });
+    const hkNet = computePaperEquitySimulation({
+      calls: hkCalls,
+      startingCapital: 100_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "futu",
+      market: "hk",
+    });
+
+    // HK$20,000 slice -> HK$20 stamp + HK$3.70 levies + HK$15 Futu = HK$38.70 one-way => HK$77.40 round-trip
+    expect(hkNet.totalEstFees).toBeGreaterThan(150);
+    expect(hkNet.endingEquity).toBeLessThan(hkGross.endingEquity);
+    // Relative fee drag % in HKEX (stamp duty + levies) exceeds US Futu fee drag %
+    const usFeeDragPct = (usNet.totalEstFees / 10_000) * 100;
+    const hkFeeDragPct = (hkNet.totalEstFees / 100_000) * 100;
+    expect(hkFeeDragPct).toBeGreaterThan(usFeeDragPct);
+  });
+
+  it("supports explicit benchmark_return_pct & return_pct/signal/date aliases and handles zero-commission vs HSBC fee profiles safely", () => {
+    const extendedCalls = [
+      {
+        ...makeCall({
+          id: 50,
+          direction: null,
+          change_pct: null,
+          excess_return_pct: null,
+          created_at: null,
+        }),
+        signal: "BULLISH",
+        return_pct: 6.0,
+        benchmark_return_pct: 2.0,
+        date: "2026-12-01",
+      },
+      {
+        ...makeCall({
+          id: 51,
+          direction: null,
+          change_pct: null,
+          excess_return_pct: null,
+          created_at: null,
+        }),
+        signal: "AVOID",
+        return_pct: -4.0,
+        benchmark_return_pct: -1.0,
+        date: "2026-12-05",
+      },
+    ] as unknown as PerformanceCall[];
+
+    const zeroUs = computePaperEquitySimulation({
+      calls: extendedCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "zero",
+      market: "us",
+    });
+    const hsbcUs = computePaperEquitySimulation({
+      calls: extendedCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "hsbc",
+      market: "us",
+    });
+
+    expect(zeroUs.eligibleCount).toBe(2);
+    expect(zeroUs.winsCount).toBe(2);
+    expect(zeroUs.lossesCount).toBe(0);
+    expect(zeroUs.totalEstFees).toBe(0);
+    expect(zeroUs.benchmarkReturnPct).not.toBeNull();
+    expect(zeroUs.alphaReturnPct!).toBeGreaterThan(0);
+
+    // HSBC US min $18/side => $36 round-trip per call => $72 across 2 calls
+    expect(hsbcUs.totalEstFees).toBeCloseTo(72, 1);
+    expect(hsbcUs.endingEquity).toBeLessThan(zeroUs.endingEquity);
+  });
+
+  it("handles zero/invalid startingCapital and extreme losing streaks cleanly without negative equity or NaN", () => {
+    const crashCalls: PerformanceCall[] = [
+      makeCall({
+        id: 70,
+        direction: "BULLISH",
+        change_pct: -25.0,
+        excess_return_pct: -20.0,
+        correct: false,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 71,
+        direction: "BEARISH",
+        change_pct: 30.0,
+        excess_return_pct: 25.0,
+        correct: false,
+        created_at: "2026-12-08",
+      }),
+    ];
+
+    const lossRes = computePaperEquitySimulation({
+      calls: crashCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 33,
+      includeFees: true,
+      broker: "ibkr",
+      market: "us",
+    });
+    expect(lossRes.winsCount).toBe(0);
+    expect(lossRes.lossesCount).toBe(2);
+    expect(lossRes.endingEquity).toBeGreaterThanOrEqual(0);
+    expect(lossRes.netPnl).toBeLessThan(0);
+    expect(lossRes.maxDrawdownPct).toBeGreaterThan(15);
+
+    const zeroCapRes = computePaperEquitySimulation({
+      calls: crashCalls,
+      startingCapital: 0,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    expect(zeroCapRes.startingCapital).toBe(0);
+    expect(zeroCapRes.endingEquity).toBe(0);
+    expect(zeroCapRes.netReturnPct).toBe(0);
+    expect(Number.isNaN(zeroCapRes.maxDrawdownPct)).toBe(false);
+  });
+});
+
+// ── 2. UI Component Behavior ─────────────────────────────────────────────────
+
+describe("PerformanceEquitySimulator component", () => {
+  const sampleUsCalls: PerformanceCall[] = [
+    makeCall({
+      id: 1,
+      ticker: "NVDA",
+      direction: "BULLISH",
+      change_pct: 8.0,
+      excess_return_pct: 5.5,
+      correct: true,
+      created_at: "2026-12-01",
+      market: "us",
+    }),
+    makeCall({
+      id: 2,
+      ticker: "MSFT",
+      direction: "BULLISH",
+      change_pct: -3.0,
+      excess_return_pct: -4.0,
+      correct: false,
+      created_at: "2026-12-04",
+      market: "us",
+    }),
+    makeCall({
+      id: 3,
+      ticker: "LLY",
+      direction: "BEARISH",
+      change_pct: -6.0,
+      excess_return_pct: -5.0,
+      correct: true,
+      created_at: "2026-12-08",
+      market: "us",
+    }),
+    makeCall({
+      id: 4,
+      ticker: "AAPL",
+      direction: "BULLISH",
+      change_pct: 5.0,
+      excess_return_pct: 3.5,
+      correct: true,
+      created_at: "2026-12-12",
+      market: "us",
+    }),
+  ];
+
+  it("hides cleanly when fewer than 2 resolved directional calls exist", () => {
+    const { container, rerender } = render(
+      <PerformanceEquitySimulator calls={[]} market="us" />,
+    );
+    expect(container.firstChild).toBeNull();
+    expect(
+      screen.queryByTestId("performance-equity-simulator"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <PerformanceEquitySimulator
+        calls={[
+          makeCall({ id: 1, change_pct: 4.5, correct: true }),
+          makeCall({ id: 2, change_pct: null, correct: null }),
+          makeCall({ id: 3, direction: "HOLD", change_pct: 0.5, correct: true }),
+        ]}
+        market="us"
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("updates simulated equity, alpha, drawdown, and Est. Fees interactively on preset & fee toggle clicks while firing playDeskSound('tick')", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(<PerformanceEquitySimulator calls={sampleUsCalls} market="us" />);
+
+    const card = screen.getByTestId("performance-equity-simulator");
+    expect(card).toHaveClass("al-magnetic-card");
+    expect(card.className).not.toContain("al-glass");
+    expect(card.querySelector(".al-glass")).toBeNull();
+
+    expect(screen.getByTestId("perf-sim-sample-badge")).toHaveTextContent(
+      "4 scored calls",
+    );
+    expect(screen.getByTestId("perf-sim-winloss-value")).toHaveTextContent(
+      "3W / 1L",
+    );
+    expect(screen.getByTestId("perf-sim-fees-readout")).toHaveTextContent(
+      "Gross paper",
+    );
+    expect(screen.getByTestId("perf-sim-disclaimer")).toHaveTextContent(
+      "Illustrative fixed-slice paper simulation on audited historical calls — not live brokerage execution or financial advice.",
+    );
+
+    // Default US capital is $10k and slice is 20%
+    const cap10k = screen.getByTestId("perf-sim-cap-10000");
+    const cap25k = screen.getByTestId("perf-sim-cap-25000");
+    const cap50k = screen.getByTestId("perf-sim-cap-50000");
+    const slice10 = screen.getByTestId("perf-sim-slice-10");
+    const slice20 = screen.getByTestId("perf-sim-slice-20");
+    const slice33 = screen.getByTestId("perf-sim-slice-33");
+    const feeToggle = screen.getByTestId("perf-sim-fee-toggle");
+
+    expect(cap10k).toHaveAttribute("aria-pressed", "true");
+    expect(slice20).toHaveAttribute("aria-pressed", "true");
+    expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+    expect(feeToggle).toHaveTextContent("Est. Fees · Futu / Moomoo");
+    expect(feeToggle).toHaveClass("print:hidden");
+
+    const equity10kGross = screen.getByTestId("perf-sim-equity-value").textContent;
+    expect(equity10kGross).toMatch(/^\$10,\d{3}$/);
+
+    // Switch starting capital to $50k -> fires tick and scales equity ~5x
+    fireEvent.click(cap50k);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(cap50k).toHaveAttribute("aria-pressed", "true");
+    expect(cap10k).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("perf-sim-equity-value").textContent).toMatch(
+      /^\$51,\d{3}$/,
+    );
+
+    // Switch to $25k + 33% slice -> fires tick and scales return & drawdown
+    fireEvent.click(cap25k);
+    fireEvent.click(slice33);
+    expect(slice33).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("perf-sim-kpi-drawdown")).toHaveTextContent(
+      "33% slice",
+    );
+
+    // Switch back to 10% slice
+    fireEvent.click(slice10);
+    expect(slice10).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("perf-sim-kpi-drawdown")).toHaveTextContent(
+      "10% slice",
+    );
+
+    // Enable Est. Fees toggle -> aria-pressed flips true, plays tick, displays Est. fees amount
+    const callsBeforeToggle = soundSpy.mock.calls.length;
+    fireEvent.click(feeToggle);
+    expect(feeToggle).toHaveAttribute("aria-pressed", "true");
+    expect(soundSpy.mock.calls.length).toBe(callsBeforeToggle + 1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(screen.getByTestId("perf-sim-fees-readout")).toHaveTextContent(
+      /Est\. fees: \$\d+/,
+    );
+  });
+
+  it("reads preferredBroker from Personal Risk Profile and adapts HKEX presets (HK$100k/250k/500k) and ^HSI benchmark cleanly", () => {
+    savePersonalRiskProfile({ preferredBroker: "IBKR" });
+
+    const hkCalls: PerformanceCall[] = [
+      makeCall({
+        id: 21,
+        ticker: "0700.HK",
+        direction: "BULLISH",
+        change_pct: 7.5,
+        excess_return_pct: 5.0,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "hk",
+      }),
+      makeCall({
+        id: 22,
+        ticker: "9988.HK",
+        direction: "BULLISH",
+        change_pct: 4.5,
+        excess_return_pct: 3.0,
+        correct: true,
+        created_at: "2026-12-08",
+        market: "hk",
+      }),
+    ];
+
+    const { rerender } = render(
+      <PerformanceEquitySimulator calls={hkCalls} market="hk" />,
+    );
+
+    // Picks up IBKR from Personal Risk Profile
+    const feeToggle = screen.getByTestId("perf-sim-fee-toggle");
+    expect(feeToggle).toHaveTextContent("Est. Fees · IBKR");
+
+    // HKEX presets & ^HSI benchmark
+    expect(screen.getByTestId("perf-sim-cap-100000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("perf-sim-cap-250000")).toHaveTextContent(
+      "HK$250k",
+    );
+    expect(screen.getByTestId("perf-sim-cap-500000")).toHaveTextContent(
+      "HK$500k",
+    );
+    expect(screen.getByTestId("perf-sim-kpi-alpha")).toHaveTextContent(
+      "Net Alpha vs ^HSI",
+    );
+    expect(screen.getByTestId("perf-sim-equity-value").textContent).toMatch(
+      /^HK\$102,\d{3}$/,
+    );
+
+    // Toggle fees ON in HKEX mode -> shows HK$ fees
+    fireEvent.click(feeToggle);
+    expect(screen.getByTestId("perf-sim-fees-readout")).toHaveTextContent(
+      /Est\. fees: HK\$\d+/,
+    );
+
+    // Switching market to US resets capital cleanly to $10k without stale HK$ preset
+    rerender(<PerformanceEquitySimulator calls={sampleUsCalls} market="us" />);
+    expect(screen.getByTestId("perf-sim-cap-10000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("perf-sim-kpi-alpha")).toHaveTextContent(
+      "Net Alpha vs SPY",
+    );
+  });
+
+  it("renders clean 2-bar visual comparison strip contrasting MarketPulse Paper Return vs benchmark", () => {
+    render(<PerformanceEquitySimulator calls={sampleUsCalls} market="us" />);
+
+    const strip = screen.getByTestId("perf-sim-comparison-strip");
+    expect(strip).toHaveTextContent("MarketPulse Paper (Gross)");
+    expect(strip).toHaveTextContent("SPY Benchmark (Same 20% Slice)");
+    expect(
+      within(strip).getByRole("meter", { name: "MarketPulse paper return" }),
+    ).toBeInTheDocument();
+    expect(
+      within(strip).getByRole("meter", { name: "SPY benchmark return" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    expect(strip).toHaveTextContent("MarketPulse Paper (Net of Est. Fees)");
+  });
+});
+
+// ── 3. Integration with /performance Page & Architecture Guards ──────────────
+
+describe("PerformancePage integration & architecture invariants", () => {
+  it("mounts PerformanceEquitySimulator on /performance, reacts live to ticker cross-filters, keeps zero .al-glass, and exports strictly default ONLY", async () => {
+    // 1. Strict Next.js 16 page export check
+    const pageModule = await import("@/app/performance/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+    expect(typeof pageModule.default).toBe("function");
+
+    // 2. Source-level zero legacy glass guard on new component & performance page
+    const simSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/PerformanceEquitySimulator.tsx"),
+      "utf8",
+    );
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/performance/page.tsx"),
+      "utf8",
+    );
+    expect(simSource).not.toMatch(/\bal-glass\b/);
+    expect(pageSource).not.toMatch(/\bal-glass\b/);
+
+    // 3. Integration render with live cross-filtering
+    const api = await import("@/lib/api");
+    const calls: PerformanceCall[] = [
+      makeCall({
+        id: 101,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 6.5,
+        excess_return_pct: 4.5,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 102,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 4.0,
+        excess_return_pct: 2.0,
+        correct: true,
+        created_at: "2026-12-06",
+      }),
+      makeCall({
+        id: 103,
+        ticker: "MSFT",
+        direction: "BEARISH",
+        change_pct: -3.5,
+        excess_return_pct: -4.5,
+        correct: true,
+        created_at: "2026-12-10",
+      }),
+    ];
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport(calls),
+    );
+
+    const PerformancePage = pageModule.default;
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const simulator = await screen.findByTestId("performance-equity-simulator");
+    expect(simulator).toBeInTheDocument();
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(within(simulator).getByTestId("perf-sim-sample-badge")).toHaveTextContent(
+      "3 scored calls",
+    );
+
+    // Cross-filter to NVDA (2 scored calls) -> simulator live-updates to 2 scored calls
+    const nvdaRow = screen.getByTestId("ticker-attribution-row-NVDA");
+    fireEvent.click(within(nvdaRow).getByRole("button"));
+    expect(within(simulator).getByTestId("perf-sim-sample-badge")).toHaveTextContent(
+      "2 scored calls",
+    );
+
+    // Cross-filter to MSFT (only 1 scored call) -> simulator hides cleanly (< 2)
+    const msftRow = screen.getByTestId("ticker-attribution-row-MSFT");
+    fireEvent.click(within(msftRow).getByRole("button"));
+    expect(
+      screen.queryByTestId("performance-equity-simulator"),
+    ).not.toBeInTheDocument();
+
+    // Clear ticker filter -> simulator reappears with all 3 scored calls
+    fireEvent.click(screen.getByRole("button", { name: /Show all tickers/i }));
+    expect(
+      screen.getByTestId("performance-equity-simulator"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("perf-sim-sample-badge")).toHaveTextContent(
+      "3 scored calls",
+    );
+  });
+});

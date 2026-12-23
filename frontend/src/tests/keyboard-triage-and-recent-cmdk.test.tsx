@@ -14,6 +14,7 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -23,22 +24,40 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider, useMarket } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  removeTickerNote,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import SignalsPage from "@/app/signals/page";
 import { AppNav } from "@/components/AppNav";
 import {
   KeyboardShortcuts,
   triggerKeyboardShortcutsModal,
 } from "@/components/KeyboardShortcuts";
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import {
   CommandPalette,
   RECENT_CMDK_STORAGE_KEY,
 } from "@/components/CommandPalette";
+import { ListBoard, clearListCatalystCache } from "@/components/ListBoard";
+import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
 const mockPush = vi.fn();
 const mockFetchSignals = vi.fn();
 const mockFetchAgents = vi.fn();
+const mockFetchMarketQuotes = vi.fn();
+const mockFetchWatchlist = vi.fn();
+const mockFetchPerformance = vi.fn();
+const mockFetchMarketCatalysts = vi.fn();
+const mockFetchMarketRegime = vi.fn();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/signals",
@@ -46,9 +65,26 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
+  addToWatchlist: vi.fn(),
+  cancelBatch: vi.fn(),
+  createBatch: vi.fn(),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
-  fetchMarketQuotes: vi.fn(),
+  fetchBatch: vi.fn(),
+  fetchLatestSignal: vi.fn(),
+  fetchMarketCatalysts: (...args: unknown[]) => mockFetchMarketCatalysts(...args),
+  fetchMarketQuotes: (...args: unknown[]) => mockFetchMarketQuotes(...args),
+  fetchMarketRegime: (...args: unknown[]) => mockFetchMarketRegime(...args),
+  fetchMarkets: vi.fn(),
+  fetchPerformance: (...args: unknown[]) => mockFetchPerformance(...args),
+  fetchRun: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
+  fetchWatchlist: (...args: unknown[]) => mockFetchWatchlist(...args),
+  logoUrl: (ticker: string) => `/api/logo/${encodeURIComponent(ticker)}`,
+  previewBatch: vi.fn(),
+  removeFromWatchlist: vi.fn(),
+  retryBatch: vi.fn(),
+  triggerBoardRun: vi.fn(),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
@@ -145,6 +181,10 @@ function renderWithProviders(ui: React.ReactElement) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  deskAudio.setDeskSoundEnabled(false);
+  clearPortfolioState();
+  clearTickerNotes();
+  clearListCatalystCache();
   mockPush.mockReset();
   mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
   mockFetchSignals.mockResolvedValue({
@@ -153,10 +193,32 @@ beforeEach(() => {
     page: 1,
     page_size: 12,
   });
+  mockFetchWatchlist.mockResolvedValue([]);
+  mockFetchMarketQuotes.mockResolvedValue({
+    market: { id: "us", name: "US", currency: "USD" },
+    scanned_at: 1766500000,
+    count: 0,
+    rows: [],
+  });
+  mockFetchMarketCatalysts.mockResolvedValue({
+    as_of: "2026-12-23T00:00:00Z",
+    items: [],
+  });
+  mockFetchMarketRegime.mockResolvedValue(null);
+  mockFetchPerformance.mockResolvedValue({
+    counts: { scored: 0, correct: 0, pending: 0 },
+    hit_rate: null,
+    directional_hit_rate: null,
+    latest: {},
+  });
 });
 
 afterEach(() => {
   cleanup();
+  deskAudio.setDeskSoundEnabled(false);
+  clearPortfolioState();
+  clearTickerNotes();
+  clearListCatalystCache();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -577,5 +639,238 @@ describe("CommandPalette persisted Recent history & sub-hub reachability", () =>
     expect(
       screen.queryByRole("dialog", { name: /command palette/i }),
     ).not.toBeInTheDocument();
+  });
+});
+
+// ── 4. Cycle 91C: Upgraded KeyboardShortcutsModal & ListBoard Private Note Badge ──
+
+describe("Cycle 91C: KeyboardShortcutsModal power-user upgrade & ListBoard note presence", () => {
+  it("documents B, P, ⌘+↵ / Ctrl+↵, YOUR NOTES (筆記) / PINNED IDEAS (書籤) / Guided Demo, layered Esc, mobile scroll container, and zero .al-glass", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    expect(modal).toHaveClass("max-h-[85vh]", "flex", "flex-col");
+    expect(modal.className).toContain("bg-white");
+    expect(modal.className).toContain("dark:bg-[#161e2e]");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+
+    const body = within(modal).getByTestId("keyboard-shortcuts-body");
+    expect(body).toHaveClass("overflow-y-auto");
+
+    // All 10 shortcut cards rendered across Workspace (7) + Decision Desk & Private Notes (3)
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(10);
+
+    // Upgraded Command Palette & layered Escape descriptions
+    expect(modal).toHaveTextContent("YOUR NOTES (筆記)");
+    expect(modal).toHaveTextContent("PINNED IDEAS (書籤)");
+    expect(modal).toHaveTextContent("Guided Demo");
+    expect(modal).toHaveTextContent(
+      /Closes inline note\/alert editors first before closing parent drawer or modal/i,
+    );
+
+    // New /tickers Desk & Notes & Modals shortcuts
+    const deskNotesSection = within(modal).getByTestId("shortcuts-desk-notes-section");
+    expect(within(deskNotesSection).getByText("B")).toBeInTheDocument();
+    expect(
+      within(deskNotesSection).getByText("Anti-FOMO Buy Reality Check"),
+    ).toBeInTheDocument();
+    expect(
+      within(deskNotesSection).getByText(
+        /Open 5-check "Should I Buy Now\?" gate & pullback limit presets on \/tickers/i,
+      ),
+    ).toBeInTheDocument();
+
+    expect(within(deskNotesSection).getByText("P")).toBeInTheDocument();
+    expect(
+      within(deskNotesSection).getByText("Jump to Trade Discipline Planner"),
+    ).toBeInTheDocument();
+    expect(
+      within(deskNotesSection).getByText(
+        /Smooth-scroll straight to Position Sizing, 3-Tranche Entry & HKEX Fee Reality/i,
+      ),
+    ).toBeInTheDocument();
+
+    expect(within(deskNotesSection).getByText("⌘+↵")).toBeInTheDocument();
+    expect(within(deskNotesSection).getByText("Ctrl+↵")).toBeInTheDocument();
+    expect(
+      within(deskNotesSection).getByText("Save Private Ticker Note"),
+    ).toBeInTheDocument();
+    expect(
+      within(deskNotesSection).getByText(
+        /Save thesis reminder inside Decision Desk Jump Bar or 30s Blitz note editor/i,
+      ),
+    ).toBeInTheDocument();
+    expect(within(deskNotesSection).getAllByText("/tickers Desk")).toHaveLength(2);
+    expect(within(deskNotesSection).getByText("Notes & Modals")).toBeInTheDocument();
+  });
+
+  it("closes KeyboardShortcutsModal, plays opt-in tick audio, and opens CommandPalette when clicking shortcuts-launch-cmdk", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    renderWithProviders(
+      <>
+        <CommandPalette />
+        <KeyboardShortcutsModal />
+      </>,
+    );
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const launchBtn = within(modal).getByTestId("shortcuts-launch-cmdk");
+    expect(launchBtn).toHaveTextContent("Open Search (⌘K)");
+    expect(launchBtn.className).not.toContain("al-glass");
+
+    fireEvent.click(launchBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      screen.queryByTestId("keyboard-shortcuts-modal"),
+    ).not.toBeInTheDocument();
+
+    const paletteDialog = await screen.findByRole("dialog", {
+      name: /command palette/i,
+    });
+    expect(paletteDialog).toBeInTheDocument();
+    expect(paletteDialog.className).not.toContain("al-glass");
+  });
+
+  it("renders a solid brushed-gold list-row-note-NVDA micro-badge beside In Book without truncation or nested buttons, and hides cleanly when cleared", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 132.5,
+      currency: "USD",
+    });
+    saveTickerNote("NVDA", "Wait for 20d SMA pullback below $188 before Tranche 2.");
+
+    mockFetchMarketQuotes.mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766500000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          price: 192.4,
+          change_1d_pct: 1.85,
+          change_1w_pct: 4.1,
+          volume: 42_000_000,
+          sectors: ["AI & Semiconductors"],
+        },
+        {
+          ticker: "MSFT",
+          price: 438.2,
+          change_1d_pct: 0.45,
+          change_1w_pct: 1.2,
+          volume: 18_500_000,
+          sectors: ["Cloud & Software"],
+        },
+      ],
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const rows = await screen.findAllByTestId("list-quote-row");
+    expect(rows).toHaveLength(2);
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const nvdaRow = rows.find((el) => el.getAttribute("data-ticker") === "NVDA");
+    expect(nvdaRow).toBeTruthy();
+
+    const noteBadge = within(nvdaRow!).getByTestId("list-row-note-NVDA");
+    expect(noteBadge.tagName).toBe("SPAN");
+    expect(noteBadge).toHaveTextContent("Note");
+    expect(noteBadge).toHaveAttribute(
+      "title",
+      "Wait for 20d SMA pullback below $188 before Tranche 2.",
+    );
+    expect(noteBadge).toHaveAttribute(
+      "aria-label",
+      "Private note: Wait for 20d SMA pullback below $188 before Tranche 2.",
+    );
+    expect(noteBadge).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(noteBadge.className).not.toContain("al-glass");
+    expect(noteBadge.querySelector("button, a")).toBeNull();
+
+    // Coexists beside In Book · 15 sh inside the same wrapping metadata container without nested buttons inside <a>
+    const inBookBadge = within(nvdaRow!).getByTestId("list-row-in-book-NVDA");
+    expect(inBookBadge).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(noteBadge.parentElement).toBe(inBookBadge.parentElement);
+    expect(noteBadge.parentElement).toHaveClass("flex-wrap");
+
+    const rowLink = nvdaRow!.querySelector("a");
+    expect(rowLink).not.toBeNull();
+    expect(rowLink!.querySelector("button")).toBeNull();
+
+    // MSFT has no note -> zero clutter
+    expect(screen.queryByTestId("list-row-note-MSFT")).not.toBeInTheDocument();
+
+    // Removing the note hides the badge reactively
+    act(() => {
+      removeTickerNote("NVDA");
+    });
+    expect(screen.queryByTestId("list-row-note-NVDA")).not.toBeInTheDocument();
+  });
+
+  it("normalizes HKEX private note keys (700 -> 0700.HK) on ListBoard and clears cleanly via clearTickerNotes", async () => {
+    saveTickerNote("700", "Watch 420 HKD support and buyback pace.");
+    window.localStorage.setItem("marketpulse-market", "hk");
+
+    mockFetchMarketQuotes.mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      scanned_at: 1766500000,
+      count: 1,
+      rows: [
+        {
+          ticker: "0700.HK",
+          price: 428.6,
+          change_1d_pct: 1.15,
+          change_1w_pct: 2.3,
+          volume: 14_200_000,
+          sectors: ["HK Internet"],
+        },
+      ],
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const hkNoteBadge = await screen.findByTestId("list-row-note-0700.HK");
+    expect(hkNoteBadge).toHaveTextContent("Note");
+    expect(hkNoteBadge).toHaveAttribute(
+      "title",
+      "Watch 420 HKD support and buyback pace.",
+    );
+    expect(hkNoteBadge).toHaveClass("shrink-0", "whitespace-nowrap");
+
+    act(() => {
+      clearTickerNotes();
+    });
+    expect(screen.queryByTestId("list-row-note-0700.HK")).not.toBeInTheDocument();
   });
 });

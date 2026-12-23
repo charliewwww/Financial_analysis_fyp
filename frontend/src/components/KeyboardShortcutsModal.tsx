@@ -2,8 +2,9 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { Keyboard, X } from "lucide-react";
+import { Keyboard, Search, X } from "lucide-react";
 
+import { playDeskSound } from "@/lib/desk-audio";
 import { cn } from "@/lib/utils";
 
 export const OPEN_SHORTCUTS_EVENT = "marketpulse:open-shortcuts";
@@ -25,7 +26,13 @@ interface ShortcutEntry {
   separator?: "/";
   title: string;
   detail: string;
-  scope: "Global" | "/ · /list · /signals" | "30s Blitz · HKT" | "30s Drawer";
+  scope:
+    | "Global"
+    | "/ · /list · /signals"
+    | "30s Blitz · HKT"
+    | "30s Drawer"
+    | "/tickers Desk"
+    | "Notes & Modals";
   accent?: boolean;
 }
 
@@ -36,7 +43,7 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     separator: "/",
     title: "Bilingual Ticker, Pair Compare & Workflow Palette",
     detail:
-      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), bilingual workflows, or pairs (NVDA vs 0700.HK · NVDA vs MSFT)",
+      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), pairs (NVDA vs 0700.HK · NVDA vs MSFT), YOUR NOTES (筆記), PINNED IDEAS (書籤), and Guided Demo",
     scope: "Global",
     accent: true,
   },
@@ -86,8 +93,37 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     keys: ["Esc"],
     title: "Close Active Drawer, Modal, or Popover",
     detail:
-      "Close any open drawer, modal, or clear keyboard focus, popover, or compare picks",
+      "Closes inline note/alert editors first before closing parent drawer or modal, or clears keyboard focus, popover, or compare picks",
     scope: "Global",
+  },
+] as const;
+
+const DESK_AND_NOTES_SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
+  {
+    id: "desk-buy-reality-check",
+    keys: ["B"],
+    title: "Anti-FOMO Buy Reality Check",
+    detail:
+      'Open 5-check "Should I Buy Now?" gate & pullback limit presets on /tickers',
+    scope: "/tickers Desk",
+    accent: true,
+  },
+  {
+    id: "desk-trade-discipline-planner",
+    keys: ["P"],
+    title: "Jump to Trade Discipline Planner",
+    detail:
+      "Smooth-scroll straight to Position Sizing, 3-Tranche Entry & HKEX Fee Reality",
+    scope: "/tickers Desk",
+  },
+  {
+    id: "notes-save-private-note",
+    keys: ["⌘+↵", "Ctrl+↵"],
+    separator: "/",
+    title: "Save Private Ticker Note",
+    detail:
+      "Save thesis reminder inside Decision Desk Jump Bar or 30s Blitz note editor",
+    scope: "Notes & Modals",
   },
 ] as const;
 
@@ -127,6 +163,53 @@ function KeyCap({
     >
       {children}
     </kbd>
+  );
+}
+
+function ShortcutCard({
+  entry,
+  spanFull = false,
+}: {
+  entry: ShortcutEntry;
+  spanFull?: boolean;
+}) {
+  return (
+    <div
+      role="listitem"
+      className={cn(
+        "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]",
+        spanFull ? "sm:col-span-2" : "",
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+          {entry.scope}
+        </span>
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
+          {entry.keys.map((keyLabel, idx) => (
+            <React.Fragment key={keyLabel}>
+              {idx > 0 && entry.separator ? (
+                <span
+                  aria-hidden="true"
+                  className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
+                >
+                  {entry.separator}
+                </span>
+              ) : null}
+              <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+      <div className="min-w-0">
+        <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+          {entry.title}
+        </div>
+        <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+          {entry.detail}
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -178,6 +261,22 @@ export function KeyboardShortcutsModal({
     },
     [isControlled],
   );
+
+  const handleLaunchCommandPalette = React.useCallback(() => {
+    playDeskSound("tick");
+    previousFocusRef.current = null;
+    setOpenState(false);
+    if (typeof document !== "undefined") {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "k",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  }, [setOpenState]);
 
   // Listen for programmatic open requests (`marketpulse:open-shortcuts`).
   React.useEffect(() => {
@@ -252,7 +351,7 @@ export function KeyboardShortcutsModal({
         aria-modal="true"
         aria-labelledby="keyboard-shortcuts-title"
         data-testid="keyboard-shortcuts-modal"
-        className="relative z-10 w-full min-w-0 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-2xl"
+        className="relative z-10 flex max-h-[85vh] w-full min-w-0 max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-2xl"
         style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Warm-gold editorial hairline */}
@@ -266,7 +365,7 @@ export function KeyboardShortcutsModal({
         />
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-700 dark:bg-[#161e2e]">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-700 dark:bg-[#161e2e]">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
               <Keyboard className="size-4" aria-hidden />
@@ -299,64 +398,82 @@ export function KeyboardShortcutsModal({
         </div>
 
         {/* 2-Column Institutional Shortcut Grid */}
-        <div className="max-h-[75vh] overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]">
+        <div
+          data-testid="keyboard-shortcuts-body"
+          className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]"
+        >
           <div
             role="list"
             aria-label="Available keyboard shortcuts"
             className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
           >
             {SHORTCUT_ENTRIES.map((entry, entryIdx) => (
-              <div
+              <ShortcutCard
                 key={entry.id}
-                role="listitem"
-                className={cn(
-                  "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]",
-                  SHORTCUT_ENTRIES.length % 2 === 1 && entryIdx === SHORTCUT_ENTRIES.length - 1
-                    ? "sm:col-span-2"
-                    : "",
-                )}
-              >
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                    {entry.scope}
-                  </span>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1">
-                    {entry.keys.map((keyLabel, idx) => (
-                      <React.Fragment key={keyLabel}>
-                        {idx > 0 && entry.separator ? (
-                          <span
-                            aria-hidden="true"
-                            className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
-                          >
-                            {entry.separator}
-                          </span>
-                        ) : null}
-                        <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
-                <div className="min-w-0">
-                  <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
-                    {entry.title}
-                  </div>
-                  <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
-                    {entry.detail}
-                  </p>
-                </div>
-              </div>
+                entry={entry}
+                spanFull={
+                  SHORTCUT_ENTRIES.length % 2 === 1 &&
+                  entryIdx === SHORTCUT_ENTRIES.length - 1
+                }
+              />
             ))}
           </div>
+
+          <section
+            aria-label="Decision Desk and Notes shortcuts"
+            data-testid="shortcuts-desk-notes-section"
+            className="space-y-2 border-t border-slate-200 pt-3.5 dark:border-slate-700"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="al-eyebrow">Decision Desk &amp; Private Notes</span>
+              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                /tickers &amp; Editors
+              </span>
+            </div>
+
+            <div
+              role="list"
+              aria-label="Decision Desk and Notes shortcuts"
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+            >
+              {DESK_AND_NOTES_SHORTCUT_ENTRIES.map((entry, entryIdx) => (
+                <ShortcutCard
+                  key={entry.id}
+                  entry={entry}
+                  spanFull={
+                    DESK_AND_NOTES_SHORTCUT_ENTRIES.length % 2 === 1 &&
+                    entryIdx === DESK_AND_NOTES_SHORTCUT_ENTRIES.length - 1
+                  }
+                />
+              ))}
+            </div>
+          </section>
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] text-[var(--al-on-surface-muted)] sm:px-5 dark:border-slate-700 dark:bg-[#0f172a]">
-          <span>Paused automatically while typing in inputs or forms.</span>
-          <span className="inline-flex items-center gap-1.5 font-mono">
-            <span>Press</span>
-            <KeyCap accent>?</KeyCap>
-            <span>anytime</span>
-          </span>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] text-[var(--al-on-surface-muted)] sm:px-5 dark:border-slate-700 dark:bg-[#0f172a]">
+          <span className="min-w-0">Paused automatically while typing in inputs or forms.</span>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="shortcuts-launch-cmdk"
+              onClick={handleLaunchCommandPalette}
+              className={cn(
+                "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
+                "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]",
+                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/15",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
+              )}
+            >
+              <Search className="size-3 shrink-0" aria-hidden />
+              <span>Open Search (⌘K)</span>
+            </button>
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono">
+              <span>Press</span>
+              <KeyCap accent>?</KeyCap>
+              <span>anytime</span>
+            </span>
+          </div>
         </div>
       </div>
     </div>,

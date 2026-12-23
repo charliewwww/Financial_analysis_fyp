@@ -25,6 +25,7 @@ import {
   Info,
   LoaderCircle,
   MessageSquareText,
+  NotebookPen,
   Printer,
   RefreshCw,
   Scale,
@@ -72,6 +73,11 @@ import {
   useOvernight,
 } from "@/components/overnight/OvernightContext";
 import { copyTextToClipboard, downloadMarkdownFile } from "@/lib/tear-sheet";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
 import { formatCostUsd, summarizeSpend } from "@/lib/token-cost";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
@@ -1443,6 +1449,7 @@ export function ListBoard() {
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const journalEntries = useTradeJournal();
+  const tickerNotes = useTickerNotes();
   const pinnedTickers = usePinnedTickers();
   const pinnedSet = useMemo(() => {
     const set = new Set<string>();
@@ -3711,6 +3718,10 @@ export function ListBoard() {
               const holding =
                 holdingsByTicker.get(normalizePortfolioTicker(row.ticker)) ??
                 null;
+              const savedNote =
+                tickerNotes[normalizeNoteTicker(row.ticker)] ??
+                tickerNotes[tickerKey] ??
+                null;
               return (
                 <QuoteLine
                   key={row.ticker}
@@ -3722,6 +3733,7 @@ export function ListBoard() {
                   setupCue={setupCue}
                   catalystPill={catalystPill}
                   holding={holding}
+                  savedNote={savedNote}
                   outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
                   pinned={pinnedSet.has(normalizePinnedTicker(row.ticker))}
                   favourite={favourites.has(tickerKey)}
@@ -4641,6 +4653,7 @@ function QuoteLine({
   setupCue,
   catalystPill = null,
   holding = null,
+  savedNote = null,
   outcome,
   pinned = false,
   favourite,
@@ -4665,6 +4678,7 @@ function QuoteLine({
   setupCue?: WeeklySetupCue | null;
   catalystPill?: ListCatalystPill | null;
   holding?: PortfolioHolding | null;
+  savedNote?: TickerNoteEntry | null;
   outcome?: OutcomeBadge;
   pinned?: boolean;
   favourite: boolean;
@@ -4778,6 +4792,23 @@ function QuoteLine({
                 }}
               >
                 {`In Book · ${holding.shares.toLocaleString("en-US")} sh`}
+              </span>
+            ) : null}
+            {savedNote ? (
+              <span
+                data-testid={`list-row-note-${tickerKey}`}
+                title={savedNote.note}
+                aria-label={`Private note: ${savedNote.note}`}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none"
+                style={{
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  backgroundColor: "var(--al-gold-container)",
+                  color: "var(--al-gold)",
+                }}
+              >
+                <NotebookPen className="size-2.5 shrink-0" aria-hidden />
+                <span>Note</span>
               </span>
             ) : null}
             {resolvedSetupCue ? (
