@@ -1327,7 +1327,7 @@ export default function ReportsPage() {
             aria-label="Archive health"
             className="al-print-block grid grid-cols-1 gap-3 sm:grid-cols-3"
           >
-            <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)]">
               <div className="min-w-0">
                 <div className="al-metric-chip-label">Total archived</div>
                 <div className="al-metric-chip-value mt-0.5 tabular-nums">
@@ -1348,7 +1348,7 @@ export default function ReportsPage() {
               />
             </div>
 
-            <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)]">
               <div className="min-w-0">
                 <div className="al-metric-chip-label">Passed validation</div>
                 <div className="al-metric-chip-value mt-0.5 flex items-baseline gap-1.5 tabular-nums">
@@ -1371,7 +1371,7 @@ export default function ReportsPage() {
               />
             </div>
 
-            <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)]">
               <div className="min-w-0">
                 <div className="al-metric-chip-label">Avg confidence</div>
                 <div className="al-metric-chip-value mt-0.5 tabular-nums">
@@ -1540,7 +1540,7 @@ export default function ReportsPage() {
               ))}
             </section>
           ) : (
-            <div className="al-glass flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+            <div className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-6 py-10 text-center shadow-[var(--al-shadow-premium)]">
               <p
                 className="text-sm"
                 style={{ color: "var(--al-on-surface-muted)" }}
@@ -1601,7 +1601,7 @@ export default function ReportsPage() {
           <section
             role="status"
             aria-label="Empty report archive"
-            className="al-glass al-signal-glow-gold flex flex-col items-center gap-5 px-6 py-10 text-center sm:px-10 sm:py-12"
+            className="al-signal-glow-gold flex flex-col items-center gap-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-6 py-10 text-center shadow-[var(--al-shadow-premium)] sm:px-10 sm:py-12"
           >
             <div
               className="flex size-12 items-center justify-center rounded-2xl border"

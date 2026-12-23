@@ -42,6 +42,7 @@ import {
 } from "@/lib/llm-creds";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   applyTheme,
   getServerThemeSnapshot,
@@ -584,6 +585,8 @@ function buildWorkspaceProfileMarkdown({
 export default function ProfilePage() {
   const qc = useQueryClient();
   const { market, setMarket } = useMarket();
+  const magneticIdentityProps = useMagneticPointerProps<HTMLElement>();
+  const magneticKpiProps = useMagneticPointerProps<HTMLAnchorElement>();
 
   const theme = useSyncExternalStore(
     subscribeTheme,
@@ -757,7 +760,7 @@ export default function ProfilePage() {
   if (isError || !profile) {
     return (
       <div className="mx-auto w-full max-w-4xl min-w-0">
-        <section className="al-glass p-6">
+        <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-6 shadow-[var(--al-shadow-premium)]">
           <p className="text-sm font-medium text-destructive" role="alert">
             Failed to load profile. Make sure you are authenticated.
           </p>
@@ -885,7 +888,8 @@ export default function ProfilePage() {
       {/* 1. Identity Hero Card */}
       <section
         aria-label="Researcher identity"
-        className="al-glass relative min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
+        {...magneticIdentityProps}
+        className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
       >
         <span
           aria-hidden
@@ -1079,7 +1083,8 @@ export default function ProfilePage() {
       <section aria-label="Workspace snapshot" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Link
           href="/list"
-          className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="al-eyebrow">Saved Watchlist</span>
@@ -1108,7 +1113,8 @@ export default function ProfilePage() {
 
         <Link
           href="/agents"
-          className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="al-eyebrow">Specialist Desks</span>
@@ -1137,7 +1143,8 @@ export default function ProfilePage() {
 
         <Link
           href="/performance"
-          className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="al-eyebrow">5d Track Record</span>
@@ -1169,7 +1176,7 @@ export default function ProfilePage() {
       <section
         data-testid="profile-commuter-defaults"
         aria-label="Commuter and trade-plan defaults"
-        className="al-glass min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
+        className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
       >
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
@@ -1489,7 +1496,7 @@ export default function ProfilePage() {
       {/* 4. Saved Watchlist Quick-Jump Strip */}
       <section
         aria-label="Saved watchlist quick jump"
-        className="al-glass min-w-0 max-w-full space-y-3.5 overflow-hidden p-5"
+        className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
       >
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
@@ -1611,7 +1618,7 @@ export default function ProfilePage() {
       {/* 7. Workspace Preferences & Model Routing Card */}
       <section
         aria-label="Workspace preferences and model routing"
-        className="al-glass min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
+        className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
       >
         <div className="mb-4 flex items-center gap-2">
           <SlidersHorizontal

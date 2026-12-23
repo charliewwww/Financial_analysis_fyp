@@ -15,13 +15,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { FactorAngleMatrix } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import { ReadingProgressBar } from "@/components/ReadingProgressBar";
+import { EmptyState, ErrorState } from "@/components/StateMessage";
 import * as api from "@/lib/api";
 import type { TickerDossier } from "@/lib/api";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { MarketProvider } from "@/lib/market-context";
 import { clearPortfolioState, loadSampleHkUsPortfolio } from "@/lib/portfolio-store";
+import type { AgentSummary, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "1" }),
@@ -39,6 +43,12 @@ vi.mock("@/lib/api", () => ({
   fetchSignalCard: vi.fn(),
   fetchSignalPredictions: vi.fn(),
   fetchAgents: vi.fn(),
+  fetchPerformance: vi.fn(),
+  resolveOutcomes: vi.fn(),
+  fetchAuthConfig: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  updateMe: vi.fn(),
 }));
 
 const originalMatchMedia = window.matchMedia;
@@ -548,5 +558,235 @@ describe("Next.js 16 route page export compliance", () => {
     const signalPageModule = await import("@/app/signals/[id]/page");
     expect(Object.keys(signalPageModule)).toEqual(["default"]);
     expect(typeof signalPageModule.default).toBe("function");
+  });
+});
+
+// ── 5. Cycle 79C: Core-Route Solid Editorial Craft & Route Hygiene ───────────
+
+describe("Cycle 79C: core-route solid editorial craft & route hygiene", () => {
+  it("keeps zero legacy .al-glass occurrences across all 7 upgraded UI files and wires magnetic hover on FactorAngleMatrix and /profile", () => {
+    const upgradedFiles = [
+      "../app/signals/page.tsx",
+      "../app/reports/page.tsx",
+      "../app/performance/page.tsx",
+      "../app/profile/page.tsx",
+      "../components/FullResearchDossierPanel.tsx",
+      "../components/FactorAngleMatrix.tsx",
+      "../components/StateMessage.tsx",
+    ] as const;
+
+    for (const relPath of upgradedFiles) {
+      const source = fs.readFileSync(path.resolve(__dirname, relPath), "utf8");
+      expect(source, `${relPath} must contain zero legacy .al-glass`).not.toMatch(/\bal-glass\b/);
+      expect(source, `${relPath} must use solid editorial surface tokens`).toContain(
+        "border border-[var(--al-outline)] bg-[var(--al-surface-card)]",
+      );
+    }
+
+    const factorMatrixSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/FactorAngleMatrix.tsx"),
+      "utf8",
+    );
+    expect(factorMatrixSource).toContain("useMagneticPointerProps");
+    expect(factorMatrixSource).toContain("al-magnetic-card");
+
+    const profileSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/profile/page.tsx"),
+      "utf8",
+    );
+    expect(profileSource).toContain("useMagneticPointerProps");
+    expect(profileSource).toContain("al-magnetic-card");
+  });
+
+  it("renders FactorAngleMatrix with solid opaque .al-magnetic-card angle cards, zero .al-glass, and StateMessage solid cards", () => {
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": false,
+      "(pointer: coarse)": false,
+    });
+    const raf = createManualRafController();
+
+    const sampleAgents: AgentSummary[] = [
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain",
+        is_builtin: true,
+        created_at: "2026-06-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 2,
+        name: "Momentum Analyst",
+        description: "Momentum",
+        is_builtin: true,
+        created_at: "2026-06-01T00:00:00Z",
+        updated_at: null,
+      },
+    ];
+
+    const sampleCards: SignalCard[] = [
+      {
+        id: 501,
+        ticker: "NVDA",
+        run_id: "r-501",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        one_line: "CoWoS allocation supports strong GPU demand.",
+        key_catalyst: "Data-center capex upgrades",
+        key_risk: "Break below 50d SMA",
+        confidence: 0.9,
+        signal_type: "FUNDAMENTAL_SHIFT",
+        conviction_stated: true,
+        validation_score: "PASSED",
+        supply_chain_impact: [{ ticker: "TSM", direction: "▲", reason: "Packaging demand" }],
+        sources: [],
+        numerical_claims: [],
+        sector_context: null,
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, pe_ratio: 31.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 196.4,
+            sma_20: 194.2,
+            sma_50: 191.5,
+            support_level: 186.0,
+            resistance_level: 208.0,
+            rsi_14: 55.0,
+          },
+        ],
+        created_at: "2026-06-15T10:00:00Z",
+        status: "active",
+      },
+    ];
+
+    const { container } = render(
+      <FactorAngleMatrix ticker="NVDA" cards={sampleCards} agents={sampleAgents} />,
+    );
+
+    const matrixSection = screen.getByTestId("factor-angle-matrix");
+    expect(matrixSection.className).not.toContain("al-glass");
+    expect(matrixSection.className).toContain("bg-[var(--al-surface-card)]");
+    expect(matrixSection.className).toContain("shadow-[var(--al-shadow-premium)]");
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const angleIds = [
+      "supply-chain",
+      "technical-momentum",
+      "valuation-margin",
+      "risk-invalidation",
+      "filing-citations",
+      "evidence-audit",
+    ] as const;
+
+    const angleCards = angleIds.map((id) => screen.getByTestId(`factor-row-${id}`));
+    expect(angleCards).toHaveLength(6);
+    for (const card of angleCards) {
+      expect(card).toHaveClass("al-magnetic-card");
+      expect(card.className).toContain("bg-[var(--al-surface-card)]");
+      expect(card.className).not.toContain("al-glass");
+    }
+
+    // Verify magnetic pointer tracking updates --mx/--my on angle card hover
+    const firstAngleCard = angleCards[0];
+    vi.spyOn(firstAngleCard, "getBoundingClientRect").mockReturnValue({
+      left: 20,
+      top: 40,
+      right: 320,
+      bottom: 100,
+      width: 300,
+      height: 60,
+      x: 20,
+      y: 40,
+      toJSON: () => ({}),
+    });
+    fireEvent.mouseMove(firstAngleCard, { clientX: 110, clientY: 65 });
+    act(() => {
+      raf.flushFrame(16);
+    });
+    expect(firstAngleCard.style.getPropertyValue("--mx")).toBe("90px");
+    expect(firstAngleCard.style.getPropertyValue("--my")).toBe("25px");
+
+    // Verify StateMessage ErrorState and EmptyState render crisp solid cards with zero .al-glass
+    const stateResult = render(
+      <>
+        <ErrorState title="Transient network error" detail="Retry later" />
+        <EmptyState title="No items yet" detail="Run an analysis to populate." />
+      </>,
+    );
+    expect(stateResult.container.querySelector(".al-glass")).toBeNull();
+    expect(screen.getByRole("alert").className).toContain("bg-[var(--al-surface-card)]");
+    expect(screen.getByRole("status").className).toContain("bg-[var(--al-surface-card)]");
+  });
+
+  it("enforces strict Next.js 16 default-only exports across /signals, /reports, /performance, and /profile and applies magnetic specular tiles on /profile with zero .al-glass", async () => {
+    const [signalsMod, reportsMod, performanceMod, profileMod] = await Promise.all([
+      import("@/app/signals/page"),
+      import("@/app/reports/page"),
+      import("@/app/performance/page"),
+      import("@/app/profile/page"),
+    ]);
+
+    for (const mod of [signalsMod, reportsMod, performanceMod, profileMod]) {
+      expect(Object.keys(mod)).toEqual(["default"]);
+      expect(typeof mod.default).toBe("function");
+    }
+
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": true,
+      "(pointer: coarse)": false,
+    });
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "researcher@marketpulse.io",
+      username: "Desk Lead",
+      saved_sectors: [],
+      preferences: {},
+      role: "admin",
+      status: "active",
+      picture: null,
+      last_login_at: "2026-12-23T00:00:00Z",
+      created_at: "2026-01-10T00:00:00Z",
+      updated_at: "2026-12-23T00:00:00Z",
+    });
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: false,
+      dev_login_available: true,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      counts: { scored: 0, correct: 0, pending: 0 },
+      hit_rate: null,
+      directional_hit_rate: null,
+    } as unknown as Awaited<ReturnType<typeof api.fetchPerformance>>);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const ProfilePage = profileMod.default;
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <ProfilePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Researcher identity" })).toBeInTheDocument();
+    });
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const identityCard = screen.getByRole("region", { name: "Researcher identity" });
+    expect(identityCard).toHaveClass("al-magnetic-card");
+    const snapshotSection = screen.getByRole("region", { name: "Workspace snapshot" });
+    expect(snapshotSection.querySelectorAll(".al-magnetic-card")).toHaveLength(3);
   });
 });

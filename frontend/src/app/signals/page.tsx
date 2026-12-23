@@ -1622,7 +1622,7 @@ export default function SignalsPage() {
       {/* Live Signal Pulse Summary Strip */}
       <section
         aria-label="Live signal pulse summary"
-        className="al-glass al-print-block relative overflow-hidden p-4"
+        className="al-print-block relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]"
       >
         <div
           aria-hidden="true"
@@ -1817,7 +1817,7 @@ export default function SignalsPage() {
       </section>
 
       {/* Tactile Filter & Sort Toolbar */}
-      <section className="al-glass min-w-0 max-w-full space-y-2.5 p-3 print:hidden">
+      <section className="min-w-0 max-w-full space-y-2.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 shadow-[var(--al-shadow-premium)] print:hidden">
         {/* Primary filter row */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
           {/* Ticker search with clear button */}

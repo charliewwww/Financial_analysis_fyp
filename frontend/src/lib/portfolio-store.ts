@@ -9,6 +9,7 @@ import type { Signal, SignalCard } from "@/types/api";
 
 export const PORTFOLIO_STORAGE_KEY = "marketpulse-portfolio-holdings-v1";
 export const PORTFOLIO_CHANGE_EVENT = "mp-portfolio-change";
+export const PORTFOLIO_HOLDINGS_CHANGE_EVENT = PORTFOLIO_CHANGE_EVENT;
 export const DEFAULT_USD_HKD_FX = 7.78;
 
 const OVERWEIGHT_WEIGHT_PCT = 25;
@@ -26,12 +27,33 @@ const MAX_HOLDINGS = 100;
 
 export type PortfolioCurrency = "USD" | "HKD";
 
+export type HoldingThesisTag =
+  | "Compounder"
+  | "Swing"
+  | "Dividend"
+  | "Turnaround"
+  | "Hedge";
+
+export const HOLDING_THESIS_TAGS: readonly HoldingThesisTag[] = [
+  "Compounder",
+  "Swing",
+  "Dividend",
+  "Turnaround",
+  "Hedge",
+] as const;
+
+export interface UpdateHoldingThesisPatch {
+  thesisTag?: HoldingThesisTag;
+  note?: string;
+}
+
 export interface PortfolioHolding {
   id: string;
   ticker: string;
   shares: number;
   avgCost: number;
   currency: PortfolioCurrency;
+  thesisTag?: HoldingThesisTag;
   note?: string;
   addedAt: string;
 }
@@ -48,6 +70,7 @@ export interface UpsertPortfolioHoldingInput {
   shares: number;
   avgCost: number;
   currency?: PortfolioCurrency;
+  thesisTag?: HoldingThesisTag;
   note?: string;
   addedAt?: string;
 }
@@ -189,7 +212,8 @@ export const SAMPLE_HK_US_PORTFOLIO: PortfolioState = {
       shares: 200,
       avgCost: 352.0,
       currency: "HKD",
-      note: "Core HKEX tech anchor",
+      thesisTag: "Compounder",
+      note: "Core HKEX cash-flow & gaming moat",
       addedAt: "2026-01-15T01:30:00.000Z",
     },
     {
@@ -198,7 +222,8 @@ export const SAMPLE_HK_US_PORTFOLIO: PortfolioState = {
       shares: 15,
       avgCost: 136.5,
       currency: "USD",
-      note: "AI compute growth sleeve",
+      thesisTag: "Compounder",
+      note: "AI infrastructure capex leader",
       addedAt: "2026-02-02T14:30:00.000Z",
     },
     {
@@ -207,7 +232,8 @@ export const SAMPLE_HK_US_PORTFOLIO: PortfolioState = {
       shares: 10,
       avgCost: 438.0,
       currency: "USD",
-      note: "Enterprise cloud anchor",
+      thesisTag: "Compounder",
+      note: "Enterprise cloud & Copilot margin compounder",
       addedAt: "2026-02-18T14:30:00.000Z",
     },
     {
@@ -216,7 +242,8 @@ export const SAMPLE_HK_US_PORTFOLIO: PortfolioState = {
       shares: 1000,
       avgCost: 68.5,
       currency: "HKD",
-      note: "HKEX insurance & dividend core",
+      thesisTag: "Dividend",
+      note: "Defensive HK/Asia insurance anchor",
       addedAt: "2026-03-04T01:45:00.000Z",
     },
   ],
@@ -276,6 +303,19 @@ export function inferPortfolioCurrency(
 
 function currencyPrefixFor(currency: PortfolioCurrency): "$" | "HK$" {
   return currency === "HKD" ? "HK$" : "$";
+}
+
+const THESIS_TAG_BY_LOWER: Readonly<Record<string, HoldingThesisTag>> = {
+  compounder: "Compounder",
+  swing: "Swing",
+  dividend: "Dividend",
+  turnaround: "Turnaround",
+  hedge: "Hedge",
+};
+
+function sanitizeThesisTag(value: unknown): HoldingThesisTag | undefined {
+  if (typeof value !== "string") return undefined;
+  return THESIS_TAG_BY_LOWER[value.trim().toLowerCase()];
 }
 
 function sanitizeNote(note: unknown): string | undefined {
@@ -346,6 +386,7 @@ function parsePortfolioState(raw: string): PortfolioState {
         ticker,
         typeof rec.currency === "string" ? rec.currency : undefined,
       );
+      const thesisTag = sanitizeThesisTag(rec.thesisTag);
       const note = sanitizeNote(rec.note);
       holdings.push({
         id,
@@ -353,6 +394,7 @@ function parsePortfolioState(raw: string): PortfolioState {
         shares: round2(rec.shares),
         avgCost: round2(rec.avgCost),
         currency,
+        ...(thesisTag ? { thesisTag } : {}),
         ...(note ? { note } : {}),
         addedAt: typeof rec.addedAt === "string" ? rec.addedAt : "",
       });
@@ -425,7 +467,7 @@ function writePortfolioState(next: PortfolioState): PortfolioState {
         idleCashHkd,
       });
     }
-    window.dispatchEvent(new Event(PORTFOLIO_CHANGE_EVENT));
+    window.dispatchEvent(new Event(PORTFOLIO_HOLDINGS_CHANGE_EVENT));
   } catch {
     /* ignore storage quota / private browsing failures */
   }
@@ -478,6 +520,7 @@ export function upsertPortfolioHolding(
 
   const current = getPortfolioState();
   const currency = inferPortfolioCurrency(ticker, input.currency);
+  const thesisTag = sanitizeThesisTag(input.thesisTag);
   const note = sanitizeNote(input.note);
 
   const existingIdx = current.holdings.findIndex(
@@ -500,6 +543,11 @@ export function upsertPortfolioHolding(
       shares: round2(input.shares),
       avgCost: round2(input.avgCost),
       currency,
+      ...(thesisTag !== undefined
+        ? { thesisTag }
+        : prev.thesisTag
+          ? { thesisTag: prev.thesisTag }
+          : {}),
       ...(note !== undefined ? { note } : prev.note ? { note: prev.note } : {}),
       addedAt:
         typeof input.addedAt === "string" && input.addedAt.trim()
@@ -517,6 +565,7 @@ export function upsertPortfolioHolding(
       shares: round2(input.shares),
       avgCost: round2(input.avgCost),
       currency,
+      ...(thesisTag ? { thesisTag } : {}),
       ...(note ? { note } : {}),
       addedAt:
         typeof input.addedAt === "string" && input.addedAt.trim()
@@ -531,6 +580,56 @@ export function upsertPortfolioHolding(
     holdings: nextHoldings,
   });
   return saved;
+}
+
+/**
+ * Update a holding's buy-thesis tag and/or 1-line anti-panic buy reason note,
+ * persist cleanly to localStorage, and dispatch PORTFOLIO_HOLDINGS_CHANGE_EVENT.
+ */
+export function updateHoldingThesis(
+  ticker: string,
+  patch: UpdateHoldingThesisPatch,
+): PortfolioHolding | null {
+  const sym = normalizePortfolioTicker(ticker);
+  if (!sym) return null;
+
+  const current = getPortfolioState();
+  const existingIdx = current.holdings.findIndex(
+    (h) => normalizePortfolioTicker(h.ticker) === sym,
+  );
+  if (existingIdx < 0) return null;
+
+  const prev = current.holdings[existingIdx];
+  const hasThesisTagPatch = Object.prototype.hasOwnProperty.call(
+    patch,
+    "thesisTag",
+  );
+  const hasNotePatch = Object.prototype.hasOwnProperty.call(patch, "note");
+
+  const nextThesisTag = hasThesisTagPatch
+    ? sanitizeThesisTag(patch.thesisTag)
+    : prev.thesisTag;
+  const nextNote = hasNotePatch ? sanitizeNote(patch.note) : prev.note;
+
+  const updated: PortfolioHolding = {
+    id: prev.id,
+    ticker: prev.ticker,
+    shares: prev.shares,
+    avgCost: prev.avgCost,
+    currency: prev.currency,
+    ...(nextThesisTag ? { thesisTag: nextThesisTag } : {}),
+    ...(nextNote ? { note: nextNote } : {}),
+    addedAt: prev.addedAt,
+  };
+
+  const nextHoldings = [...current.holdings];
+  nextHoldings[existingIdx] = updated;
+
+  writePortfolioState({
+    ...current,
+    holdings: nextHoldings,
+  });
+  return updated;
 }
 
 /**
@@ -1478,6 +1577,10 @@ const ACTION_DISPLAY_LABEL: Readonly<Record<HoldingPrescriptionAction, string>> 
   HOLD: "HOLD",
 };
 
+export interface BuildPortfolioCopilotMarkdownOptions {
+  preferredBroker?: string | null;
+}
+
 /**
  * Structured institutional Markdown export of the Personal Portfolio Co-Pilot plan
  * (zero paragraph walls — crisp tables only).
@@ -1488,12 +1591,18 @@ export function buildPortfolioCopilotMarkdown(
   displayCurrency: PortfolioCurrency,
   fxRate?: number | null,
   now?: Date,
+  options?: BuildPortfolioCopilotMarkdownOptions,
 ): string {
   const safeFx = normalizeFxRate(fxRate ?? evaluation.fxRate);
   const dateStamp = (now ?? new Date()).toISOString().slice(0, 10);
   const isHkd = displayCurrency === "HKD";
   const prefix: "$" | "HK$" = isHkd ? "HK$" : "$";
   const altPrefix: "$" | "HK$" = isHkd ? "$" : "HK$";
+  const brokerLabel =
+    typeof options?.preferredBroker === "string" &&
+    options.preferredBroker.trim().length > 0
+      ? options.preferredBroker.trim()
+      : null;
 
   const totalEq = isHkd ? evaluation.totalEquityHkd : evaluation.totalEquityUsd;
   const totalEqAlt = isHkd ? evaluation.totalEquityUsd : evaluation.totalEquityHkd;
@@ -1509,11 +1618,18 @@ export function buildPortfolioCopilotMarkdown(
     ? evaluation.overnightShock5Hkd
     : evaluation.overnightShock5Usd;
 
+  const headerLine = brokerLabel
+    ? `# MarketPulse Personal Portfolio Co-Pilot (${dateStamp}) · ${brokerLabel}`
+    : `# MarketPulse Personal Portfolio Co-Pilot (${dateStamp})`;
+
   const lines: string[] = [
-    `# MarketPulse Personal Portfolio Co-Pilot (${dateStamp})`,
+    headerLine,
     "",
     "| Metric | Value |",
     "| --- | --- |",
+    ...(brokerLabel
+      ? [`| Preferred Broker | ${escapeMarkdownCell(brokerLabel)} |`]
+      : []),
     `| Total Portfolio Value | ${fmtMoneyCompact(totalEq, prefix)} (${fmtMoneyCompact(totalEqAlt, altPrefix)} @ ${safeFx.toFixed(2)} USD/HKD) |`,
     `| Invested Equity / Idle Cash | ${fmtMoneyCompact(invested, prefix)} (${evaluation.investedPct.toFixed(1)}%) / ${fmtMoneyCompact(idleCash, prefix)} (${evaluation.cashPct.toFixed(1)}%) |`,
     `| Total Unrealized P&L | ${fmtSignedMoney(pnl, prefix)} (${fmtSignedPct(evaluation.totalUnrealizedPnlPct)}) |`,
@@ -1533,18 +1649,39 @@ export function buildPortfolioCopilotMarkdown(
   lines.push("## Holdings Action Prescriptions");
   lines.push("");
   if (evaluation.rows.length > 0) {
-    lines.push(
-      "| Ticker | Shares | Avg Cost | Spot | Unrealized P&L | Weight | Action | Stop | Rationale |",
+    const hasAnyThesis = evaluation.rows.some(
+      (r) => Boolean(r.holding.thesisTag) || Boolean(r.holding.note),
     );
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    if (hasAnyThesis) {
+      lines.push(
+        "| Ticker | Shares | Avg Cost | Spot | Unrealized P&L | Weight | Action | Stop | Buy Thesis | Rationale |",
+      );
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    } else {
+      lines.push(
+        "| Ticker | Shares | Avg Cost | Spot | Unrealized P&L | Weight | Action | Stop | Rationale |",
+      );
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    }
     for (const row of evaluation.rows) {
       const stopStr =
         row.stopPrice != null
           ? fmtPriceInline(row.stopPrice, row.currencyPrefix)
           : "—";
-      lines.push(
-        `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)} (${fmtSignedPct(row.unrealizedPnlPct)}) | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${escapeMarkdownCell(row.rationale)} |`,
-      );
+      if (hasAnyThesis) {
+        const thesisParts: string[] = [];
+        if (row.holding.thesisTag) thesisParts.push(`[${row.holding.thesisTag}]`);
+        if (row.holding.note) thesisParts.push(row.holding.note);
+        const thesisCell =
+          thesisParts.length > 0 ? escapeMarkdownCell(thesisParts.join(" ")) : "—";
+        lines.push(
+          `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)} (${fmtSignedPct(row.unrealizedPnlPct)}) | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${thesisCell} | ${escapeMarkdownCell(row.rationale)} |`,
+        );
+      } else {
+        lines.push(
+          `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)} (${fmtSignedPct(row.unrealizedPnlPct)}) | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${escapeMarkdownCell(row.rationale)} |`,
+        );
+      }
     }
   } else {
     lines.push("_No holdings recorded._");

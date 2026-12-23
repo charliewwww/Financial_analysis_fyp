@@ -2391,7 +2391,7 @@ export function FullResearchDossierPanel({
   if (!hasStage1Cards) {
     return (
       <section
-        className="al-glass al-print-hide flex flex-col gap-3 p-5 opacity-60 sm:flex-row sm:items-center sm:justify-between print:hidden"
+        className="al-print-hide flex flex-col gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 opacity-60 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between print:hidden"
         aria-label="Stage 2 Full Research Dossier"
       >
         <div className="space-y-1">
@@ -2412,7 +2412,7 @@ export function FullResearchDossierPanel({
   // Initial read-only fetch skeleton
   if (dossierQuery.isLoading) {
     return (
-      <section className="al-glass space-y-3 p-5" aria-label="Loading research dossier">
+      <section className="space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]" aria-label="Loading research dossier">
         <Skeleton className="h-4 w-56" />
         <Skeleton className="h-7 w-80" />
         <Skeleton className="h-16 w-full" />
@@ -2424,7 +2424,7 @@ export function FullResearchDossierPanel({
   if (!dossier) {
     return (
       <section
-        className="al-glass al-print-hide p-5 md:p-6 print:hidden"
+        className="al-print-hide rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6 print:hidden"
         aria-label="Step 2 Full Research Dossier generator"
       >
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -2519,7 +2519,7 @@ export function FullResearchDossierPanel({
 
   return (
     <section
-      className="al-glass al-print-flow space-y-5 p-5 md:p-6"
+      className="al-print-flow space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6"
       aria-label={`${symbol} Full Research Dossier`}
     >
       {/* Print-Only Institutional Masthead */}

@@ -12,9 +12,11 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  Pencil,
   Plus,
   Printer,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -52,20 +54,24 @@ import {
   clearPortfolioState,
   DEFAULT_USD_HKD_FX,
   evaluatePortfolioPrescriptions,
+  HOLDING_THESIS_TAGS,
   inferPortfolioCurrency,
   loadSampleHkUsPortfolio,
   normalizePortfolioTicker,
   recommendIdleCashDeployment,
   removePortfolioHolding,
   setPortfolioIdleCash,
+  updateHoldingThesis,
   upsertPortfolioHolding,
   usePortfolioState,
   type HoldingPrescriptionAction,
   type HoldingPrescriptionRow,
+  type HoldingThesisTag,
   type IdleCashRecommendation,
   type PortfolioCurrency,
   type PortfolioState,
 } from "@/lib/portfolio-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import type { SignalCard } from "@/types/api";
@@ -175,9 +181,71 @@ function hasArmedEntry(
   );
 }
 
+function getSuggestedStopPrice(row: HoldingPrescriptionRow): number | null {
+  if (
+    row.stopPrice != null &&
+    Number.isFinite(row.stopPrice) &&
+    row.stopPrice > 0
+  ) {
+    return round2(row.stopPrice);
+  }
+  if (Number.isFinite(row.spotPrice) && row.spotPrice > 0) {
+    return round2(row.spotPrice * 0.94);
+  }
+  return null;
+}
+
+function getThesisTagBadgeAppearance(tag: HoldingThesisTag): {
+  className: string;
+  style?: React.CSSProperties;
+} {
+  switch (tag) {
+    case "Compounder":
+      return {
+        className: "",
+        style: {
+          backgroundColor: "var(--al-gold-container)",
+          color: "var(--al-gold)",
+          borderColor: "color-mix(in srgb, var(--al-gold) 35%, transparent)",
+        },
+      };
+    case "Swing":
+      return {
+        className: "",
+        style: {
+          backgroundColor: "var(--al-amber-bg)",
+          color: "var(--al-amber-fg)",
+          borderColor:
+            "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+        },
+      };
+    case "Dividend":
+      return {
+        className: "",
+        style: {
+          backgroundColor: "var(--al-green-bg)",
+          color: "var(--al-green-fg)",
+          borderColor:
+            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+        },
+      };
+    case "Turnaround":
+      return {
+        className:
+          "border-sky-500/35 bg-sky-50 text-sky-700 dark:bg-sky-950 dark:text-sky-300",
+      };
+    case "Hedge":
+      return {
+        className:
+          "border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] dark:bg-[#1e293b]",
+      };
+  }
+}
+
 export function PortfolioCopilotPanel() {
   const portfolio = usePortfolioState();
   const levelAlerts = useLevelAlerts();
+  const riskProfile = usePersonalRiskProfile();
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
 
   const [displayCurrency, setDisplayCurrency] =
@@ -200,12 +268,24 @@ export function PortfolioCopilotPanel() {
   const [avgCostInput, setAvgCostInput] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Copy Plan & Export CSV feedback state
+  // Copy Plan, Export CSV & Arm All Missing Stops feedback state
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [savedCsv, setSavedCsv] = useState(false);
+  const [justArmedAllStops, setJustArmedAllStops] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const csvTimerRef = useRef<number | null>(null);
+  const armAllTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+
+  // Inline buy-thesis tag & anti-panic note editor state
+  const [editingThesis, setEditingThesis] = useState<{
+    ticker: string;
+    surface: "desktop" | "mobile";
+  } | null>(null);
+  const [draftThesisTag, setDraftThesisTag] = useState<
+    HoldingThesisTag | undefined
+  >(undefined);
+  const [draftThesisNote, setDraftThesisNote] = useState("");
 
   // Import CSV modal state
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -232,6 +312,10 @@ export function PortfolioCopilotPanel() {
       if (csvTimerRef.current !== null) {
         window.clearTimeout(csvTimerRef.current);
         csvTimerRef.current = null;
+      }
+      if (armAllTimerRef.current !== null) {
+        window.clearTimeout(armAllTimerRef.current);
+        armAllTimerRef.current = null;
       }
       if (rebalanceUndoTimerRef.current !== null) {
         window.clearTimeout(rebalanceUndoTimerRef.current);
@@ -490,6 +574,16 @@ export function PortfolioCopilotPanel() {
     [evaluation.rows],
   );
 
+  const unarmedStopRows = useMemo(
+    () =>
+      evaluation.rows.filter((row) => {
+        if (hasArmedStop(row.ticker, levelAlerts)) return false;
+        const suggested = getSuggestedStopPrice(row);
+        return suggested != null && suggested > 0;
+      }),
+    [evaluation.rows, levelAlerts],
+  );
+
   const parsedCsv = useMemo(
     () => parsePortfolioHoldingsCsv(importText),
     [importText],
@@ -612,6 +706,72 @@ export function PortfolioCopilotPanel() {
     handleArmHoldingStop(row);
   }
 
+  function handleArmAllMissingStops() {
+    if (unarmedStopRows.length === 0) return;
+
+    let armedCount = 0;
+    for (const row of unarmedStopRows) {
+      const stopPrice = getSuggestedStopPrice(row);
+      if (stopPrice == null || stopPrice <= 0) continue;
+      const created = upsertSingleLevelAlert({
+        id: `${row.ticker}:stop`,
+        ticker: row.ticker,
+        kind: "stop",
+        label: "Hard Stop",
+        price: stopPrice,
+        direction: "below",
+        currencyPrefix: row.currencyPrefix,
+        armedSpot: row.spotPrice,
+      });
+      if (created) armedCount += 1;
+    }
+
+    if (armedCount === 0) return;
+    playDeskSound("arm");
+
+    if (!mountedRef.current) return;
+    setJustArmedAllStops(true);
+    if (armAllTimerRef.current !== null) {
+      window.clearTimeout(armAllTimerRef.current);
+    }
+    armAllTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setJustArmedAllStops(false);
+      }
+      armAllTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleOpenThesisEditor(
+    row: HoldingPrescriptionRow,
+    surface: "desktop" | "mobile",
+  ) {
+    if (
+      editingThesis &&
+      editingThesis.ticker === row.ticker &&
+      editingThesis.surface === surface
+    ) {
+      setEditingThesis(null);
+      return;
+    }
+    setEditingThesis({ ticker: row.ticker, surface });
+    setDraftThesisTag(row.holding.thesisTag);
+    setDraftThesisNote(row.holding.note ?? "");
+  }
+
+  function handleSaveThesis(ticker: string) {
+    updateHoldingThesis(ticker, {
+      thesisTag: draftThesisTag,
+      note: draftThesisNote,
+    });
+    playDeskSound("tick");
+    setEditingThesis(null);
+  }
+
+  function handleCancelThesis() {
+    setEditingThesis(null);
+  }
+
   function clearRebalanceUndoState() {
     if (rebalanceUndoTimerRef.current !== null) {
       window.clearTimeout(rebalanceUndoTimerRef.current);
@@ -645,6 +805,7 @@ export function PortfolioCopilotPanel() {
           shares: payload.newShares,
           avgCost: targetHolding.avgCost,
           currency: targetHolding.currency,
+          thesisTag: targetHolding.thesisTag,
           note: targetHolding.note,
           addedAt: targetHolding.addedAt,
         });
@@ -669,6 +830,7 @@ export function PortfolioCopilotPanel() {
         shares: payload.newShares,
         avgCost: payload.newAvgCost,
         currency: targetHolding.currency,
+        thesisTag: targetHolding.thesisTag,
         note: targetHolding.note,
         addedAt: targetHolding.addedAt,
       });
@@ -719,6 +881,7 @@ export function PortfolioCopilotPanel() {
         shares: holding.shares,
         avgCost: holding.avgCost,
         currency: holding.currency,
+        thesisTag: holding.thesisTag,
         note: holding.note,
         addedAt: holding.addedAt,
       });
@@ -753,6 +916,10 @@ export function PortfolioCopilotPanel() {
       recommendations,
       displayCurrency,
       fxRate,
+      undefined,
+      riskProfile.customized
+        ? { preferredBroker: riskProfile.preferredBroker }
+        : undefined,
     );
     if (!markdown) return;
 
@@ -898,6 +1065,150 @@ export function PortfolioCopilotPanel() {
     setImportModalOpen(false);
     setImportText("");
     setImportFileName(null);
+  }
+
+  function renderHoldingThesisBlock(
+    row: HoldingPrescriptionRow,
+    surface: "desktop" | "mobile",
+  ) {
+    const isMobile = surface === "mobile";
+    const idPrefix = isMobile ? "portfolio-mobile-" : "portfolio-";
+    const isEditing =
+      editingThesis !== null &&
+      editingThesis.ticker === row.ticker &&
+      editingThesis.surface === surface;
+    const tagAppearance = row.holding.thesisTag
+      ? getThesisTagBadgeAppearance(row.holding.thesisTag)
+      : null;
+
+    if (isEditing) {
+      return (
+        <div
+          data-testid={`${idPrefix}thesis-editor-${row.ticker}`}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              handleCancelThesis();
+            }
+          }}
+          className="mt-2 min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-2.5 shadow-sm space-y-2 print:hidden"
+        >
+          <div
+            role="group"
+            aria-label={`Buy-thesis tag for ${row.ticker}`}
+            className="flex flex-wrap items-center gap-1"
+          >
+            {HOLDING_THESIS_TAGS.map((tag) => {
+              const selected = draftThesisTag === tag;
+              const pillAppearance = getThesisTagBadgeAppearance(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  data-testid={`${idPrefix}thesis-tag-pill-${row.ticker}-${tag}`}
+                  aria-pressed={selected}
+                  onClick={() =>
+                    setDraftThesisTag((prev) => (prev === tag ? undefined : tag))
+                  }
+                  className={cn(
+                    "inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    selected
+                      ? cn(
+                          "ring-1 ring-[var(--al-gold)]/40 font-bold",
+                          pillAppearance.className,
+                        )
+                      : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                  )}
+                  style={selected ? pillAppearance.style : undefined}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:flex-nowrap">
+            <input
+              type="text"
+              maxLength={160}
+              autoFocus
+              aria-label={`Anti-panic buy reason for ${row.ticker}`}
+              data-testid={`${idPrefix}thesis-note-input-${row.ticker}`}
+              value={draftThesisNote}
+              onChange={(e) => setDraftThesisNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleSaveThesis(row.ticker);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  handleCancelThesis();
+                }
+              }}
+              placeholder="Why you own it (anti-panic anchor)..."
+              className="h-8 w-full min-w-0 flex-1 rounded-md border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-2.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            />
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid={`${idPrefix}thesis-save-${row.ticker}`}
+                onClick={() => handleSaveThesis(row.ticker)}
+                className="al-gold-gradient inline-flex h-8 items-center justify-center rounded-md px-2.5 text-[11px] font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                data-testid={`${idPrefix}thesis-cancel-${row.ticker}`}
+                onClick={handleCancelThesis}
+                className="al-chip-btn inline-flex h-8 items-center justify-center rounded-md px-2 text-[11px] font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const hasThesis = Boolean(row.holding.thesisTag || row.holding.note);
+
+    return (
+      <div className="mt-1.5 flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1">
+        {row.holding.thesisTag && tagAppearance && (
+          <span
+            data-testid={`${idPrefix}thesis-badge-${row.ticker}`}
+            className={cn(
+              "inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide",
+              tagAppearance.className,
+            )}
+            style={tagAppearance.style}
+          >
+            {row.holding.thesisTag}
+          </span>
+        )}
+        {row.holding.note && (
+          <span
+            data-testid={`${idPrefix}thesis-note-${row.ticker}`}
+            title={row.holding.note}
+            className="min-w-0 max-w-full truncate text-[11px] leading-snug"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {row.holding.note}
+          </span>
+        )}
+        <button
+          type="button"
+          data-testid={`${idPrefix}edit-thesis-${row.ticker}`}
+          aria-label={`Edit buy thesis for ${row.ticker}`}
+          onClick={() => handleOpenThesisEditor(row, surface)}
+          className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          <Pencil className="size-2.5 shrink-0" aria-hidden="true" />
+          <span>{hasThesis ? "Edit" : "Add thesis"}</span>
+        </button>
+      </div>
+    );
   }
 
   const addHoldingForm = (
@@ -1198,6 +1509,12 @@ export function PortfolioCopilotPanel() {
                 data-testid="portfolio-clear-btn"
                 onClick={() => {
                   clearRebalanceUndoState();
+                  if (armAllTimerRef.current !== null) {
+                    window.clearTimeout(armAllTimerRef.current);
+                    armAllTimerRef.current = null;
+                  }
+                  setJustArmedAllStops(false);
+                  setEditingThesis(null);
                   clearPortfolioState();
                 }}
                 title="Clear saved portfolio holdings and idle cash"
@@ -1446,14 +1763,56 @@ export function PortfolioCopilotPanel() {
 
             {/* Action Prescription Section */}
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="al-eyebrow">Action prescriptions</div>
                   <h2 className="mt-0.5 text-sm font-bold text-[var(--al-on-surface)]">
                     Current Holdings ({evaluation.rows.length})
                   </h2>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                  {portfolio.holdings.length > 0 &&
+                    (unarmedStopRows.length > 0 || justArmedAllStops) && (
+                      <button
+                        type="button"
+                        data-testid="portfolio-arm-all-stops-btn"
+                        onClick={handleArmAllMissingStops}
+                        disabled={unarmedStopRows.length === 0}
+                        title={
+                          unarmedStopRows.length > 0
+                            ? `Arm protective stop alerts for all ${unarmedStopRows.length} unprotected holdings`
+                            : "All holdings have protective stop alerts armed"
+                        }
+                        className={cn(
+                          "al-print-hide print:hidden inline-flex max-w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          justArmedAllStops && unarmedStopRows.length === 0
+                            ? "al-chip-btn cursor-default"
+                            : "al-gold-gradient",
+                        )}
+                        style={
+                          justArmedAllStops && unarmedStopRows.length === 0
+                            ? {
+                                backgroundColor: "var(--al-green-bg)",
+                                color: "var(--al-green-fg)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                              }
+                            : undefined
+                        }
+                      >
+                        {justArmedAllStops && unarmedStopRows.length === 0 ? (
+                          <span>✓ All Stops Armed</span>
+                        ) : (
+                          <>
+                            <ShieldCheck
+                              className="size-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Arm All Stops ({unarmedStopRows.length})</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   {evaluation.actionCounts.STOP_AT_RISK > 0 && (
                     <Pill variant="red">
                       {evaluation.actionCounts.STOP_AT_RISK} stop at risk
@@ -1595,8 +1954,9 @@ export function PortfolioCopilotPanel() {
                             )}
                           </td>
 
-                          <td className="max-w-xs px-3 py-3 align-top text-xs leading-snug text-[var(--al-on-surface)]">
-                            {row.rationale}
+                          <td className="min-w-[230px] max-w-sm px-3 py-3 align-top text-xs leading-snug text-[var(--al-on-surface)]">
+                            <div>{row.rationale}</div>
+                            {renderHoldingThesisBlock(row, "desktop")}
                           </td>
 
                           <td className="px-3 py-3 text-right align-top print:hidden">
@@ -1641,9 +2001,12 @@ export function PortfolioCopilotPanel() {
                                 type="button"
                                 data-testid={`portfolio-remove-${row.ticker}`}
                                 aria-label={`Remove ${row.ticker}`}
-                                onClick={() =>
-                                  removePortfolioHolding(row.holding.id)
-                                }
+                                onClick={() => {
+                                  if (editingThesis?.ticker === row.ticker) {
+                                    setEditingThesis(null);
+                                  }
+                                  removePortfolioHolding(row.holding.id);
+                                }}
                                 className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-bearish)]/40 hover:text-[var(--al-red-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                               >
                                 <X className="size-3.5" aria-hidden="true" />
@@ -1701,7 +2064,12 @@ export function PortfolioCopilotPanel() {
                           type="button"
                           data-testid={`portfolio-mobile-remove-${row.ticker}`}
                           aria-label={`Remove ${row.ticker} (mobile)`}
-                          onClick={() => removePortfolioHolding(row.holding.id)}
+                          onClick={() => {
+                            if (editingThesis?.ticker === row.ticker) {
+                              setEditingThesis(null);
+                            }
+                            removePortfolioHolding(row.holding.id);
+                          }}
                           className="print:hidden inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]"
                         >
                           <X className="size-3.5" aria-hidden="true" />
@@ -1721,9 +2089,12 @@ export function PortfolioCopilotPanel() {
                         </span>
                       </div>
 
-                      <p className="text-xs leading-snug text-[var(--al-on-surface)]">
-                        {row.rationale}
-                      </p>
+                      <div className="min-w-0">
+                        <p className="text-xs leading-snug text-[var(--al-on-surface)]">
+                          {row.rationale}
+                        </p>
+                        {renderHoldingThesisBlock(row, "mobile")}
+                      </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
                         <span

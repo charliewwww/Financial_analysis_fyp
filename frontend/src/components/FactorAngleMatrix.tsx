@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Layers, MessageSquare } from "lucide-react";
 
 import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   normalizeSupplyChainRipple,
   type SupplyChainRippleDirection,
@@ -913,6 +914,7 @@ export function FactorAngleMatrix({
   ecosystemPeers,
 }: FactorAngleMatrixProps) {
   const [activeAngleId, setActiveAngleId] = useState<FactorAngleId | null>(null);
+  const magneticAngleProps = useMagneticPointerProps<HTMLDivElement>();
 
   const symbol = ticker.trim().toUpperCase();
 
@@ -966,7 +968,7 @@ export function FactorAngleMatrix({
       id="factor-angle-matrix"
       data-testid="factor-angle-matrix"
       aria-label={`6-Angle Institutional Factor Matrix for ${symbol}`}
-      className="al-glass al-print-block scroll-mt-24 max-w-full overflow-hidden p-4 md:p-5 space-y-3.5"
+      className="al-print-block scroll-mt-24 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] md:p-5 space-y-3.5"
     >
       {/* Header */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
@@ -1079,7 +1081,7 @@ export function FactorAngleMatrix({
 
       {/* 6-Row Matrix */}
       <div
-        className="overflow-hidden rounded-2xl border"
+        className="overflow-hidden rounded-2xl border p-1.5 sm:p-2"
         style={{
           borderColor: "var(--al-outline)",
           background: "var(--al-surface-elevated)",
@@ -1087,9 +1089,8 @@ export function FactorAngleMatrix({
       >
         {/* Desktop Column Labels */}
         <div
-          className="hidden border-b px-4 py-2 text-[10px] font-bold uppercase tracking-wider sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3"
+          className="hidden px-4 pb-2 pt-1 text-[10px] font-bold uppercase tracking-wider sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3"
           style={{
-            borderColor: "var(--al-outline)",
             color: "var(--al-on-surface-muted)",
           }}
           aria-hidden="true"
@@ -1101,7 +1102,7 @@ export function FactorAngleMatrix({
           <span className="text-right print:hidden">Action</span>
         </div>
 
-        <div className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+        <div className="space-y-1.5">
           {matrix.rows.map((row) => {
             const highlighted = activeAngleId === row.id;
             return (
@@ -1110,9 +1111,10 @@ export function FactorAngleMatrix({
                 data-testid={`factor-row-${row.id}`}
                 data-grade={row.grade}
                 data-score={row.score}
+                {...magneticAngleProps}
                 className={cn(
-                  "flex flex-col gap-2 px-3.5 py-2.5 transition-colors sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3 sm:px-4",
-                  highlighted && "bg-[var(--al-surface)]",
+                  "al-magnetic-card flex min-w-0 max-w-full flex-col gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 transition-colors sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3 sm:px-4",
+                  highlighted && "border-[var(--al-gold)]/55 bg-[var(--al-surface)]",
                 )}
               >
                 {/* Row top line on mobile / Angle column on desktop */}

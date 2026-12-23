@@ -30,6 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   clearAllLevelAlerts,
   LEVEL_ALERTS_STORAGE_KEY,
@@ -40,16 +41,23 @@ import {
   clearPortfolioState,
   evaluatePortfolioPrescriptions,
   getPortfolioState,
+  HOLDING_THESIS_TAGS,
   loadSampleHkUsPortfolio,
   PORTFOLIO_CHANGE_EVENT,
+  PORTFOLIO_HOLDINGS_CHANGE_EVENT,
   PORTFOLIO_STORAGE_KEY,
   recommendIdleCashDeployment,
   removePortfolioHolding,
   SAMPLE_HK_US_PORTFOLIO,
   setPortfolioIdleCash,
+  updateHoldingThesis,
   upsertPortfolioHolding,
   type PortfolioState,
 } from "@/lib/portfolio-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import * as tearSheet from "@/lib/tear-sheet";
 import type { Signal, SignalCard } from "@/types/api";
 
@@ -146,6 +154,7 @@ beforeEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
   clearAllLevelAlerts();
+  resetPersonalRiskProfile();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
     items: [
@@ -261,6 +270,7 @@ afterEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
   clearAllLevelAlerts();
+  resetPersonalRiskProfile();
   vi.clearAllMocks();
 });
 
@@ -974,5 +984,359 @@ describe("/portfolio page Next.js 16 export compliance", () => {
       expect(screen.getByTestId("portfolio-copilot-panel")).toBeInTheDocument();
       expect(api.fetchSignals).toHaveBeenCalled();
     });
+  });
+});
+
+// ── 6. Cycle 79 Track 79A: Buy-Thesis Tags, Anti-Panic Notes & Arm All Stops ─
+
+describe("Cycle 79 Track 79A: Buy-Thesis Tags, Anti-Panic Notes & 1-Click Arm All Stops", () => {
+  it("persists thesis tags & anti-panic notes via updateHoldingThesis, supports inline Save/Enter/Escape editing, and reflects customized preferredBroker in Copy Plan Markdown", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    try {
+      expect(HOLDING_THESIS_TAGS).toEqual([
+        "Compounder",
+        "Swing",
+        "Dividend",
+        "Turnaround",
+        "Hedge",
+      ]);
+
+      // 100% backwards-compatible with legacy stored holdings lacking thesisTag/note
+      window.localStorage.setItem(
+        PORTFOLIO_STORAGE_KEY,
+        JSON.stringify({
+          holdings: [
+            {
+              id: "legacy-nvda",
+              ticker: "NVDA",
+              shares: 10,
+              avgCost: 120,
+              currency: "USD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+          idleCashUsd: 5000,
+          idleCashHkd: 0,
+        }),
+      );
+      const legacyParsed = getPortfolioState();
+      expect(legacyParsed.holdings).toHaveLength(1);
+      expect(legacyParsed.holdings[0].ticker).toBe("NVDA");
+      expect(legacyParsed.holdings[0].thesisTag).toBeUndefined();
+      expect(legacyParsed.holdings[0].note).toBeUndefined();
+
+      // updateHoldingThesis persists cleanly and dispatches PORTFOLIO_HOLDINGS_CHANGE_EVENT
+      const onHoldingsChange = vi.fn();
+      window.addEventListener(PORTFOLIO_HOLDINGS_CHANGE_EVENT, onHoldingsChange);
+      try {
+        const updated = updateHoldingThesis("nvda", {
+          thesisTag: "Hedge",
+          note: "AI supply-chain anchor",
+        });
+        expect(updated).toMatchObject({
+          ticker: "NVDA",
+          thesisTag: "Hedge",
+          note: "AI supply-chain anchor",
+        });
+        expect(onHoldingsChange).toHaveBeenCalledTimes(1);
+        expect(window.localStorage.getItem(PORTFOLIO_STORAGE_KEY)).toContain(
+          '"thesisTag":"Hedge"',
+        );
+
+        // Partial update preserves untouched field
+        const noteOnly = updateHoldingThesis("NVDA", {
+          note: "Revised anti-panic thesis",
+        });
+        expect(noteOnly?.thesisTag).toBe("Hedge");
+        expect(noteOnly?.note).toBe("Revised anti-panic thesis");
+      } finally {
+        window.removeEventListener(
+          PORTFOLIO_HOLDINGS_CHANGE_EVENT,
+          onHoldingsChange,
+        );
+      }
+
+      // Load realistic 4-holding HK/US sample portfolio with crisp default tags & theses
+      const sample = loadSampleHkUsPortfolio();
+      expect(
+        sample.holdings.find((h) => h.ticker === "0700.HK"),
+      ).toMatchObject({
+        thesisTag: "Compounder",
+        note: "Core HKEX cash-flow & gaming moat",
+      });
+      expect(
+        sample.holdings.find((h) => h.ticker === "1299.HK"),
+      ).toMatchObject({
+        thesisTag: "Dividend",
+        note: "Defensive HK/Asia insurance anchor",
+      });
+      expect(sample.holdings.find((h) => h.ticker === "NVDA")).toMatchObject({
+        thesisTag: "Compounder",
+        note: "AI infrastructure capex leader",
+      });
+      expect(sample.holdings.find((h) => h.ticker === "MSFT")).toMatchObject({
+        thesisTag: "Compounder",
+        note: "Enterprise cloud & Copilot margin compounder",
+      });
+
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+      });
+
+      // Default thesis tag badge + 1-line anti-panic caption displayed on rows
+      expect(screen.getByTestId("portfolio-thesis-badge-NVDA")).toHaveTextContent(
+        "Compounder",
+      );
+      expect(screen.getByTestId("portfolio-thesis-note-NVDA")).toHaveTextContent(
+        "AI infrastructure capex leader",
+      );
+
+      // Edit trigger is print:hidden
+      const editNvdaBtn = screen.getByTestId("portfolio-edit-thesis-NVDA");
+      expect(editNvdaBtn.className).toContain("print:hidden");
+
+      // Open editor -> modify tag & note -> Escape cancels cleanly with zero persistence/audio
+      fireEvent.click(editNvdaBtn);
+      fireEvent.click(screen.getByTestId("portfolio-thesis-tag-pill-NVDA-Swing"));
+      const nvdaNoteInput = screen.getByTestId("portfolio-thesis-note-input-NVDA");
+      fireEvent.change(nvdaNoteInput, {
+        target: { value: "Temporary unsaved draft" },
+      });
+      fireEvent.keyDown(nvdaNoteInput, { key: "Escape" });
+
+      expect(
+        screen.queryByTestId("portfolio-thesis-note-input-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        getPortfolioState().holdings.find((h) => h.ticker === "NVDA"),
+      ).toMatchObject({
+        thesisTag: "Compounder",
+        note: "AI infrastructure capex leader",
+      });
+      expect(soundSpy).not.toHaveBeenCalledWith("tick");
+
+      // Re-open editor -> select Swing + update note -> click Save -> persists & plays tick
+      fireEvent.click(screen.getByTestId("portfolio-edit-thesis-NVDA"));
+      fireEvent.click(screen.getByTestId("portfolio-thesis-tag-pill-NVDA-Swing"));
+      fireEvent.change(screen.getByTestId("portfolio-thesis-note-input-NVDA"), {
+        target: { value: "Blackwell rack ramp swing sleeve" },
+      });
+      fireEvent.click(screen.getByTestId("portfolio-thesis-save-NVDA"));
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("portfolio-thesis-badge-NVDA")).toHaveTextContent(
+        "Swing",
+      );
+      expect(screen.getByTestId("portfolio-thesis-note-NVDA")).toHaveTextContent(
+        "Blackwell rack ramp swing sleeve",
+      );
+      expect(
+        getPortfolioState().holdings.find((h) => h.ticker === "NVDA"),
+      ).toMatchObject({
+        thesisTag: "Swing",
+        note: "Blackwell rack ramp swing sleeve",
+      });
+
+      // Open editor on 0700.HK -> pick Turnaround + press Enter -> saves & plays tick
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("portfolio-edit-thesis-0700.HK"));
+      fireEvent.click(
+        screen.getByTestId("portfolio-thesis-tag-pill-0700.HK-Turnaround"),
+      );
+      const hkNoteInput = screen.getByTestId(
+        "portfolio-thesis-note-input-0700.HK",
+      );
+      fireEvent.change(hkNoteInput, {
+        target: { value: "Buyback yield + evergreen games cash flow" },
+      });
+      fireEvent.keyDown(hkNoteInput, { key: "Enter" });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(
+        screen.getByTestId("portfolio-thesis-badge-0700.HK"),
+      ).toHaveTextContent("Turnaround");
+      expect(
+        screen.getByTestId("portfolio-thesis-note-0700.HK"),
+      ).toHaveTextContent("Buyback yield + evergreen games cash flow");
+
+      // Personalized preferredBroker reflected in Copy Plan Markdown header when customized
+      act(() => {
+        savePersonalRiskProfile({ preferredBroker: "IBKR" });
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("portfolio-copy-plan-btn"));
+      });
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = copySpy.mock.calls[0][0];
+      expect(copiedMarkdown.split("\n")[0]).toContain("IBKR");
+      expect(copiedMarkdown).toContain("| Preferred Broker | IBKR |");
+      expect(copiedMarkdown).toContain("[Swing] Blackwell rack ramp swing sleeve");
+    } finally {
+      soundSpy.mockRestore();
+      copySpy.mockRestore();
+    }
+  });
+
+  it("batch-arms all missing stops via 1-click Arm All Stops (N), syncs level-alerts-store, plays arm sound, updates exposure to 100% protected, and hides cleanly after 2s", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    // Omit signal support on 1299.HK to verify fallback stop calculation & live 75% -> 100% coverage jump
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({
+          id: 701,
+          ticker: "0700.HK",
+          signal: "BULLISH",
+          spot: 390,
+          support: 365,
+          resistance: 445,
+        }),
+        makeCard({
+          id: 702,
+          ticker: "NVDA",
+          signal: "BULLISH",
+          spot: 148,
+          support: 134,
+          resistance: 175,
+        }),
+        makeCard({
+          id: 703,
+          ticker: "MSFT",
+          signal: "NEUTRAL",
+          spot: 442,
+          support: 420,
+          resistance: 470,
+        }),
+        makeCard({
+          id: 704,
+          ticker: "1299.HK",
+          signal: "BULLISH",
+          spot: 71,
+        }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 100,
+    });
+
+    try {
+      loadSampleHkUsPortfolio();
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
+          "3 / 4 holdings protected",
+        );
+      });
+
+      // Initially 0 of 4 holdings armed in level-alerts-store -> Arm All Stops (4)
+      const armAllBtn = screen.getByTestId("portfolio-arm-all-stops-btn");
+      expect(armAllBtn).toHaveTextContent("Arm All Stops (4)");
+      expect(armAllBtn.className).toContain("print:hidden");
+      expect(armAllBtn.className).toContain("al-gold-gradient");
+
+      // Arm 1 individual stop first -> count drops dynamically to Arm All Stops (3)
+      fireEvent.click(screen.getByTestId("portfolio-arm-stop-NVDA"));
+      expect(screen.getByTestId("portfolio-arm-all-stops-btn")).toHaveTextContent(
+        "Arm All Stops (3)",
+      );
+
+      soundSpy.mockClear();
+      vi.useFakeTimers();
+
+      // 1-click Arm All Stops (3) -> arms all remaining stops in one batch
+      fireEvent.click(screen.getByTestId("portfolio-arm-all-stops-btn"));
+
+      expect(soundSpy).toHaveBeenCalledWith("arm");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+
+      const persistedAlerts = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) || "[]",
+      ) as LevelAlertRule[];
+
+      for (const ticker of ["0700.HK", "NVDA", "MSFT", "1299.HK"]) {
+        const stopRule = persistedAlerts.find(
+          (rule) =>
+            rule.ticker === ticker &&
+            rule.kind === "stop" &&
+            rule.direction === "below",
+        );
+        expect(stopRule).toBeDefined();
+        expect(stopRule!.price).toBeGreaterThan(0);
+      }
+
+      // PortfolioExposureCard live updates to 4 / 4 holdings protected (100%)
+      expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
+        "4 / 4 holdings protected",
+      );
+      expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
+        "(100%)",
+      );
+
+      // Button flips to emerald "✓ All Stops Armed" & disabled for 2s
+      const armedAllBtn = screen.getByTestId("portfolio-arm-all-stops-btn");
+      expect(armedAllBtn).toHaveTextContent("✓ All Stops Armed");
+      expect(armedAllBtn).toBeDisabled();
+      expect(armedAllBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      // After 2s, hides cleanly since every holding is armed
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(
+        screen.queryByTestId("portfolio-arm-all-stops-btn"),
+      ).not.toBeInTheDocument();
+
+      vi.useRealTimers();
+
+      // Adding a new holding without a stop resurfaces Arm All Stops (1)
+      fireEvent.change(screen.getByTestId("portfolio-input-ticker"), {
+        target: { value: "AAPL" },
+      });
+      fireEvent.change(screen.getByTestId("portfolio-input-shares"), {
+        target: { value: "10" },
+      });
+      fireEvent.change(screen.getByTestId("portfolio-input-avg-cost"), {
+        target: { value: "210" },
+      });
+      fireEvent.submit(screen.getByTestId("portfolio-add-form"));
+
+      expect(screen.getByTestId("portfolio-arm-all-stops-btn")).toHaveTextContent(
+        "Arm All Stops (1)",
+      );
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("uses zero .al-glass classes across PortfolioCopilotPanel including inline thesis editor and Arm All Stops controls", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    });
+
+    // Open inline buy-thesis editor and CSV modal to inspect full rendered surface
+    fireEvent.click(screen.getByTestId("portfolio-edit-thesis-0700.HK"));
+    const thesisEditor = screen.getByTestId("portfolio-thesis-editor-0700.HK");
+    expect(thesisEditor.className).toContain("bg-white");
+    expect(thesisEditor.className).toContain("dark:bg-[#161e2e]");
+    expect(thesisEditor.className).not.toContain("al-glass");
+    expect(thesisEditor.className).not.toContain("backdrop-blur");
+
+    fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+    expect(screen.getByTestId("portfolio-import-csv-modal")).toBeInTheDocument();
+
+    const panel = screen.getByTestId("portfolio-copilot-panel");
+    expect(panel.querySelector(".al-glass")).toBeNull();
+    expect(panel.innerHTML).not.toContain("al-glass");
   });
 });

@@ -39,6 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { CommuteBriefPanel } from "@/components/CommuteBriefPanel";
 import { DailyActionQueuePanel } from "@/components/DailyActionQueuePanel";
+import { GuidedDemoLauncher } from "@/components/GuidedDemoLauncher";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 
 const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
@@ -1193,6 +1194,9 @@ export default function HomePage() {
             <span>Why MarketPulse &amp; Plans →</span>
           </Link>
         </aside>
+
+        {/* Quiet 1-Click Full Interactive HK/US Guided Demo Launcher */}
+        <GuidedDemoLauncher variant="inline" />
       </div>
 
       {/* 30-Second Instant Brief Slide-Over Drawer (0ms cached specialist desk read) */}

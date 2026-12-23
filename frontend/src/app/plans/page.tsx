@@ -33,6 +33,7 @@ import { fetchPerformance } from "@/lib/api";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
+import { GuidedDemoLauncher } from "@/components/GuidedDemoLauncher";
 import { Pill } from "@/components/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
 
@@ -1359,6 +1360,9 @@ export default function PlansPage() {
           })}
         </div>
       </section>
+
+      {/* 1-Click Full Interactive HK/US Guided Demo Launcher */}
+      <GuidedDemoLauncher variant="banner" />
 
       {/* Section 3B — 3-Persona Workflow Showcase */}
       <section

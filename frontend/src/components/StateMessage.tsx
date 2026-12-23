@@ -33,7 +33,7 @@ export function ErrorState({
     <div
       role="alert"
       className={cn(
-        "al-glass flex flex-col items-center gap-3 p-8 text-center",
+        "flex flex-col items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]",
         className,
       )}
     >
@@ -69,7 +69,7 @@ export function EmptyState({ title, detail, action, className }: EmptyStateProps
     <div
       role="status"
       className={cn(
-        "al-glass flex flex-col items-center gap-3 p-8 text-center",
+        "flex flex-col items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]",
         className,
       )}
     >

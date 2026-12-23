@@ -293,7 +293,7 @@ function BreakdownTable({
   return (
     <section
       data-testid={testId}
-      className="al-glass min-w-0 max-w-full space-y-3.5 p-4 sm:p-5"
+      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h2 className="text-lg">{title}</h2>
@@ -457,7 +457,7 @@ function MarketEvaluationSnapshot({
     <section
       data-testid="breakdown-by-market"
       aria-label="Market & Evaluation Snapshot"
-      className="al-glass flex min-w-0 max-w-full flex-col justify-between gap-4 p-4 sm:p-5"
+      className="flex min-w-0 max-w-full flex-col justify-between gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -864,7 +864,7 @@ function PerTickerAttribution({
   return (
     <section
       data-testid="ticker-attribution-section"
-      className="al-glass min-w-0 max-w-full space-y-3.5 p-4 sm:p-5"
+      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
@@ -1540,7 +1540,7 @@ function ZeroLookaheadBenchmarkProof({
     <section
       data-testid="benchmark-proof-card"
       aria-label="Zero-Lookahead Benchmark Proof"
-      className="al-glass al-print-block relative min-w-0 max-w-full overflow-hidden p-4 sm:p-5"
+      className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div
         aria-hidden="true"
@@ -2226,7 +2226,7 @@ export default function PerformancePage() {
 
       <section
         aria-label="Performance filters"
-        className="al-glass al-print-hide flex min-w-0 max-w-full flex-col gap-3 p-3.5 print:hidden"
+        className="al-print-hide flex min-w-0 max-w-full flex-col gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] print:hidden"
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2.5">
           {/* Horizon filter group */}
@@ -2457,7 +2457,7 @@ export default function PerformancePage() {
       />
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <section className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5">
+        <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <LineChart className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
@@ -2481,7 +2481,7 @@ export default function PerformancePage() {
           />
         </section>
 
-        <section className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5">
+        <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
           <div className="space-y-1">
             <h2 className="text-lg">House paper portfolio</h2>
             <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -2555,7 +2555,7 @@ export default function PerformancePage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="al-glass flex min-w-0 max-w-full flex-col justify-between space-y-4 p-4 sm:p-5">
+        <section className="flex min-w-0 max-w-full flex-col justify-between space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
           <div className="space-y-1">
             <h2 className="text-lg">Calibration</h2>
             <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -2584,7 +2584,7 @@ export default function PerformancePage() {
         onClearTicker={() => setTickerSelection(null)}
       />
 
-      <section className="al-glass min-w-0 max-w-full space-y-3 p-4 sm:p-5">
+      <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg">Recent outcome streak</h2>
           {selectedTicker ? (
@@ -2604,7 +2604,7 @@ export default function PerformancePage() {
 
       <section
         data-testid="scored-calls-section"
-        className="al-glass min-w-0 max-w-full space-y-3 p-4 sm:p-5"
+        className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
