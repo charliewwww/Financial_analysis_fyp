@@ -47,6 +47,7 @@ import {
   buildJournalScorecardShareCardSvg,
   buildPerformanceProofShareCardSvg,
   buildPortfolioHealthShareCardSvg,
+  buildPortfolioStressShareCardSvg,
   buildTradePlanShareCardSvg,
   buildWeeklyReviewShareCardSvg,
   COMPARE_CARD_WATERMARK,
@@ -60,11 +61,14 @@ import {
   downloadDisciplineStreakShareCardPng,
   downloadPerformanceProofShareCardPng,
   downloadPortfolioHealthShareCardPng,
+  downloadPortfolioStressShareCardPng,
   downloadShareCardPng,
   downloadWeeklyReviewShareCardPng,
   PERFORMANCE_PROOF_WATERMARK,
   PORTFOLIO_HEALTH_WATERMARK,
+  PORTFOLIO_STRESS_WATERMARK,
   portfolioHealthShareCardFilename,
+  portfolioStressShareCardFilename,
   SHARE_CARD_WATERMARK,
   shareCardFilename,
   WEEKLY_REVIEW_WATERMARK,
@@ -73,6 +77,7 @@ import {
   type DisciplineStreakShareCardCell,
   type PerformanceProofShareCardInput,
   type PortfolioHealthShareCardInput,
+  type PortfolioStressShareCardPayload,
   type WeeklyReviewShareCardInput,
 } from "@/lib/share-card-export";
 import {
@@ -2456,6 +2461,302 @@ describe("buildPerformanceProofShareCardSvg & downloadPerformanceProofShareCardP
 
       vi.advanceTimersByTime(1050);
       expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-perf-proof-png-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
+    }
+  });
+});
+
+// ── 2D. Portfolio Stress-Test Survival Card (10th Retina 1200×630 Card) ──────
+
+describe("buildPortfolioStressShareCardSvg & downloadPortfolioStressShareCardPng (10th Retina 1200×630 Card)", () => {
+  const baseStressPayload: PortfolioStressShareCardPayload = {
+    scenarioLabel: "US AI Correction",
+    scenarioSlug: "us-ai",
+    displayCurrency: "HKD",
+    usShockPct: -12,
+    hkShockPct: -4,
+    fxRate: 7.8,
+    liveFxRate: 7.78,
+    baseEquity: 254_200,
+    stressedEquity: 235_400,
+    deltaAmount: -18_800,
+    deltaPct: -7.4,
+    breachedCount: 1,
+    totalWithStops: 2,
+    noStopCount: 1,
+    totalHoldingsCount: 5,
+    holdings: [
+      { ticker: "0700.HK", market: "HKEX", shockPct: -4, status: "safe" },
+      { ticker: "NVDA", market: "US", shockPct: -12, status: "no_stop" },
+      { ticker: "MSFT", market: "US", shockPct: -12, status: "breached" },
+      { ticker: "1299.HK", market: "HKEX", shockPct: -4, status: "safe" },
+      { ticker: "AAPL", market: "US", shockPct: -12, status: "safe" },
+    ],
+    now: FIXED_NOW,
+  };
+
+  it("builds a well-formed 1200×630 SVG defaulting to strict privacy masking (maskBalances=true) with ZERO raw dollar/HKD amounts, scenario title, shock chips, stops, and up to 4 prioritized ticker badges", () => {
+    // Omitting maskBalances defaults to true
+    const maskedSvg = buildPortfolioStressShareCardSvg(baseStressPayload);
+
+    expect(maskedSvg).toContain('width="1200"');
+    expect(maskedSvg).toContain('height="630"');
+    expect(maskedSvg).toContain('viewBox="0 0 1200 630"');
+    expect(maskedSvg).toContain("#0c1322");
+    expect(maskedSvg).toContain("#1e293b");
+    expect(maskedSvg).toContain("#d4af37");
+    expect(maskedSvg).toContain("MARKETPULSE");
+    expect(maskedSvg).toContain("PORTFOLIO STRESS-TEST SURVIVAL CARD");
+    expect(maskedSvg).toContain("US AI Correction");
+    expect(maskedSvg).toContain("US -12.0%");
+    expect(maskedSvg).toContain("HKEX -4.0%");
+    expect(maskedSvg).toContain("USD/HKD 7.80");
+    expect(maskedSvg).toContain("-7.4%");
+    expect(maskedSvg).toContain("Masked (% only)");
+    expect(maskedSvg).toContain("1 / 2 stops breached");
+    expect(maskedSvg).toContain("EXPOSED");
+    expect(maskedSvg).toContain("1 without hard stop");
+    expect(maskedSvg).toContain("BREACHED");
+    expect(maskedSvg).toContain("NO STOP");
+    expect(maskedSvg).toContain("2026-12-23 · 22:47 HKT");
+    expect(maskedSvg).toContain(
+      `2026-12-23 · ${PORTFOLIO_STRESS_WATERMARK}`,
+    );
+
+    // Strict privacy guarantee: ZERO raw balances and ZERO currency symbols ($ / HK$)
+    expect(maskedSvg).not.toContain("254,200");
+    expect(maskedSvg).not.toContain("235,400");
+    expect(maskedSvg).not.toContain("18,800");
+    expect(maskedSvg).not.toContain("HK$");
+    expect(maskedSvg).not.toContain("$");
+
+    const parsed = new DOMParser().parseFromString(maskedSvg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+
+    // Max 4 ticker badges prioritized: breached (MSFT) -> no_stop (NVDA) -> safe (0700.HK, 1299.HK); AAPL capped out
+    const holdingNodes = Array.from(
+      parsed.querySelectorAll("#stress-holdings-badges [data-stress-holding]"),
+    );
+    expect(holdingNodes).toHaveLength(4);
+    expect(
+      holdingNodes.map((n) => n.getAttribute("data-stress-holding")),
+    ).toEqual(["MSFT", "NVDA", "0700.HK", "1299.HK"]);
+    expect(maskedSvg).not.toContain("AAPL");
+  });
+
+  it("renders exact stressed equity & delta in HK$ / $ when maskBalances=false and supports RESILIENT, CAUTIOUS, and EXPOSED survival pills", () => {
+    const unmaskedHkdSvg = buildPortfolioStressShareCardSvg({
+      ...baseStressPayload,
+      maskBalances: false,
+    });
+    const parsedHkd = new DOMParser().parseFromString(
+      unmaskedHkdSvg,
+      "image/svg+xml",
+    );
+    expect(parsedHkd.querySelector("parsererror")).toBeNull();
+    expect(unmaskedHkdSvg).not.toContain("Masked (% only)");
+    expect(unmaskedHkdSvg).toContain("HK$235,400");
+    expect(unmaskedHkdSvg).toContain("-HK$18,800");
+    expect(unmaskedHkdSvg).toContain("Base HK$254,200");
+    expect(unmaskedHkdSvg).toContain("EXPOSED");
+
+    // RESILIENT (USD book, 0 breaches, 0 unprotected, modest drawdown)
+    const resilientUsdSvg = buildPortfolioStressShareCardSvg({
+      scenarioLabel: "Custom Split Shock",
+      displayCurrency: "USD",
+      usShockPct: -3,
+      hkShockPct: -2,
+      fxRate: 7.78,
+      baseEquity: 100_000,
+      stressedEquity: 97_200,
+      deltaAmount: -2_800,
+      deltaPct: -2.8,
+      breachedCount: 0,
+      totalWithStops: 3,
+      noStopCount: 0,
+      holdings: [
+        { ticker: "MSFT", market: "US", shockPct: -3, status: "safe" },
+        { ticker: "NVDA", market: "US", shockPct: -3, status: "safe" },
+      ],
+      maskBalances: false,
+      asOfDate: "2026-12-23",
+    });
+    const parsedResilient = new DOMParser().parseFromString(
+      resilientUsdSvg,
+      "image/svg+xml",
+    );
+    expect(parsedResilient.querySelector("parsererror")).toBeNull();
+    expect(resilientUsdSvg).toContain("Custom Split Shock");
+    expect(resilientUsdSvg).toContain("$97,200");
+    expect(resilientUsdSvg).toContain("-$2,800");
+    expect(resilientUsdSvg).toContain("0 / 3 stops breached");
+    expect(resilientUsdSvg).toContain("0 without hard stop");
+    expect(resilientUsdSvg).toContain("RESILIENT");
+    expect(resilientUsdSvg).toContain("#10b981");
+
+    // CAUTIOUS (0 breaches, 1 unprotected holding, moderate drawdown)
+    const cautiousSvg = buildPortfolioStressShareCardSvg({
+      ...baseStressPayload,
+      scenarioLabel: "Fed Hawkish Shock",
+      usShockPct: -8,
+      hkShockPct: -8,
+      fxRate: 7.85,
+      deltaPct: -6.2,
+      breachedCount: 0,
+      totalWithStops: 2,
+      noStopCount: 1,
+      maskBalances: true,
+    });
+    const parsedCautious = new DOMParser().parseFromString(
+      cautiousSvg,
+      "image/svg+xml",
+    );
+    expect(parsedCautious.querySelector("parsererror")).toBeNull();
+    expect(cautiousSvg).toContain("Fed Hawkish Shock");
+    expect(cautiousSvg).toContain("CAUTIOUS");
+    expect(cautiousSvg).toContain("#f59e0b");
+    expect(cautiousSvg).not.toContain("$");
+  });
+
+  it("strictly XML-escapes special characters and strips executable <script> payloads across scenarioLabel, tickers, and dates", () => {
+    const xssSvg = buildPortfolioStressShareCardSvg({
+      ...baseStressPayload,
+      scenarioLabel: 'Crash <"Tech"> & <script>alert(1)</script>',
+      holdings: [
+        {
+          ticker: '0700<script>&"X"',
+          market: "HKEX",
+          shockPct: -10,
+          status: "breached",
+        },
+      ],
+      asOfDate: '2026-12-23 <"HKT">',
+      maskBalances: true,
+      now: undefined,
+    });
+
+    const parsed = new DOMParser().parseFromString(xssSvg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+    expect(xssSvg).not.toContain("<script>");
+    expect(xssSvg).toContain("&lt;&quot;Tech&quot;&gt; &amp;");
+    expect(xssSvg).toContain("&lt;");
+    expect(xssSvg).not.toContain("$");
+  });
+
+  it("formats deterministic filenames and triggers downloadPortfolioStressShareCardPng in both jsdom .svg fallback and 2× Retina Canvas PNG mode", async () => {
+    vi.useFakeTimers();
+
+    expect(
+      portfolioStressShareCardFilename("us-ai", undefined, FIXED_NOW),
+    ).toBe("marketpulse-stress-us-ai-2026-12-23.png");
+    expect(
+      portfolioStressShareCardFilename("Custom Split Shock", "2026-12-23"),
+    ).toBe("marketpulse-stress-custom-split-shock-2026-12-23.png");
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-stress-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback = await downloadPortfolioStressShareCardPng({
+        ...baseStressPayload,
+        scenarioLabel: "HK Tech Selloff",
+        scenarioSlug: "hk-tech",
+      });
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual(["marketpulse-stress-hk-tech-2026-12-23.svg"]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith("blob:mock-stress-svg");
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-stress-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const scaleMock = vi.fn();
+    const drawImageMock = vi.fn();
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: scaleMock,
+        fillRect: vi.fn(),
+        drawImage: drawImageMock,
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadPortfolioStressShareCardPng(baseStressPayload);
+      expect(okPng).toBe(true);
+      expect(scaleMock).toHaveBeenCalledWith(2, 2);
+      expect(drawImageMock).toHaveBeenCalledWith(
+        expect.any(MockImage),
+        0,
+        0,
+        1200,
+        630,
+      );
+      expect(pngDownloads).toEqual(["marketpulse-stress-us-ai-2026-12-23.png"]);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-stress-png-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-stress-png-2");
     } finally {
       vi.stubGlobal("Image", OriginalImage);
       toBlobSpy.mockRestore();

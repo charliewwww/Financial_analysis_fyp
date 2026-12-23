@@ -41,6 +41,7 @@ import {
   clearTradeJournalFxCache,
   computeJournalEdgeAutopsy,
   computeJournalStreakStats,
+  normalizeManualTradeInput,
   TradeJournalPanel,
 } from "@/components/TradeJournalPanel";
 import * as api from "@/lib/api";
@@ -5583,5 +5584,495 @@ describe("Cycle 87B: Journal Search, Outcome/Mistake Filters & Streak Telemetry"
     expect(
       screen.getByTestId("journal-row-fresh-after-clear"),
     ).toBeInTheDocument();
+  });
+});
+
+// ── Cycle 99 Track 99A: Quick Manual Trade Entry Modal & Pure Normalizer ─────
+
+describe("Cycle 99A: normalizeManualTradeInput pure helper", () => {
+  it("smart-normalizes HKEX numeric codes and US exchange-prefixed tickers with exact sizing & risk cap math", () => {
+    // 1. Bare numeric HKEX code "700" -> "0700.HK" with HK$ & 100-share board lot
+    const hkBare = normalizeManualTradeInput({
+      ticker: "700",
+      direction: "LONG",
+      shares: "100",
+      entryPrice: "500",
+      stopPrice: "480",
+      targetPrice: "560",
+      status: "open",
+      lesson: "  Futu fill at 20d SMA support  ",
+      accountSize: 250_000,
+    });
+
+    expect(hkBare.valid).toBe(true);
+    expect(hkBare.errors).toEqual([]);
+    expect(hkBare.error).toBeNull();
+    expect(hkBare.ticker).toBe("0700.HK");
+    expect(hkBare.currencyPrefix).toBe("HK$");
+    expect(hkBare.isHk).toBe(true);
+    expect(hkBare.direction).toBe("LONG");
+    expect(hkBare.status).toBe("open");
+    expect(hkBare.shares).toBe(100);
+    expect(hkBare.notional).toBe(50_000);
+    expect(hkBare.riskPerShare).toBe(20);
+    expect(hkBare.rewardPerShare).toBe(60);
+    expect(hkBare.maxLoss).toBe(2_000);
+    expect(hkBare.rewardTarget).toBe(6_000);
+    expect(hkBare.rrRatio).toBe(3);
+    expect(hkBare.actualRiskPct).toBe(0.8);
+    expect(hkBare.exceededRiskCap).toBe(false);
+    expect(hkBare.lotSize).toBe(100);
+    expect(hkBare.lots).toBe(1);
+    expect(hkBare.lesson).toBe("Futu fill at 20d SMA support");
+
+    // 2. 5-digit padded HKEX "00700", lowercase "0700.hk", "HK.00700", "5" -> "0005.HK"
+    for (const rawSym of ["00700", "0700.hk", "HK.00700", "HKEX:700"]) {
+      const res = normalizeManualTradeInput({
+        ticker: rawSym,
+        shares: 200,
+        entryPrice: 520,
+        stopPrice: 500,
+        targetPrice: 560,
+      });
+      expect(res.valid).toBe(true);
+      expect(res.ticker).toBe("0700.HK");
+      expect(res.currencyPrefix).toBe("HK$");
+      expect(res.lots).toBe(2);
+      expect(res.lotSize).toBe(100);
+    }
+
+    const hsbc = normalizeManualTradeInput({
+      ticker: "5",
+      shares: 400,
+      entryPrice: 70,
+      stopPrice: 66,
+      targetPrice: 82,
+    });
+    expect(hsbc.valid).toBe(true);
+    expect(hsbc.ticker).toBe("0005.HK");
+    expect(hsbc.currencyPrefix).toBe("HK$");
+    expect(hsbc.lotSize).toBe(400);
+    expect(hsbc.lots).toBe(1);
+
+    // 3. Lowercase US ticker "nvda" and exchange-prefixed "US.AAPL"
+    const nvda = normalizeManualTradeInput({
+      ticker: "nvda",
+      shares: 25,
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      accountSize: 25_000,
+    });
+    expect(nvda.valid).toBe(true);
+    expect(nvda.ticker).toBe("NVDA");
+    expect(nvda.currencyPrefix).toBe("$");
+    expect(nvda.isHk).toBe(false);
+    expect(nvda.lotSize).toBeNull();
+    expect(nvda.lots).toBeNull();
+    expect(nvda.riskPerShare).toBe(10);
+    expect(nvda.maxLoss).toBe(250);
+    expect(nvda.rewardTarget).toBe(625);
+    expect(nvda.rrRatio).toBe(2.5);
+    expect(nvda.actualRiskPct).toBe(1);
+    expect(nvda.exceededRiskCap).toBe(false);
+
+    const aapl = normalizeManualTradeInput({
+      ticker: "US.AAPL",
+      shares: 10,
+      entryPrice: 220,
+      stopPrice: 210,
+      targetPrice: 240,
+    });
+    expect(aapl.valid).toBe(true);
+    expect(aapl.ticker).toBe("AAPL");
+    expect(aapl.currencyPrefix).toBe("$");
+    expect(aapl.actualRiskPct).toBeNull();
+    expect(aapl.exceededRiskCap).toBe(false);
+  });
+
+  it("validates SHORT directional geometry (target < entry < stop) and enforces 1.5% risk cap boundary", () => {
+    const shortValid = normalizeManualTradeInput({
+      ticker: "TSLA",
+      direction: "SHORT",
+      shares: 40,
+      entryPrice: 250,
+      stopPrice: 260,
+      targetPrice: 220,
+      accountSize: 25_000,
+    });
+
+    expect(shortValid.valid).toBe(true);
+    expect(shortValid.direction).toBe("SHORT");
+    expect(shortValid.riskPerShare).toBe(10);
+    expect(shortValid.rewardPerShare).toBe(30);
+    expect(shortValid.maxLoss).toBe(400);
+    expect(shortValid.rewardTarget).toBe(1_200);
+    expect(shortValid.rrRatio).toBe(3);
+    // 400 / 25000 = 1.6% > 1.5% cap
+    expect(shortValid.actualRiskPct).toBe(1.6);
+    expect(shortValid.exceededRiskCap).toBe(true);
+
+    // Exact 1.5% boundary -> NOT exceeded (375 / 25000 = 1.5%)
+    const atBoundary = normalizeManualTradeInput({
+      ticker: "TSLA",
+      direction: "SHORT",
+      shares: 37.5,
+      entryPrice: 250,
+      stopPrice: 260,
+      targetPrice: 220,
+      accountSize: 25_000,
+    });
+    expect(atBoundary.actualRiskPct).toBe(1.5);
+    expect(atBoundary.exceededRiskCap).toBe(false);
+  });
+
+  it("returns clean validation error strings for invalid tickers, non-positive numbers, and broken LONG/SHORT geometry", () => {
+    // Empty / invalid ticker & zero/negative numbers
+    const emptyInvalid = normalizeManualTradeInput({
+      ticker: "   ",
+      shares: 0,
+      entryPrice: -10,
+      stopPrice: Number.NaN,
+      targetPrice: Number.POSITIVE_INFINITY,
+    });
+    expect(emptyInvalid.valid).toBe(false);
+    expect(emptyInvalid.errors).toEqual([
+      "Enter a valid ticker symbol (e.g. 0700.HK, 700, or NVDA).",
+      "Shares must be greater than 0.",
+      "Entry price must be greater than 0.",
+      "Stop loss must be greater than 0.",
+      "Target price must be greater than 0.",
+    ]);
+    expect(emptyInvalid.error).toBe(
+      "Enter a valid ticker symbol (e.g. 0700.HK, 700, or NVDA).",
+    );
+
+    // LONG geometry violations: stop >= entry and target <= entry
+    const badLong = normalizeManualTradeInput({
+      ticker: "NVDA",
+      direction: "LONG",
+      shares: 10,
+      entryPrice: 200,
+      stopPrice: 205,
+      targetPrice: 195,
+    });
+    expect(badLong.valid).toBe(false);
+    expect(badLong.errors).toContain(
+      "For LONG trades, stop loss must be below entry price.",
+    );
+    expect(badLong.errors).toContain(
+      "For LONG trades, target price must be above entry price.",
+    );
+    expect(badLong.riskPerShare).toBeNull();
+    expect(badLong.maxLoss).toBeNull();
+    expect(badLong.rewardTarget).toBeNull();
+    expect(badLong.rrRatio).toBeNull();
+
+    // SHORT geometry violations: stop <= entry and target >= entry
+    const badShort = normalizeManualTradeInput({
+      ticker: "TSLA",
+      direction: "SHORT",
+      shares: 10,
+      entryPrice: 200,
+      stopPrice: 195,
+      targetPrice: 210,
+    });
+    expect(badShort.valid).toBe(false);
+    expect(badShort.errors).toContain(
+      "For SHORT trades, stop loss must be above entry price.",
+    );
+    expect(badShort.errors).toContain(
+      "For SHORT trades, target price must be below entry price.",
+    );
+    expect(badShort.rrRatio).toBeNull();
+
+    // Lesson trimmed & capped at 160 chars
+    const longLesson = normalizeManualTradeInput({
+      ticker: "AAPL",
+      shares: 10,
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      lesson: "x".repeat(220),
+    });
+    expect(longLesson.valid).toBe(true);
+    expect(longLesson.lesson).toHaveLength(160);
+  });
+});
+
+describe("Cycle 99A: TradeJournalPanel Quick Manual Trade Entry modal", () => {
+  it("opens from an empty journal, enforces 100% solid opaque styling (zero .al-glass / zero backdrop-blur), shows live R:R preview & geometry validation, logs 700 -> 0700.HK with lesson, persists & plays complete sound", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { container } = render(<TradeJournalPanel />);
+
+      // Empty state initially; + Log Trade button is enabled right in the header
+      expect(screen.getByTestId("journal-empty-state")).toBeInTheDocument();
+      const logBtn = screen.getByTestId("journal-manual-log-btn");
+      expect(logBtn).not.toBeDisabled();
+      expect(logBtn.className).toContain("print:hidden");
+
+      // Open modal from empty state
+      fireEvent.click(logBtn);
+      const modal = screen.getByTestId("journal-manual-log-modal");
+      expect(modal).toBeInTheDocument();
+      expect(modal).toHaveAttribute("role", "dialog");
+      expect(modal).toHaveAttribute("aria-modal", "true");
+
+      // Solid opaque surface invariants: zero .al-glass, zero backdrop-blur, z-[75], isolation: isolate
+      expect(modal.className).toContain("bg-white");
+      expect(modal.className).toContain("dark:bg-[#161e2e]");
+      expect(modal.className).not.toContain("al-glass");
+      expect(modal.className).not.toContain("backdrop-blur");
+      expect(modal.style.isolation).toBe("isolate");
+      expect(modal.parentElement?.className).toContain("z-[75]");
+
+      const backdrop = screen.getByTestId("journal-manual-log-backdrop");
+      expect(backdrop.className).not.toContain("backdrop-blur");
+      expect(document.body.querySelector(".al-glass")).toBeNull();
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      // Verify explicit high-contrast brushed-gold active styling on LONG / SHORT direction toggle
+      const longBtn = screen.getByTestId("journal-manual-direction-long");
+      const shortBtn = screen.getByTestId("journal-manual-direction-short");
+      expect(longBtn).toHaveAttribute("aria-pressed", "true");
+      expect(longBtn.className).toContain("border-[var(--al-gold)]");
+      expect(longBtn.className).toContain("bg-[#fef9eb]");
+      expect(longBtn.className).toContain("text-[#7c5a00]");
+      expect(longBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(longBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(longBtn.className).not.toContain("al-chip-btn");
+      expect(shortBtn).toHaveAttribute("aria-pressed", "false");
+
+      // Enter HKEX numeric shorthand "700" + invalid LONG stop above entry -> inline error appears live
+      fireEvent.change(screen.getByTestId("journal-manual-ticker"), {
+        target: { value: "700" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-shares"), {
+        target: { value: "100" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-entry"), {
+        target: { value: "500" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-stop"), {
+        target: { value: "515" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-target"), {
+        target: { value: "560" },
+      });
+
+      const preview = screen.getByTestId("journal-manual-preview");
+      expect(preview).toHaveTextContent("HKEX · HK$");
+      expect(preview).toHaveTextContent("1 lot × 100");
+      expect(screen.getByTestId("journal-manual-detected-ticker")).toHaveTextContent(
+        "0700.HK · HK$",
+      );
+      expect(screen.getByTestId("journal-manual-error")).toHaveTextContent(
+        "For LONG trades, stop loss must be below entry price.",
+      );
+
+      // Attempting submit with invalid geometry keeps modal open & writes nothing
+      fireEvent.click(screen.getByTestId("journal-manual-submit-btn"));
+      expect(screen.getByTestId("journal-manual-log-modal")).toBeInTheDocument();
+      expect(readTradeJournal()).toHaveLength(0);
+
+      // Fix stop to 480 -> inline error disappears & live R:R preview updates to -HK$2,000 / +HK$6,000 / 3.0:1
+      fireEvent.change(screen.getByTestId("journal-manual-stop"), {
+        target: { value: "480" },
+      });
+      expect(
+        screen.queryByTestId("journal-manual-error"),
+      ).not.toBeInTheDocument();
+      expect(preview).toHaveTextContent("-HK$2,000");
+      expect(preview).toHaveTextContent("+HK$6,000");
+      expect(preview).toHaveTextContent("3.0:1");
+
+      // Select status "Hit Target (+R)" and add a post-trade lesson
+      fireEvent.change(screen.getByTestId("journal-manual-status"), {
+        target: { value: "hit_target" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-lesson"), {
+        target: { value: "Executed on Futu after 20d SMA reclaim" },
+      });
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("journal-manual-submit-btn"));
+
+      // Modal closes, plays "complete" sound, persists normalized entry + lesson
+      expect(
+        screen.queryByTestId("journal-manual-log-modal"),
+      ).not.toBeInTheDocument();
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      const persisted = readTradeJournal();
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0]).toMatchObject({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 500,
+        stopPrice: 480,
+        targetPrice: 560,
+        plannedRr: 3,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 50_000,
+        riskAmount: 2_000,
+        riskPct: 0.8,
+        status: "hit_target",
+        lesson: "Executed on Futu after 20d SMA reclaim",
+      });
+
+      // Journal UI immediately updates: empty state gone, row & KPIs rendered
+      expect(
+        screen.queryByTestId("journal-empty-state"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId(`journal-row-${persisted[0].id}`),
+      ).toHaveTextContent("0700.HK");
+      expect(
+        screen.getByTestId(`journal-lesson-input-${persisted[0].id}`),
+      ).toHaveValue("Executed on Futu after 20d SMA reclaim");
+      expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("1");
+      expect(screen.getByTestId("journal-kpi-avg-rr")).toHaveTextContent(
+        "3.0:1",
+      );
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "100%",
+      );
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("opens from a populated journal, updates R-curve, streak, and Edge Autopsy live after logging a SHORT trade, and closes cleanly on Escape and backdrop click", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      // Seed 1 closed LONG win so logging a 2nd closed trade activates R-curve + Edge Autopsy
+      addTradeJournalEntry({
+        id: "seed-closed-1",
+        createdAt: "2026-12-18T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1.0,
+        note: "Seeded winner",
+        status: "hit_target",
+      });
+
+      render(<TradeJournalPanel />);
+
+      // Before 2nd closed trade: R-curve and Edge Autopsy are absent
+      expect(screen.queryByTestId("journal-r-curve")).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-edge-autopsy"),
+      ).not.toBeInTheDocument();
+
+      // 1. Open modal -> Escape closes cleanly
+      fireEvent.click(screen.getByTestId("journal-manual-log-btn"));
+      expect(screen.getByTestId("journal-manual-log-modal")).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        screen.queryByTestId("journal-manual-log-modal"),
+      ).not.toBeInTheDocument();
+
+      // 2. Open modal -> backdrop click closes cleanly
+      fireEvent.click(screen.getByTestId("journal-manual-log-btn"));
+      expect(screen.getByTestId("journal-manual-log-modal")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("journal-manual-log-backdrop"));
+      expect(
+        screen.queryByTestId("journal-manual-log-modal"),
+      ).not.toBeInTheDocument();
+
+      // 3. Re-open modal and log a SHORT US trade (US.AAPL -> AAPL) as Stopped (-1R)
+      fireEvent.click(screen.getByTestId("journal-manual-log-btn"));
+      fireEvent.click(screen.getByTestId("journal-manual-direction-short"));
+      expect(
+        screen.getByTestId("journal-manual-direction-short"),
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(
+        screen.getByTestId("journal-manual-direction-short").className,
+      ).toContain("bg-[#fef9eb]");
+
+      fireEvent.change(screen.getByTestId("journal-manual-ticker"), {
+        target: { value: "US.AAPL" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-shares"), {
+        target: { value: "50" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-entry"), {
+        target: { value: "220" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-stop"), {
+        target: { value: "230" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-target"), {
+        target: { value: "200" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-status"), {
+        target: { value: "stopped" },
+      });
+      fireEvent.change(screen.getByTestId("journal-manual-lesson"), {
+        target: { value: "Avoid shorting into pre-market gap strength" },
+      });
+
+      // Max risk = 50 * 10 = $500 on default $25,000 US account = 2.0% -> >1.5% cap warning!
+      const preview = screen.getByTestId("journal-manual-preview");
+      expect(preview).toHaveTextContent("-$500");
+      expect(preview).toHaveTextContent("+$1,000");
+      expect(preview).toHaveTextContent("2.0:1");
+      expect(
+        screen.getByTestId("journal-manual-risk-cap-warning"),
+      ).toHaveTextContent(">1.5% cap");
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("journal-manual-submit-btn"));
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(
+        screen.queryByTestId("journal-manual-log-modal"),
+      ).not.toBeInTheDocument();
+
+      // Immediately updates journal list, R-curve, streak strip, and Edge Autopsy!
+      const persisted = readTradeJournal();
+      expect(persisted).toHaveLength(2);
+      expect(persisted[0]).toMatchObject({
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "SHORT",
+        status: "stopped",
+        riskAmount: 500,
+        riskPct: 2,
+        lesson: "Avoid shorting into pre-market gap strength",
+      });
+
+      expect(screen.getByTestId("journal-r-curve")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-r-curve-net")).toHaveTextContent(
+        "+1.50R",
+      );
+      expect(screen.getByTestId("journal-streak-strip")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-current-streak")).toHaveTextContent(
+        "1L Streak",
+      );
+      expect(
+        screen.getByTestId("journal-streak-oversized-btn"),
+      ).toHaveTextContent("1 oversized (>1.5%)");
+      expect(screen.getByTestId("journal-edge-autopsy")).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
   });
 });

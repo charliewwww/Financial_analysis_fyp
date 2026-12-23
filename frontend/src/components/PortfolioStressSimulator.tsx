@@ -7,6 +7,9 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Eye,
+  EyeOff,
+  ImageDown,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -21,6 +24,10 @@ import {
   DEFAULT_USD_HKD_FX,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
+import {
+  downloadPortfolioStressShareCardPng,
+  type PortfolioStressShareCardHolding,
+} from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -508,8 +515,11 @@ export function PortfolioStressSimulator({
   const [hkShock, setHkShock] = useState<number>(0);
   const [fxOverride, setFxOverride] = useState<number | null>(null);
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
+  const [maskBalances, setMaskBalances] = useState<boolean>(true);
+  const [savedShareCard, setSavedShareCard] = useState<boolean>(false);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -519,6 +529,10 @@ export function PortfolioStressSimulator({
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (shareTimerRef.current !== null) {
+        clearTimeout(shareTimerRef.current);
+        shareTimerRef.current = null;
       }
     };
   }, []);
@@ -638,6 +652,107 @@ export function PortfolioStressSimulator({
     }, 2000);
   }
 
+  function handleToggleShareMask() {
+    setMaskBalances((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  async function handleExportShareCard() {
+    const scenarioLabel = activeMacroScenario
+      ? activeMacroScenario.label
+      : splitMode
+        ? "Custom Split Shock"
+        : isModified
+          ? "Custom Shock"
+          : "Baseline (0.0%)";
+    const scenarioSlug = activeMacroScenario
+      ? activeMacroScenario.id
+      : splitMode
+        ? "custom-split-shock"
+        : isModified
+          ? "custom-shock"
+          : "baseline";
+
+    const breachedTickerSet = new Set(
+      stress.breachedStops.map((item) => item.ticker),
+    );
+    const noStopTickerSet = new Set(
+      stress.noStopHoldings.map((item) => item.ticker),
+    );
+
+    const shareHoldings: PortfolioStressShareCardHolding[] = [
+      ...stress.breachedStops.map((item) => ({
+        ticker: item.ticker,
+        market: (item.currencyPrefix === "HK$" ? "HKEX" : "US") as
+          | "HKEX"
+          | "US",
+        shockPct: item.shockPct,
+        status: "breached" as const,
+      })),
+      ...stress.noStopHoldings.map((item) => ({
+        ticker: item.ticker,
+        market: (item.currencyPrefix === "HK$" ? "HKEX" : "US") as
+          | "HKEX"
+          | "US",
+        shockPct:
+          item.currencyPrefix === "HK$" ? effectiveHkShock : effectiveUsShock,
+        status: "no_stop" as const,
+      })),
+      ...rows
+        .filter(
+          (row) =>
+            Number.isFinite(row.shares) &&
+            row.shares > 0 &&
+            Number.isFinite(row.spotPrice) &&
+            row.spotPrice > 0 &&
+            !breachedTickerSet.has(row.ticker) &&
+            !noStopTickerSet.has(row.ticker),
+        )
+        .map((row) => ({
+          ticker: row.ticker,
+          market: (row.currency === "HKD" ? "HKEX" : "US") as "HKEX" | "US",
+          shockPct: row.currency === "HKD" ? effectiveHkShock : effectiveUsShock,
+          status: "safe" as const,
+        })),
+    ];
+
+    const ok = await downloadPortfolioStressShareCardPng({
+      scenarioLabel,
+      scenarioSlug,
+      displayCurrency,
+      usShockPct: effectiveUsShock,
+      hkShockPct: effectiveHkShock,
+      fxRate: simulatedFx,
+      liveFxRate: defaultFx,
+      baseEquity: stress.baseEquityDisplay,
+      stressedEquity: stress.stressedEquityDisplay,
+      deltaAmount: stress.deltaDisplay,
+      deltaPct: stress.deltaPct,
+      stressedUnrealizedPnl: stress.stressedUnrealizedPnlDisplay,
+      stressedUnrealizedPnlPct: stress.stressedUnrealizedPnlPct,
+      breachedCount: stress.breachedStops.length,
+      totalWithStops: stress.totalWithStops,
+      noStopCount: stress.noStopHoldings.length,
+      totalHoldingsCount:
+        stress.totalWithStops + stress.noStopHoldings.length,
+      holdings: shareHoldings,
+      maskBalances,
+    });
+
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setSavedShareCard(true);
+    if (shareTimerRef.current !== null) {
+      clearTimeout(shareTimerRef.current);
+    }
+    shareTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedShareCard(false);
+      }
+      shareTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <section
       data-testid="portfolio-stress-simulator"
@@ -716,6 +831,71 @@ export function PortfolioStressSimulator({
               <>
                 <Copy className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Copy Report</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="stress-share-mask-toggle"
+            aria-pressed={maskBalances}
+            onClick={handleToggleShareMask}
+            title={
+              maskBalances
+                ? "Privacy mask ON — exact dollar balances hidden on exported Stress Card PNG"
+                : "Privacy mask OFF — exact dollar balances included on exported Stress Card PNG"
+            }
+            aria-label={
+              maskBalances
+                ? "Hide dollar balances on Stress Card PNG (active)"
+                : "Hide dollar balances on Stress Card PNG (inactive)"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              maskBalances
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+            )}
+          >
+            {maskBalances ? (
+              <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>Hide $</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="stress-share-card-btn"
+            onClick={() => void handleExportShareCard()}
+            title="Export 1200×630 Retina Portfolio Stress-Test Survival Card PNG"
+            aria-label={
+              savedShareCard
+                ? "Saved Portfolio Stress-Test Survival Card PNG"
+                : "Export Portfolio Stress-Test Survival Card PNG"
+            }
+            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              savedShareCard
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {savedShareCard ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved PNG</span>
+              </>
+            ) : (
+              <>
+                <ImageDown className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Share PNG</span>
               </>
             )}
           </button>

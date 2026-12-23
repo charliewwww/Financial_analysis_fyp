@@ -12,6 +12,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
+  Check,
   Coins,
   Copy,
   Cpu,
@@ -196,6 +197,172 @@ function formatCostUsdNonNegative(value: number): string {
 
 function formatRoundedTokens(value: number): string {
   return formatTokens(Math.max(0, Math.round(value)));
+}
+
+export type CloudBenchmarkId = "gpt-4o" | "claude-sonnet" | "gemini-pro";
+
+export interface CloudBenchmarkRate {
+  id: CloudBenchmarkId;
+  label: string;
+  provider: string;
+  inputPer1M: number;
+  outputPer1M: number;
+}
+
+export const CLOUD_BENCHMARK_RATES: Record<CloudBenchmarkId, CloudBenchmarkRate> = {
+  "gpt-4o": {
+    id: "gpt-4o",
+    label: "GPT-4o",
+    provider: "OpenAI",
+    inputPer1M: 2.5,
+    outputPer1M: 10.0,
+  },
+  "claude-sonnet": {
+    id: "claude-sonnet",
+    label: "Claude Sonnet",
+    provider: "Anthropic",
+    inputPer1M: 3.0,
+    outputPer1M: 15.0,
+  },
+  "gemini-pro": {
+    id: "gemini-pro",
+    label: "Gemini Pro",
+    provider: "Google",
+    inputPer1M: 1.25,
+    outputPer1M: 10.0,
+  },
+};
+
+const CLOUD_BENCHMARK_ORDER: readonly CloudBenchmarkId[] = [
+  "gpt-4o",
+  "claude-sonnet",
+  "gemini-pro",
+];
+
+const MONTHLY_DESK_SPECIALIST_RUNS = 120; // 30 tickers × 4 analysts
+const DEFAULT_USD_HKD_FX = 7.8;
+
+export interface LocalOllamaSavings {
+  benchmarkId: CloudBenchmarkId;
+  benchmarkLabel: string;
+  inputPer1M: number;
+  outputPer1M: number;
+  usdHkdFx: number;
+  localRuns: number;
+  localPromptTokens: number;
+  localCompletionTokens: number;
+  localTotalTokens: number;
+  savedUsd: number;
+  savedHkd: number;
+  avgSavedPerRunUsd: number;
+  projectedMonthlyDeskUsd: number;
+  projectedMonthlyDeskHkd: number;
+}
+
+function formatSavingsUsd(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "$0.00";
+  if (value < 0.01) return `$${value.toFixed(4)}`;
+  return `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatSavingsHkd(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "HK$0.00";
+  if (value < 0.01) return `HK$${value.toFixed(4)}`;
+  return `HK$${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+/**
+ * Pure counterfactual calculator estimating cloud API spend avoided by running
+ * local zero-cost Ollama models across recorded analysis runs.
+ */
+export function computeLocalOllamaSavings(
+  lines: readonly SpendLine[],
+  benchmarkId: CloudBenchmarkId,
+  usdHkdFx = DEFAULT_USD_HKD_FX,
+): LocalOllamaSavings {
+  const rate = CLOUD_BENCHMARK_RATES[benchmarkId];
+  const safeFx = Number.isFinite(usdHkdFx) && usdHkdFx > 0 ? usdHkdFx : DEFAULT_USD_HKD_FX;
+
+  let localRuns = 0;
+  let localPromptTokens = 0;
+  let localCompletionTokens = 0;
+
+  for (const line of lines) {
+    if (!line.recorded || !isLocalZeroCostModel(line.model)) continue;
+    localRuns += 1;
+    localPromptTokens += Math.max(
+      0,
+      Number.isFinite(line.promptTokens) ? line.promptTokens : 0,
+    );
+    localCompletionTokens += Math.max(
+      0,
+      Number.isFinite(line.completionTokens) ? line.completionTokens : 0,
+    );
+  }
+
+  const localTotalTokens = localPromptTokens + localCompletionTokens;
+  const savedUsd =
+    (localPromptTokens / 1_000_000) * rate.inputPer1M +
+    (localCompletionTokens / 1_000_000) * rate.outputPer1M;
+  const savedHkd = savedUsd * safeFx;
+  const avgSavedPerRunUsd = localRuns > 0 ? savedUsd / localRuns : 0;
+  const projectedMonthlyDeskUsd =
+    localRuns > 0 ? avgSavedPerRunUsd * MONTHLY_DESK_SPECIALIST_RUNS : 0;
+  const projectedMonthlyDeskHkd = projectedMonthlyDeskUsd * safeFx;
+
+  return {
+    benchmarkId,
+    benchmarkLabel: rate.label,
+    inputPer1M: rate.inputPer1M,
+    outputPer1M: rate.outputPer1M,
+    usdHkdFx: safeFx,
+    localRuns,
+    localPromptTokens,
+    localCompletionTokens,
+    localTotalTokens,
+    savedUsd,
+    savedHkd,
+    avgSavedPerRunUsd,
+    projectedMonthlyDeskUsd,
+    projectedMonthlyDeskHkd,
+  };
+}
+
+/**
+ * Build a shareable Markdown cost-savings proof brief comparing $0.00 local
+ * Ollama runs against published cloud API list rates.
+ */
+export function buildOllamaSavingsBriefMarkdown(
+  savings: LocalOllamaSavings,
+  benchmarkLabel?: string,
+): string {
+  const resolvedLabel = (benchmarkLabel ?? savings.benchmarkLabel).trim() || savings.benchmarkLabel;
+  const runNoun = savings.localRuns === 1 ? "local run" : "local runs";
+  const rateText = `$${savings.inputPer1M.toFixed(2)}/1M in · $${savings.outputPer1M.toFixed(2)}/1M out`;
+
+  const lines: string[] = [
+    "# MarketPulse Local Ollama Cloud-API Savings Proof",
+    "",
+    `- **Cloud Benchmark:** ${escapeMarkdownCell(resolvedLabel)} (${rateText} published list rates)`,
+    "- **Local Marginal API Spend:** $0.00 paid locally (Zero-Key Local Ollama)",
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Estimated Saved vs ${escapeMarkdownCell(resolvedLabel)} | ${formatSavingsUsd(savings.savedUsd)} (~${formatSavingsHkd(savings.savedHkd)} at ${savings.usdHkdFx.toFixed(2)} USD/HKD) |`,
+    `| Local Tokens Processed | ${savings.localRuns.toLocaleString("en-US")} ${runNoun} · ${formatTokens(savings.localPromptTokens)} in / ${formatTokens(savings.localCompletionTokens)} out (${formatTokens(savings.localTotalTokens)} total) |`,
+    `| Avg Saved per Local Run | ${formatSavingsUsd(savings.avgSavedPerRunUsd)} / run |`,
+    `| Est. 30-day desk pace (30 tickers × 4 analysts) | ${formatSavingsUsd(savings.projectedMonthlyDeskUsd)} / mo (~${formatSavingsHkd(savings.projectedMonthlyDeskHkd)} / mo) |`,
+    "",
+    "> Generated by MarketPulse · Zero-Key Local Inference Advantage (published cloud list-rate estimate).",
+  ];
+
+  return lines.join("\n");
 }
 
 interface SpendKpiCardProps {
@@ -564,6 +731,9 @@ export function SpendBoard() {
   const [tierFilter, setTierFilter] = useState<SpendTierFilter>("all");
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const [savingsBenchmark, setSavingsBenchmark] = useState<CloudBenchmarkId>("gpt-4o");
+  const [copiedSavingsProof, setCopiedSavingsProof] = useState(false);
+  const copySavingsTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -573,6 +743,10 @@ export function SpendBoard() {
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
         copyBriefTimerRef.current = null;
+      }
+      if (copySavingsTimerRef.current !== null) {
+        window.clearTimeout(copySavingsTimerRef.current);
+        copySavingsTimerRef.current = null;
       }
     };
   }, []);
@@ -621,6 +795,12 @@ export function SpendBoard() {
     [summary, filteredSignals],
   );
 
+  const localSavings = useMemo(
+    () => computeLocalOllamaSavings(summary?.lines ?? [], savingsBenchmark),
+    [summary, savingsBenchmark],
+  );
+  const activeBenchmarkRate = CLOUD_BENCHMARK_RATES[savingsBenchmark];
+
   const activeRangeOpt =
     TIME_RANGE_OPTIONS.find((opt) => opt.id === timeRange) ?? TIME_RANGE_OPTIONS[0];
   const activeTierOpt =
@@ -666,6 +846,38 @@ export function SpendBoard() {
       if (!isMountedRef.current) return;
       setCopiedBrief(false);
       copyBriefTimerRef.current = null;
+    }, 2000);
+  }
+
+  async function handleCopySavingsProof() {
+    if (!summary || localSavings.localRuns <= 0) return;
+    playDeskSound("tick");
+    const markdown = buildOllamaSavingsBriefMarkdown(
+      localSavings,
+      activeBenchmarkRate.label,
+    );
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!isMountedRef.current) return;
+    setCopiedSavingsProof(true);
+    if (copySavingsTimerRef.current !== null) {
+      window.clearTimeout(copySavingsTimerRef.current);
+    }
+    copySavingsTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setCopiedSavingsProof(false);
+      copySavingsTimerRef.current = null;
     }, 2000);
   }
 
@@ -1070,6 +1282,192 @@ export function SpendBoard() {
               adornment={<Cpu className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />}
             />
           </div>
+
+          {localSavings.localRuns > 0 ? (
+            <section
+              data-testid="spend-ollama-savings-card"
+              aria-label="Local Ollama Cloud-API Savings"
+              className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 shadow-xs space-y-4"
+            >
+              <div className="flex min-w-0 max-w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <div className="al-eyebrow">ZERO-KEY LOCAL INFERENCE ADVANTAGE</div>
+                  <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
+                    Local Ollama Cloud-API Savings
+                  </h2>
+                  <p
+                    className="mt-1 text-xs leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Counterfactual cloud spend avoided across your recorded local runs using
+                    published{" "}
+                    <strong className="font-semibold text-[var(--al-on-surface)]">
+                      {activeBenchmarkRate.label}
+                    </strong>{" "}
+                    list rates (${activeBenchmarkRate.inputPer1M.toFixed(2)}/1M in · $
+                    {activeBenchmarkRate.outputPer1M.toFixed(2)}/1M out).
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="spend-savings-copy-btn"
+                  onClick={() => void handleCopySavingsProof()}
+                  title="Copy structured Markdown proof of Local Ollama cloud-API savings"
+                  className={
+                    copiedSavingsProof
+                      ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
+                      : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
+                  }
+                >
+                  {copiedSavingsProof ? (
+                    <>
+                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Copied Proof</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Copy Savings Proof</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <div
+                  data-testid="spend-savings-benchmark-group"
+                  role="group"
+                  aria-label="Cloud API benchmark rates"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {CLOUD_BENCHMARK_ORDER.map((id) => {
+                    const rate = CLOUD_BENCHMARK_RATES[id];
+                    const active = savingsBenchmark === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`spend-savings-benchmark-${id}`}
+                        data-active={active ? "true" : undefined}
+                        aria-pressed={active}
+                        onClick={() => {
+                          playDeskSound("tick");
+                          setSavingsBenchmark(id);
+                        }}
+                        className={
+                          active
+                            ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                        }
+                      >
+                        <span>{rate.label}</span>
+                        <span className="font-mono text-[11px] font-medium tabular-nums opacity-80">
+                          ${rate.inputPer1M}/${rate.outputPer1M}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <span
+                  className="font-mono text-[11px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Published USD / 1M tokens (in / out)
+                </span>
+              </div>
+
+              <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+                <div
+                  data-testid="spend-savings-usd"
+                  className="min-w-0 rounded-xl border border-[var(--al-gold)]/40 bg-[#fefcf5] p-3.5 dark:border-[var(--al-gold)]/35 dark:bg-[#1c1a12]"
+                >
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7c5a00] dark:text-[#f5d57a]">
+                    Estimated Saved
+                  </div>
+                  <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                    <AnimatedNumber
+                      value={localSavings.savedUsd}
+                      format={formatSavingsUsd}
+                      testId="spend-savings-usd-odometer"
+                    />
+                  </div>
+                  <div
+                    className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span>~{formatSavingsHkd(localSavings.savedHkd)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                      $0.00 paid locally
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  data-testid="spend-savings-tokens"
+                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3.5 dark:bg-[#0f172a]"
+                >
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Local Tokens Processed
+                  </div>
+                  <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                    <AnimatedNumber
+                      value={localSavings.localTotalTokens}
+                      format={formatRoundedTokens}
+                      testId="spend-savings-tokens-odometer"
+                    />
+                  </div>
+                  <div
+                    className="mt-1 font-mono text-xs leading-5 tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {localSavings.localRuns.toLocaleString("en-US")} local{" "}
+                    {localSavings.localRuns === 1 ? "run" : "runs"} ·{" "}
+                    {formatTokens(localSavings.localPromptTokens)} in /{" "}
+                    {formatTokens(localSavings.localCompletionTokens)} out
+                  </div>
+                </div>
+
+                <div
+                  data-testid="spend-savings-monthly"
+                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3.5 dark:bg-[#0f172a]"
+                >
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    30-Day Desk Projection
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                    <AnimatedNumber
+                      value={localSavings.projectedMonthlyDeskUsd}
+                      format={formatSavingsUsd}
+                      testId="spend-savings-monthly-odometer"
+                    />
+                    <span
+                      className="text-xs font-medium"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      / mo
+                    </span>
+                  </div>
+                  <div
+                    className="mt-1 text-xs leading-5 tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span className="font-mono">
+                      ~{formatSavingsHkd(localSavings.projectedMonthlyDeskHkd)}/mo
+                    </span>{" "}
+                    · Est. 30-day desk pace (30 tickers × 4 analysts)
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           {summary.recordedRuns > 0 ? (
             <section

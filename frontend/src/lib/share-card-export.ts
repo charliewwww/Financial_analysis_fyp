@@ -31,6 +31,9 @@ export const WEEKLY_REVIEW_WATERMARK =
 export const PERFORMANCE_PROOF_WATERMARK =
   "Illustrative fixed-slice paper simulation on audited historical calls — not financial advice";
 
+export const PORTFOLIO_STRESS_WATERMARK =
+  "marketpulse.app · Stress-tested before the gap opens";
+
 export type ShareCardKind =
   | "plan"
   | "buy-check"
@@ -40,7 +43,8 @@ export type ShareCardKind =
   | "compare"
   | "daily-brief"
   | "weekly-review"
-  | "performance-proof";
+  | "performance-proof"
+  | "stress";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -324,6 +328,42 @@ export interface PerformanceProofShareCardInput {
   brokerLabel: string;
   totalEstFees: number;
   asOfDate: string;
+  now?: Date;
+}
+
+export type PortfolioStressSurvivalStatus =
+  | "RESILIENT"
+  | "CAUTIOUS"
+  | "EXPOSED";
+
+export interface PortfolioStressShareCardHolding {
+  ticker: string;
+  market?: "HKEX" | "US";
+  shockPct: number;
+  status: "breached" | "no_stop" | "safe";
+}
+
+export interface PortfolioStressShareCardPayload {
+  scenarioLabel: string;
+  scenarioSlug?: string;
+  displayCurrency: "HKD" | "USD";
+  usShockPct: number;
+  hkShockPct: number;
+  fxRate: number;
+  liveFxRate?: number;
+  baseEquity: number;
+  stressedEquity: number;
+  deltaAmount: number;
+  deltaPct: number;
+  stressedUnrealizedPnl?: number;
+  stressedUnrealizedPnlPct?: number;
+  breachedCount: number;
+  totalWithStops: number;
+  noStopCount: number;
+  totalHoldingsCount?: number;
+  holdings: readonly PortfolioStressShareCardHolding[];
+  maskBalances?: boolean;
+  asOfDate?: string;
   now?: Date;
 }
 
@@ -3583,6 +3623,560 @@ export async function downloadPerformanceProofShareCardPng(
     "performance-proof",
     marketSlug,
     dateAnchor,
+  );
+  return downloadShareCardPng(svg, filename);
+}
+
+/**
+ * Build a clean download filename for the Portfolio Stress-Test Survival Card PNG:
+ * `marketpulse-stress-${scenarioSlug}-${YYYY-MM-DD}.png`.
+ */
+export function portfolioStressShareCardFilename(
+  scenarioSlugOrLabel: string,
+  asOfDate?: string,
+  now?: Date,
+): string {
+  const trimmedDate = typeof asOfDate === "string" ? asOfDate.trim() : "";
+  const dateAnchor =
+    now ??
+    (/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)
+      ? new Date(`${trimmedDate}T00:00:00Z`)
+      : undefined);
+  return shareCardFilename(
+    "stress",
+    scenarioSlugOrLabel?.trim() || "custom-stress",
+    dateAnchor,
+  );
+}
+
+function classifyStressSurvivalStatus(params: {
+  breachedCount: number;
+  totalWithStops: number;
+  noStopCount: number;
+  deltaPct: number;
+}): PortfolioStressSurvivalStatus {
+  const { breachedCount, totalWithStops, noStopCount, deltaPct } = params;
+  const halfOrMoreBreached =
+    totalWithStops > 0 && breachedCount / totalWithStops >= 0.5;
+  const unprotectedHeavyDrop =
+    totalWithStops === 0 && noStopCount > 0 && deltaPct <= -5;
+
+  if (
+    breachedCount >= 2 ||
+    halfOrMoreBreached ||
+    deltaPct <= -10 ||
+    unprotectedHeavyDrop
+  ) {
+    return "EXPOSED";
+  }
+  if (breachedCount > 0 || noStopCount > 0 || deltaPct <= -5) {
+    return "CAUTIOUS";
+  }
+  return "RESILIENT";
+}
+
+function stressShockChipTone(pct: number): {
+  bg: string;
+  border: string;
+  color: string;
+} {
+  if (pct < -0.04) {
+    return {
+      bg: COLORS.crimsonBg,
+      border: COLORS.crimsonBorder,
+      color: COLORS.crimsonText,
+    };
+  }
+  if (pct > 0.04) {
+    return {
+      bg: COLORS.emeraldBg,
+      border: COLORS.emeraldBorder,
+      color: COLORS.emeraldText,
+    };
+  }
+  return {
+    bg: COLORS.panel,
+    border: COLORS.frameSoft,
+    color: COLORS.textSecondary,
+  };
+}
+
+/**
+ * 10. Portfolio Stress-Test Survival Institutional Share Card (1200×630 SVG).
+ * Defaults to `maskBalances: true` (strict privacy-safe `% only` mode with ZERO
+ * raw dollar/HKD balances anywhere in the SVG) and also supports `maskBalances: false`
+ * for full stressed equity & dollar drawdown auditing.
+ */
+export function buildPortfolioStressShareCardSvg(
+  payload: PortfolioStressShareCardPayload,
+): string {
+  const maskBalances = payload.maskBalances ?? true;
+  const currency: "HKD" | "USD" =
+    payload.displayCurrency === "USD" ? "USD" : "HKD";
+  const prefix = currency === "HKD" ? "HK$" : "$";
+
+  const scenarioTitle =
+    payload.scenarioLabel?.trim() || "Custom Split Shock";
+  const safeUsShock = Number.isFinite(payload.usShockPct)
+    ? payload.usShockPct
+    : 0;
+  const safeHkShock = Number.isFinite(payload.hkShockPct)
+    ? payload.hkShockPct
+    : 0;
+  const safeFx =
+    Number.isFinite(payload.fxRate) && payload.fxRate > 0
+      ? payload.fxRate
+      : 7.8;
+
+  const deltaPct = Number.isFinite(payload.deltaPct)
+    ? Math.round((payload.deltaPct + Number.EPSILON) * 10) / 10
+    : 0;
+  const deltaPctStr = fmtSignedPct1(deltaPct);
+
+  const baseEquity = Number.isFinite(payload.baseEquity)
+    ? Math.max(0, payload.baseEquity)
+    : 0;
+  const stressedEquity = Number.isFinite(payload.stressedEquity)
+    ? Math.max(0, payload.stressedEquity)
+    : 0;
+  const deltaAmount = Number.isFinite(payload.deltaAmount)
+    ? payload.deltaAmount
+    : 0;
+
+  const rawBreached = clampNonNegativeInt(payload.breachedCount, 0);
+  const totalWithStops = Math.max(
+    rawBreached,
+    clampNonNegativeInt(payload.totalWithStops, rawBreached),
+  );
+  const breachedCount = Math.min(totalWithStops, rawBreached);
+  const noStopCount = clampNonNegativeInt(payload.noStopCount, 0);
+
+  // Deduplicate & prioritize holdings: breached -> no_stop -> safe (max 4 badges)
+  const statusRank: Record<"breached" | "no_stop" | "safe", number> = {
+    breached: 0,
+    no_stop: 1,
+    safe: 2,
+  };
+  const seenTickers = new Set<string>();
+  const normalizedHoldings: Array<{
+    ticker: string;
+    market: "HKEX" | "US";
+    shockPct: number;
+    status: "breached" | "no_stop" | "safe";
+    order: number;
+  }> = [];
+
+  (payload.holdings ?? []).forEach((item, idx) => {
+    if (!item || typeof item.ticker !== "string" || !item.ticker.trim()) {
+      return;
+    }
+    const ticker = item.ticker.trim().toUpperCase();
+    if (seenTickers.has(ticker)) return;
+    seenTickers.add(ticker);
+    const market: "HKEX" | "US" =
+      item.market === "HKEX" || item.market === "US"
+        ? item.market
+        : ticker.endsWith(".HK")
+          ? "HKEX"
+          : "US";
+    const shockPct = Number.isFinite(item.shockPct)
+      ? item.shockPct
+      : market === "HKEX"
+        ? safeHkShock
+        : safeUsShock;
+    const status: "breached" | "no_stop" | "safe" =
+      item.status === "breached" ||
+      item.status === "no_stop" ||
+      item.status === "safe"
+        ? item.status
+        : "safe";
+    normalizedHoldings.push({
+      ticker,
+      market,
+      shockPct,
+      status,
+      order: idx,
+    });
+  });
+
+  normalizedHoldings.sort(
+    (a, b) => statusRank[a.status] - statusRank[b.status] || a.order - b.order,
+  );
+  const visibleHoldings = normalizedHoldings.slice(0, 4);
+
+  const totalHoldings = Math.max(
+    normalizedHoldings.length,
+    totalWithStops + noStopCount,
+    clampNonNegativeInt(payload.totalHoldingsCount, 0),
+  );
+
+  const survivalStatus = classifyStressSurvivalStatus({
+    breachedCount,
+    totalWithStops,
+    noStopCount,
+    deltaPct,
+  });
+
+  const survivalTone =
+    survivalStatus === "RESILIENT"
+      ? {
+          accent: COLORS.emerald,
+          bg: COLORS.emeraldBg,
+          border: COLORS.emeraldBorder,
+          color: COLORS.emeraldText,
+        }
+      : survivalStatus === "CAUTIOUS"
+        ? {
+            accent: COLORS.amber,
+            bg: COLORS.amberBg,
+            border: COLORS.amberBorder,
+            color: COLORS.amberText,
+          }
+        : {
+            accent: COLORS.crimson,
+            bg: COLORS.crimsonBg,
+            border: COLORS.crimsonBorder,
+            color: COLORS.crimsonText,
+          };
+
+  const deltaTone =
+    deltaPct < -0.04
+      ? {
+          accent: COLORS.crimson,
+          bg: COLORS.crimsonBg,
+          border: COLORS.crimsonBorder,
+          color: COLORS.crimsonText,
+          badge: "DRAWDOWN",
+        }
+      : deltaPct > 0.04
+        ? {
+            accent: COLORS.emerald,
+            bg: COLORS.emeraldBg,
+            border: COLORS.emeraldBorder,
+            color: COLORS.emeraldText,
+            badge: "UPSIDE",
+          }
+        : {
+            accent: COLORS.gold,
+            bg: COLORS.panelDeep,
+            border: COLORS.frameSoft,
+            color: COLORS.textPrimary,
+            badge: "FLAT",
+          };
+
+  const cleanDate =
+    payload.asOfDate?.trim() && /^\d{4}-\d{2}-\d{2}$/.test(payload.asOfDate.trim())
+      ? payload.asOfDate.trim()
+      : resolveDate(payload.now).toISOString().slice(0, 10);
+  const headerStamp = payload.now
+    ? formatHktDateStamp(payload.now)
+    : payload.asOfDate?.trim()
+      ? `${payload.asOfDate.trim()} · HKT`
+      : formatHktDateStamp(undefined);
+
+  // Shock chips row under scenario title
+  const usChipText = `US ${fmtSignedPct1(safeUsShock)}`;
+  const hkChipText = `HKEX ${fmtSignedPct1(safeHkShock)}`;
+  const fxChipText = `USD/HKD ${safeFx.toFixed(2)}`;
+  const usChipTone = stressShockChipTone(safeUsShock);
+  const hkChipTone = stressShockChipTone(safeHkShock);
+  const usChipW = Math.max(108, estimatePillWidth(usChipText, 12, 24));
+  const hkChipW = Math.max(122, estimatePillWidth(hkChipText, 12, 24));
+  const fxChipW = Math.max(128, estimatePillWidth(fxChipText, 12, 24));
+  const chipY = 136;
+  const chipH = 30;
+  const usChipX = 48;
+  const hkChipX = usChipX + usChipW + 10;
+  const fxChipX = hkChipX + hkChipW + 10;
+
+  // Top-right privacy / full-audit badge (x=844..1152, w=308)
+  const rightBadgeSvg = maskBalances
+    ? [
+        `  <g id="stress-privacy-badge" data-privacy-masked="true">`,
+        `    <rect x="844" y="70" width="308" height="96" rx="14" fill="${COLORS.goldSoftBg}" stroke="${COLORS.gold}" stroke-width="1.5" />`,
+        `    <text x="998" y="102" text-anchor="middle" fill="${COLORS.goldText}" font-family="${FONT_MONO}" font-size="13.5" font-weight="800" letter-spacing="1.2">PRIVACY MODE · % ONLY</text>`,
+        `    <text x="998" y="128" text-anchor="middle" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="13" font-weight="700">Masked (% only)</text>`,
+        `    <text x="998" y="150" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="11.5" font-weight="500">Exact cash &amp; equity balances hidden</text>`,
+        `  </g>`,
+      ].join("\n")
+    : [
+        `  <g id="stress-privacy-badge" data-privacy-masked="false">`,
+        `    <rect x="844" y="70" width="308" height="96" rx="14" fill="${COLORS.panel}" stroke="${COLORS.goldSoftBorder}" stroke-width="1.4" />`,
+        `    <text x="998" y="100" text-anchor="middle" fill="${COLORS.goldText}" font-family="${FONT_MONO}" font-size="12.5" font-weight="800" letter-spacing="1.2">${escapeXml(`${currency} FULL STRESS AUDIT`)}</text>`,
+        `    <text x="998" y="128" text-anchor="middle" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="18" font-weight="800">${truncateAndEscape(fmtProofWholeMoney(stressedEquity, prefix), 18)}</text>`,
+        `    <text x="998" y="151" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${truncateAndEscape(`Base ${fmtProofWholeMoney(baseEquity, prefix)} · ${totalHoldings} holdings`, 34)}</text>`,
+        `  </g>`,
+      ].join("\n");
+
+  // 3 Headline KPI Cards (x=48..1152, w=356 each, gap=18, y=194..384)
+  const kpiY = 194;
+  const kpiH = 190;
+  const kpiW = 356;
+  const kpiGap = 18;
+  const kpiX = (idx: number) => 48 + idx * (kpiW + kpiGap);
+
+  const deltaPillW = Math.max(82, estimatePillWidth(deltaTone.badge, 10.5, 20));
+  const survivalPillW = Math.max(
+    94,
+    estimatePillWidth(survivalStatus, 10.5, 22),
+  );
+  const noStopBadgeText = noStopCount > 0 ? "NO STOP" : "COVERED";
+  const noStopBadgeW = Math.max(82, estimatePillWidth(noStopBadgeText, 10.5, 20));
+
+  const deltaLine1 = maskBalances
+    ? "Masked (% only)"
+    : `${fmtProofWholeMoney(stressedEquity, prefix)} (${fmtProofSignedMoney(deltaAmount, prefix)})`;
+  const deltaLine2 = maskBalances
+    ? "Exact equity & delta amounts hidden"
+    : `Base ${fmtProofWholeMoney(baseEquity, prefix)} · ${currency} stressed book`;
+
+  const stopsLine1 = `${breachedCount} / ${totalWithStops} stops breached`;
+  const stopsLine2 =
+    totalWithStops === 0
+      ? "No hard stop-loss levels armed"
+      : breachedCount === 0
+        ? "All armed hard stops hold intact"
+        : `${breachedCount} ${breachedCount === 1 ? "position triggers" : "positions trigger"} hard exit`;
+
+  const unprotectedLine1 = `${noStopCount} without hard stop`;
+  const unprotectedLine2 =
+    noStopCount > 0
+      ? "Uncapped overnight gap exposure"
+      : "Every holding protected by hard stop";
+
+  // Bottom Holdings Strip (y=402..554, h=152)
+  const stripY = 402;
+  const stripH = 152;
+  const stripBorder =
+    breachedCount > 0
+      ? COLORS.crimsonBorder
+      : noStopCount > 0
+        ? COLORS.amberBorder
+        : COLORS.frame;
+  const stripSummary =
+    visibleHoldings.length === 0
+      ? "No active holdings recorded"
+      : `Top ${visibleHoldings.length} of ${totalHoldings} holdings · ${maskBalances ? "% shock only" : `${currency} stress audit`}`;
+
+  const slotCount = Math.max(1, visibleHoldings.length);
+  const slotGap = 16;
+  const totalSlotsW = 1056;
+  const slotW = round2((totalSlotsW - slotGap * (slotCount - 1)) / slotCount);
+
+  const holdingsBadgesSvg =
+    visibleHoldings.length === 0
+      ? `    <text x="72" y="502" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="14">No holdings in stress simulation.</text>`
+      : visibleHoldings
+          .map((item, idx) => {
+            const sx = round2(72 + idx * (slotW + slotGap));
+            const sy = 452;
+            const sh = 82;
+            const badgeMeta =
+              item.status === "breached"
+                ? {
+                    label: "BREACHED",
+                    accent: COLORS.crimson,
+                    bg: COLORS.crimsonBg,
+                    border: COLORS.crimsonBorder,
+                    color: COLORS.crimsonText,
+                    cardBorder: COLORS.crimsonBorder,
+                  }
+                : item.status === "no_stop"
+                  ? {
+                      label: "NO STOP",
+                      accent: COLORS.amber,
+                      bg: COLORS.amberBg,
+                      border: COLORS.amberBorder,
+                      color: COLORS.amberText,
+                      cardBorder: COLORS.amberBorder,
+                    }
+                  : {
+                      label: "SAFE",
+                      accent: COLORS.emerald,
+                      bg: COLORS.emeraldBg,
+                      border: COLORS.emeraldBorder,
+                      color: COLORS.emeraldText,
+                      cardBorder: COLORS.frame,
+                    };
+            const pillW = Math.max(
+              68,
+              estimatePillWidth(badgeMeta.label, 10.5, 18),
+            );
+            const pillX = round2(sx + slotW - pillW - 14);
+            const shockStr = fmtSignedPct1(item.shockPct);
+            const shockColor =
+              item.shockPct < -0.04
+                ? COLORS.crimsonText
+                : item.shockPct > 0.04
+                  ? COLORS.emeraldText
+                  : COLORS.textSecondary;
+
+            return [
+              `    <g data-stress-holding="${escapeXml(item.ticker)}" data-holding-status="${item.status}">`,
+              `      <rect x="${sx}" y="${sy}" width="${slotW}" height="${sh}" rx="10" fill="${COLORS.panelDeep}" stroke="${badgeMeta.cardBorder}" stroke-width="1.15" />`,
+              `      <rect x="${sx}" y="${sy + 12}" width="4" height="${sh - 24}" rx="2" fill="${badgeMeta.accent}" />`,
+              `      <text x="${sx + 18}" y="${sy + 33}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="17" font-weight="800">${truncateAndEscape(item.ticker, 11)}</text>`,
+              renderPill({
+                x: pillX,
+                y: sy + 15,
+                width: pillW,
+                height: 24,
+                text: badgeMeta.label,
+                bg: badgeMeta.bg,
+                border: badgeMeta.border,
+                color: badgeMeta.color,
+                fontSize: 10.5,
+              }),
+              `      <text x="${sx + 18}" y="${sy + 63}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(item.market)} · <tspan fill="${shockColor}" font-weight="700">${escapeXml(`Shock ${shockStr}`)}</tspan></text>`,
+              `    </g>`,
+            ].join("\n");
+          })
+          .join("\n");
+
+  const bodySvg = [
+    `  <!-- Hero Scenario Title, Shock Chips & Privacy Badge -->`,
+    `  <g id="stress-card-hero" data-scenario="${escapeXml(scenarioTitle)}" data-survival="${survivalStatus}">`,
+    `    <text x="48" y="114" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="38" font-weight="800" letter-spacing="-0.8">${truncateAndEscape(scenarioTitle, 32)}</text>`,
+    renderPill({
+      x: usChipX,
+      y: chipY,
+      width: usChipW,
+      height: chipH,
+      text: usChipText,
+      bg: usChipTone.bg,
+      border: usChipTone.border,
+      color: usChipTone.color,
+      fontSize: 12,
+    }),
+    renderPill({
+      x: hkChipX,
+      y: chipY,
+      width: hkChipW,
+      height: chipH,
+      text: hkChipText,
+      bg: hkChipTone.bg,
+      border: hkChipTone.border,
+      color: hkChipTone.color,
+      fontSize: 12,
+    }),
+    renderPill({
+      x: fxChipX,
+      y: chipY,
+      width: fxChipW,
+      height: chipH,
+      text: fxChipText,
+      bg: COLORS.goldSoftBg,
+      border: COLORS.goldSoftBorder,
+      color: COLORS.goldText,
+      fontSize: 12,
+    }),
+    `  </g>`,
+    rightBadgeSvg,
+    ``,
+    `  <!-- 3 Headline Stress-Test KPI Cards -->`,
+    `  <g id="stress-card-kpis">`,
+    `    <!-- 1. Stressed Drawdown / Equity Delta % -->`,
+    `    <g data-stress-kpi="drawdown">`,
+    `      <rect x="${kpiX(0)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="14" fill="${COLORS.panel}" stroke="${deltaTone.border}" stroke-width="1.3" />`,
+    `      <rect x="${kpiX(0) + 20}" y="${kpiY}" width="${kpiW - 40}" height="3" rx="1.5" fill="${deltaTone.accent}" />`,
+    `      <text x="${kpiX(0) + 22}" y="${kpiY + 33}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">STRESSED EQUITY DELTA</text>`,
+    renderPill({
+      x: kpiX(0) + kpiW - deltaPillW - 18,
+      y: kpiY + 16,
+      width: deltaPillW,
+      height: 24,
+      text: deltaTone.badge,
+      bg: deltaTone.bg,
+      border: deltaTone.border,
+      color: deltaTone.color,
+      fontSize: 10.5,
+    }),
+    `      <text x="${kpiX(0) + 22}" y="${kpiY + 102}" fill="${deltaTone.color}" font-family="${FONT_MONO}" font-size="48" font-weight="800" letter-spacing="-1">${escapeXml(deltaPctStr)}</text>`,
+    `      <line x1="${kpiX(0) + 22}" y1="${kpiY + 122}" x2="${kpiX(0) + kpiW - 22}" y2="${kpiY + 122}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `      <text x="${kpiX(0) + 22}" y="${kpiY + 148}" fill="${maskBalances ? COLORS.goldText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="13" font-weight="700">${truncateAndEscape(deltaLine1, 34)}</text>`,
+    `      <text x="${kpiX(0) + 22}" y="${kpiY + 171}" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12">${truncateAndEscape(deltaLine2, 42)}</text>`,
+    `    </g>`,
+    ``,
+    `    <!-- 2. Hard Stops Triggered + Survival Status Pill -->`,
+    `    <g data-stress-kpi="stops" data-survival-status="${survivalStatus}">`,
+    `      <rect x="${kpiX(1)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="14" fill="${COLORS.panel}" stroke="${survivalTone.border}" stroke-width="1.3" />`,
+    `      <rect x="${kpiX(1) + 20}" y="${kpiY}" width="${kpiW - 40}" height="3" rx="1.5" fill="${survivalTone.accent}" />`,
+    `      <text x="${kpiX(1) + 22}" y="${kpiY + 33}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">HARD STOPS TRIGGERED</text>`,
+    renderPill({
+      x: kpiX(1) + kpiW - survivalPillW - 18,
+      y: kpiY + 16,
+      width: survivalPillW,
+      height: 24,
+      text: survivalStatus,
+      bg: survivalTone.bg,
+      border: survivalTone.border,
+      color: survivalTone.color,
+      fontSize: 10.5,
+    }),
+    `      <text x="${kpiX(1) + 22}" y="${kpiY + 102}" fill="${survivalTone.color}" font-family="${FONT_MONO}" font-size="46" font-weight="800" letter-spacing="-0.8">${escapeXml(`${breachedCount} / ${totalWithStops}`)}</text>`,
+    `      <line x1="${kpiX(1) + 22}" y1="${kpiY + 122}" x2="${kpiX(1) + kpiW - 22}" y2="${kpiY + 122}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `      <text x="${kpiX(1) + 22}" y="${kpiY + 148}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="13" font-weight="700">${escapeXml(stopsLine1)}</text>`,
+    `      <text x="${kpiX(1) + 22}" y="${kpiY + 171}" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12">${truncateAndEscape(stopsLine2, 42)}</text>`,
+    `    </g>`,
+    ``,
+    `    <!-- 3. Unprotected Holdings -->`,
+    `    <g data-stress-kpi="unprotected">`,
+    `      <rect x="${kpiX(2)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="14" fill="${COLORS.panel}" stroke="${noStopCount > 0 ? COLORS.amberBorder : COLORS.frame}" stroke-width="1.3" />`,
+    `      <rect x="${kpiX(2) + 20}" y="${kpiY}" width="${kpiW - 40}" height="3" rx="1.5" fill="${noStopCount > 0 ? COLORS.amber : COLORS.emerald}" />`,
+    `      <text x="${kpiX(2) + 22}" y="${kpiY + 33}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">UNPROTECTED HOLDINGS</text>`,
+    renderPill({
+      x: kpiX(2) + kpiW - noStopBadgeW - 18,
+      y: kpiY + 16,
+      width: noStopBadgeW,
+      height: 24,
+      text: noStopBadgeText,
+      bg: noStopCount > 0 ? COLORS.amberBg : COLORS.emeraldBg,
+      border: noStopCount > 0 ? COLORS.amberBorder : COLORS.emeraldBorder,
+      color: noStopCount > 0 ? COLORS.amberText : COLORS.emeraldText,
+      fontSize: 10.5,
+    }),
+    `      <text x="${kpiX(2) + 22}" y="${kpiY + 102}" fill="${noStopCount > 0 ? COLORS.amberText : COLORS.emeraldText}" font-family="${FONT_MONO}" font-size="46" font-weight="800" letter-spacing="-0.8">${escapeXml(String(noStopCount))}</text>`,
+    `      <line x1="${kpiX(2) + 22}" y1="${kpiY + 122}" x2="${kpiX(2) + kpiW - 22}" y2="${kpiY + 122}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `      <text x="${kpiX(2) + 22}" y="${kpiY + 148}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="13" font-weight="700">${escapeXml(unprotectedLine1)}</text>`,
+    `      <text x="${kpiX(2) + 22}" y="${kpiY + 171}" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12">${truncateAndEscape(unprotectedLine2, 42)}</text>`,
+    `    </g>`,
+    `  </g>`,
+    ``,
+    `  <!-- Breached & Watched Holdings Strip (Up to 4 Ticker Badges) -->`,
+    `  <g id="stress-holdings-strip">`,
+    `    <rect x="48" y="${stripY}" width="1104" height="${stripH}" rx="14" fill="${COLORS.panel}" stroke="${stripBorder}" stroke-width="1.2" />`,
+    `    <text x="72" y="${stripY + 30}" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.4">BREACHED &amp; WATCHED HOLDINGS</text>`,
+    `    <text x="1128" y="${stripY + 30}" text-anchor="end" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${truncateAndEscape(stripSummary, 54)}</text>`,
+    `    <g id="stress-holdings-badges">`,
+    holdingsBadgesSvg,
+    `    </g>`,
+    `  </g>`,
+  ].join("\n");
+
+  return renderCardChrome({
+    eyebrow: "PORTFOLIO STRESS-TEST SURVIVAL CARD",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: headerStamp,
+    footerLeft: `${cleanDate} · ${PORTFOLIO_STRESS_WATERMARK}`,
+    footerRight: maskBalances
+      ? `PRIVACY MODE · ${survivalStatus}`
+      : `${currency} STRESS · ${survivalStatus}`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Portfolio Stress-Test Survival Card PNG
+ * (`marketpulse-stress-${scenarioSlug}-${date}.png`) with graceful `.svg` fallback.
+ */
+export async function downloadPortfolioStressShareCardPng(
+  payload: PortfolioStressShareCardPayload,
+): Promise<boolean> {
+  const svg = buildPortfolioStressShareCardSvg(payload);
+  const filename = portfolioStressShareCardFilename(
+    payload.scenarioSlug?.trim() || payload.scenarioLabel || "custom-stress",
+    payload.asOfDate,
+    payload.now,
   );
   return downloadShareCardPng(svg, filename);
 }

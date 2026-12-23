@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import * as React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bell,
   BellRing,
@@ -14,6 +16,7 @@ import {
   Flame,
   ImageDown,
   NotebookPen,
+  Plus,
   Printer,
   RotateCcw,
   Search,
@@ -24,6 +27,7 @@ import {
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import * as api from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -34,6 +38,7 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import {
   buildJournalScorecardShareCardSvg,
   downloadShareCardPng,
@@ -41,17 +46,21 @@ import {
 } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
+  addTradeJournalEntry,
   buildTradeJournalCsv,
   clearTradeJournal,
   computeAggregatedOpenPnl,
   computeEntryRealizedR,
   computeJournalDisciplineStats,
   computeOpenUnrealizedPnl,
+  isTradeJournalStatus,
   removeTradeJournalEntry,
   updateTradeJournalLesson,
   updateTradeJournalStatus,
   useTradeJournal,
   type OpenUnrealizedPnl,
+  type TradeJournalCurrencyPrefix,
+  type TradeJournalDirection,
   type TradeJournalEntry,
   type TradeJournalStatus,
 } from "@/lib/trade-journal-store";
@@ -105,6 +114,290 @@ export interface JournalEdgeAutopsySummary {
   closedCount: number;
   insights: EdgeAutopsyInsight[];
   edgeGrade: "A" | "B" | "C" | "D";
+}
+
+export interface ManualTradeRawInput {
+  ticker: string;
+  direction?: TradeJournalDirection;
+  shares: string | number;
+  entryPrice: string | number;
+  stopPrice: string | number;
+  targetPrice: string | number;
+  status?: TradeJournalStatus;
+  lesson?: string;
+  accountSize?: string | number | null;
+}
+
+export interface NormalizedManualTradeResult {
+  valid: boolean;
+  errors: string[];
+  error: string | null;
+  ticker: string;
+  currencyPrefix: TradeJournalCurrencyPrefix;
+  isHk: boolean;
+  direction: TradeJournalDirection;
+  status: TradeJournalStatus;
+  shares: number | null;
+  entryPrice: number | null;
+  stopPrice: number | null;
+  targetPrice: number | null;
+  notional: number | null;
+  riskPerShare: number | null;
+  rewardPerShare: number | null;
+  maxLoss: number | null;
+  rewardTarget: number | null;
+  rrRatio: number | null;
+  accountSize: number | null;
+  actualRiskPct: number | null;
+  exceededRiskCap: boolean;
+  lotSize: number | null;
+  lots: number | null;
+  lesson: string;
+}
+
+const MANUAL_LESSON_MAX_CHARS = 160;
+const MANUAL_RISK_CAP_PCT = 1.5;
+
+function normalizeManualTicker(raw: string): {
+  ticker: string;
+  currencyPrefix: TradeJournalCurrencyPrefix;
+  isHk: boolean;
+} | null {
+  const cleaned = raw.trim().replace(/^\$/, "").toUpperCase();
+  if (!cleaned) return null;
+
+  if (/\s/.test(cleaned)) {
+    const compact = cleaned.replace(/\s+/g, "");
+    if (
+      !/^(?:HKEX|SEHK|HKG|HK|NASDAQ|NYSE|AMEX|ARCA|BATS|US)[:.]/.test(
+        compact,
+      ) &&
+      !/^\d{1,5}\.HKG?$/.test(compact)
+    ) {
+      return null;
+    }
+  }
+
+  let sym = cleaned.replace(/\s+/g, "");
+  let forcedHk = false;
+  let forcedUs = false;
+
+  const hkPrefixMatch = sym.match(/^(?:HKEX|SEHK|HKG|HK)[:.](.+)$/);
+  if (hkPrefixMatch) {
+    sym = hkPrefixMatch[1];
+    forcedHk = true;
+    forcedUs = false;
+  }
+
+  const usPrefixMatch = sym.match(
+    /^(?:NASDAQ|NYSE|AMEX|ARCA|BATS|NMS|NYQ|US)[:.](.+)$/,
+  );
+  if (usPrefixMatch) {
+    sym = usPrefixMatch[1];
+    forcedUs = true;
+    forcedHk = false;
+  }
+
+  if (sym.endsWith(".HK") || sym.endsWith(".HKG")) {
+    sym = sym.replace(/\.HKG?$/, "");
+    forcedHk = true;
+    forcedUs = false;
+  }
+
+  if (/^\d{1,5}$/.test(sym)) {
+    const num = Number.parseInt(sym, 10);
+    if (!Number.isFinite(num) || num <= 0 || num > 99999) {
+      return null;
+    }
+    const code = num > 9999 ? String(num) : String(num).padStart(4, "0");
+    return {
+      ticker: `${code}.HK`,
+      currencyPrefix: "HK$",
+      isHk: true,
+    };
+  }
+
+  if (!/^[A-Z][A-Z0-9.-]{0,11}$/.test(sym)) {
+    return null;
+  }
+
+  if (forcedHk && !forcedUs) {
+    return {
+      ticker: sym.endsWith(".HK") ? sym : `${sym}.HK`,
+      currencyPrefix: "HK$",
+      isHk: true,
+    };
+  }
+
+  return {
+    ticker: sym,
+    currencyPrefix: "$",
+    isHk: false,
+  };
+}
+
+function parsePositiveManualNumber(
+  raw: string | number | null | undefined,
+): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const cleaned = raw.trim().replaceAll(",", "");
+    if (!cleaned) return null;
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Pure smart-normalizer & risk-sizing validator for quick manual trade entries.
+ * Normalizes HKEX numeric codes (`700` / `00700` / `0700.hk` -> `0700.HK`, `HK$`)
+ * and US tickers (`nvda` / `US.AAPL` -> `NVDA` / `AAPL`, `$`), computes exact
+ * live sizing & R-multiple metrics, and validates directional stop/target geometry.
+ */
+export function normalizeManualTradeInput(
+  raw: ManualTradeRawInput,
+): NormalizedManualTradeResult {
+  const direction: TradeJournalDirection =
+    raw.direction === "SHORT" ? "SHORT" : "LONG";
+  const status: TradeJournalStatus = isTradeJournalStatus(raw.status)
+    ? raw.status
+    : "planned";
+  const lesson =
+    typeof raw.lesson === "string"
+      ? raw.lesson.trim().slice(0, MANUAL_LESSON_MAX_CHARS).trim()
+      : "";
+
+  const normalizedTicker = normalizeManualTicker(
+    typeof raw.ticker === "string" ? raw.ticker : "",
+  );
+  const ticker = normalizedTicker?.ticker ?? "";
+  const currencyPrefix: TradeJournalCurrencyPrefix =
+    normalizedTicker?.currencyPrefix ?? "$";
+  const isHk = normalizedTicker?.isHk ?? false;
+
+  const shares = parsePositiveManualNumber(raw.shares);
+  const entryPrice = parsePositiveManualNumber(raw.entryPrice);
+  const stopPrice = parsePositiveManualNumber(raw.stopPrice);
+  const targetPrice = parsePositiveManualNumber(raw.targetPrice);
+  const accountSize = parsePositiveManualNumber(raw.accountSize);
+
+  const errors: string[] = [];
+
+  if (!normalizedTicker) {
+    errors.push(
+      "Enter a valid ticker symbol (e.g. 0700.HK, 700, or NVDA).",
+    );
+  }
+  if (shares == null) {
+    errors.push("Shares must be greater than 0.");
+  }
+  if (entryPrice == null) {
+    errors.push("Entry price must be greater than 0.");
+  }
+  if (stopPrice == null) {
+    errors.push("Stop loss must be greater than 0.");
+  }
+  if (targetPrice == null) {
+    errors.push("Target price must be greater than 0.");
+  }
+
+  let rawRiskPerShare: number | null = null;
+  let rawRewardPerShare: number | null = null;
+
+  if (entryPrice != null && stopPrice != null) {
+    const diff =
+      direction === "SHORT"
+        ? stopPrice - entryPrice
+        : entryPrice - stopPrice;
+    if (diff > 0) {
+      rawRiskPerShare = diff;
+    } else if (direction === "SHORT") {
+      errors.push("For SHORT trades, stop loss must be above entry price.");
+    } else {
+      errors.push("For LONG trades, stop loss must be below entry price.");
+    }
+  }
+
+  if (entryPrice != null && targetPrice != null) {
+    const diff =
+      direction === "SHORT"
+        ? entryPrice - targetPrice
+        : targetPrice - entryPrice;
+    if (diff > 0) {
+      rawRewardPerShare = diff;
+    } else if (direction === "SHORT") {
+      errors.push("For SHORT trades, target price must be below entry price.");
+    } else {
+      errors.push("For LONG trades, target price must be above entry price.");
+    }
+  }
+
+  const notional =
+    entryPrice != null && shares != null ? round2(entryPrice * shares) : null;
+  const riskPerShare =
+    rawRiskPerShare != null ? round2(rawRiskPerShare) : null;
+  const rewardPerShare =
+    rawRewardPerShare != null ? round2(rawRewardPerShare) : null;
+  const maxLoss =
+    rawRiskPerShare != null && shares != null
+      ? round2(rawRiskPerShare * shares)
+      : null;
+  const rewardTarget =
+    rawRewardPerShare != null && shares != null
+      ? round2(rawRewardPerShare * shares)
+      : null;
+  const rrRatio =
+    rawRiskPerShare != null && rawRewardPerShare != null
+      ? round2(rawRewardPerShare / rawRiskPerShare)
+      : null;
+
+  const actualRiskPct =
+    accountSize != null && maxLoss != null
+      ? round2((maxLoss / accountSize) * 100)
+      : null;
+  const exceededRiskCap =
+    actualRiskPct != null && actualRiskPct > MANUAL_RISK_CAP_PCT;
+
+  const lotSize = isHk && ticker ? getHkexBoardLotSize(ticker) : null;
+  const lots =
+    lotSize != null &&
+    shares != null &&
+    Number.isInteger(shares) &&
+    shares >= lotSize &&
+    shares % lotSize === 0
+      ? shares / lotSize
+      : null;
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    error: errors[0] ?? null,
+    ticker,
+    currencyPrefix,
+    isHk,
+    direction,
+    status,
+    shares,
+    entryPrice: entryPrice != null ? round2(entryPrice) : null,
+    stopPrice: stopPrice != null ? round2(stopPrice) : null,
+    targetPrice: targetPrice != null ? round2(targetPrice) : null,
+    notional,
+    riskPerShare,
+    rewardPerShare,
+    maxLoss,
+    rewardTarget,
+    rrRatio,
+    accountSize,
+    actualRiskPct,
+    exceededRiskCap,
+    lotSize,
+    lots,
+    lesson,
+  };
 }
 
 export interface TradeJournalBriefOptions {
@@ -2027,10 +2320,692 @@ function JournalStreakStrip({
   );
 }
 
+interface ManualTradeFormState {
+  ticker: string;
+  direction: TradeJournalDirection;
+  shares: string;
+  entryPrice: string;
+  stopPrice: string;
+  targetPrice: string;
+  status: TradeJournalStatus;
+  lesson: string;
+}
+
+const INITIAL_MANUAL_TRADE_FORM: ManualTradeFormState = {
+  ticker: "",
+  direction: "LONG",
+  shares: "",
+  entryPrice: "",
+  stopPrice: "",
+  targetPrice: "",
+  status: "planned",
+  lesson: "",
+};
+
+const MANUAL_STATUS_OPTIONS: ReadonlyArray<{
+  value: TradeJournalStatus;
+  label: string;
+}> = [
+  { value: "planned", label: "Planned" },
+  { value: "open", label: "Open" },
+  { value: "hit_target", label: "Hit Target (+R)" },
+  { value: "stopped", label: "Stopped (-1R)" },
+];
+
+function fmtManualRr(rr: number): string {
+  if (!Number.isFinite(rr)) return "—";
+  if (Math.abs(rr * 10 - Math.round(rr * 10)) >= 0.01) {
+    return `${rr.toFixed(2)}:1`;
+  }
+  return `${rr.toFixed(1)}:1`;
+}
+
+function ManualTradeEntryModal({
+  onClose,
+  onSaved,
+}: {
+  onClose: () => void;
+  onSaved: (entry: TradeJournalEntry) => void;
+}) {
+  const riskProfile = usePersonalRiskProfile();
+  const [form, setForm] = useState<ManualTradeFormState>(
+    INITIAL_MANUAL_TRADE_FORM,
+  );
+  const [submittedAttempt, setSubmittedAttempt] = useState(false);
+  const tickerInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    tickerInputRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
+
+  const detectedTicker = useMemo(
+    () => normalizeManualTicker(form.ticker),
+    [form.ticker],
+  );
+
+  const activeAccountSize = detectedTicker?.isHk
+    ? riskProfile.hkAccountHkd
+    : riskProfile.usAccountUsd;
+
+  const normalized = useMemo(
+    () =>
+      normalizeManualTradeInput({
+        ticker: form.ticker,
+        direction: form.direction,
+        shares: form.shares,
+        entryPrice: form.entryPrice,
+        stopPrice: form.stopPrice,
+        targetPrice: form.targetPrice,
+        status: form.status,
+        lesson: form.lesson,
+        accountSize: activeAccountSize,
+      }),
+    [form, activeAccountSize],
+  );
+
+  const visibleError = useMemo(() => {
+    if (form.ticker.trim().length > 0 && !normalized.ticker) {
+      return "Enter a valid ticker symbol (e.g. 0700.HK, 700, or NVDA).";
+    }
+    if (form.shares.trim().length > 0 && normalized.shares == null) {
+      return "Shares must be greater than 0.";
+    }
+    if (form.entryPrice.trim().length > 0 && normalized.entryPrice == null) {
+      return "Entry price must be greater than 0.";
+    }
+    if (form.stopPrice.trim().length > 0 && normalized.stopPrice == null) {
+      return "Stop loss must be greater than 0.";
+    }
+    if (form.targetPrice.trim().length > 0 && normalized.targetPrice == null) {
+      return "Target price must be greater than 0.";
+    }
+    if (normalized.entryPrice != null && normalized.stopPrice != null) {
+      if (
+        normalized.direction === "LONG" &&
+        normalized.stopPrice >= normalized.entryPrice
+      ) {
+        return "For LONG trades, stop loss must be below entry price.";
+      }
+      if (
+        normalized.direction === "SHORT" &&
+        normalized.stopPrice <= normalized.entryPrice
+      ) {
+        return "For SHORT trades, stop loss must be above entry price.";
+      }
+    }
+    if (normalized.entryPrice != null && normalized.targetPrice != null) {
+      if (
+        normalized.direction === "LONG" &&
+        normalized.targetPrice <= normalized.entryPrice
+      ) {
+        return "For LONG trades, target price must be above entry price.";
+      }
+      if (
+        normalized.direction === "SHORT" &&
+        normalized.targetPrice >= normalized.entryPrice
+      ) {
+        return "For SHORT trades, target price must be below entry price.";
+      }
+    }
+    if (submittedAttempt && normalized.error) {
+      return normalized.error;
+    }
+    return null;
+  }, [form, normalized, submittedAttempt]);
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (
+      !normalized.valid ||
+      normalized.entryPrice == null ||
+      normalized.stopPrice == null ||
+      normalized.targetPrice == null ||
+      normalized.shares == null ||
+      normalized.notional == null ||
+      normalized.maxLoss == null
+    ) {
+      setSubmittedAttempt(true);
+      playDeskSound("tick");
+      return;
+    }
+
+    const created = addTradeJournalEntry({
+      ticker: normalized.ticker,
+      currencyPrefix: normalized.currencyPrefix,
+      direction: normalized.direction,
+      stance: normalized.direction === "SHORT" ? "BEARISH" : "BULLISH",
+      entryPrice: normalized.entryPrice,
+      stopPrice: normalized.stopPrice,
+      targetPrice: normalized.targetPrice,
+      plannedRr: normalized.rrRatio,
+      shares: Math.max(1, Math.round(normalized.shares)),
+      lots: normalized.lots,
+      lotSize: normalized.lotSize,
+      notional: normalized.notional,
+      riskAmount: normalized.maxLoss,
+      riskPct: normalized.actualRiskPct ?? 0,
+      note:
+        normalized.lots != null
+          ? `Manual log · ${normalized.lots} HKEX ${normalized.lots === 1 ? "lot" : "lots"}`
+          : "Manual trade log",
+      lesson: normalized.lesson || null,
+      status: normalized.status,
+    });
+
+    if (normalized.lesson && created.lesson !== normalized.lesson) {
+      updateTradeJournalLesson(created.id, normalized.lesson);
+    }
+
+    playDeskSound("complete");
+    onSaved(created);
+  }
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[75] flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
+      {/* Solid translucent scrim — ZERO backdrop-blur */}
+      <button
+        type="button"
+        aria-label="Close manual trade entry modal backdrop"
+        data-testid="journal-manual-log-backdrop"
+        onClick={onClose}
+        className="fixed inset-0 cursor-default bg-black/55 dark:bg-black/70"
+      />
+
+      {/* 100% solid opaque institutional modal */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="journal-manual-log-title"
+        data-testid="journal-manual-log-modal"
+        className="relative z-10 max-h-[90vh] w-[calc(100vw-24px)] max-w-lg min-w-0 overflow-x-hidden overflow-y-auto rounded-2xl border border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] shadow-2xl dark:bg-[#161e2e]"
+        style={{ isolation: "isolate" }}
+      >
+        {/* Brushed-gold top hairline */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        {/* Header */}
+        <div className="flex min-w-0 items-start justify-between gap-3 border-b border-[var(--al-outline)] bg-white px-4 pb-3 pt-4 dark:bg-[#161e2e] sm:px-5">
+          <div className="min-w-0">
+            <div className="al-eyebrow">Quick Manual Fill Entry</div>
+            <h3
+              id="journal-manual-log-title"
+              className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]"
+            >
+              Log Trade to Journal
+            </h3>
+            <p
+              className="mt-0.5 text-xs"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Record any Futu, MooMoo, IBKR, or planned US / HKEX setup with live risk math.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="journal-manual-close-btn"
+            aria-label="Close log trade modal"
+            onClick={onClose}
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <form
+          onSubmit={handleSubmit}
+          noValidate
+          className="min-w-0 space-y-4 px-4 py-4 sm:px-5"
+        >
+          {/* Ticker + Direction */}
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-12">
+            <div className="min-w-0 sm:col-span-7">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <label
+                  htmlFor="journal-manual-ticker"
+                  className="text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+                >
+                  Ticker
+                </label>
+                {normalized.ticker ? (
+                  <span
+                    data-testid="journal-manual-detected-ticker"
+                    className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--al-on-surface)] dark:bg-[#0f172a]"
+                  >
+                    {normalized.ticker} · {normalized.currencyPrefix}
+                  </span>
+                ) : null}
+              </div>
+              <input
+                ref={tickerInputRef}
+                id="journal-manual-ticker"
+                data-testid="journal-manual-ticker"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="e.g. 0700.HK, 700, or NVDA"
+                value={form.ticker}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, ticker: event.target.value }))
+                }
+                className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 font-mono text-xs font-semibold text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+              />
+            </div>
+
+            <div className="min-w-0 sm:col-span-5">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                Direction
+              </span>
+              <div
+                role="group"
+                aria-label="Trade direction"
+                className="mt-1.5 grid min-w-0 grid-cols-2 gap-1.5"
+              >
+                {(["LONG", "SHORT"] as const).map((dir) => {
+                  const active = form.direction === dir;
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      data-testid={`journal-manual-direction-${dir.toLowerCase()}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setForm((prev) => ({ ...prev, direction: dir }));
+                      }}
+                      className={cn(
+                        "inline-flex h-9 min-w-0 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-xs tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        active
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 font-semibold text-slate-600 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-300",
+                      )}
+                    >
+                      {dir}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Shares & Entry Price */}
+          <div className="grid min-w-0 grid-cols-2 gap-3">
+            <div className="min-w-0">
+              <label
+                htmlFor="journal-manual-shares"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+              >
+                Shares
+              </label>
+              <input
+                id="journal-manual-shares"
+                data-testid="journal-manual-shares"
+                type="number"
+                inputMode="decimal"
+                min="1"
+                step="any"
+                placeholder={normalized.isHk ? "e.g. 100" : "e.g. 25"}
+                value={form.shares}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, shares: event.target.value }))
+                }
+                className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+              />
+            </div>
+
+            <div className="min-w-0">
+              <label
+                htmlFor="journal-manual-entry"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+              >
+                Entry Price
+              </label>
+              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
+                <span className="shrink-0 pl-2.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                  {normalized.currencyPrefix}
+                </span>
+                <input
+                  id="journal-manual-entry"
+                  data-testid="journal-manual-entry"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="0.00"
+                  value={form.entryPrice}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      entryPrice: event.target.value,
+                    }))
+                  }
+                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Stop Loss & Target Price */}
+          <div className="grid min-w-0 grid-cols-2 gap-3">
+            <div className="min-w-0">
+              <label
+                htmlFor="journal-manual-stop"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+              >
+                Stop Loss
+              </label>
+              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
+                <span className="shrink-0 pl-2.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                  {normalized.currencyPrefix}
+                </span>
+                <input
+                  id="journal-manual-stop"
+                  data-testid="journal-manual-stop"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="0.00"
+                  value={form.stopPrice}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      stopPrice: event.target.value,
+                    }))
+                  }
+                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="min-w-0">
+              <label
+                htmlFor="journal-manual-target"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+              >
+                Target Price
+              </label>
+              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
+                <span className="shrink-0 pl-2.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                  {normalized.currencyPrefix}
+                </span>
+                <input
+                  id="journal-manual-target"
+                  data-testid="journal-manual-target"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="0.00"
+                  value={form.targetPrice}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      targetPrice: event.target.value,
+                    }))
+                  }
+                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Status Selector */}
+          <div className="min-w-0">
+            <label
+              htmlFor="journal-manual-status"
+              className="block text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+            >
+              Status
+            </label>
+            <select
+              id="journal-manual-status"
+              data-testid="journal-manual-status"
+              value={form.status}
+              onChange={(event) =>
+                setForm((prev) => ({
+                  ...prev,
+                  status: event.target.value as TradeJournalStatus,
+                }))
+              }
+              className="mt-1.5 h-9 w-full min-w-0 cursor-pointer rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs font-semibold text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+            >
+              {MANUAL_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Optional Lesson / Note */}
+          <div className="min-w-0">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <label
+                htmlFor="journal-manual-lesson"
+                className="text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+              >
+                Lesson / Note{" "}
+                <span className="font-normal normal-case tracking-normal opacity-75">
+                  (optional)
+                </span>
+              </label>
+              <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                {form.lesson.length}/{MANUAL_LESSON_MAX_CHARS}
+              </span>
+            </div>
+            <input
+              id="journal-manual-lesson"
+              data-testid="journal-manual-lesson"
+              type="text"
+              maxLength={MANUAL_LESSON_MAX_CHARS}
+              placeholder="e.g. Filled on Futu after 20d SMA pullback; hard stop armed"
+              value={form.lesson}
+              onChange={(event) =>
+                setForm((prev) => ({
+                  ...prev,
+                  lesson: event.target.value.slice(0, MANUAL_LESSON_MAX_CHARS),
+                }))
+              }
+              className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+            />
+          </div>
+
+          {/* Live Risk & R-Multiple Preview Strip */}
+          <div
+            data-testid="journal-manual-preview"
+            className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]"
+          >
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+              <span className="al-eyebrow">Live Risk &amp; R-Multiple</span>
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                <span>
+                  {normalized.isHk ? "HKEX · HK$" : "US · $"}
+                </span>
+                {normalized.lots != null && normalized.lotSize != null ? (
+                  <span>
+                    · {normalized.lots}{" "}
+                    {normalized.lots === 1 ? "lot" : "lots"} ×{" "}
+                    {normalized.lotSize}
+                  </span>
+                ) : null}
+                {normalized.exceededRiskCap ? (
+                  <span
+                    data-testid="journal-manual-risk-cap-warning"
+                    className="inline-flex items-center rounded-full border px-1.5 py-px text-[9px] font-bold uppercase tracking-wide"
+                    style={{
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 42%, transparent)",
+                    }}
+                  >
+                    &gt;1.5% cap
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="mt-2 grid min-w-0 grid-cols-3 gap-2">
+              <div className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-2 dark:bg-[#161e2e]">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                  Max Risk
+                </div>
+                <div
+                  className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
+                  style={{
+                    color:
+                      normalized.maxLoss != null
+                        ? "var(--al-red-fg)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {normalized.maxLoss != null
+                    ? `-${fmtCash(normalized.maxLoss, normalized.currencyPrefix)}`
+                    : "—"}
+                </div>
+                <div
+                  className="mt-0.5 truncate font-mono text-[10px] tabular-nums"
+                  style={{
+                    color: normalized.exceededRiskCap
+                      ? "var(--al-amber-fg)"
+                      : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {normalized.actualRiskPct != null
+                    ? `${fmtRiskPct(normalized.actualRiskPct)}% acct`
+                    : "Risk / trade"}
+                </div>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-2 dark:bg-[#161e2e]">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                  Target Reward
+                </div>
+                <div
+                  className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
+                  style={{
+                    color:
+                      normalized.rewardTarget != null
+                        ? "var(--al-green-fg)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {normalized.rewardTarget != null
+                    ? `+${fmtCash(normalized.rewardTarget, normalized.currencyPrefix)}`
+                    : "—"}
+                </div>
+                <div
+                  className="mt-0.5 truncate font-mono text-[10px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {normalized.notional != null
+                    ? fmtCash(normalized.notional, normalized.currencyPrefix)
+                    : "Position size"}
+                </div>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-2 dark:bg-[#161e2e]">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                  R:R
+                </div>
+                <div
+                  className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
+                  style={{
+                    color:
+                      normalized.rrRatio != null
+                        ? normalized.rrRatio >= 2
+                          ? "var(--al-green-fg)"
+                          : "var(--al-on-surface)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {normalized.rrRatio != null
+                    ? fmtManualRr(normalized.rrRatio)
+                    : "—"}
+                </div>
+                <div
+                  className="mt-0.5 truncate font-mono text-[10px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {normalized.riskPerShare != null
+                    ? `${fmtPrice(normalized.riskPerShare, normalized.currencyPrefix)}/sh`
+                    : "Per share risk"}
+                </div>
+              </div>
+            </div>
+
+            {visibleError ? (
+              <div
+                role="alert"
+                data-testid="journal-manual-error"
+                className="mt-2.5 flex min-w-0 items-start gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium"
+                style={{
+                  backgroundColor: "var(--al-red-bg)",
+                  color: "var(--al-red-fg)",
+                  borderColor:
+                    "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+                }}
+              >
+                <AlertTriangle
+                  className="mt-0.5 size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 break-words">{visibleError}</span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Actions */}
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              data-testid="journal-manual-cancel-btn"
+              onClick={onClose}
+              className="inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-white px-4 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              data-testid="journal-manual-submit-btn"
+              className="al-gold-gradient inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              style={{ color: "var(--al-gold-on)" }}
+            >
+              <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Save to Journal</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
   const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
+  const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
@@ -2529,6 +3504,30 @@ export function TradeJournalPanel() {
     });
   }
 
+  const handleCloseManualModal = useCallback(() => {
+    setIsManualModalOpen(false);
+  }, []);
+
+  const handleManualTradeSaved = useCallback(
+    (created: TradeJournalEntry) => {
+      setIsManualModalOpen(false);
+      if (!matchesCurrencyFilter(created, currencyFilter)) {
+        setCurrencyFilter("all");
+      }
+      if (!matchesFilter(created, filter)) {
+        setFilter("all");
+      }
+      if (!matchesOutcomeFilter(created, outcomeFilter)) {
+        setOutcomeFilter("all");
+      }
+      const query = searchQuery.trim().toLowerCase();
+      if (query && !matchesSearchQuery(created, query)) {
+        setSearchQuery("");
+      }
+    },
+    [currencyFilter, filter, outcomeFilter, searchQuery],
+  );
+
   const filterOptions: ReadonlyArray<{
     id: JournalFilter;
     label: string;
@@ -2646,6 +3645,20 @@ export function TradeJournalPanel() {
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            data-testid="journal-manual-log-btn"
+            onClick={() => {
+              playDeskSound("tick");
+              setIsManualModalOpen(true);
+            }}
+            title="Log a manual US or HKEX trade directly into your journal"
+            className="al-gold-gradient al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            style={{ color: "var(--al-gold-on)" }}
+          >
+            <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Log Trade</span>
+          </button>
           <button
             type="button"
             data-testid="journal-copy-brief-btn"
@@ -3770,6 +4783,13 @@ export function TradeJournalPanel() {
           </div>
         </>
       )}
+
+      {isManualModalOpen ? (
+        <ManualTradeEntryModal
+          onClose={handleCloseManualModal}
+          onSaved={handleManualTradeSaved}
+        />
+      ) : null}
     </section>
   );
 }

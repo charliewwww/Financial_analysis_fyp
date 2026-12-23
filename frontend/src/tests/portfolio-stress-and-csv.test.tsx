@@ -26,6 +26,7 @@ import {
 } from "@/components/PortfolioStressSimulator";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
+import * as shareCardExport from "@/lib/share-card-export";
 import * as tearSheet from "@/lib/tear-sheet";
 import {
   clearAllLevelAlerts,
@@ -1636,6 +1637,175 @@ describe("Cycle 97C: Portfolio CSV thesis_tag round-trip & 1-click CSV template"
       ticker: "NVDA",
       thesisTag: "Compounder",
       notes: "Datacenter GPU moat",
+    });
+  });
+});
+
+// ── 6. Cycle 99B: 10th Retina 1200×630 Stress-Test Survival Share Card UI ────
+
+describe("Cycle 99B: Portfolio Stress-Test Survival Card (10th Retina PNG) UI controls", () => {
+  const shareRows: PortfolioStressRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 200,
+      avgCost: 340,
+      spotPrice: 350,
+      stopPrice: 318,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 100,
+      avgCost: 130,
+      spotPrice: 140,
+      stopPrice: null,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 10,
+      avgCost: 420,
+      spotPrice: 440,
+      stopPrice: 410,
+    },
+  ];
+
+  it("renders wrap-safe privacy mask toggle (default ON with high-contrast gold, no .al-chip-btn clash) and Share PNG button right next to Copy Report with zero .al-glass", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const exportSpy = vi
+      .spyOn(shareCardExport, "downloadPortfolioStressShareCardPng")
+      .mockResolvedValue(true);
+
+    const { container } = render(
+      <PortfolioStressSimulator
+        rows={shareRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    // Zero .al-glass across entire rendered simulator
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+
+    const copyBtn = screen.getByTestId("stress-copy-report-btn");
+    const maskToggle = screen.getByTestId("stress-share-mask-toggle");
+    const shareBtn = screen.getByTestId("stress-share-card-btn");
+
+    // Positioned directly beside Copy Report in the print:hidden header bar
+    expect(copyBtn.nextElementSibling).toBe(maskToggle);
+    expect(maskToggle.nextElementSibling).toBe(shareBtn);
+    expect(maskToggle.className).toContain("print:hidden");
+    expect(shareBtn.className).toContain("print:hidden");
+
+    // Privacy mask defaults to ON with explicit high-contrast brushed-gold styling & NO .al-chip-btn clash
+    expect(maskToggle).toHaveAttribute("aria-pressed", "true");
+    expect(maskToggle).toHaveTextContent("Hide $");
+    expect(maskToggle.className).toContain("border-[var(--al-gold)]");
+    expect(maskToggle.className).toContain("bg-[#fef9eb]");
+    expect(maskToggle.className).toContain("text-[#7c5a00]");
+    expect(maskToggle.className).toContain("dark:bg-[#241d0c]");
+    expect(maskToggle.className).toContain("dark:text-[#f5d57a]");
+    expect(maskToggle.className).not.toContain("al-chip-btn");
+
+    expect(shareBtn).toHaveTextContent("Share PNG");
+
+    // Activate US AI Correction macro scenario then click Share PNG (masked default)
+    fireEvent.click(screen.getByTestId("stress-scenario-us-ai"));
+    soundSpy.mockClear();
+
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(shareBtn);
+      await Promise.resolve();
+    });
+
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    const maskedPayload = exportSpy.mock.calls[0]?.[0];
+    expect(maskedPayload).toMatchObject({
+      scenarioLabel: "US AI Correction",
+      scenarioSlug: "us-ai",
+      displayCurrency: "HKD",
+      usShockPct: -12,
+      hkShockPct: -4,
+      fxRate: 7.8,
+      breachedCount: 1,
+      totalWithStops: 2,
+      noStopCount: 1,
+      maskBalances: true,
+    });
+    expect(maskedPayload?.holdings.map((h) => [h.ticker, h.status])).toEqual([
+      ["MSFT", "breached"],
+      ["NVDA", "no_stop"],
+      ["0700.HK", "safe"],
+    ]);
+
+    // Plays tick, shows 2s emerald confirmation with <Check /> and ZERO duplicate literal "✓"
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(shareBtn).toHaveTextContent("Saved PNG");
+    expect(shareBtn.textContent).not.toContain("✓");
+    expect(shareBtn.querySelector("svg")).not.toBeNull();
+    expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+    // After 2s, reverts cleanly back to Share PNG
+    await act(async () => {
+      vi.advanceTimersByTime(2050);
+    });
+    expect(shareBtn).toHaveTextContent("Share PNG");
+    expect(shareBtn.style.backgroundColor).toBe("");
+
+    // Toggle Hide $ OFF -> aria-pressed="false" and passes maskBalances: false
+    fireEvent.click(maskToggle);
+    expect(maskToggle).toHaveAttribute("aria-pressed", "false");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    await act(async () => {
+      fireEvent.click(shareBtn);
+      await Promise.resolve();
+    });
+    expect(exportSpy).toHaveBeenCalledTimes(2);
+    expect(exportSpy.mock.calls[1]?.[0]?.maskBalances).toBe(false);
+  });
+
+  it("cleans up pending Share PNG confirmation timeout cleanly on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    vi.spyOn(
+      shareCardExport,
+      "downloadPortfolioStressShareCardPng",
+    ).mockResolvedValue(true);
+
+    const { unmount } = render(
+      <PortfolioStressSimulator
+        rows={shareRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    const shareBtn = screen.getByTestId("stress-share-card-btn");
+    await act(async () => {
+      fireEvent.click(shareBtn);
+      await Promise.resolve();
+    });
+    expect(shareBtn).toHaveTextContent("Saved PNG");
+    expect(vi.getTimerCount()).toBe(1);
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
     });
   });
 });
