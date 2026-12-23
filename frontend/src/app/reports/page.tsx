@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ChevronRight,
@@ -24,6 +24,11 @@ import {
   stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { playDeskSound } from "@/lib/desk-audio";
+import {
+  useMagneticPointerProps,
+  type MagneticPointerProps,
+} from "@/lib/magnetic-hover";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -802,24 +807,27 @@ function ReportRow({
   showMarketBadge,
   reviewedTickers,
   onOpenBrief,
+  staggerIndex,
+  magneticProps,
 }: {
   report: ReportSummary;
   coverage: ReportRowCoverage;
   showMarketBadge: boolean;
   reviewedTickers: ReadonlySet<string>;
   onOpenBrief: (ticker: string) => void;
+  staggerIndex: number;
+  magneticProps: MagneticPointerProps<HTMLDivElement>;
 }) {
   const { covered, excerpt, market: rowMarket } = coverage;
+  const cappedStaggerIdx = Math.min(Math.max(0, staggerIndex), 8);
 
   return (
     <div
       data-testid="report-archive-row"
       data-report-id={report.id}
-      className="al-print-block min-w-0 overflow-hidden rounded-xl border transition-colors duration-150 hover:border-[color-mix(in_srgb,var(--al-gold)_40%,var(--al-outline))]"
-      style={{
-        borderColor: "var(--al-outline)",
-        background: "var(--al-surface-card)",
-      }}
+      {...magneticProps}
+      className="al-magnetic-card al-stagger-in al-print-block min-w-0 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] transition-colors duration-150"
+      style={{ "--stagger-idx": cappedStaggerIdx } as CSSProperties}
     >
       <Link
         href={`/reports/${report.id}`}
@@ -984,6 +992,7 @@ export default function ReportsPage() {
   const [copiedDigest, setCopiedDigest] = useState(false);
   const copyDigestTimerRef = useRef<number | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const magneticRowProps = useMagneticPointerProps<HTMLDivElement>();
 
   useEffect(() => {
     return () => {
@@ -1174,11 +1183,17 @@ export default function ReportsPage() {
       : "NVDA";
 
   function handleScopeChange(nextScope: ArchiveScope) {
+    if (nextScope !== activeScope) {
+      playDeskSound("tick");
+    }
     setScopeOverride({ baseMarket: market, scope: nextScope });
     setPagination({ scopeKey: `${market}:${nextScope}`, page: 1 });
   }
 
   function setPageForScope(nextPage: number) {
+    if (nextPage !== page) {
+      playDeskSound("tick");
+    }
     setPagination({ scopeKey: currentScopeKey, page: nextPage });
   }
 
@@ -1427,7 +1442,12 @@ export default function ReportsPage() {
                     <button
                       key={chip.key}
                       type="button"
-                      onClick={() => setValidationFilter(chip.key)}
+                      onClick={() => {
+                        if (validationFilter !== chip.key) {
+                          playDeskSound("tick");
+                        }
+                        setValidationFilter(chip.key);
+                      }}
                       data-active={active ? "true" : undefined}
                       aria-pressed={active}
                       className="al-chip-btn"
@@ -1496,8 +1516,11 @@ export default function ReportsPage() {
 
           {/* Report List */}
           {filteredItems.length > 0 ? (
-            <section className="space-y-2.5">
-              {filteredItems.map((report) => (
+            <section
+              key={`${activeScope}:${validationFilter}:${page}`}
+              className="space-y-2.5"
+            >
+              {filteredItems.map((report, idx) => (
                 <ReportRow
                   key={report.id}
                   report={report}
@@ -1511,6 +1534,8 @@ export default function ReportsPage() {
                   showMarketBadge={activeScope === "all"}
                   reviewedTickers={reviewedTickers}
                   onOpenBrief={handleOpenBrief}
+                  staggerIndex={idx}
+                  magneticProps={magneticRowProps}
                 />
               ))}
             </section>
@@ -1553,6 +1578,7 @@ export default function ReportsPage() {
               <button
                 type="button"
                 onClick={() => {
+                  playDeskSound("tick");
                   setValidationFilter("all");
                   setSearchQuery("");
                 }}

@@ -23,6 +23,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider, useMarket } from "@/lib/market-context";
 import type { AgentSummary, SignalCard } from "@/types/api";
 import type { PerformanceReport } from "@/lib/api";
@@ -35,8 +36,11 @@ vi.mock("@/lib/api", () => ({
   createAgentSkill: vi.fn(),
   deleteAgent: vi.fn(),
   fetchAgents: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchReports: vi.fn(),
   fetchSignals: vi.fn(),
+  resolveOutcomes: vi.fn(),
 }));
 
 import * as api from "@/lib/api";
@@ -879,6 +883,322 @@ describe("CommandPalette instant head-to-head pair compare", () => {
       expect(
         within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),
       ).not.toBeInTheDocument();
+    }
+  });
+
+  it("surfaces YOUR PORTFOLIO (N) group in Cmd+K with up to 4 held tickers + /portfolio jump when holdings exist, stays hidden when empty, and fires opt-in tick on selection", async () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 401, ticker: "0700.HK", signal: "BULLISH", conviction: 4, confidence: 0.88 }),
+        makeSignalCard({ id: 402, ticker: "NVDA", signal: "BULLISH", conviction: 5, confidence: 0.91 }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { unmount } = renderWithProviders(<CommandPalette />);
+
+      // 1. Empty portfolio -> ZERO extra rows, cmdk-portfolio-group completely absent
+      fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+      let dialog = screen.getByRole("dialog", { name: /command palette/i });
+      expect(within(dialog).queryByTestId("cmdk-portfolio-group")).not.toBeInTheDocument();
+      expect(within(dialog).queryByText(/YOUR PORTFOLIO/i)).not.toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      // 2. Populate 5 holdings in marketpulse-portfolio-holdings-v1 -> caps at 4 tickers + /portfolio jump
+      window.localStorage.setItem(
+        "marketpulse-portfolio-holdings-v1",
+        JSON.stringify({
+          holdings: [
+            { id: "h1", ticker: "0700.HK", shares: 200, avgCost: 352, currency: "HKD", addedAt: "2026-01-15T00:00:00Z" },
+            { id: "h2", ticker: "NVDA", shares: 15, avgCost: 136.5, currency: "USD", addedAt: "2026-01-16T00:00:00Z" },
+            { id: "h3", ticker: "MSFT", shares: 10, avgCost: 438, currency: "USD", addedAt: "2026-01-17T00:00:00Z" },
+            { id: "h4", ticker: "1299.HK", shares: 1000, avgCost: 68.5, currency: "HKD", addedAt: "2026-01-18T00:00:00Z" },
+            { id: "h5", ticker: "AAPL", shares: 25, avgCost: 220, currency: "USD", addedAt: "2026-01-19T00:00:00Z" },
+          ],
+          idleCashUsd: 10000,
+          idleCashHkd: 80000,
+        }),
+      );
+      fireEvent(window, new Event("mp-portfolio-change"));
+
+      fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+      dialog = screen.getByRole("dialog", { name: /command palette/i });
+
+      const portfolioGroup = within(dialog).getByTestId("cmdk-portfolio-group");
+      expect(portfolioGroup).toHaveTextContent("YOUR PORTFOLIO (5)");
+
+      const portfolioOptions = within(portfolioGroup).getAllByRole("option");
+      // 4 held tickers + 1 quick jump to /portfolio = 5 rows
+      expect(portfolioOptions).toHaveLength(5);
+      expect(portfolioOptions[0]).toHaveTextContent("0700.HK · 200 sh → Decision Desk");
+      expect(portfolioOptions[0]).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+      expect(portfolioOptions[1]).toHaveTextContent("NVDA · 15 sh → Decision Desk");
+      expect(portfolioOptions[1]).toHaveAttribute("href", "/tickers?ticker=NVDA");
+      expect(portfolioOptions[2]).toHaveTextContent("MSFT · 10 sh → Decision Desk");
+      expect(portfolioOptions[3]).toHaveTextContent("1299.HK · 1,000 sh → Decision Desk");
+      expect(portfolioOptions[4]).toHaveTextContent("Open Portfolio Co-Pilot →");
+      expect(portfolioOptions[4]).toHaveAttribute("href", "/portfolio");
+
+      // 5th holding (AAPL) is omitted from the capped 4-row portfolio section
+      expect(within(portfolioGroup).queryByText(/AAPL · 25 sh/i)).not.toBeInTheDocument();
+
+      // Zero duplicate hrefs across empty-query options (held tickers deduped from Quick Tickers)
+      const allIdleHrefs = within(dialog)
+        .getAllByRole("option")
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(new Set(allIdleHrefs).size).toBe(allIdleHrefs.length);
+
+      // Live signal pills hydrate inside YOUR PORTFOLIO group
+      await waitFor(() => {
+        expect(
+          within(portfolioOptions[0]).getByTestId("cmd-ticker-signal-0700.HK"),
+        ).toHaveTextContent(/BULLISH/i);
+      });
+
+      // Selecting a held ticker fires opt-in tick sound, syncs market to hk, and closes palette
+      soundSpy.mockClear();
+      expect(screen.getByTestId("active-market")).toHaveTextContent("us");
+      fireEvent.click(portfolioOptions[0]);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("active-market")).toHaveTextContent("hk");
+      expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+
+      unmount();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("matches bilingual stress/shock/壓力測試/csv/匯入/futu/ibkr -> /portfolio and streak/heatmap/打卡/紀律/autopsy/復盤 -> /profile anchors with zero duplicate routes", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Empty query stays completely free of Workflows clutter
+    expect(within(dialog).queryByRole("group", { name: "Workflows" })).not.toBeInTheDocument();
+
+    // 1. Portfolio Co-Pilot expanded aliases (stress, 壓力測試, csv, 匯入, futu, ibkr) -> single /portfolio route
+    for (const term of ["stress", "壓力測試", "csv", "匯入", "futu", "ibkr"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Portfolio Co-Pilot · 持倉行動處方");
+      expect(options[0]).toHaveAttribute("href", "/portfolio");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/portfolio")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // "shock" matches both Supply-Chain Shocks (/supply-chain) and Portfolio Co-Pilot (/portfolio) with zero duplicate routes
+    fireEvent.change(input, { target: { value: "shock" } });
+    const shockHrefs = within(dialog)
+      .getAllByRole("option")
+      .map((opt) => opt.getAttribute("href"))
+      .filter((href): href is string => Boolean(href));
+    expect(shockHrefs).toContain("/supply-chain");
+    expect(shockHrefs).toContain("/portfolio");
+    expect(new Set(shockHrefs).size).toBe(shockHrefs.length);
+
+    // 2. Discipline Streak & Heatmap aliases (streak, heatmap, 打卡, 紀律) -> /profile#discipline-heatmap
+    for (const term of ["streak", "heatmap", "打卡", "紀律"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Discipline Streak & Heatmap · 紀律打卡");
+      expect(options[0]).toHaveAttribute("href", "/profile#discipline-heatmap");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // 3. Mistake Autopsy aliases (autopsy, 復盤) -> /profile#trade-journal (zero duplicate /profile#trade-journal rows)
+    for (const term of ["autopsy", "復盤"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Trade Journal · 交易日記");
+      expect(options[0]).toHaveAttribute("href", "/profile#trade-journal");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(
+        options.filter((opt) => opt.getAttribute("href") === "/profile#trade-journal"),
+      ).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+  });
+
+  it("enforces strictly default-only Next.js 16 page exports and calm-luxury specular/stagger craft on /reports and /performance", async () => {
+    const reportsModule = await import("@/app/reports/page");
+    const performanceModule = await import("@/app/performance/page");
+
+    expect(Object.keys(reportsModule)).toEqual(["default"]);
+    expect(Object.keys(performanceModule)).toEqual(["default"]);
+    expect(typeof reportsModule.default).toBe("function");
+    expect(typeof performanceModule.default).toBe("function");
+
+    const ReportsPage = reportsModule.default;
+    const PerformancePage = performanceModule.default;
+
+    vi.mocked(api.fetchReports).mockResolvedValue({
+      items: Array.from({ length: 10 }, (_, idx) => ({
+        id: 500 + idx,
+        sector_id: idx % 2 === 0 ? "ai_semiconductors" : "cloud_software",
+        sector_name: `Sector Memo ${idx + 1}`,
+        created_at: "2026-06-18T08:00:00Z",
+        confidence_score: 8,
+        validation_status: idx % 2 === 0 ? "PASSED" : "PASSED (1 warning)",
+        news_used: 10,
+        status: "active",
+      })),
+      total: 10,
+      page: 1,
+      page_size: 15,
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(16);
+        return 1;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      // 1. /reports: .al-magnetic-card + .al-stagger-in (--stagger-idx capped at 8) + zero al-glass + tick sound on scope/filter switch
+      const reportsView = renderWithProviders(<ReportsPage />);
+      const reportRows = await screen.findAllByTestId("report-archive-row");
+      expect(reportRows).toHaveLength(10);
+      reportRows.forEach((row, idx) => {
+        expect(row).toHaveClass("al-magnetic-card", "al-stagger-in", "al-print-block");
+        expect(row).not.toHaveClass("al-glass");
+        expect(row.style.getPropertyValue("--stagger-idx")).toBe(String(Math.min(idx, 8)));
+      });
+      expect(reportRows[9].style.getPropertyValue("--stagger-idx")).toBe("8");
+
+      // Specular pointer tracking writes --mx/--my and respects prefers-reduced-motion
+      vi.spyOn(reportRows[0], "getBoundingClientRect").mockReturnValue({
+        left: 10,
+        top: 20,
+        right: 310,
+        bottom: 120,
+        width: 300,
+        height: 100,
+        x: 10,
+        y: 20,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(reportRows[0], { clientX: 85, clientY: 60 });
+      expect(reportRows[0].style.getPropertyValue("--mx")).toBe("75px");
+      expect(reportRows[0].style.getPropertyValue("--my")).toBe("40px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(reportRows[0], { clientX: 150, clientY: 90 });
+      expect(reportRows[0].style.getPropertyValue("--mx")).toBe("75px");
+      expect(reportRows[0].style.getPropertyValue("--my")).toBe("40px");
+      reduceMotion = false;
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("reports-scope-all"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const validationGroup = await screen.findByRole("group", {
+        name: /filter reports by validation status/i,
+      });
+      soundSpy.mockClear();
+      fireEvent.click(within(validationGroup).getByRole("button", { name: /warnings/i }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      reportsView.unmount();
+
+      // 2. /performance: .al-magnetic-card on all 6 top KPI hero stat tiles + pointer tracking + tick sound on horizon filter toggle
+      const perfView = renderWithProviders(<PerformancePage />);
+      const kpiTiles = await screen.findAllByTestId("performance-kpi-tile");
+      expect(kpiTiles).toHaveLength(6);
+      for (const tile of kpiTiles) {
+        expect(tile).toHaveClass("al-magnetic-card");
+      }
+
+      vi.spyOn(kpiTiles[0], "getBoundingClientRect").mockReturnValue({
+        left: 15,
+        top: 25,
+        right: 215,
+        bottom: 115,
+        width: 200,
+        height: 90,
+        x: 15,
+        y: 25,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(kpiTiles[0], { clientX: 95, clientY: 75 });
+      expect(kpiTiles[0].style.getPropertyValue("--mx")).toBe("80px");
+      expect(kpiTiles[0].style.getPropertyValue("--my")).toBe("50px");
+
+      soundSpy.mockClear();
+      const filterGroup = screen.getByRole("group", { name: /filter by horizon/i });
+      fireEvent.click(within(filterGroup).getByRole("button", { name: "Short · 5d" }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      perfView.unmount();
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
     }
   });
 });

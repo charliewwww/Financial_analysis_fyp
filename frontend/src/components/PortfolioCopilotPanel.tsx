@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
 import { PortfolioStressSimulator } from "@/components/PortfolioStressSimulator";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -442,6 +443,20 @@ export function PortfolioCopilotPanel() {
     [evaluation.rows, armedStopByTicker],
   );
 
+  const catalystRadarHoldings = useMemo(
+    () =>
+      evaluation.rows.map((row) => ({
+        ticker: row.ticker,
+        shares: row.shares,
+        avgCost: row.avgCost,
+        currency: row.currency,
+        spotPrice: row.spotPrice,
+        stopPrice: armedStopByTicker.get(row.ticker) ?? row.stopPrice,
+        hasStopArmed: hasArmedStop(row.ticker, levelAlerts),
+      })),
+    [evaluation.rows, armedStopByTicker, levelAlerts],
+  );
+
   const parsedCsv = useMemo(
     () => parsePortfolioHoldingsCsv(importText),
     [importText],
@@ -555,6 +570,13 @@ export function PortfolioCopilotPanel() {
       armedSpot: row.spotPrice,
     });
     playDeskSound("arm");
+  }
+
+  function handleArmStopByTicker(ticker: string) {
+    const sym = normalizePortfolioTicker(ticker);
+    const row = evaluation.rows.find((item) => item.ticker === sym);
+    if (!row) return;
+    handleArmHoldingStop(row);
   }
 
   function handleArmRecommendationPullback(rec: IdleCashRecommendation) {
@@ -1609,6 +1631,15 @@ export function PortfolioCopilotPanel() {
           unrealizedPnlDisplay={totalPnlDisplay}
           unrealizedPnlPct={evaluation.totalUnrealizedPnlPct}
           overnightShock5Display={shock5Display}
+        />
+      )}
+
+      {/* Personal Holdings Catalyst & Earnings Ambush Radar + 1-Click .ics Export */}
+      {!isEmpty && (
+        <PortfolioCatalystRadar
+          holdings={catalystRadarHoldings}
+          liveQuotesByTicker={liveQuotesByTicker}
+          onArmStop={handleArmStopByTicker}
         />
       )}
 

@@ -18,6 +18,7 @@ import {
   Compass,
   CornerDownLeft,
   FileText,
+  Flame,
   Globe,
   LayoutDashboard,
   Minus,
@@ -39,6 +40,7 @@ import {
 } from "lucide-react";
 
 import { fetchSignals } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
 import {
   getServerThemeSnapshot,
@@ -55,6 +57,7 @@ export interface CommandPaletteProps {
 
 type CommandGroupId =
   | "recent"
+  | "portfolio"
   | "compare"
   | "workflows"
   | "workspaces"
@@ -64,6 +67,133 @@ type PaletteActionId = "switch-market" | "toggle-theme";
 
 export const RECENT_CMDK_STORAGE_KEY = "marketpulse-recent-cmdk";
 const MAX_RECENT_ITEMS = 4;
+
+const PORTFOLIO_HOLDINGS_STORAGE_KEY = "marketpulse-portfolio-holdings-v1";
+const PORTFOLIO_HOLDINGS_CHANGE_EVENT = "mp-portfolio-change";
+const MAX_PORTFOLIO_CMDK_ITEMS = 4;
+
+interface PortfolioHoldingSummary {
+  ticker: string;
+  shares: number;
+  avgCost: number | null;
+  currency: "USD" | "HKD";
+}
+
+const EMPTY_PORTFOLIO_HOLDINGS: readonly PortfolioHoldingSummary[] = Object.freeze([]);
+let cachedPortfolioRaw: string | null | undefined = undefined;
+let cachedPortfolioHoldings: readonly PortfolioHoldingSummary[] = EMPTY_PORTFOLIO_HOLDINGS;
+
+function parsePortfolioHoldings(raw: string): readonly PortfolioHoldingSummary[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { holdings?: unknown }).holdings)
+        ? (parsed as { holdings: unknown[] }).holdings
+        : null;
+    if (!list || list.length === 0) return EMPTY_PORTFOLIO_HOLDINGS;
+
+    const seen = new Set<string>();
+    const out: PortfolioHoldingSummary[] = [];
+
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const rawTicker =
+        typeof rec.ticker === "string"
+          ? rec.ticker
+          : typeof rec.symbol === "string"
+            ? rec.symbol
+            : "";
+      const ticker = rawTicker.trim().toUpperCase().replace(/\s+/g, "");
+      if (!ticker || seen.has(ticker)) continue;
+
+      const rawShares =
+        typeof rec.shares === "number"
+          ? rec.shares
+          : typeof rec.quantity === "number"
+            ? rec.quantity
+            : null;
+      if (rawShares == null || !Number.isFinite(rawShares) || rawShares <= 0) {
+        continue;
+      }
+
+      seen.add(ticker);
+      const avgCost =
+        typeof rec.avgCost === "number" &&
+        Number.isFinite(rec.avgCost) &&
+        rec.avgCost > 0
+          ? rec.avgCost
+          : null;
+      const currency: "USD" | "HKD" = ticker.endsWith(".HK")
+        ? "HKD"
+        : rec.currency === "HKD"
+          ? "HKD"
+          : "USD";
+
+      out.push({
+        ticker,
+        shares: rawShares,
+        avgCost,
+        currency,
+      });
+    }
+
+    return out.length > 0 ? Object.freeze(out) : EMPTY_PORTFOLIO_HOLDINGS;
+  } catch {
+    return EMPTY_PORTFOLIO_HOLDINGS;
+  }
+}
+
+function getPortfolioHoldingsSnapshot(): readonly PortfolioHoldingSummary[] {
+  if (typeof window === "undefined") return EMPTY_PORTFOLIO_HOLDINGS;
+  try {
+    const raw = window.localStorage.getItem(PORTFOLIO_HOLDINGS_STORAGE_KEY);
+    if (raw === cachedPortfolioRaw) return cachedPortfolioHoldings;
+    cachedPortfolioRaw = raw;
+    cachedPortfolioHoldings = raw
+      ? parsePortfolioHoldings(raw)
+      : EMPTY_PORTFOLIO_HOLDINGS;
+    return cachedPortfolioHoldings;
+  } catch {
+    return EMPTY_PORTFOLIO_HOLDINGS;
+  }
+}
+
+function getServerPortfolioHoldingsSnapshot(): readonly PortfolioHoldingSummary[] {
+  return EMPTY_PORTFOLIO_HOLDINGS;
+}
+
+function subscribePortfolioHoldings(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === PORTFOLIO_HOLDINGS_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(PORTFOLIO_HOLDINGS_CHANGE_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(PORTFOLIO_HOLDINGS_CHANGE_EVENT, handleCustom);
+  };
+}
+
+function usePortfolioHoldings(): readonly PortfolioHoldingSummary[] {
+  return React.useSyncExternalStore(
+    subscribePortfolioHoldings,
+    getPortfolioHoldingsSnapshot,
+    getServerPortfolioHoldingsSnapshot,
+  );
+}
+
+function formatHoldingShares(shares: number): string {
+  return shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
 
 export interface RecentCommandEntry {
   id: string;
@@ -472,7 +602,7 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
     id: "workflow-portfolio-copilot",
     label: "Portfolio Co-Pilot · 持倉行動處方",
     subtitle:
-      "Personal holdings prescriptions: hold, trim, add & cash deployment · 持倉體檢、減倉止蝕與現金部署",
+      "Personal holdings prescriptions, crash stress lab & Futu/IBKR CSV import · 持倉體檢、壓力測試與券商匯入",
     badge: "PORTFOLIO",
     href: "/portfolio",
     keywords: [
@@ -483,14 +613,40 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
       "trim",
       "rebalance",
       "hold",
+      "stress",
+      "shock",
+      "csv",
+      "futu",
+      "ibkr",
       "持倉",
       "投資組合",
       "現金",
       "部署",
       "減倉",
       "止蝕",
+      "壓力測試",
+      "匯入",
     ],
     icon: Briefcase,
+  },
+  {
+    id: "workflow-discipline-heatmap",
+    label: "Discipline Streak & Heatmap · 紀律打卡",
+    subtitle:
+      "30-day Sleep-Well execution consistency heatmap & shareable streak card · 30日執行紀律熱力圖與打卡",
+    badge: "Discipline",
+    href: "/profile#discipline-heatmap",
+    keywords: [
+      "streak",
+      "heatmap",
+      "discipline",
+      "sleep-well",
+      "打卡",
+      "紀律",
+      "熱力圖",
+      "習慣",
+    ],
+    icon: Flame,
   },
   {
     id: "workflow-anti-fomo-buy-check",
@@ -517,7 +673,7 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
     id: "workflow-trade-journal",
     label: "Trade Journal · 交易日記",
     subtitle:
-      "Recorded entries, USD/HKD FX exposure, live P&L, expectancy & R-multiples · 交易日誌、盈虧與期望值",
+      "Recorded entries, USD/HKD FX exposure, live P&L, expectancy & Mistake Autopsy · 交易日誌、盈虧與復盤",
     badge: "Journal",
     href: "/profile#trade-journal",
     keywords: [
@@ -529,6 +685,8 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
       "expectancy",
       "r-multiple",
       "lessons",
+      "autopsy",
+      "mistake",
       "fx",
       "usdhkd",
       "usd/hkd",
@@ -541,6 +699,8 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
       "期望值",
       "持倉",
       "匯率",
+      "復盤",
+      "覆盤",
     ],
     icon: BookOpen,
   },
@@ -719,6 +879,7 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
 
 const GROUP_LABELS: Record<CommandGroupId, string> = {
   recent: "Recent",
+  portfolio: "Your Portfolio",
   compare: "Head-to-Head Compare",
   workflows: "Workflows",
   workspaces: "Workspaces",
@@ -728,6 +889,7 @@ const GROUP_LABELS: Record<CommandGroupId, string> = {
 
 const GROUP_ORDER: CommandGroupId[] = [
   "recent",
+  "portfolio",
   "compare",
   "workflows",
   "workspaces",
@@ -1010,12 +1172,22 @@ function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
     };
   }
   if (item.tickerSymbol) {
+    const recentSubtitle =
+      item.group === "portfolio"
+        ? (TICKER_NAME_BY_SYMBOL.get(item.tickerSymbol) ?? item.subtitle)
+        : item.subtitle;
+    const recentBadge =
+      item.group === "portfolio"
+        ? item.targetMarket === "hk"
+          ? "HKEX"
+          : "US"
+        : item.badge;
     return {
       id: `ticker-${item.tickerSymbol}`,
       label: item.tickerSymbol,
-      ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+      ...(recentSubtitle !== undefined ? { subtitle: recentSubtitle } : {}),
       href: item.href,
-      ...(item.badge !== undefined ? { badge: item.badge } : {}),
+      ...(recentBadge !== undefined ? { badge: recentBadge } : {}),
       ...(item.targetMarket !== undefined ? { targetMarket: item.targetMarket } : {}),
     };
   }
@@ -1081,6 +1253,7 @@ function matchPriorityScore(item: CommandItem, normalizedQuery: string): number 
 export function CommandPalette({ className }: CommandPaletteProps) {
   const isClient = useIsClient();
   const { market, setMarket } = useMarket();
+  const portfolioHoldings = usePortfolioHoldings();
   const theme = React.useSyncExternalStore(
     subscribeTheme,
     getThemeSnapshot,
@@ -1195,6 +1368,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
   const executeAction = React.useCallback(
     (action: PaletteActionId) => {
+      playDeskSound("tick");
       if (action === "switch-market") {
         const next: MarketId = market === "us" ? "hk" : "us";
         setMarket(next);
@@ -1381,11 +1555,66 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     });
   }, [query, recentItems]);
 
+  const portfolioCommandItems = React.useMemo<LinkCommandItem[]>(() => {
+    if (query.trim() !== "" || portfolioHoldings.length === 0) return [];
+
+    const holdingLinks: LinkCommandItem[] = portfolioHoldings
+      .slice(0, MAX_PORTFOLIO_CMDK_ITEMS)
+      .map((holding) => {
+        const companyName = TICKER_NAME_BY_SYMBOL.get(holding.ticker);
+        const prefix = holding.currency === "HKD" ? "HK$" : "$";
+        const avgPart =
+          holding.avgCost != null
+            ? `Avg ${prefix}${holding.avgCost.toLocaleString("en-US", {
+                maximumFractionDigits: 2,
+              })}`
+            : "Held position";
+        const subtitle = companyName ? `${companyName} · ${avgPart}` : avgPart;
+        const targetMarket = marketForTicker(holding.ticker);
+
+        return {
+          id: `portfolio-holding-${holding.ticker}`,
+          kind: "link",
+          group: "portfolio",
+          label: `${holding.ticker} · ${formatHoldingShares(holding.shares)} sh → Decision Desk`,
+          subtitle,
+          badge: "HELD",
+          tickerSymbol: holding.ticker,
+          href: `/tickers?ticker=${encodeURIComponent(holding.ticker)}`,
+          keywords: [holding.ticker, companyName ?? "", "portfolio", "held"],
+          icon: Briefcase,
+          targetMarket,
+        };
+      });
+
+    const copilotJump: LinkCommandItem = {
+      id: "portfolio-jump-copilot",
+      kind: "link",
+      group: "portfolio",
+      label: "Open Portfolio Co-Pilot →",
+      subtitle: `Hold, trim, add prescriptions & stress lab (${portfolioHoldings.length} ${portfolioHoldings.length === 1 ? "position" : "positions"})`,
+      badge: "PORTFOLIO",
+      href: "/portfolio",
+      keywords: ["portfolio", "holdings", "copilot"],
+      icon: Briefcase,
+      highlight: true,
+    };
+
+    return [...holdingLinks, copilotJump];
+  }, [query, portfolioHoldings]);
+
   const filteredItems = React.useMemo<CommandItem[]>(() => {
     const normalized = query.trim().toLowerCase();
     const baseMatched = allItems.filter((item) => matchesQuery(item, normalized));
     if (!normalized) {
-      return [...recentCommandItems, ...baseMatched];
+      const portfolioHrefs = new Set(portfolioCommandItems.map((item) => item.href));
+      const dedupedBase =
+        portfolioHrefs.size > 0
+          ? baseMatched.filter(
+              (item) => !(item.kind === "link" && portfolioHrefs.has(item.href)),
+            )
+          : baseMatched;
+      return [...recentCommandItems, ...portfolioCommandItems, ...dedupedBase];
     }
 
     const rawWorkflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
@@ -1560,7 +1789,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return matched;
-  }, [allItems, query, recentCommandItems]);
+  }, [allItems, query, recentCommandItems, portfolioCommandItems]);
 
   const clampedIndex =
     filteredItems.length === 0
@@ -1579,7 +1808,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       if (groupItems.length > 0) {
         sections.push({
           id: groupId,
-          label: GROUP_LABELS[groupId],
+          label:
+            groupId === "portfolio"
+              ? `YOUR PORTFOLIO (${portfolioHoldings.length})`
+              : GROUP_LABELS[groupId],
           entries: [],
         });
       }
@@ -1596,7 +1828,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return sections;
-  }, [filteredItems]);
+  }, [filteredItems, portfolioHoldings.length]);
 
   const orderedItems = React.useMemo(
     () => groupedSections.flatMap((s) => s.entries.map((e) => e.item)),
@@ -1781,7 +2013,16 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                 ) : (
                   <div className="space-y-3">
                     {groupedSections.map((section) => (
-                      <div key={section.id} role="group" aria-label={section.label}>
+                      <div
+                        key={section.id}
+                        role="group"
+                        aria-label={section.label}
+                        data-testid={
+                          section.id === "portfolio"
+                            ? "cmdk-portfolio-group"
+                            : undefined
+                        }
+                      >
                         <div className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-1">
                           <div className="al-eyebrow">{section.label}</div>
                           {section.id === "recent" ? (
@@ -1801,7 +2042,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             const Icon = item.icon;
                             const isTicker =
                               (item.group === "tickers" && !item.highlight) ||
-                              (item.group === "recent" && Boolean(item.tickerSymbol));
+                              (item.group === "recent" && Boolean(item.tickerSymbol)) ||
+                              (item.group === "portfolio" && Boolean(item.tickerSymbol));
                             const liveSnapshot = item.tickerSymbol
                               ? signalSnapshots.get(item.tickerSymbol)
                               : undefined;
@@ -1865,7 +2107,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                             "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
                                             item.badge === "HKEX" ||
                                               item.badge === "Compare" ||
-                                              item.badge === "PORTFOLIO"
+                                              item.badge === "PORTFOLIO" ||
+                                              item.badge === "HELD"
                                               ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                               : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                                           )}
@@ -1977,6 +2220,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   href={item.href}
                                   onMouseEnter={() => setActiveIndex(flatIndex)}
                                   onClick={() => {
+                                    playDeskSound("tick");
                                     recordRecentItem(item);
                                     if (item.targetMarket) {
                                       setMarket(item.targetMarket);

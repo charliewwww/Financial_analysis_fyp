@@ -152,28 +152,28 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     manual: "Static broker sheet",
     genericAi: "Manual copy-paste",
     terminal: "Enterprise add-on",
-    marketPulse: "HOLD / TRIM / ADD · -3%/-5% Guard",
+    marketPulse: "HOLD / TRIM / ADD · Stress/FX · CSV · >30% Guard",
   },
   {
     capability: '1-Click "Should I Buy Now?" Anti-FOMO Gate',
     manual: "Emotional chasing",
     genericAi: "Generic opinion",
     terminal: "No entry gate",
-    marketPulse: "5-Check Gate + Pullback Limit",
+    marketPulse: "5-Check Gate · B/P Jump Bar · Hover Peek",
   },
   {
     capability: "Guided 3-Step Daily Queue, Streak & Thesis Drift",
     manual: "Ad-hoc routine",
     genericAi: "Stateless chat",
     terminal: "Alert fatigue",
-    marketPulse: "08:15/12:15/21:00 HKT · 30d Heatmap",
+    marketPulse: "08:15/12:15/21:00 HKT · .ics Radar · Streak PNG",
   },
   {
     capability: "Mistake Autopsy Coach, 60fps What-If & Shareable PNGs",
     manual: "Manual review",
     genericAi: "None",
     terminal: "No retail coach",
-    marketPulse: "Grade A–D · What-If · 1200×630 PNG",
+    marketPulse: "Grade A–D · What-If · Privacy-Safe 1200×630 PNG",
   },
   {
     capability: "Typical Monthly Cost",
@@ -190,7 +190,7 @@ const STARTER_FEATURES: readonly string[] = [
   "3-stock Commute Brief & Morning Readiness Cockpit with 5/5 single-flight pre-warmed 7–12ms feeds (incl. live 3033.HK Tech ETF), Live Overnight 1D % Gap Alerts & Gaps ≥3% Filter",
   "Pre-Trade 4-Point Flight Check, Overnight Gap-Through-Stop Stress (-3%/-5%), 1R / 2R / 3R Scale-Out Ladder & 30s Blitz Watchlist Star, Log Plan + 1-Click Arm Alerts in 30s Blitz Drawer",
   "Full Track Record transparency, 1,435+ automated tests & 12/12 Full-App Structured Markdown + Print / PDF Parity",
-  'Personal Portfolio Co-Pilot (/portfolio) HKD/USD audit, 1-Click "Should I Buy Now?" 5-Check Anti-FOMO Gate, Guided 3-Step Daily Action Queue & 1-Click Shareable 1200×630 Institutional PNG Cards',
+  'Personal Portfolio Co-Pilot (/portfolio) HKD/USD audit, Stress-Test & FX Shock Simulator (-15%..+15%, Split US/HKEX, USD/HKD peg), 1-Click Futu/IBKR CSV Import/Export, Exposure Guard (>30% cap), Earnings Ambush Radar (.ics), "Should I Buy Now?" Anti-FOMO Gate, Contextual 250ms Hover Peek Cards & Shareable 1200×630 Institutional/Health/Streak PNG Cards',
 ];
 
 const PRO_FEATURES: readonly string[] = [
@@ -198,8 +198,8 @@ const PRO_FEATURES: readonly string[] = [
   "Stage-2 Institutional Dossiers (Quick-Jump TOC + scan estimate), 1-Click Ask Desk Challenges, Resilient Evidence Chat + Copy Q&A & 12/12 Full-App Markdown + Print / PDF Parity",
   "Pre-Trade 4-Point Flight Check, Single-Trade Overnight Gap Stress (-3%/-5%), 1R / 2R / 3R Scale-Out Profit Ladder + 1-Click Armed Scale-Out Alerts (/tickers & /signals/[id])",
   "Live Earnings Event-Risk Guard (Skip Earnings ≤14d), Unified HK$/US$ FX Exposure Lens, Interactive Basket Checkboxes & Trade Journal (1-Click Lifecycle + 5s Undo)",
-  'Personal Portfolio Co-Pilot (/portfolio) with HOLD / TRIM / ADD / STOP AT RISK audit, overnight -3%/-5% drawdown guard, idle cash deployment recommender & 1-Click "Should I Buy Now?" 5-Check Anti-FOMO Gate',
-  'Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (08:15 / 12:15 / 21:00 HKT), Sleep-Well Discipline Streak & 30-Day Heatmap, "Changed Since Last Visit" Thesis Drift, Mistake Autopsy Coach (Grade A–D), 60fps What-If Simulator & 1200×630 PNG Cards',
+  'Personal Portfolio Co-Pilot (/portfolio) with HOLD / TRIM / ADD / STOP AT RISK audit, Portfolio Stress-Test & FX Shock Simulator (-15%..+15%, Split US/HKEX, USD/HKD peg) + 1-Click Futu/IBKR CSV Import/Export, Exposure & Concentration Guard (>30% cap + Compare Top 2), Personal Holdings Earnings Ambush Radar + .ics Calendar Export, overnight -3%/-5% drawdown guard, idle cash deployment recommender & 1-Click "Should I Buy Now?" 5-Check Anti-FOMO Gate',
+  'Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (08:15 / 12:15 / 21:00 HKT), Sleep-Well Discipline Streak & 30-Day Heatmap + Shareable 1200×630 Discipline Streak Certificate PNG Card, "Changed Since Last Visit" Thesis Drift, Mistake Autopsy Coach (Grade A–D), 60fps What-If Simulator, Sticky Decision Desk Jump Bar (B/P shortcuts), Contextual 250ms Hover Peek Cards (5 routes) & Privacy-Safe Hide $ (% only) 1200×630 Health PNG Cards',
   "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified)",
 ];
 
@@ -207,7 +207,7 @@ const DESK_FEATURES: readonly string[] = [
   "Custom Specialist Analyst Prompts & Weighting Profiles",
   "Team Watchlist & Batch Nightly Scans (up to 100 tickers)",
   "Programmatic JSON/CSV Audit Ledger Export",
-  "Portfolio Co-Pilot Audit Views, Autopsy Discipline Grade Reporting & Shareable 1200×630 PNG Research Cards",
+  "Portfolio Co-Pilot Stress/FX & Exposure Guard Views, Futu/IBKR CSV Sync, Autopsy Discipline Grade Reporting & Shareable 1200×630 Research / Privacy-Safe Health / Streak PNG Cards",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
 ];
 
@@ -298,14 +298,14 @@ interface ProblemSolverPillar {
 const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
   {
     id: "portfolio-copilot",
-    badge: "/portfolio · HKD / USD",
+    badge: "/portfolio · Stress/FX · CSV",
     title: "Personal Portfolio Co-Pilot",
     summary:
-      "Real-time HKD/USD holdings audit classifying every position into HOLD / TRIM / ADD / STOP AT RISK with overnight -3%/-5% drawdown guard & idle cash deployment recommender.",
+      "Real-time HKD/USD holdings audit classifying every position into HOLD / TRIM / ADD / STOP AT RISK with overnight -3%/-5% drawdown guard, idle cash deployment recommender, and 1-click Futu/IBKR CSV import/export.",
     highlights: [
-      "HOLD / TRIM / ADD / STOP AT RISK audit",
-      "Overnight -3%/-5% drawdown guard",
-      "Idle cash deployment recommender",
+      "Portfolio Stress-Test & FX Shock Simulator (-15%..+15%, Split US/HKEX, USD/HKD peg) + 1-Click Futu/IBKR CSV Import/Export",
+      "Portfolio Exposure & Concentration Guard (>30% cap + Compare Top 2) + Privacy-Safe Hide $ (% only) 1200×630 Health PNG Card",
+      "Personal Holdings Earnings Ambush Radar + .ics Calendar Export & idle cash deployment recommender",
     ],
     ctaText: "Open Portfolio Co-Pilot",
     href: "/portfolio",
@@ -313,14 +313,14 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
   },
   {
     id: "anti-fomo-buy-gate",
-    badge: "5 Institutional Checks",
+    badge: "5 Checks · B/P · 250ms Peek",
     title: '1-Click "Should I Buy Now?" Anti-FOMO Gate',
     summary:
       "Runs 5 deterministic checks before you chase a rally — 20d SMA chase, Spot R:R, Earnings ≤14d, HKEX board-lot feasibility, and Desk alignment — outputting exact pullback limit pricing.",
     highlights: [
-      "20d SMA chase · Spot R:R · Earnings ≤14d",
-      "HKEX board-lot feasibility & Desk alignment",
-      "Exact pullback limit pricing",
+      "20d SMA chase · Spot R:R · Earnings ≤14d · HKEX board-lot feasibility & Desk alignment",
+      "Sticky Decision Desk Jump Bar (B/P shortcuts) + exact pullback limit pricing",
+      "Contextual 250ms Hover Peek Cards across /, /list, /signals, /sectors & /supply-chain",
     ],
     ctaText: "Run Buy Check on Desk",
     href: "/tickers",
@@ -333,8 +333,8 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
     summary:
       'Structured HKT routine windows (08:15 / 12:15 / 21:00) with Pre-Sleep Futu/IBKR Checklist (/), Sleep-Well Discipline Streak & 30-Day Heatmap (/profile#discipline-heatmap), plus "Changed Since Last Visit" Thesis Drift Delta Engine.',
     highlights: [
-      "Pre-Sleep Futu/IBKR Checklist (/)",
-      "Sleep-Well Discipline Streak & 30-Day Heatmap",
+      "Pre-Sleep Futu/IBKR Checklist (/) & Personal Holdings Earnings Ambush Radar + .ics Calendar Export",
+      "Sleep-Well Discipline Streak & 30-Day Heatmap + Shareable 1200×630 Discipline Streak Certificate PNG Card",
       '"Changed Since Last Visit" Thesis Drift Delta Engine',
     ],
     ctaText: "Inspect 30-Day Heatmap",
@@ -350,7 +350,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
     highlights: [
       "Discipline Grade (A–D) & HKEX vs US edge split",
       "Oversized-risk leak detection & 60fps What-If Simulator",
-      "1-click Shareable 1200×630 Institutional PNG Cards",
+      "Shareable 1200×630 PNG Suite: Research, Privacy-Safe Hide $ (% only) Health & Discipline Streak Certificate Cards",
     ],
     ctaText: "Open Mistake Autopsy Coach",
     href: "/profile#trade-journal",
@@ -506,10 +506,10 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "- **Zero-Cost Local Ollama (`$0.00`) · 6/6 Flagship Live Proof & Honest Methodology Disclosure:** Live local `qwen3.5:9b` ($0.00/board) verified across all six US + HKEX flagships (`MSFT 92% · LLY 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% · 1299.HK 82%` — 37/37 (100%) verified claims · 89.0% mean audited evidence · 75 live bilingual + global sources · 6/6 Stage-2 Dossiers at `$0.00` marginal API cost, including 91% Zero-API-Key Audited Evidence on `0700.HK`), 6-indicator zero-API-key macro fallback, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
     "",
     "## Practical Problem-Solver & Retention Suite",
-    "- **Personal Portfolio Co-Pilot (`/portfolio`):** HKD/USD holdings audit (`HOLD / TRIM / ADD / STOP AT RISK`), overnight `-3%/-5%` drawdown guard & idle cash deployment recommender.",
-    '- **1-Click `"Should I Buy Now?"` Anti-FOMO Gate:** 5 institutional checks (20d SMA chase, Spot R:R, Earnings ≤14d, HKEX board-lot feasibility, Desk alignment) with exact pullback limit pricing.',
-    '- **Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (`/`):** HKT routine windows (`08:15 / 12:15 / 21:00`), Sleep-Well Discipline Streak & 30-Day Heatmap (`/profile#discipline-heatmap`), plus `"Changed Since Last Visit"` Thesis Drift Delta Engine.',
-    "- **Personal Edge & Mistake Autopsy Coach (`/profile#trade-journal`):** Discipline Grade (`A–D`), HKEX vs US edge split, oversized-risk leak detection, Interactive 60fps What-If Price Simulator, and 1-click Shareable `1200×630` Institutional PNG Cards.",
+    "- **Personal Portfolio Co-Pilot (`/portfolio`):** HKD/USD holdings audit (`HOLD / TRIM / ADD / STOP AT RISK`), overnight `-3%/-5%` drawdown guard, idle cash deployment recommender, **Portfolio Stress-Test & FX Shock Simulator (`-15%..+15%`, Split US/HKEX, USD/HKD peg)** + **1-Click Futu/IBKR CSV Import/Export**, **Portfolio Exposure & Concentration Guard (`>30%` cap + `Compare Top 2`)** + **Privacy-Safe `Hide $ (% only)` `1200×630` Health PNG Card**, and **Personal Holdings Earnings Ambush Radar + `.ics` Calendar Export**.",
+    '- **1-Click `"Should I Buy Now?"` Anti-FOMO Gate & Cross-Route Velocity:** 5 institutional checks (20d SMA chase, Spot R:R, Earnings ≤14d, HKEX board-lot feasibility, Desk alignment) with exact pullback limit pricing, **Sticky Decision Desk Jump Bar (`B`/`P` shortcuts)**, and **Contextual `250ms` Hover Peek Cards** across `/`, `/list`, `/signals`, `/sectors`, and `/supply-chain`.',
+    '- **Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (`/`):** HKT routine windows (`08:15 / 12:15 / 21:00`), Sleep-Well Discipline Streak & 30-Day Heatmap (`/profile#discipline-heatmap`) + **Shareable `1200×630` Discipline Streak Certificate PNG Card**, plus `"Changed Since Last Visit"` Thesis Drift Delta Engine.',
+    "- **Personal Edge & Mistake Autopsy Coach (`/profile#trade-journal`):** Discipline Grade (`A–D`), HKEX vs US edge split, oversized-risk leak detection, Interactive 60fps What-If Price Simulator, and 1-click Shareable `1200×630` Institutional PNG Cards (**Milestone Cycle 75: `1,600+` automated tests across `59+` frontend files + backend suites**).",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
@@ -740,7 +740,7 @@ export default function PlansPage() {
       {/* Section 1 — Hero & Live Verification Proof Strip */}
       <section
         aria-label="Rationale and verified methodology proof"
-        className="al-glass relative overflow-hidden px-5 py-7 sm:px-8 sm:py-10"
+        className="relative overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-5 py-7 shadow-2xs sm:px-8 sm:py-10"
       >
         <div
           aria-hidden
@@ -875,7 +875,7 @@ export default function PlansPage() {
       {/* Section 2 — Interactive "Time Reclaimed & ROI" Calculator */}
       <section
         aria-label="Time reclaimed and ROI calculator"
-        className="al-glass min-w-0 space-y-5 p-5 sm:p-6"
+        className="min-w-0 space-y-5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-2xs sm:p-6"
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0">
@@ -1070,7 +1070,7 @@ export default function PlansPage() {
           </span>
         </div>
 
-        <div className="al-glass relative min-w-0 max-w-full overflow-hidden">
+        <div className="relative min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-2xs">
           <div
             data-testid="plans-comparison-scroll"
             className="al-no-scrollbar w-full overflow-x-auto"
@@ -1215,7 +1215,7 @@ export default function PlansPage() {
               <article
                 key={cap.id}
                 data-testid={`hk-us-edge-card-${cap.id}`}
-                className="al-glass flex min-w-0 flex-col justify-between p-4"
+                className="flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-2xs"
               >
                 <div className="min-w-0 space-y-3">
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -1285,7 +1285,7 @@ export default function PlansPage() {
               style={{ color: "var(--al-gold)" }}
               aria-hidden
             />
-            <span>Portfolio Co-Pilot · Anti-FOMO Gate · Discipline Streak · Autopsy</span>
+            <span>Portfolio Stress &amp; FX · Exposure Guard · 5-Route Hover Peek · 1,600+ Tests</span>
           </span>
         </div>
 
@@ -1382,7 +1382,7 @@ export default function PlansPage() {
               <article
                 key={persona.id}
                 data-testid={`persona-card-${persona.id}`}
-                className="al-glass flex min-w-0 flex-col justify-between p-5"
+                className="flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-2xs"
               >
                 <div className="min-w-0 space-y-3.5">
                   <div className="flex items-start gap-3">

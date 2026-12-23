@@ -1,0 +1,1036 @@
+"use client";
+
+import Link from "next/link";
+import * as React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Bell,
+  CalendarCheck2,
+  CalendarClock,
+  CalendarPlus,
+  ShieldCheck,
+} from "lucide-react";
+
+import * as api from "@/lib/api";
+import type { MarketCatalystItem } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
+import {
+  inferPortfolioCurrency,
+  normalizePortfolioTicker,
+  type PortfolioCurrency,
+} from "@/lib/portfolio-store";
+import { cn } from "@/lib/utils";
+
+export const DEFAULT_CATALYST_HORIZON_DAYS = 45;
+export const AMBUSH_RISK_WINDOW_DAYS = 14;
+export const PORTFOLIO_CATALYST_CACHE_TTL_MS = 10 * 60 * 1000;
+const EARNINGS_MOVE_ESTIMATE_PCT = 0.08;
+const MAX_CATALYST_TICKERS = 20;
+
+export interface PortfolioCatalystHoldingInput {
+  ticker: string;
+  shares: number;
+  avgCost: number;
+  currency?: PortfolioCurrency;
+  spotPrice?: number;
+  hasStopArmed?: boolean;
+  stopPrice?: number | null;
+}
+
+export type HoldingCatalystEventType = "earnings" | "dividend";
+
+export interface HoldingCatalystEvent {
+  ticker: string;
+  type: HoldingCatalystEventType;
+  date: string;
+  daysAway: number;
+  isAmbushRisk: boolean;
+  shares: number;
+  spotPrice: number;
+  currency: PortfolioCurrency;
+  currencyPrefix: "$" | "HK$";
+  positionValueLocal: number;
+  estimatedMove8PctLocal: number | null;
+  isEstimate: boolean;
+  epsEstimateAvg: number | null;
+  hasStopArmed: boolean;
+}
+
+export interface PortfolioCatalystRadarProps {
+  holdings: readonly PortfolioCatalystHoldingInput[];
+  liveQuotesByTicker?:
+    | Readonly<Record<string, number | null | undefined>>
+    | ReadonlyMap<string, number | null | undefined>;
+  armedStopTickers?: ReadonlySet<string> | readonly string[];
+  onArmStop?: (ticker: string) => void;
+  horizonDays?: number;
+  now?: Date;
+}
+
+interface PortfolioCatalystCacheEntry {
+  item: MarketCatalystItem | null;
+  fetchedAt: number;
+}
+
+const portfolioCatalystCache = new Map<string, PortfolioCatalystCacheEntry>();
+
+/** Clears the 10-minute module-level holdings catalyst cache (primarily for tests). */
+export function clearPortfolioCatalystCache(): void {
+  portfolioCatalystCache.clear();
+}
+
+function getFreshPortfolioCatalystEntry(
+  ticker: string,
+  nowMs: number = Date.now(),
+): PortfolioCatalystCacheEntry | undefined {
+  const sym = normalizePortfolioTicker(ticker);
+  if (!sym) return undefined;
+  const entry = portfolioCatalystCache.get(sym);
+  if (!entry) return undefined;
+  if (nowMs - entry.fetchedAt >= PORTFOLIO_CATALYST_CACHE_TTL_MS) {
+    portfolioCatalystCache.delete(sym);
+    return undefined;
+  }
+  return entry;
+}
+
+function readFreshPortfolioCatalystsSnapshot(
+  nowMs: number = Date.now(),
+): Record<string, PortfolioCatalystCacheEntry> {
+  const snapshot: Record<string, PortfolioCatalystCacheEntry> = {};
+  for (const [ticker, entry] of portfolioCatalystCache.entries()) {
+    if (nowMs - entry.fetchedAt >= PORTFOLIO_CATALYST_CACHE_TTL_MS) {
+      portfolioCatalystCache.delete(ticker);
+    } else {
+      snapshot[ticker] = entry;
+    }
+  }
+  return snapshot;
+}
+
+function extractIsoDateKey(
+  rawDate: string | null | undefined,
+): string | null {
+  if (!rawDate || typeof rawDate !== "string") return null;
+  const match = rawDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function formatHktDateStamp(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Hong_Kong",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const map = new Map(parts.map((p) => [p.type, p.value]));
+    const year = map.get("year");
+    const month = map.get("month");
+    const day = map.get("day");
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    /* fallback to UTC ISO date */
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function fallbackDateFromDaysAway(daysAway: number, now?: Date): string {
+  const base = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const shifted = new Date(base.getTime() + daysAway * 24 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function buildQuotesLookup(
+  liveQuotesByTicker:
+    | Readonly<Record<string, number | null | undefined>>
+    | ReadonlyMap<string, number | null | undefined>
+    | null
+    | undefined,
+): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!liveQuotesByTicker) return map;
+
+  if (liveQuotesByTicker instanceof Map) {
+    for (const [rawKey, value] of liveQuotesByTicker.entries()) {
+      const sym = normalizePortfolioTicker(rawKey);
+      if (sym && typeof value === "number" && Number.isFinite(value) && value > 0) {
+        map.set(sym, value);
+      }
+    }
+    return map;
+  }
+
+  for (const [rawKey, value] of Object.entries(liveQuotesByTicker)) {
+    const sym = normalizePortfolioTicker(rawKey);
+    if (sym && typeof value === "number" && Number.isFinite(value) && value > 0) {
+      map.set(sym, value);
+    }
+  }
+  return map;
+}
+
+function normalizeCatalystItems(
+  catalysts:
+    | readonly MarketCatalystItem[]
+    | Readonly<Record<string, MarketCatalystItem | null | undefined>>
+    | null
+    | undefined,
+): MarketCatalystItem[] {
+  if (!catalysts) return [];
+  if (Array.isArray(catalysts)) {
+    return catalysts.filter(
+      (item): item is MarketCatalystItem =>
+        item != null && typeof item.ticker === "string",
+    );
+  }
+  return Object.values(catalysts).filter(
+    (item): item is MarketCatalystItem =>
+      item != null && typeof item.ticker === "string",
+  );
+}
+
+/**
+ * Pure holdings catalyst matching, sorting, ambush detection (<= 14d earnings),
+ * and illustrative ±8% earnings move exposure calculator.
+ */
+export function buildHoldingsCatalystEvents(
+  holdings: readonly PortfolioCatalystHoldingInput[],
+  liveQuotesByTicker:
+    | Readonly<Record<string, number | null | undefined>>
+    | ReadonlyMap<string, number | null | undefined>
+    | null
+    | undefined,
+  catalysts:
+    | readonly MarketCatalystItem[]
+    | Readonly<Record<string, MarketCatalystItem | null | undefined>>
+    | null
+    | undefined,
+  horizonDays: number = DEFAULT_CATALYST_HORIZON_DAYS,
+  now?: Date,
+): HoldingCatalystEvent[] {
+  const effectiveHorizon =
+    typeof horizonDays === "number" &&
+    Number.isFinite(horizonDays) &&
+    horizonDays >= 0
+      ? horizonDays
+      : DEFAULT_CATALYST_HORIZON_DAYS;
+
+  const holdingsByTicker = new Map<string, PortfolioCatalystHoldingInput>();
+  for (const holding of holdings) {
+    if (!holding || typeof holding.ticker !== "string") continue;
+    const sym = normalizePortfolioTicker(holding.ticker);
+    if (!sym || holdingsByTicker.has(sym)) continue;
+    holdingsByTicker.set(sym, holding);
+  }
+
+  if (holdingsByTicker.size === 0) return [];
+
+  const quotesMap = buildQuotesLookup(liveQuotesByTicker);
+  const catalystList = normalizeCatalystItems(catalysts);
+  const seenCatalystTickers = new Set<string>();
+  const events: HoldingCatalystEvent[] = [];
+
+  for (const item of catalystList) {
+    const sym = normalizePortfolioTicker(item.ticker);
+    if (!sym || seenCatalystTickers.has(sym)) continue;
+
+    const holding = holdingsByTicker.get(sym);
+    if (!holding) continue;
+    seenCatalystTickers.add(sym);
+
+    const currency = inferPortfolioCurrency(sym, holding.currency);
+    const currencyPrefix: "$" | "HK$" = currency === "HKD" ? "HK$" : "$";
+    const shares =
+      typeof holding.shares === "number" &&
+      Number.isFinite(holding.shares) &&
+      holding.shares > 0
+        ? holding.shares
+        : 0;
+
+    const liveQuote = quotesMap.get(sym);
+    const spotPrice =
+      liveQuote != null
+        ? liveQuote
+        : typeof holding.spotPrice === "number" &&
+            Number.isFinite(holding.spotPrice) &&
+            holding.spotPrice > 0
+          ? holding.spotPrice
+          : typeof holding.avgCost === "number" &&
+              Number.isFinite(holding.avgCost) &&
+              holding.avgCost > 0
+            ? holding.avgCost
+            : 0;
+
+    const positionValueLocal = shares * spotPrice;
+    const hasStopArmed = Boolean(holding.hasStopArmed);
+
+    // 1. Upcoming Earnings within [0, horizonDays]
+    if (
+      typeof item.days_to_earnings === "number" &&
+      Number.isFinite(item.days_to_earnings) &&
+      item.days_to_earnings >= 0 &&
+      item.days_to_earnings <= effectiveHorizon
+    ) {
+      const daysAway = Math.round(item.days_to_earnings);
+      if (daysAway >= 0 && daysAway <= effectiveHorizon) {
+        const earningsDate =
+          extractIsoDateKey(item.earnings_date) ??
+          fallbackDateFromDaysAway(daysAway, now);
+        const estimatedMove8PctLocal = Math.round(
+          positionValueLocal * EARNINGS_MOVE_ESTIMATE_PCT,
+        );
+
+        events.push({
+          ticker: sym,
+          type: "earnings",
+          date: earningsDate,
+          daysAway,
+          isAmbushRisk: daysAway <= AMBUSH_RISK_WINDOW_DAYS,
+          shares,
+          spotPrice,
+          currency,
+          currencyPrefix,
+          positionValueLocal,
+          estimatedMove8PctLocal,
+          isEstimate: Boolean(item.is_earnings_estimate),
+          epsEstimateAvg:
+            typeof item.eps_estimate_avg === "number" &&
+            Number.isFinite(item.eps_estimate_avg)
+              ? item.eps_estimate_avg
+              : null,
+          hasStopArmed,
+        });
+      }
+    }
+
+    // 2. Upcoming Ex-Dividend within [0, horizonDays]
+    if (
+      typeof item.days_to_dividend === "number" &&
+      Number.isFinite(item.days_to_dividend) &&
+      item.days_to_dividend >= 0 &&
+      item.days_to_dividend <= effectiveHorizon
+    ) {
+      const daysAway = Math.round(item.days_to_dividend);
+      if (daysAway >= 0 && daysAway <= effectiveHorizon) {
+        const divDate =
+          extractIsoDateKey(item.ex_dividend_date) ??
+          extractIsoDateKey(item.dividend_date) ??
+          fallbackDateFromDaysAway(daysAway, now);
+
+        events.push({
+          ticker: sym,
+          type: "dividend",
+          date: divDate,
+          daysAway,
+          isAmbushRisk: false,
+          shares,
+          spotPrice,
+          currency,
+          currencyPrefix,
+          positionValueLocal,
+          estimatedMove8PctLocal: null,
+          isEstimate: false,
+          epsEstimateAvg: null,
+          hasStopArmed,
+        });
+      }
+    }
+  }
+
+  // Sort chronologically by soonest daysAway ascending; earnings prioritized on tie.
+  events.sort((a, b) => {
+    if (a.daysAway !== b.daysAway) return a.daysAway - b.daysAway;
+    if (a.type !== b.type) return a.type === "earnings" ? -1 : 1;
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return events;
+}
+
+// ── RFC-5545 Holdings Catalyst Calendar (.ics) Export ────────────────────────
+
+function escapeIcsText(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    .replaceAll(";", "\\;")
+    .replaceAll(",", "\\,");
+}
+
+function formatIcsUtcStamp(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mm = String(date.getUTCMinutes()).padStart(2, "0");
+  const ss = String(date.getUTCSeconds()).padStart(2, "0");
+  return `${y}${m}${d}T${hh}${mm}${ss}Z`;
+}
+
+function slugifyIcsIdPart(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "ticker"
+  );
+}
+
+/** Deterministic HKT date-stamped RFC-5545 filename for personal holdings catalysts. */
+export function holdingsCatalystIcsFilename(now?: Date): string {
+  const effectiveNow = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  return `marketpulse-holdings-catalysts-${formatHktDateStamp(effectiveNow)}.ics`;
+}
+
+/**
+ * Pure RFC-5545 `.ics` builder emitting a 08:30 HKT morning reminder VEVENT
+ * (Asia/Hong_Kong VTIMEZONE + VALARM) for every upcoming holding earnings or
+ * ex-dividend catalyst.
+ */
+export function buildHoldingsCatalystIcs(
+  events: readonly HoldingCatalystEvent[],
+  now?: Date,
+): string {
+  const effectiveNow = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const dtstamp = formatIcsUtcStamp(effectiveNow);
+
+  const lines: string[] = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//MarketPulse//Holdings Catalyst Radar//EN",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    "X-WR-CALNAME:MarketPulse Holdings Catalysts",
+    "X-WR-TIMEZONE:Asia/Hong_Kong",
+    "BEGIN:VTIMEZONE",
+    "TZID:Asia/Hong_Kong",
+    "X-LIC-LOCATION:Asia/Hong_Kong",
+    "BEGIN:STANDARD",
+    "TZOFFSETFROM:+0800",
+    "TZOFFSETTO:+0800",
+    "TZNAME:HKT",
+    "DTSTART:19700101T000000",
+    "END:STANDARD",
+    "END:VTIMEZONE",
+  ];
+
+  for (const event of events) {
+    const isoDate = extractIsoDateKey(event.date);
+    if (!isoDate) continue;
+    const compactDate = isoDate.replaceAll("-", "");
+    const tickerSlug = slugifyIcsIdPart(event.ticker);
+    const isEarnings = event.type === "earnings";
+
+    const summary = isEarnings
+      ? `MarketPulse Holdings Radar: ${event.ticker} Earnings${event.isAmbushRisk ? " (Verify Stop)" : ""}`
+      : `MarketPulse Holdings Radar: ${event.ticker} Ex-Dividend`;
+
+    const sharesText = event.shares.toLocaleString("en-US");
+    const moveText =
+      event.estimatedMove8PctLocal != null
+        ? `${event.currencyPrefix}${event.estimatedMove8PctLocal.toLocaleString("en-US")}`
+        : null;
+
+    const description = isEarnings
+      ? `${event.ticker} ${event.isEstimate ? "estimated " : ""}earnings on ${isoDate}. Hold ${sharesText} sh${moveText ? ` · ±8% move ≈ ±${moveText}` : ""}${event.epsEstimateAvg != null ? ` · Est. EPS ${event.epsEstimateAvg.toFixed(2)}` : ""}.\n08:30 HKT morning check-in: verify stop and position sizing in MarketPulse.`
+      : `${event.ticker} ex-dividend date on ${isoDate}. Hold ${sharesText} sh.\n08:30 HKT morning check-in: verify overnight price adjustment and open stops in MarketPulse.`;
+
+    const alarmDesc = isEarnings
+      ? `08:30 HKT Reminder: ${event.ticker} Earnings today — verify stop in MarketPulse`
+      : `08:30 HKT Reminder: ${event.ticker} Ex-Dividend today — check stops in MarketPulse`;
+
+    lines.push(
+      "BEGIN:VEVENT",
+      `UID:marketpulse-holding-${tickerSlug}-${event.type}-${compactDate}@marketpulse.app`,
+      `DTSTAMP:${dtstamp}`,
+      `DTSTART;TZID=Asia/Hong_Kong:${compactDate}T083000`,
+      `DTEND;TZID=Asia/Hong_Kong:${compactDate}T084500`,
+      `SUMMARY:${escapeIcsText(summary)}`,
+      `DESCRIPTION:${escapeIcsText(description)}`,
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "TRIGGER:PT0M",
+      `DESCRIPTION:${escapeIcsText(alarmDesc)}`,
+      "END:VALARM",
+      "END:VEVENT",
+    );
+  }
+
+  lines.push("END:VCALENDAR");
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+function downloadHoldingsCatalystIcsFile(
+  filename: string,
+  content: string,
+): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return false;
+  }
+  if (typeof URL.createObjectURL !== "function") {
+    return false;
+  }
+  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, 1000);
+  return true;
+}
+
+function fmtWholeMoney(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+export function PortfolioCatalystRadar({
+  holdings,
+  liveQuotesByTicker,
+  armedStopTickers,
+  onArmStop,
+  horizonDays = DEFAULT_CATALYST_HORIZON_DAYS,
+  now,
+}: PortfolioCatalystRadarProps) {
+  const [catalystsByTicker, setCatalystsByTicker] = useState<
+    Record<string, PortfolioCatalystCacheEntry>
+  >(() => readFreshPortfolioCatalystsSnapshot());
+  const [savedIcs, setSavedIcs] = useState(false);
+
+  const icsTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (icsTimerRef.current !== null) {
+        window.clearTimeout(icsTimerRef.current);
+        icsTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const uniqueTickers = useMemo(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    for (const h of holdings) {
+      if (!h || typeof h.ticker !== "string") continue;
+      const sym = normalizePortfolioTicker(h.ticker);
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      list.push(sym);
+      if (list.length >= MAX_CATALYST_TICKERS) break;
+    }
+    return list;
+  }, [holdings]);
+
+  const orderedTickersKey = useMemo(
+    () => uniqueTickers.join(","),
+    [uniqueTickers],
+  );
+
+  // Hydrate catalysts strictly for user's own holdings with a 10-minute module cache.
+  useEffect(() => {
+    if (!orderedTickersKey) return;
+    const tickers = orderedTickersKey.split(",").filter(Boolean);
+    if (tickers.length === 0) return;
+
+    const nowMs = Date.now();
+    const cachedUpdates: Record<string, PortfolioCatalystCacheEntry> = {};
+    const missing: string[] = [];
+
+    for (const sym of tickers) {
+      const fresh = getFreshPortfolioCatalystEntry(sym, nowMs);
+      if (fresh) {
+        cachedUpdates[sym] = fresh;
+      } else {
+        missing.push(sym);
+      }
+    }
+
+    let cancelled = false;
+
+    if (Object.keys(cachedUpdates).length > 0) {
+      void Promise.resolve(cachedUpdates).then((entries) => {
+        if (cancelled) return;
+        setCatalystsByTicker((prev) => {
+          let changed = false;
+          for (const [key, entry] of Object.entries(entries)) {
+            if (prev[key] !== entry) {
+              changed = true;
+              break;
+            }
+          }
+          return changed ? { ...prev, ...entries } : prev;
+        });
+      });
+    }
+
+    if (missing.length === 0) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketCatalysts | undefined;
+    try {
+      if (
+        "fetchMarketCatalysts" in api &&
+        typeof api.fetchMarketCatalysts === "function"
+      ) {
+        fetcher = api.fetchMarketCatalysts;
+      }
+    } catch {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (!fetcher) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let request: unknown;
+    try {
+      request = fetcher(missing);
+    } catch {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (
+      !request ||
+      typeof (request as PromiseLike<unknown>).then !== "function"
+    ) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void Promise.resolve(request as PromiseLike<unknown>)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+
+        let items: MarketCatalystItem[] | null = null;
+        if (Array.isArray(raw)) {
+          items = raw as MarketCatalystItem[];
+        } else if (
+          typeof raw === "object" &&
+          "items" in raw &&
+          Array.isArray((raw as api.MarketCatalystsResponse).items)
+        ) {
+          items = (raw as api.MarketCatalystsResponse).items;
+        }
+        if (!items) return;
+
+        const fetchedAt = Date.now();
+        const returnedSet = new Set<string>();
+        const updates: Record<string, PortfolioCatalystCacheEntry> = {};
+
+        for (const item of items) {
+          if (!item || typeof item.ticker !== "string") continue;
+          const sym = normalizePortfolioTicker(item.ticker);
+          if (!sym) continue;
+          returnedSet.add(sym);
+          const entry: PortfolioCatalystCacheEntry = { item, fetchedAt };
+          portfolioCatalystCache.set(sym, entry);
+          updates[sym] = entry;
+        }
+
+        for (const sym of missing) {
+          if (!returnedSet.has(sym)) {
+            const emptyEntry: PortfolioCatalystCacheEntry = {
+              item: null,
+              fetchedAt,
+            };
+            portfolioCatalystCache.set(sym, emptyEntry);
+            updates[sym] = emptyEntry;
+          }
+        }
+
+        setCatalystsByTicker((prev) => ({ ...prev, ...updates }));
+      })
+      .catch(() => {
+        /* omit silently on offline / API rejection */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [orderedTickersKey]);
+
+  const armedStopSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!armedStopTickers) return set;
+    for (const raw of armedStopTickers) {
+      const sym = normalizePortfolioTicker(raw);
+      if (sym) set.add(sym);
+    }
+    return set;
+  }, [armedStopTickers]);
+
+  const enrichedHoldings = useMemo(
+    () =>
+      holdings.map((h) => ({
+        ...h,
+        hasStopArmed:
+          Boolean(h.hasStopArmed) ||
+          armedStopSet.has(normalizePortfolioTicker(h.ticker)),
+      })),
+    [holdings, armedStopSet],
+  );
+
+  const catalystItemsForHoldings = useMemo(() => {
+    const items: MarketCatalystItem[] = [];
+    for (const sym of uniqueTickers) {
+      const entry = catalystsByTicker[sym];
+      if (entry?.item) {
+        items.push(entry.item);
+      }
+    }
+    return items;
+  }, [uniqueTickers, catalystsByTicker]);
+
+  const events = useMemo(
+    () =>
+      buildHoldingsCatalystEvents(
+        enrichedHoldings,
+        liveQuotesByTicker,
+        catalystItemsForHoldings,
+        horizonDays,
+        now,
+      ),
+    [
+      enrichedHoldings,
+      liveQuotesByTicker,
+      catalystItemsForHoldings,
+      horizonDays,
+      now,
+    ],
+  );
+
+  const allHoldingsLoaded = useMemo(
+    () =>
+      uniqueTickers.length > 0 &&
+      uniqueTickers.every((sym) =>
+        Object.prototype.hasOwnProperty.call(catalystsByTicker, sym),
+      ),
+    [uniqueTickers, catalystsByTicker],
+  );
+
+  if (holdings.length === 0 || uniqueTickers.length === 0) {
+    return null;
+  }
+
+  // Still loading or silently omitted on API failure with no cached events
+  if (events.length === 0 && !allHoldingsLoaded) {
+    return null;
+  }
+
+  const effectiveHorizon =
+    typeof horizonDays === "number" &&
+    Number.isFinite(horizonDays) &&
+    horizonDays >= 0
+      ? horizonDays
+      : DEFAULT_CATALYST_HORIZON_DAYS;
+
+  // Loaded cleanly with 0 catalysts within horizon -> calm 1-line peace-of-mind ribbon
+  if (events.length === 0) {
+    return (
+      <section
+        data-testid="portfolio-catalyst-radar"
+        data-state="clear"
+        aria-label="My Holdings Catalyst Radar"
+        className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-4 py-2.5 shadow-xs"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+          <CalendarCheck2
+            className="size-3.5 shrink-0"
+            style={{ color: "var(--al-green-fg)" }}
+            aria-hidden="true"
+          />
+          <span
+            data-testid="catalyst-radar-clear-skies"
+            className="min-w-0 break-words font-medium"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            No holdings earnings or ex-dividend dates in the next{" "}
+            {effectiveHorizon} days · Clear skies
+          </span>
+        </div>
+      </section>
+    );
+  }
+
+  const ambushCount = events.filter((event) => event.isAmbushRisk).length;
+
+  function handleExportIcs() {
+    if (events.length === 0) return;
+    const icsContent = buildHoldingsCatalystIcs(events, now);
+    const filename = holdingsCatalystIcsFilename(now);
+    const downloaded = downloadHoldingsCatalystIcsFile(filename, icsContent);
+    playDeskSound("tick");
+
+    if (!mountedRef.current || !downloaded) return;
+    setSavedIcs(true);
+    if (icsTimerRef.current !== null) {
+      window.clearTimeout(icsTimerRef.current);
+    }
+    icsTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedIcs(false);
+      }
+      icsTimerRef.current = null;
+    }, 2000);
+  }
+
+  const seenArmStopTickers = new Set<string>();
+
+  return (
+    <section
+      data-testid="portfolio-catalyst-radar"
+      data-state="active"
+      aria-label="My Holdings Catalyst Radar"
+      className="min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-3.5"
+    >
+      {/* Header Row */}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <div
+            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
+            style={{
+              borderColor:
+                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
+              backgroundColor: "var(--al-gold-container)",
+              color: "var(--al-gold)",
+            }}
+          >
+            <CalendarClock className="size-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="al-eyebrow">
+                MY HOLDINGS CATALYST RADAR ({effectiveHorizon}D)
+              </span>
+              {ambushCount > 0 && (
+                <span
+                  data-testid="catalyst-radar-ambush-pill"
+                  role="status"
+                  className="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                  style={{
+                    backgroundColor: "var(--al-amber-bg)",
+                    color: "var(--al-amber-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+                  }}
+                >
+                  <AlertTriangle
+                    className="size-3 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {ambushCount} Earnings ≤14d · Verify Stop
+                  </span>
+                </span>
+              )}
+            </div>
+            <p
+              className="text-xs"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Upcoming earnings &amp; ex-dividend dates strictly for your held positions with illustrative ±8% move stakes.
+            </p>
+          </div>
+        </div>
+
+        {/* 1-Click RFC-5545 .ics Export */}
+        <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 items-center">
+          <button
+            type="button"
+            data-testid="portfolio-catalyst-ics-btn"
+            onClick={handleExportIcs}
+            title="Download RFC-5545 Calendar (.ics) with 08:30 HKT morning reminders for your holdings catalysts"
+            className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              savedIcs
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {savedIcs ? (
+              <span>✓ Saved .ics</span>
+            ) : (
+              <>
+                <CalendarPlus
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Export .ics</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Per-Event Crisp Rows */}
+      <div className="space-y-2">
+        {events.map((event) => {
+          const isEarnings = event.type === "earnings";
+          const showArmStop = !event.hasStopArmed && typeof onArmStop === "function";
+          const isFirstArmForTicker =
+            showArmStop && !seenArmStopTickers.has(event.ticker);
+          if (showArmStop) {
+            seenArmStopTickers.add(event.ticker);
+          }
+
+          return (
+            <div
+              key={`${event.ticker}-${event.type}`}
+              data-testid={`catalyst-radar-row-${event.ticker}-${event.type}`}
+              className="flex min-w-0 max-w-full flex-col gap-2 rounded-xl border bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+              style={{
+                borderColor: event.isAmbushRisk
+                  ? "color-mix(in srgb, var(--al-amber-bold) 36%, var(--al-outline))"
+                  : "var(--al-outline)",
+              }}
+            >
+              {/* Left: Ticker + Event Badge + Date + Stakes Caption */}
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Link
+                    href={`/tickers?ticker=${encodeURIComponent(event.ticker)}`}
+                    className="font-mono text-xs font-bold text-[var(--al-on-surface)] underline-offset-2 hover:text-[var(--al-gold)] hover:underline"
+                  >
+                    {event.ticker}
+                  </Link>
+
+                  <span
+                    data-testid={`catalyst-radar-badge-${event.ticker}-${event.type}`}
+                    data-ambush={event.isAmbushRisk ? "true" : "false"}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                      !event.isAmbushRisk &&
+                        "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
+                    )}
+                    style={
+                      event.isAmbushRisk
+                        ? {
+                            backgroundColor: "var(--al-amber-bg)",
+                            color: "var(--al-amber-fg)",
+                            borderColor:
+                              "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+                          }
+                        : { color: "var(--al-on-surface-muted)" }
+                    }
+                  >
+                    {isEarnings
+                      ? `Earnings in ${event.daysAway}d`
+                      : `Ex-Div in ${event.daysAway}d`}
+                  </span>
+
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {event.date}
+                  </span>
+
+                  {event.hasStopArmed && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
+                      }}
+                    >
+                      <ShieldCheck
+                        className="size-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Stop Armed</span>
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className="min-w-0 break-words font-mono text-[11px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {isEarnings && event.estimatedMove8PctLocal != null ? (
+                    <span>
+                      Hold {event.shares.toLocaleString("en-US")} sh · ±8% move
+                      ≈ ±
+                      {fmtWholeMoney(
+                        event.estimatedMove8PctLocal,
+                        event.currencyPrefix,
+                      )}
+                    </span>
+                  ) : (
+                    <span>
+                      Hold {event.shares.toLocaleString("en-US")} sh · Position{" "}
+                      {fmtWholeMoney(
+                        event.positionValueLocal,
+                        event.currencyPrefix,
+                      )}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Actions (print:hidden) */}
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
+                {showArmStop && (
+                  <button
+                    type="button"
+                    data-testid={
+                      isFirstArmForTicker
+                        ? `catalyst-radar-arm-stop-${event.ticker}`
+                        : `catalyst-radar-arm-stop-${event.ticker}-${event.type}`
+                    }
+                    onClick={() => onArmStop(event.ticker)}
+                    className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    <Bell className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Arm Stop</span>
+                  </button>
+                )}
+
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(event.ticker)}#trade-discipline-planner`}
+                  data-testid={`catalyst-radar-plan-link-${event.ticker}-${event.type}`}
+                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  Plan →
+                </Link>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

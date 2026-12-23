@@ -53,6 +53,8 @@ import {
   type HouseVerdictOutcomeContext,
 } from "@/components/HouseVerdictInspectDrawer";
 import { Skeleton } from "@/components/ui/skeleton";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 
 type PerformanceReportWithHorizon = PerformanceReport & {
@@ -1532,6 +1534,7 @@ function ZeroLookaheadBenchmarkProof({
   copyDisabled: boolean;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const magneticProofTileProps = useMagneticPointerProps<HTMLDivElement>();
 
   return (
     <section
@@ -1683,8 +1686,8 @@ function ZeroLookaheadBenchmarkProof({
         {BENCHMARK_PROOF_METRICS.map((item) => (
           <div
             key={item.label}
-            className="min-w-0 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
-            style={{ borderColor: "var(--al-outline)" }}
+            {...magneticProofTileProps}
+            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
           >
             <div className="text-[10px] font-bold uppercase leading-tight tracking-[0.05em] text-[var(--al-on-surface-muted)]">
               {item.label}
@@ -1748,6 +1751,7 @@ function clearAnalystFromLocation(): void {
 export default function PerformancePage() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
+  const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
   const [source, setSource] = useState("all");
   const [horizon, setHorizon] = useState("all");
   const [agent, setAgent] = useState<string>(() => readAnalystFromLocation());
@@ -1879,6 +1883,7 @@ export default function PerformancePage() {
         horizon;
 
   const handleToggleTicker = (ticker: string) => {
+    playDeskSound("tick");
     const normalized = ticker.trim().toUpperCase();
     setTickerSelection((prev) =>
       prev && prev.market === market && prev.symbol === normalized
@@ -1888,6 +1893,7 @@ export default function PerformancePage() {
   };
 
   const handleResetAllFilters = () => {
+    playDeskSound("tick");
     clearAnalystFromLocation();
     setAgent("");
     setHorizon("all");
@@ -2239,7 +2245,12 @@ export default function PerformancePage() {
               <button
                 key={value}
                 type="button"
-                onClick={() => setHorizon(value)}
+                onClick={() => {
+                  if (horizon !== value) {
+                    playDeskSound("tick");
+                  }
+                  setHorizon(value);
+                }}
                 aria-pressed={horizon === value}
                 data-active={horizon === value}
                 className="al-chip-btn"
@@ -2269,7 +2280,12 @@ export default function PerformancePage() {
               <button
                 key={item}
                 type="button"
-                onClick={() => setSource(item)}
+                onClick={() => {
+                  if (source !== item) {
+                    playDeskSound("tick");
+                  }
+                  setSource(item);
+                }}
                 aria-pressed={source === item}
                 data-active={source === item}
                 className="al-chip-btn"
@@ -2346,35 +2362,92 @@ export default function PerformancePage() {
         </p>
       ))}
 
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        <MetricChip
-          label="Active Dir. Hit"
-          hint="Hit rate on active directional BUY/SELL/BULLISH/BEARISH calls only — excludes flat HOLD/NEUTRAL and NO_EDGE abstentions."
-          value={pct(data.directional_hit_rate ?? data.hit_rate)}
-          sub={
-            data.counts.directional_scored != null
-              ? `${data.counts.directional_correct ?? 0}/${data.counts.directional_scored} active`
-              : `${data.counts.correct}/${data.counts.scored} scored`
-          }
-        />
-        <MetricChip
-          label="Coverage"
-          hint="Share of resolved calls where the analyst took an active directional view vs holding or abstaining."
-          value={pct(data.coverage_rate, 0)}
-          sub={
-            data.counts.abstained
-              ? `${data.counts.abstained} NO_EDGE · ${data.counts.neutral_scored ?? 0} hold`
-              : `${data.counts.neutral_scored ?? 0} range-bound`
-          }
-        />
-        <MetricChip label="Overall Hit" value={pct(data.hit_rate)} sub={`${data.counts.correct}/${data.counts.scored} total`} />
-        <MetricChip
-          label="95% interval"
-          value={data.wilson_low == null ? "—" : `${pct(data.wilson_low, 0)}–${pct(data.wilson_high, 0)}`}
-          sub={data.significant ? "Differs from a coin flip" : "Not yet significant"}
-        />
-        <MetricChip label="Followed return" value={points(data.avg_followed_return_pct)} sub="Average, long or short the call" />
-        <MetricChip label="Excess vs benchmark" value={points(data.avg_excess_followed_pct)} sub="Same window as the index" />
+      <section
+        aria-label="Key performance metrics"
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
+      >
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Active Dir. Hit"
+            hint="Hit rate on active directional BUY/SELL/BULLISH/BEARISH calls only — excludes flat HOLD/NEUTRAL and NO_EDGE abstentions."
+            value={pct(data.directional_hit_rate ?? data.hit_rate)}
+            sub={
+              data.counts.directional_scored != null
+                ? `${data.counts.directional_correct ?? 0}/${data.counts.directional_scored} active`
+                : `${data.counts.correct}/${data.counts.scored} scored`
+            }
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Coverage"
+            hint="Share of resolved calls where the analyst took an active directional view vs holding or abstaining."
+            value={pct(data.coverage_rate, 0)}
+            sub={
+              data.counts.abstained
+                ? `${data.counts.abstained} NO_EDGE · ${data.counts.neutral_scored ?? 0} hold`
+                : `${data.counts.neutral_scored ?? 0} range-bound`
+            }
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Overall Hit"
+            value={pct(data.hit_rate)}
+            sub={`${data.counts.correct}/${data.counts.scored} total`}
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="95% interval"
+            value={data.wilson_low == null ? "—" : `${pct(data.wilson_low, 0)}–${pct(data.wilson_high, 0)}`}
+            sub={data.significant ? "Differs from a coin flip" : "Not yet significant"}
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Followed return"
+            value={points(data.avg_followed_return_pct)}
+            sub="Average, long or short the call"
+          />
+        </div>
+        <div
+          data-testid="performance-kpi-tile"
+          {...magneticKpiProps}
+          className="al-magnetic-card al-print-block overflow-visible rounded-[var(--al-radius-chip)] border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+        >
+          <MetricChip
+            className="h-full border-0 bg-transparent"
+            label="Excess vs benchmark"
+            value={points(data.avg_excess_followed_pct)}
+            sub="Same window as the index"
+          />
+        </div>
       </section>
 
       <ActiveFilterBanner
@@ -2441,6 +2514,7 @@ export default function PerformancePage() {
           rows={data.by_agent}
           activeKey={trimmedAgent || undefined}
           onSelect={(key) => {
+            playDeskSound("tick");
             const isClearing =
               trimmedAgent.toLowerCase() === key.trim().toLowerCase();
             if (isClearing) {
@@ -2459,6 +2533,7 @@ export default function PerformancePage() {
           onSelect={(key) => {
             const normalized = key.trim().toLowerCase();
             if (normalized !== "analyst" && normalized !== "house") return;
+            playDeskSound("tick");
             setSource((prev) => (prev === normalized ? "all" : normalized));
           }}
           testId="breakdown-by-source"
@@ -2471,6 +2546,7 @@ export default function PerformancePage() {
             onSelect={(key) => {
               const mapped = normalizeHorizonKey(key);
               if (!mapped) return;
+              playDeskSound("tick");
               setHorizon((prev) => (prev === mapped ? "all" : mapped));
             }}
             testId="breakdown-by-horizon"

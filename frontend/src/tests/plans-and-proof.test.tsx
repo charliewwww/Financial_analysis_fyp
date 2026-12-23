@@ -1791,3 +1791,91 @@ describe("Cycle 72C Practical Problem-Solver Suite, Magnetic Specular Craft & De
     expect(typeof PlansModule.default).toBe("function");
   });
 });
+
+describe("Cycle 75C Milestone Commercial Proof & Solid Editorial Surfaces", () => {
+  it("surfaces Cycles 72–75 power features across the Practical Problem-Solver Suite and Copy Executive Brief Markdown with zero legacy .al-glass containers", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      const { container } = renderWithProviders(<PlansPage />);
+
+      // Zero legacy translucent .al-glass containers remain anywhere on /plans
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      const suite = screen.getByTestId("plans-problem-solver-suite");
+      expect(suite).toHaveTextContent("1,600+ Tests");
+
+      const portfolioCard = within(suite).getByTestId(
+        "problem-solver-card-portfolio-copilot",
+      );
+      expect(portfolioCard).toHaveTextContent(
+        "Portfolio Stress-Test & FX Shock Simulator (-15%..+15%, Split US/HKEX, USD/HKD peg)",
+      );
+      expect(portfolioCard).toHaveTextContent("1-Click Futu/IBKR CSV Import/Export");
+      expect(portfolioCard).toHaveTextContent(
+        "Portfolio Exposure & Concentration Guard (>30% cap + Compare Top 2)",
+      );
+      expect(portfolioCard).toHaveTextContent(
+        "Privacy-Safe Hide $ (% only) 1200×630 Health PNG Card",
+      );
+      expect(portfolioCard).toHaveTextContent(
+        "Personal Holdings Earnings Ambush Radar + .ics Calendar Export",
+      );
+
+      const buyGateCard = within(suite).getByTestId(
+        "problem-solver-card-anti-fomo-buy-gate",
+      );
+      expect(buyGateCard).toHaveTextContent(
+        "Sticky Decision Desk Jump Bar (B/P shortcuts)",
+      );
+      expect(buyGateCard).toHaveTextContent(
+        "Contextual 250ms Hover Peek Cards across /, /list, /signals, /sectors & /supply-chain",
+      );
+
+      const queueCard = within(suite).getByTestId(
+        "problem-solver-card-daily-queue-streak-drift",
+      );
+      expect(queueCard).toHaveTextContent(
+        "Shareable 1200×630 Discipline Streak Certificate PNG Card",
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain(
+        "Portfolio Stress-Test & FX Shock Simulator (`-15%..+15%`, Split US/HKEX, USD/HKD peg)",
+      );
+      expect(briefMd).toContain("1-Click Futu/IBKR CSV Import/Export");
+      expect(briefMd).toContain(
+        "Portfolio Exposure & Concentration Guard (`>30%` cap + `Compare Top 2`)",
+      );
+      expect(briefMd).toContain("Privacy-Safe `Hide $ (% only)` `1200×630` Health PNG Card");
+      expect(briefMd).toContain(
+        "Personal Holdings Earnings Ambush Radar + `.ics` Calendar Export",
+      );
+      expect(briefMd).toContain("Sticky Decision Desk Jump Bar (`B`/`P` shortcuts)");
+      expect(briefMd).toContain("Contextual `250ms` Hover Peek Cards");
+      expect(briefMd).toContain("`/sectors`, and `/supply-chain`");
+      expect(briefMd).toContain(
+        "Shareable `1200×630` Discipline Streak Certificate PNG Card",
+      );
+      expect(briefMd).toContain("`1,600+` automated tests across `59+` frontend files");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});
