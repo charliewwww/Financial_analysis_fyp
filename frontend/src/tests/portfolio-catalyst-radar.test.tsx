@@ -446,6 +446,96 @@ describe("buildHoldingsCatalystEvents pure logic", () => {
     expect(ics).toContain("NVDA Earnings (Verify Stop)");
     expect(ics).toContain("MSFT Earnings");
   });
+
+  it("Cycle 75 QA P2 regression: selects upcoming dividend_date labeled Dividend Today when ex_dividend_date is in the past, prefers upcoming ex_dividend_date, and skips stale dividend events when both dates are past", () => {
+    const now = new Date("2026-12-23T12:00:00Z");
+    const holdings: PortfolioCatalystHoldingInput[] = [
+      { ticker: "NVDA", shares: 15, avgCost: 136.5, currency: "USD" },
+      { ticker: "MSFT", shares: 10, avgCost: 438, currency: "USD" },
+      { ticker: "0700.HK", shares: 200, avgCost: 352, currency: "HKD" },
+      { ticker: "1299.HK", shares: 1000, avgCost: 68.5, currency: "HKD" },
+    ];
+
+    const events = buildHoldingsCatalystEvents(
+      holdings,
+      { NVDA: 150, MSFT: 445, "0700.HK": 395, "1299.HK": 72 },
+      [
+        // Exact Cycle 75 Live QA bug: past ex_dividend_date + today's dividend_date
+        makeCatalyst({
+          ticker: "NVDA",
+          ex_dividend_date: "2026-12-02",
+          dividend_date: "2026-12-23",
+          days_to_dividend: 0,
+          event_risk_level: "dividend_soon",
+        }),
+        // Past ex_dividend_date + future dividend_date (+5d) -> "Dividend"
+        makeCatalyst({
+          ticker: "MSFT",
+          ex_dividend_date: "2026-12-10",
+          dividend_date: "2026-12-28",
+          days_to_dividend: 5,
+          event_risk_level: "dividend_soon",
+        }),
+        // Upcoming ex_dividend_date (>= today) -> preferred as "Ex-Div"
+        makeCatalyst({
+          ticker: "0700.HK",
+          ex_dividend_date: "2026-12-30",
+          dividend_date: "2027-01-20",
+          days_to_dividend: 7,
+          event_risk_level: "dividend_soon",
+        }),
+        // BOTH ex_dividend_date and dividend_date strictly in the past -> skipped cleanly!
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2026-12-01",
+          dividend_date: "2026-12-15",
+          days_to_dividend: 0,
+          event_risk_level: "dividend_soon",
+        }),
+      ],
+      45,
+      now,
+    );
+
+    expect(events).toHaveLength(3);
+    expect(events.find((e) => e.ticker === "1299.HK")).toBeUndefined();
+
+    const nvdaDiv = events.find((e) => e.ticker === "NVDA");
+    expect(nvdaDiv).toMatchObject({
+      ticker: "NVDA",
+      type: "dividend",
+      dividendKind: "dividend",
+      eventLabel: "Dividend",
+      date: "2026-12-23",
+      daysAway: 0,
+    });
+
+    const msftDiv = events.find((e) => e.ticker === "MSFT");
+    expect(msftDiv).toMatchObject({
+      ticker: "MSFT",
+      type: "dividend",
+      dividendKind: "dividend",
+      eventLabel: "Dividend",
+      date: "2026-12-28",
+      daysAway: 5,
+    });
+
+    const tencentDiv = events.find((e) => e.ticker === "0700.HK");
+    expect(tencentDiv).toMatchObject({
+      ticker: "0700.HK",
+      type: "dividend",
+      dividendKind: "ex_dividend",
+      eventLabel: "Ex-Div",
+      date: "2026-12-30",
+      daysAway: 7,
+    });
+
+    // ICS export reflects Dividend (not Ex-Dividend) for NVDA pay date 2026-12-23
+    const ics = buildHoldingsCatalystIcs(events, now);
+    expect(ics).toContain("DTSTART;TZID=Asia/Hong_Kong:20261223T083000\r\n");
+    expect(ics).toContain("SUMMARY:MarketPulse Holdings Radar: NVDA Dividend\r\n");
+    expect(ics).not.toContain("20261202");
+  });
 });
 
 // ── 2. PortfolioCatalystRadar Component Tests ────────────────────────────────
@@ -698,6 +788,71 @@ describe("PortfolioCatalystRadar component", () => {
     expect(radar.className).not.toContain("al-glass");
     expect(
       screen.queryByTestId("portfolio-catalyst-ics-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Dividend Today with 2026-12-23 (NOT past ex_dividend_date 2026-12-02) for NVDA on 2026-12-23 and skips stale all-past dividend items", async () => {
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          ex_dividend_date: "2026-12-02",
+          dividend_date: "2026-12-23",
+          days_to_dividend: 0,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "MSFT",
+          ex_dividend_date: "2026-12-01",
+          dividend_date: "2026-12-29",
+          days_to_dividend: 6,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2026-11-20",
+          dividend_date: "2026-12-10",
+          days_to_dividend: 0,
+          event_risk_level: "dividend_soon",
+        }),
+      ],
+    });
+
+    render(
+      <PortfolioCatalystRadar
+        holdings={[
+          { ticker: "NVDA", shares: 15, avgCost: 136.5, currency: "USD" },
+          { ticker: "MSFT", shares: 10, avgCost: 438, currency: "USD" },
+          { ticker: "1299.HK", shares: 1000, avgCost: 68.5, currency: "HKD" },
+        ]}
+        liveQuotesByTicker={{ NVDA: 150, MSFT: 445, "1299.HK": 72 }}
+        now={new Date("2026-12-23T12:00:00Z")}
+      />,
+    );
+
+    const nvdaRow = await screen.findByTestId(
+      "catalyst-radar-row-NVDA-dividend",
+    );
+    const nvdaBadge = screen.getByTestId(
+      "catalyst-radar-badge-NVDA-dividend",
+    );
+    expect(nvdaBadge).toHaveTextContent("Dividend Today");
+    expect(nvdaRow).toHaveTextContent("2026-12-23");
+    expect(nvdaRow).not.toHaveTextContent("2026-12-02");
+    expect(nvdaRow).not.toHaveTextContent("Ex-Div");
+
+    const msftBadge = screen.getByTestId(
+      "catalyst-radar-badge-MSFT-dividend",
+    );
+    expect(msftBadge).toHaveTextContent("Dividend in 6d");
+    expect(
+      screen.getByTestId("catalyst-radar-row-MSFT-dividend"),
+    ).toHaveTextContent("2026-12-29");
+
+    // 1299.HK had both dates in the past -> skipped cleanly!
+    expect(
+      screen.queryByTestId("catalyst-radar-row-1299.HK-dividend"),
     ).not.toBeInTheDocument();
   });
 

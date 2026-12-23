@@ -19,12 +19,16 @@ export const DISCIPLINE_STREAK_WATERMARK =
 export const PORTFOLIO_HEALTH_WATERMARK =
   "Disciplined HKEX & US Portfolio Co-Pilot · MarketPulse · Not financial advice";
 
+export const COMPARE_CARD_WATERMARK =
+  "Audited 4-Desk Consensus Comparison · MarketPulse · Not financial advice";
+
 export type ShareCardKind =
   | "plan"
   | "buy-check"
   | "scorecard"
   | "discipline-streak"
-  | "portfolio-health";
+  | "portfolio-health"
+  | "compare";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -189,6 +193,43 @@ export interface PortfolioHealthShareCardInput {
   now?: Date;
 }
 
+export interface CompareSideShareCardLeg {
+  ticker: string;
+  companyName?: string | null;
+  market?: "US" | "HKEX";
+  currencyPrefix?: "$" | "HK$";
+  signal?:
+    | "BULLISH"
+    | "NEUTRAL"
+    | "BEARISH"
+    | "MIXED"
+    | "NONE"
+    | string
+    | null;
+  spot?: number | null;
+  change1dPct?: number | null;
+  move1dLabel?: string | null;
+  isGap?: boolean;
+  conviction?: number | null;
+  evidencePct?: number | null;
+  bullishCount?: number;
+  neutralCount?: number;
+  bearishCount?: number;
+  keyCatalyst?: string | null;
+  keyEdge?: string | null;
+  spotRr?: number | null;
+  isWinner?: boolean;
+}
+
+export interface CompareShareCardInput {
+  legA: CompareSideShareCardLeg;
+  legB: CompareSideShareCardLeg;
+  winnerTicker?: string | null;
+  edgeTag?: string | null;
+  edgeHeadline?: string | null;
+  now?: Date;
+}
+
 const FONT_SANS =
   "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const FONT_MONO =
@@ -295,6 +336,27 @@ export function disciplineStreakShareCardFilename(
 export function portfolioHealthShareCardFilename(now?: Date): string {
   const safeStamp = formatHktDateStamp(now).slice(0, 10);
   return `marketpulse-portfolio-health-${safeStamp}.png`;
+}
+
+function sanitizeCompareTickerSlug(ticker: string, fallback: string): string {
+  const normalized = ticker
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return normalized || fallback;
+}
+
+/** Build a clean download filename for the Head-to-Head Compare PNG card: `marketpulse-compare-NVDA-vs-0700-HK-YYYY-MM-DD.png`. */
+export function compareShareCardFilename(
+  tickerA: string,
+  tickerB: string,
+  now?: Date,
+): string {
+  const slugA = sanitizeCompareTickerSlug(tickerA, "LEGA");
+  const slugB = sanitizeCompareTickerSlug(tickerB, "LEGB");
+  const safeStamp = formatHktDateStamp(now).slice(0, 10);
+  return `marketpulse-compare-${slugA}-vs-${slugB}-${safeStamp}.png`;
 }
 
 function round2(value: number): number {
@@ -1761,6 +1823,519 @@ export async function downloadPortfolioHealthShareCardPng(
 ): Promise<boolean> {
   const svg = buildPortfolioHealthShareCardSvg(input);
   const filename = portfolioHealthShareCardFilename(input.now);
+  return downloadShareCardPng(svg, filename);
+}
+
+function stripCompareCitations(raw: string): string {
+  return raw
+    .replace(/\s*\[SOURCE:[^\]]*\]/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeCompareSignalBadge(
+  raw: string | null | undefined,
+): "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  if (upper === "MIXED") return "MIXED";
+  return "NEUTRAL";
+}
+
+function compareSignalTone(
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED",
+): { bg: string; border: string; color: string } {
+  if (signal === "BULLISH") {
+    return {
+      bg: COLORS.emeraldBg,
+      border: COLORS.emeraldBorder,
+      color: COLORS.emeraldText,
+    };
+  }
+  if (signal === "BEARISH") {
+    return {
+      bg: COLORS.crimsonBg,
+      border: COLORS.crimsonBorder,
+      color: COLORS.crimsonText,
+    };
+  }
+  if (signal === "MIXED") {
+    return {
+      bg: COLORS.amberBg,
+      border: COLORS.amberBorder,
+      color: COLORS.amberText,
+    };
+  }
+  return {
+    bg: COLORS.panelDeep,
+    border: COLORS.frameSoft,
+    color: COLORS.textSecondary,
+  };
+}
+
+function resolveCompareMovePill(leg: CompareSideShareCardLeg): {
+  label: string;
+  bg: string;
+  border: string;
+  color: string;
+} | null {
+  const explicitLabel = leg.move1dLabel?.trim();
+  if (explicitLabel) {
+    const isGap = leg.isGap === true || /^gap\b/i.test(explicitLabel);
+    if (isGap) {
+      return {
+        label: explicitLabel,
+        bg: COLORS.amberBg,
+        border: COLORS.amberBorder,
+        color: COLORS.amberText,
+      };
+    }
+    const isPositive =
+      typeof leg.change1dPct === "number" && Number.isFinite(leg.change1dPct)
+        ? leg.change1dPct > 0
+        : explicitLabel.includes("+");
+    const isNegative =
+      typeof leg.change1dPct === "number" && Number.isFinite(leg.change1dPct)
+        ? leg.change1dPct < 0
+        : explicitLabel.includes("-");
+    if (isPositive) {
+      return {
+        label: explicitLabel,
+        bg: COLORS.emeraldBg,
+        border: COLORS.emeraldBorder,
+        color: COLORS.emeraldText,
+      };
+    }
+    if (isNegative) {
+      return {
+        label: explicitLabel,
+        bg: COLORS.crimsonBg,
+        border: COLORS.crimsonBorder,
+        color: COLORS.crimsonText,
+      };
+    }
+    return {
+      label: explicitLabel,
+      bg: COLORS.panel,
+      border: COLORS.frameSoft,
+      color: COLORS.textSecondary,
+    };
+  }
+
+  if (typeof leg.change1dPct !== "number" || !Number.isFinite(leg.change1dPct)) {
+    return null;
+  }
+
+  const rounded1 =
+    (Math.sign(leg.change1dPct) *
+      Math.round((Math.abs(leg.change1dPct) + Number.EPSILON) * 10)) /
+    10;
+  const normalized = Math.abs(rounded1) < 0.05 ? 0 : rounded1;
+  const sign = normalized > 0 ? "+" : normalized < 0 ? "-" : "";
+  const absFixed = Math.abs(normalized).toFixed(1);
+  const isGap = leg.isGap === true || Math.abs(normalized) >= 3.0;
+  const label = isGap ? `Gap ${sign}${absFixed}%` : `1D ${sign}${absFixed}%`;
+
+  if (isGap) {
+    return {
+      label,
+      bg: COLORS.amberBg,
+      border: COLORS.amberBorder,
+      color: COLORS.amberText,
+    };
+  }
+  if (normalized > 0) {
+    return {
+      label,
+      bg: COLORS.emeraldBg,
+      border: COLORS.emeraldBorder,
+      color: COLORS.emeraldText,
+    };
+  }
+  if (normalized < 0) {
+    return {
+      label,
+      bg: COLORS.crimsonBg,
+      border: COLORS.crimsonBorder,
+      color: COLORS.crimsonText,
+    };
+  }
+  return {
+    label,
+    bg: COLORS.panel,
+    border: COLORS.frameSoft,
+    color: COLORS.textSecondary,
+  };
+}
+
+interface NormalizedCompareLeg {
+  ticker: string;
+  companyName: string;
+  market: "US" | "HKEX";
+  currencyPrefix: "$" | "HK$";
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
+  spot: number | null;
+  movePill: { label: string; bg: string; border: string; color: string } | null;
+  conviction: number | null;
+  evidencePct: number | null;
+  bullishCount: number;
+  neutralCount: number;
+  bearishCount: number;
+  keyEdge: string;
+  spotRr: number | null;
+}
+
+function normalizeCompareLeg(
+  leg: CompareSideShareCardLeg,
+  fallbackTicker: string,
+): NormalizedCompareLeg {
+  const ticker = leg.ticker?.trim().toUpperCase() || fallbackTicker;
+  const market: "US" | "HKEX" =
+    leg.market === "HKEX" || leg.market === "US"
+      ? leg.market
+      : leg.currencyPrefix === "HK$" || ticker.endsWith(".HK")
+        ? "HKEX"
+        : "US";
+  const currencyPrefix: "$" | "HK$" =
+    leg.currencyPrefix === "HK$" || leg.currencyPrefix === "$"
+      ? leg.currencyPrefix
+      : market === "HKEX"
+        ? "HK$"
+        : "$";
+  const companyName =
+    leg.companyName?.trim() || (market === "HKEX" ? "HKEX Equity" : "US Equity");
+  const signal = normalizeCompareSignalBadge(leg.signal);
+  const spot =
+    typeof leg.spot === "number" && Number.isFinite(leg.spot) && leg.spot > 0
+      ? leg.spot
+      : null;
+  const conviction =
+    typeof leg.conviction === "number" && Number.isFinite(leg.conviction)
+      ? Math.max(0, Math.min(5, Math.round(leg.conviction * 10) / 10))
+      : null;
+  const evidencePct =
+    typeof leg.evidencePct === "number" && Number.isFinite(leg.evidencePct)
+      ? Math.max(0, Math.min(100, Math.round(leg.evidencePct)))
+      : null;
+  const spotRr =
+    typeof leg.spotRr === "number" &&
+    Number.isFinite(leg.spotRr) &&
+    leg.spotRr > 0
+      ? leg.spotRr
+      : null;
+  const rawEdge = leg.keyEdge?.trim() || leg.keyCatalyst?.trim() || "";
+  const cleanedEdge = rawEdge ? stripCompareCitations(rawEdge) : "";
+
+  return {
+    ticker,
+    companyName,
+    market,
+    currencyPrefix,
+    signal,
+    spot,
+    movePill: resolveCompareMovePill(leg),
+    conviction,
+    evidencePct,
+    bullishCount: clampNonNegativeInt(leg.bullishCount, 0),
+    neutralCount: clampNonNegativeInt(leg.neutralCount, 0),
+    bearishCount: clampNonNegativeInt(leg.bearishCount, 0),
+    keyEdge: cleanedEdge || "Awaiting specialist catalyst summary",
+    spotRr,
+  };
+}
+
+function buildDefaultWinnerReason(
+  winner: NormalizedCompareLeg,
+  loser: NormalizedCompareLeg,
+): string {
+  const edges: string[] = [];
+  if (
+    winner.conviction != null &&
+    (loser.conviction == null || winner.conviction - loser.conviction >= 0.05)
+  ) {
+    edges.push("4-Desk Conviction");
+  }
+  if (
+    winner.evidencePct != null &&
+    (loser.evidencePct == null || winner.evidencePct > loser.evidencePct)
+  ) {
+    edges.push("Evidence");
+  }
+  if (winner.bullishCount > loser.bullishCount) {
+    edges.push("Desk Alignment");
+  }
+  if (edges.length === 0) return "Stronger 4-Desk Consensus";
+  if (edges.length === 1) return `Higher ${edges[0]}`;
+  if (edges.length === 2) return `Higher ${edges[0]} & ${edges[1]}`;
+  return `Higher ${edges[0]}, ${edges[1]} & ${edges[2]}`;
+}
+
+function renderCompareLegColumn(params: {
+  side: "A" | "B";
+  x: number;
+  leg: NormalizedCompareLeg;
+  isWinner: boolean;
+}): string {
+  const { side, x, leg, isWinner } = params;
+  const cardY = 142;
+  const cardW = 534;
+  const cardH = 410;
+  const innerX = x + 24;
+  const innerW = cardW - 48; // 486px
+  const rightEdge = innerX + innerW;
+
+  const signalTone = compareSignalTone(leg.signal);
+  const marketTone =
+    leg.market === "HKEX"
+      ? {
+          bg: COLORS.goldSoftBg,
+          border: COLORS.goldSoftBorder,
+          color: COLORS.goldText,
+        }
+      : {
+          bg: COLORS.skyBg,
+          border: COLORS.skyBorder,
+          color: COLORS.sky,
+        };
+
+  const marketPillW = leg.market === "HKEX" ? 64 : 50;
+  const marketPillX = rightEdge - marketPillW;
+
+  const winnerPillW = 78;
+  const winnerPillX = marketPillX - winnerPillW - 8;
+
+  const stancePillW = Math.max(92, estimatePillWidth(leg.signal, 12, 26));
+  const stancePillX = rightEdge - stancePillW;
+
+  const spotText =
+    leg.spot != null ? fmtPrice(leg.spot, leg.currencyPrefix) : "—";
+  const spotLabel =
+    leg.spotRr != null
+      ? `LIVE SPOT · R:R ${leg.spotRr.toFixed(1)}:1`
+      : "LIVE SPOT";
+
+  const movePillW = leg.movePill
+    ? Math.min(144, Math.max(88, estimatePillWidth(leg.movePill.label, 11.5, 22)))
+    : 0;
+  const movePillX = rightEdge - 14 - movePillW;
+
+  const convText = leg.conviction != null ? `${leg.conviction.toFixed(1)}/5` : "—/5";
+  const evText = leg.evidencePct != null ? `${leg.evidencePct}%` : "—";
+  const kpiTileW = 237;
+  const kpiGap = 12;
+
+  const cardBorder = isWinner ? COLORS.gold : COLORS.frame;
+  const cardStrokeWidth = isWinner ? "1.6" : "1.1";
+
+  return [
+    `  <g id="compare-leg-${side}" data-compare-leg="${side}" data-ticker="${escapeXml(leg.ticker)}" data-winner="${isWinner ? "true" : "false"}">`,
+    `    <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="14" fill="${COLORS.panel}" stroke="${cardBorder}" stroke-width="${cardStrokeWidth}" />`,
+    isWinner
+      ? `    <rect x="${x + 16}" y="${cardY}" width="${cardW - 32}" height="3" rx="1.5" fill="${COLORS.gold}" />`
+      : "",
+    `    <!-- Leg Header: Role, Winner Badge, Market Pill -->`,
+    `    <text x="${innerX}" y="${cardY + 32}" fill="${isWinner ? COLORS.goldText : COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.4">${side === "A" ? "LEG A · PRIMARY" : "LEG B · PEER"}</text>`,
+    isWinner
+      ? renderPill({
+          x: winnerPillX,
+          y: cardY + 15,
+          width: winnerPillW,
+          height: 24,
+          text: "★ EDGE",
+          bg: COLORS.goldSoftBg,
+          border: COLORS.gold,
+          color: COLORS.goldText,
+          fontSize: 10.5,
+        })
+      : "",
+    renderPill({
+      x: marketPillX,
+      y: cardY + 15,
+      width: marketPillW,
+      height: 24,
+      text: leg.market,
+      bg: marketTone.bg,
+      border: marketTone.border,
+      color: marketTone.color,
+      fontSize: 10.5,
+    }),
+    `    <!-- Ticker + Signal Stance Badge -->`,
+    `    <text x="${innerX}" y="${cardY + 78}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="34" font-weight="800" letter-spacing="-0.8">${truncateAndEscape(leg.ticker, 13)}</text>`,
+    renderPill({
+      x: stancePillX,
+      y: cardY + 50,
+      width: stancePillW,
+      height: 30,
+      text: leg.signal,
+      bg: signalTone.bg,
+      border: signalTone.border,
+      color: signalTone.color,
+      fontSize: 12,
+    }),
+    `    <text x="${innerX}" y="${cardY + 104}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="14" font-weight="600">${truncateAndEscape(leg.companyName, 44)}</text>`,
+    ``,
+    `    <!-- Live Spot + 1D % / Gap Strip -->`,
+    `    <rect x="${innerX}" y="${cardY + 120}" width="${innerW}" height="52" rx="10" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${innerX + 16}" y="${cardY + 138}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="1.2">${escapeXml(spotLabel)}</text>`,
+    `    <text x="${innerX + 16}" y="${cardY + 163}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="22" font-weight="800">${truncateAndEscape(spotText, 18)}</text>`,
+    leg.movePill
+      ? renderPill({
+          x: movePillX,
+          y: cardY + 133,
+          width: movePillW,
+          height: 26,
+          text: leg.movePill.label,
+          bg: leg.movePill.bg,
+          border: leg.movePill.border,
+          color: leg.movePill.color,
+          fontSize: 11.5,
+        })
+      : "",
+    ``,
+    `    <!-- 4-Desk Conviction & Audited Evidence -->`,
+    `    <rect x="${innerX}" y="${cardY + 184}" width="${kpiTileW}" height="70" rx="10" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${innerX + 16}" y="${cardY + 206}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="1.2">4-DESK CONVICTION</text>`,
+    `    <text x="${innerX + 16}" y="${cardY + 240}" fill="${isWinner ? COLORS.goldText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="26" font-weight="800">${escapeXml(convText)}</text>`,
+    ``,
+    `    <rect x="${innerX + kpiTileW + kpiGap}" y="${cardY + 184}" width="${kpiTileW}" height="70" rx="10" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${innerX + kpiTileW + kpiGap + 16}" y="${cardY + 206}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="1.2">AUDITED EVIDENCE</text>`,
+    `    <text x="${innerX + kpiTileW + kpiGap + 16}" y="${cardY + 240}" fill="${leg.evidencePct != null && leg.evidencePct >= 80 ? COLORS.emeraldText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="26" font-weight="800">${escapeXml(evText)}</text>`,
+    ``,
+    `    <!-- 4-Desk Split Strip -->`,
+    `    <rect x="${innerX}" y="${cardY + 266}" width="${innerW}" height="44" rx="10" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${innerX + 16}" y="${cardY + 292}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.2">4-DESK SPLIT</text>`,
+    `    <text x="${rightEdge - 16}" y="${cardY + 292}" text-anchor="end" font-family="${FONT_MONO}" font-size="13.5" font-weight="700"><tspan fill="${COLORS.emeraldText}">${leg.bullishCount} Bull</tspan><tspan fill="${COLORS.textSubtle}"> · </tspan><tspan fill="${COLORS.textSecondary}">${leg.neutralCount} Hold</tspan><tspan fill="${COLORS.textSubtle}"> · </tspan><tspan fill="${COLORS.crimsonText}">${leg.bearishCount} Bear</tspan></text>`,
+    ``,
+    `    <!-- 1-Line Key Edge / Catalyst -->`,
+    `    <rect x="${innerX}" y="${cardY + 322}" width="${innerW}" height="70" rx="10" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <rect x="${innerX}" y="${cardY + 332}" width="3.5" height="50" rx="1.75" fill="${isWinner ? COLORS.gold : COLORS.emerald}" />`,
+    `    <text x="${innerX + 16}" y="${cardY + 344}" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="10" font-weight="700" letter-spacing="1.2">KEY EDGE / CATALYST</text>`,
+    `    <text x="${innerX + 16}" y="${cardY + 373}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="13.5" font-weight="500">${truncateAndEscape(leg.keyEdge, 56)}</text>`,
+    `  </g>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * 6. Head-to-Head 4-Desk Institutional Compare Share Card (1200×630 SVG).
+ */
+export function buildCompareShareCardSvg(
+  input: CompareShareCardInput,
+): string {
+  const legA = normalizeCompareLeg(input.legA, "LEGA");
+  const legB = normalizeCompareLeg(input.legB, "LEGB");
+
+  let winnerTicker: string | null = null;
+  if (typeof input.winnerTicker === "string" && input.winnerTicker.trim()) {
+    winnerTicker = input.winnerTicker.trim().toUpperCase();
+  } else if (input.winnerTicker === undefined) {
+    if (input.legA.isWinner && !input.legB.isWinner) {
+      winnerTicker = legA.ticker;
+    } else if (input.legB.isWinner && !input.legA.isWinner) {
+      winnerTicker = legB.ticker;
+    }
+  }
+
+  const legAWins = winnerTicker !== null && winnerTicker === legA.ticker;
+  const legBWins = winnerTicker !== null && winnerTicker === legB.ticker;
+  const hasWinner = winnerTicker !== null;
+
+  const isEvenDecision =
+    !hasWinner && Boolean(input.edgeTag && /even/i.test(input.edgeTag));
+
+  const customHeadline = input.edgeHeadline?.trim()
+    ? stripCompareCitations(input.edgeHeadline)
+    : "";
+
+  let verdictBadgeText: string;
+  let verdictDetailText: string;
+  if (hasWinner) {
+    verdictBadgeText = `EDGE WINNER · ${winnerTicker}`;
+    if (customHeadline) {
+      verdictDetailText = customHeadline;
+    } else {
+      const winLeg = legBWins ? legB : legA;
+      const loseLeg = legBWins ? legA : legB;
+      verdictDetailText = buildDefaultWinnerReason(winLeg, loseLeg);
+    }
+  } else if (isEvenDecision) {
+    verdictBadgeText = "EVENLY MATCHED";
+    verdictDetailText = customHeadline || "Review Both Legs";
+  } else {
+    verdictBadgeText = "SPLIT DECISION";
+    verdictDetailText = customHeadline || "Review Both Legs";
+  }
+
+  const verdictBadgeW = Math.min(
+    330,
+    Math.max(154, estimatePillWidth(verdictBadgeText, 12, 28)),
+  );
+  const verdictDetailX = 68 + verdictBadgeW + 16;
+  const verdictMaxChars = Math.max(
+    40,
+    Math.floor((1132 - verdictDetailX) / 8.8),
+  );
+
+  const bannerBg = hasWinner ? COLORS.goldSoftBg : COLORS.panel;
+  const bannerBorder = hasWinner ? COLORS.gold : COLORS.goldSoftBorder;
+  const bannerAccent = hasWinner ? COLORS.gold : COLORS.amber;
+
+  const bodySvg = [
+    `  <!-- Prominent Edge Winner / Split Verdict Banner -->`,
+    `  <g id="compare-verdict-banner" data-winner="${escapeXml(winnerTicker ?? "NONE")}">`,
+    `    <rect x="48" y="66" width="1104" height="60" rx="12" fill="${bannerBg}" stroke="${bannerBorder}" stroke-width="1.3" />`,
+    `    <rect x="48" y="74" width="4" height="44" rx="2" fill="${bannerAccent}" />`,
+    renderPill({
+      x: 68,
+      y: 82,
+      width: verdictBadgeW,
+      height: 28,
+      text: verdictBadgeText,
+      bg: hasWinner ? COLORS.panelDeep : COLORS.amberBg,
+      border: hasWinner ? COLORS.gold : COLORS.amberBorder,
+      color: hasWinner ? COLORS.goldText : COLORS.amberText,
+      fontSize: 11.5,
+    }),
+    `    <text x="${verdictDetailX}" y="101" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="15.5" font-weight="700">${truncateAndEscape(verdictDetailText, verdictMaxChars)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- Side-by-Side 2-Column Institutional Scorecard -->`,
+    renderCompareLegColumn({ side: "A", x: 48, leg: legA, isWinner: legAWins }),
+    renderCompareLegColumn({ side: "B", x: 618, leg: legB, isWinner: legBWins }),
+    ``,
+    `  <!-- Center Brushed-Gold VS Medallion -->`,
+    `  <g id="compare-vs-badge">`,
+    `    <circle cx="600" cy="206" r="24" fill="${COLORS.bg}" stroke="${COLORS.gold}" stroke-width="2" />`,
+    `    <circle cx="600" cy="206" r="19" fill="${COLORS.goldSoftBg}" stroke="${COLORS.goldSoftBorder}" stroke-width="1" />`,
+    `    <text x="600" y="211" text-anchor="middle" fill="${COLORS.goldText}" font-family="${FONT_MONO}" font-size="13.5" font-weight="800" letter-spacing="1.2">VS</text>`,
+    `  </g>`,
+  ].join("\n");
+
+  return renderCardChrome({
+    eyebrow: "4-DESK HEAD-TO-HEAD COMPARISON",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: formatHktDateStamp(input.now),
+    footerLeft: COMPARE_CARD_WATERMARK,
+    footerRight: `${legA.ticker} VS ${legB.ticker}`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Head-to-Head Compare PNG
+ * (`marketpulse-compare-NVDA-vs-0700-HK-YYYY-MM-DD.png`) with graceful `.svg` fallback.
+ */
+export async function downloadCompareShareCardPng(
+  input: CompareShareCardInput,
+): Promise<boolean> {
+  const svg = buildCompareShareCardSvg(input);
+  const filename = compareShareCardFilename(
+    input.legA.ticker,
+    input.legB.ticker,
+    input.now,
+  );
   return downloadShareCardPng(svg, filename);
 }
 

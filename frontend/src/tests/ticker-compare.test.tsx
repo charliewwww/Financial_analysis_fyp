@@ -4101,3 +4101,347 @@ describe("TickerComparePanel Live 1D/Gap Move Pills & 1-Click Log Plan (Cycle 67
     ).not.toBeInTheDocument();
   });
 });
+
+// ── 11. Shareable 1200×630 Compare PNG Card + Specular & Tactile Craft (Cycle 76C) ─
+
+describe("TickerComparePanel Share Compare PNG Card, Magnetic Hover & Opt-In Audio (Cycle 76C)", () => {
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+  const fetchMarketQuotesMock = vi.fn();
+
+  async function createIsolatedCompareWrapper() {
+    const { MarketProvider: FreshMarketProvider } = await import(
+      "@/lib/market-context"
+    );
+    const { OvernightProvider: FreshOvernightProvider } = await import(
+      "@/components/overnight/OvernightContext"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function IsolatedCompareWrapper({
+      children,
+    }: {
+      children: React.ReactNode;
+    }) {
+      return (
+        <QueryClientProvider client={qc}>
+          <FreshMarketProvider>
+            <FreshOvernightProvider>{children}</FreshOvernightProvider>
+          </FreshMarketProvider>
+        </QueryClientProvider>
+      );
+    };
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    fetchMarketQuotesMock.mockReset();
+    vi.doMock("@/lib/api", () => ({
+      fetchSignals: fetchSignalsMock,
+      fetchSignalCard: fetchSignalCardMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+      fetchMarketQuotes: fetchMarketQuotesMock,
+    }));
+  });
+
+  afterEach(() => {
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  it("renders compare-share-card-btn (print:hidden) when both legs have data, downloads PNG/SVG with 2s emerald ✓ Saved PNG & playDeskSound('tick'), and hides when incomplete", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [],
+    });
+    fetchMarketQuotesMock.mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766448000,
+      count: 0,
+      rows: [],
+    });
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CARDS,
+          total: TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-compare-panel-svg");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const clickedDownloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download);
+      });
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      // 1. Primary loading -> omits compare-share-card-btn cleanly
+      const { rerender, unmount } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          primaryLoading={true}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Tencent 騰訊",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-share-card-btn"),
+      ).not.toBeInTheDocument();
+
+      // 2. Both legs loaded -> renders compare-share-card-btn inside compare-header-actions with print:hidden
+      rerender(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          primaryLoading={false}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const shareBtn = await screen.findByTestId("compare-share-card-btn");
+      const headerActions = screen.getByTestId("compare-header-actions");
+      expect(within(headerActions).getByTestId("compare-share-card-btn")).toBe(
+        shareBtn,
+      );
+      expect(shareBtn).toHaveTextContent("Share Compare");
+      expect(shareBtn.className).toContain("al-chip-btn");
+      expect(shareBtn.className).toContain("print:hidden");
+      expect(shareBtn.className).toContain("max-w-full");
+
+      vi.useFakeTimers();
+
+      // 3. Click Share Compare -> plays tick sound, triggers download, flips to emerald ✓ Saved PNG for 2s
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(clickedDownloads[0]).toMatch(
+        /^marketpulse-compare-NVDA-vs-0700-HK-\d{4}-\d{2}-\d{2}\.svg$/,
+      );
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(shareBtn.style.color).toBe("var(--al-green-fg)");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Compare");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-compare-panel-svg",
+      );
+
+      // 4. Unmounting mid-confirmation cleans up timer safely with zero console errors
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // 5. Missing peer cards -> omits compare-share-card-btn cleanly
+      vi.useRealTimers();
+      const Wrapper2 = await createIsolatedCompareWrapper();
+      render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="TSLA"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper2 },
+      );
+      expect(
+        await screen.findByRole("link", { name: /run board on TSLA/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-share-card-btn"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      consoleErrorSpy.mockRestore();
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      playSoundSpy.mockRestore();
+    }
+  });
+
+  it("applies .al-magnetic-card specular craft on both solid opaque comparison columns (zero al-glass) and wires opt-in playDeskSound('tick') on Swap and peer chip switches", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [],
+    });
+    fetchMarketQuotesMock.mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766448000,
+      count: 0,
+      rows: [],
+    });
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CARDS,
+          total: TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+    const onSwapPrimary = vi.fn();
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={onSwapPrimary}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const panel = screen.getByTestId("ticker-compare-panel");
+      expect(panel.className).not.toContain("al-glass");
+      expect(panel.innerHTML).not.toContain("al-glass");
+      expect(panel.className).toContain("min-w-0");
+      expect(panel.className).toContain("max-w-full");
+      expect(panel.className).toContain("overflow-hidden");
+
+      const primaryCol = screen.getByTestId("compare-col-primary");
+      const peerCol = screen.getByTestId("compare-col-peer");
+      expect(
+        await within(peerCol).findByText("Tencent 騰訊"),
+      ).toBeInTheDocument();
+
+      // Both side-by-side cards carry .al-magnetic-card + solid opaque surface + --mx/--my specular pointer tracking
+      for (const col of [primaryCol, peerCol]) {
+        expect(col).toHaveClass("al-magnetic-card");
+        expect(col.className).toContain("bg-[var(--al-surface-elevated)]");
+        expect(col.className).not.toContain("bg-[var(--al-surface-elevated)]/90");
+        expect(col.className).not.toContain("al-glass");
+
+        vi.spyOn(col, "getBoundingClientRect").mockReturnValue({
+          left: 20,
+          top: 40,
+          right: 420,
+          bottom: 440,
+          width: 400,
+          height: 400,
+          x: 20,
+          y: 40,
+          toJSON: () => ({}),
+        });
+        fireEvent.mouseMove(col, { clientX: 140, clientY: 110 });
+        expect(col.style.getPropertyValue("--mx")).toBe("120px");
+        expect(col.style.getPropertyValue("--my")).toBe("70px");
+      }
+
+      // Opt-in sound on Swap button
+      fireEvent.click(screen.getByRole("button", { name: /swap/i }));
+      expect(onSwapPrimary).toHaveBeenCalledWith("0700.HK");
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+
+      playSoundSpy.mockClear();
+
+      // Opt-in sound on peer chip switch (0700.HK -> MSFT)
+      fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(
+        await within(peerCol).findByText("Microsoft"),
+      ).toBeInTheDocument();
+
+      // Clicking already-active peer chip does not re-fire tick
+      playSoundSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+      expect(playSoundSpy).not.toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+      playSoundSpy.mockRestore();
+    }
+  });
+});

@@ -40,8 +40,12 @@ import {
 
 import * as api from "@/lib/api";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker, useMarket } from "@/lib/market-context";
+import { extractPriceLevels } from "@/lib/price-levels";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
+import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
@@ -50,7 +54,7 @@ import {
   type AllocatorWatchlistRow,
 } from "@/components/PortfolioRiskAllocator";
 import { WatchlistRiskGuard, type WatchlistRiskRow } from "@/components/WatchlistRiskGuard";
-import { KpiCard, Pill, type PillVariant } from "@/components/primitives";
+import { Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -605,6 +609,214 @@ function isNewerCard(candidate: SignalCard, current: SignalCard): boolean {
     return candidate.created_at > current.created_at;
   }
   return candidate.id > current.id;
+}
+
+type ListSnapshotRow = Record<string, unknown>;
+
+type ListSignalCardWithTelemetry = SignalCard & {
+  prices_snapshot?: ListSnapshotRow[];
+  technicals_snapshot?: ListSnapshotRow[];
+  raw_pipeline_state?:
+    | string
+    | {
+        prices?: unknown;
+        technicals?: unknown;
+        [key: string]: unknown;
+      }
+    | null;
+};
+
+function isPositiveFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function coerceListSnapshotArray(value: unknown): ListSnapshotRow[] | undefined {
+  if (Array.isArray(value)) {
+    const rows = value.filter(
+      (item): item is ListSnapshotRow =>
+        item != null && typeof item === "object" && !Array.isArray(item),
+    );
+    return rows.length > 0 ? rows : undefined;
+  }
+  if (value != null && typeof value === "object") {
+    return [value as ListSnapshotRow];
+  }
+  return undefined;
+}
+
+function parseListRawPipelineState(
+  raw: ListSignalCardWithTelemetry["raw_pipeline_state"],
+): { prices?: ListSnapshotRow[]; technicals?: ListSnapshotRow[] } | null {
+  if (!raw) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return null;
+  const prices = coerceListSnapshotArray(obj.prices);
+  const technicals = coerceListSnapshotArray(obj.technicals);
+  if (!prices && !technicals) return null;
+  return { prices, technicals };
+}
+
+function normalizeListCardTelemetry(card: SignalCard): SignalCard {
+  const extended = card as ListSignalCardWithTelemetry;
+  const priceRows =
+    Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0
+      ? card.price_snapshot
+      : Array.isArray(extended.prices_snapshot) &&
+          extended.prices_snapshot.length > 0
+        ? extended.prices_snapshot
+        : undefined;
+  const techRows =
+    Array.isArray(card.technical_snapshot) && card.technical_snapshot.length > 0
+      ? card.technical_snapshot
+      : Array.isArray(extended.technicals_snapshot) &&
+          extended.technicals_snapshot.length > 0
+        ? extended.technicals_snapshot
+        : undefined;
+
+  if (priceRows && techRows) {
+    if (priceRows === card.price_snapshot && techRows === card.technical_snapshot) {
+      return card;
+    }
+    return {
+      ...card,
+      price_snapshot: priceRows,
+      technical_snapshot: techRows,
+    };
+  }
+
+  const rawState = parseListRawPipelineState(extended.raw_pipeline_state);
+  const nextPrices = priceRows ?? rawState?.prices;
+  const nextTechs = techRows ?? rawState?.technicals;
+  if (!nextPrices && !nextTechs) return card;
+
+  return {
+    ...card,
+    price_snapshot: nextPrices,
+    technical_snapshot: nextTechs,
+  };
+}
+
+function cardHasTechnicalTelemetry(card: SignalCard | null | undefined): boolean {
+  if (!card) return false;
+  const normalized = normalizeListCardTelemetry(card);
+  return (
+    Array.isArray(normalized.technical_snapshot) &&
+    normalized.technical_snapshot.length > 0
+  );
+}
+
+interface ListBuyCheckLevels {
+  spot: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  stop: number | null;
+  target: number | null;
+}
+
+function resolveListBuyCheckLevels(
+  cards: readonly SignalCard[],
+  ticker: string,
+  liveSpot: number | null,
+): ListBuyCheckLevels {
+  const normalizedTicker = ticker.trim().toUpperCase();
+  const isHk = marketForTicker(normalizedTicker) === "hk";
+  const resolvedLiveSpot = isPositiveFiniteNumber(liveSpot) ? liveSpot : null;
+
+  let snapshotSpot: number | null = null;
+  let sma20: number | null = null;
+  let sma50: number | null = null;
+  let supportBelowSpot: number | null = null;
+  let fallbackSupport: number | null = null;
+  let invalidationBelowSpot: number | null = null;
+  let resistanceAboveSpot: number | null = null;
+  let fallbackResistance: number | null = null;
+
+  // First pass: capture real snapshot spot if live quote is missing
+  const normalizedCards = cards.map((card) => normalizeListCardTelemetry(card));
+  for (const card of normalizedCards) {
+    const rawLevels = extractPriceLevels(card);
+    if (snapshotSpot == null && isPositiveFiniteNumber(rawLevels.spotPrice)) {
+      snapshotSpot = rawLevels.spotPrice;
+    }
+  }
+
+  const spot = resolvedLiveSpot ?? snapshotSpot;
+
+  for (const card of normalizedCards) {
+    const hasPriceRows =
+      Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0;
+    const cardForExtraction =
+      !hasPriceRows && spot != null
+        ? {
+            ...card,
+            price_snapshot: [
+              {
+                ticker: normalizedTicker,
+                price: spot,
+                currency: isHk ? "HKD" : "USD",
+              },
+            ],
+          }
+        : card;
+
+    const levels = extractPriceLevels(cardForExtraction);
+
+    if (sma20 == null && isPositiveFiniteNumber(levels.sma20)) {
+      sma20 = levels.sma20;
+    }
+    if (sma50 == null && isPositiveFiniteNumber(levels.sma50)) {
+      sma50 = levels.sma50;
+    }
+    if (isPositiveFiniteNumber(levels.supportPrice)) {
+      if (fallbackSupport == null) fallbackSupport = levels.supportPrice;
+      if (
+        supportBelowSpot == null &&
+        (spot == null || levels.supportPrice < spot)
+      ) {
+        supportBelowSpot = levels.supportPrice;
+      }
+    }
+    if (
+      invalidationBelowSpot == null &&
+      isPositiveFiniteNumber(levels.invalidationPrice) &&
+      (spot == null || levels.invalidationPrice < spot)
+    ) {
+      invalidationBelowSpot = levels.invalidationPrice;
+    }
+    if (isPositiveFiniteNumber(levels.resistancePrice)) {
+      if (fallbackResistance == null) fallbackResistance = levels.resistancePrice;
+      if (
+        resistanceAboveSpot == null &&
+        (spot == null || levels.resistancePrice > spot)
+      ) {
+        resistanceAboveSpot = levels.resistancePrice;
+      }
+    }
+  }
+
+  const stop =
+    supportBelowSpot ??
+    invalidationBelowSpot ??
+    (spot != null && sma50 != null && sma50 < spot ? sma50 : null) ??
+    fallbackSupport;
+
+  const target = resistanceAboveSpot ?? fallbackResistance;
+
+  return { spot, sma20, sma50, stop, target };
 }
 
 function buildDeskByTicker(
@@ -1189,6 +1401,7 @@ export function ListBoard() {
   const [scanning, setScanning] = useState<Record<string, string[]>>({});
   const [scanError, setScanError] = useState<string | null>(null);
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const [buyCheckTicker, setBuyCheckTicker] = useState<string | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
@@ -1198,6 +1411,8 @@ export function ListBoard() {
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, MarketCatalystItem>
   >(() => readFreshListCatalystsSnapshot());
+  const magneticSpectrumProps = useMagneticPointerProps<HTMLElement>();
+  const magneticSummaryTileProps = useMagneticPointerProps<HTMLDivElement>();
   const exportTimerRef = useRef<number | null>(null);
   const copyTvTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -1508,6 +1723,10 @@ export function ListBoard() {
   const catalystTickers = useMemo(() => {
     const deduped: string[] = [];
     const seen = new Set<string>();
+    if (buyCheckTicker) {
+      seen.add(buyCheckTicker);
+      deduped.push(buyCheckTicker);
+    }
     for (const row of visible) {
       const key = row.ticker.trim().toUpperCase();
       if (!key || seen.has(key)) continue;
@@ -1520,14 +1739,14 @@ export function ListBoard() {
     const prioritized: string[] = [];
     const rest: string[] = [];
     for (const key of deduped) {
-      if (deskByTicker.has(key) || favourites.has(key)) {
+      if (key === buyCheckTicker || deskByTicker.has(key) || favourites.has(key)) {
         prioritized.push(key);
       } else {
         rest.push(key);
       }
     }
     return [...prioritized, ...rest].slice(0, LIST_CATALYST_MAX_TICKERS);
-  }, [visible, deskByTicker, favourites]);
+  }, [visible, deskByTicker, favourites, buyCheckTicker]);
 
   const catalystTickerKey = useMemo(
     () => catalystTickers.join(","),
@@ -1643,11 +1862,114 @@ export function ListBoard() {
     [visible],
   );
 
+  const buyCheckRow = useMemo(() => {
+    if (!buyCheckTicker) return null;
+    return (
+      rows.find((row) => row.ticker.trim().toUpperCase() === buyCheckTicker) ??
+      null
+    );
+  }, [rows, buyCheckTicker]);
+
+  const buyCheckDesk = useMemo(
+    () => (buyCheckTicker ? (deskByTicker.get(buyCheckTicker) ?? null) : null),
+    [buyCheckTicker, deskByTicker],
+  );
+
+  const buyCheckHydrationCardId =
+    buyCheckDesk?.latestCard?.id ?? buyCheckDesk?.cards[0]?.id ?? null;
+
+  const buyCheckHasEmbeddedTech = useMemo(() => {
+    if (!buyCheckDesk) return false;
+    const latestCard = buyCheckDesk.latestCard;
+    if (cardHasTechnicalTelemetry(latestCard)) return true;
+    const latestMs = Date.parse(latestCard.created_at);
+    return buyCheckDesk.cards.some((card) => {
+      if (!cardHasTechnicalTelemetry(card)) return false;
+      const cardMs = Date.parse(card.created_at);
+      if (Number.isFinite(latestMs) && Number.isFinite(cardMs)) {
+        return latestMs - cardMs <= 10 * 60 * 1000;
+      }
+      return true;
+    });
+  }, [buyCheckDesk]);
+
+  const buyCheckNeedsHydration =
+    buyCheckTicker != null &&
+    buyCheckHydrationCardId != null &&
+    !buyCheckHasEmbeddedTech &&
+    typeof api.fetchSignalCard === "function";
+
+  const buyCheckDetailQuery = useQuery({
+    queryKey: ["signal-detail-levels", buyCheckHydrationCardId],
+    queryFn: async () => {
+      if (
+        typeof api.fetchSignalCard !== "function" ||
+        buyCheckHydrationCardId == null
+      ) {
+        return null;
+      }
+      try {
+        return (await api.fetchSignalCard(buyCheckHydrationCardId)) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: buyCheckNeedsHydration,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const buyCheckLevels = useMemo<ListBuyCheckLevels>(() => {
+    if (!buyCheckTicker) {
+      return { spot: null, sma20: null, sma50: null, stop: null, target: null };
+    }
+    const orderedCards = buyCheckDesk
+      ? [...buyCheckDesk.cards].sort((a, b) => (isNewerCard(a, b) ? -1 : 1))
+      : [];
+    const hydrated =
+      buyCheckDetailQuery.data &&
+      (buyCheckDetailQuery.data.id === buyCheckHydrationCardId ||
+        buyCheckDetailQuery.data.ticker?.trim().toUpperCase() === buyCheckTicker)
+        ? buyCheckDetailQuery.data
+        : null;
+    const pool = hydrated
+      ? [hydrated, ...orderedCards.filter((card) => card.id !== hydrated.id)]
+      : orderedCards;
+    return resolveListBuyCheckLevels(
+      pool,
+      buyCheckTicker,
+      buyCheckRow?.price ?? null,
+    );
+  }, [
+    buyCheckTicker,
+    buyCheckDesk,
+    buyCheckDetailQuery.data,
+    buyCheckHydrationCardId,
+    buyCheckRow,
+  ]);
+
+  const buyCheckDaysToEarnings = useMemo(() => {
+    if (!buyCheckTicker) return null;
+    const catalyst = catalystsByTicker[buyCheckTicker];
+    if (
+      catalyst != null &&
+      typeof catalyst.days_to_earnings === "number" &&
+      Number.isFinite(catalyst.days_to_earnings) &&
+      catalyst.days_to_earnings >= 0
+    ) {
+      return Math.round(catalyst.days_to_earnings);
+    }
+    return null;
+  }, [buyCheckTicker, catalystsByTicker]);
+
   const hasSelectedCompare = selectedCompareTickers.length > 0;
 
   // Hands-free desktop keyboard triage: J/K move rows, I opens 30s brief on covered rows, Esc clears focus or compare selection.
+  // Pauses cleanly whenever InstantThesisPulseModal, BuyRealityCheckModal, or batch confirmation is open.
   useEffect(() => {
-    if (quickBriefTicker != null || confirmScanAll) return;
+    if (quickBriefTicker != null || buyCheckTicker != null || confirmScanAll) {
+      return;
+    }
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
@@ -1703,6 +2025,7 @@ export function ListBoard() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
     quickBriefTicker,
+    buyCheckTicker,
     confirmScanAll,
     clampedFocusedIndex,
     legendOpen,
@@ -1906,6 +2229,7 @@ export function ListBoard() {
   }, [visible, deskByTicker]);
 
   function toggleSpectrumFilter(target: "bullish" | "mixed" | "neutral" | "bearish") {
+    playDeskSound("tick");
     setQuickFilter((prev) => (prev === target ? "all" : target));
   }
 
@@ -1951,6 +2275,7 @@ export function ListBoard() {
 
   async function handleCopyTradingView() {
     if (visible.length === 0 || !tradingViewWatchlist.text) return;
+    playDeskSound("tick");
     const count = tradingViewWatchlist.count;
     const copied = await copyTextToClipboard(tradingViewWatchlist.text);
     if (!copied || !isMountedRef.current) return;
@@ -2093,9 +2418,13 @@ export function ListBoard() {
         </div>
       </header>
 
-      {/* Summary KPI strip */}
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Watchlist summary">
-        <KpiCard
+      {/* Summary KPI strip — solid magnetic specular cards (zero al-glass) */}
+      <section
+        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+        aria-label="Watchlist summary"
+        data-testid="list-summary-strip"
+      >
+        <WatchlistSummaryTile
           label="Tracked Names"
           value={quotes.isLoading ? "—" : rows.length}
           sub={
@@ -2105,8 +2434,9 @@ export function ListBoard() {
             </span>
           }
           adornment={<Pill variant="gold" className="normal-case">{market.toUpperCase()}</Pill>}
+          magneticProps={magneticSummaryTileProps}
         />
-        <KpiCard
+        <WatchlistSummaryTile
           label="1D Breadth"
           value={
             quotes.isLoading ? (
@@ -2137,8 +2467,9 @@ export function ListBoard() {
               aria-hidden
             />
           }
+          magneticProps={magneticSummaryTileProps}
         />
-        <KpiCard
+        <WatchlistSummaryTile
           label="Signal Coverage"
           value={quotes.isLoading ? "—" : metrics.covered}
           sub={
@@ -2148,8 +2479,9 @@ export function ListBoard() {
             </span>
           }
           adornment={<Pill variant="gray" className="normal-case">{analystCount} analysts</Pill>}
+          magneticProps={magneticSummaryTileProps}
         />
-        <KpiCard
+        <WatchlistSummaryTile
           label="Favourites"
           value={metrics.favouriteInMarket}
           sub={
@@ -2165,6 +2497,7 @@ export function ListBoard() {
               aria-hidden
             />
           }
+          magneticProps={magneticSummaryTileProps}
         />
       </section>
 
@@ -2242,11 +2575,13 @@ export function ListBoard() {
         </div>
       ) : null}
 
-      {/* Coverage Stance Spectrum */}
+      {/* Coverage Stance Spectrum — solid magnetic specular surface (zero al-glass) */}
       {metrics.covered > 0 ? (
         <section
           aria-label="Coverage stance spectrum"
-          className="al-glass min-w-0 max-w-full space-y-2.5 p-3.5 sm:px-4"
+          data-testid="list-coverage-spectrum"
+          {...magneticSpectrumProps}
+          className="al-magnetic-card al-print-block min-w-0 max-w-full space-y-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5 shadow-[var(--al-shadow-premium)] sm:px-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -2583,7 +2918,10 @@ export function ListBoard() {
                   <button
                     key={option.id}
                     type="button"
-                    onClick={() => setInvestorLens(option.id)}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      setInvestorLens(option.id);
+                    }}
                     aria-pressed={active}
                     data-active={active ? "true" : "false"}
                     data-lens={option.id}
@@ -2642,7 +2980,10 @@ export function ListBoard() {
               <button
                 type="button"
                 data-testid="investor-lens-reset"
-                onClick={() => setInvestorLens("all")}
+                onClick={() => {
+                  playDeskSound("tick");
+                  setInvestorLens("all");
+                }}
                 className={cn(
                   "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)]",
                   "transition-all duration-150 hover:border-[var(--al-gold)]/60 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
@@ -2713,7 +3054,10 @@ export function ListBoard() {
           <span className="inline-flex items-center gap-1">
             <FilterChip
               active={quickFilter === "setups"}
-              onClick={() => setQuickFilter((prev) => (prev === "setups" ? "all" : "setups"))}
+              onClick={() => {
+                playDeskSound("tick");
+                setQuickFilter((prev) => (prev === "setups" ? "all" : "setups"));
+              }}
               testId="list-setups-only-toggle"
               title="Show only stocks with an active setup cue"
             >
@@ -2749,9 +3093,10 @@ export function ListBoard() {
           {gapCount > 0 || quickFilter === "gaps" ? (
             <FilterChip
               active={quickFilter === "gaps"}
-              onClick={() =>
-                setQuickFilter((prev) => (prev === "gaps" ? "all" : "gaps"))
-              }
+              onClick={() => {
+                playDeskSound("tick");
+                setQuickFilter((prev) => (prev === "gaps" ? "all" : "gaps"));
+              }}
               testId="list-filter-gaps"
               title="Show only stocks with a ≥3.0% single-session move"
             >
@@ -2886,7 +3231,7 @@ export function ListBoard() {
           <span className="hidden w-16 text-right lg:block">1W</span>
           <span className="hidden w-14 text-right xl:block">Vol</span>
           <span className="w-[11.5rem] text-right lg:w-[14.5rem]">Desk Signal</span>
-          <span className="w-[10.75rem] text-right print:hidden lg:w-[12.25rem]">Actions</span>
+          <span className="w-[10.5rem] text-right print:hidden lg:w-[14rem] xl:w-[15.75rem]">Actions</span>
         </div>
         {quotes.isLoading ? (
           <div className="divide-y divide-[var(--al-outline)] p-3" aria-busy="true">
@@ -3023,6 +3368,10 @@ export function ListBoard() {
                   }
                   onScan={() => scanOne.mutate(row.ticker)}
                   onOpenQuickBrief={() => setQuickBriefTicker(tickerKey)}
+                  onOpenBuyCheck={() => {
+                    playDeskSound("tick");
+                    setBuyCheckTicker(tickerKey);
+                  }}
                   keyboardFocused={clampedFocusedIndex === idx}
                   rowRef={(el) => setRowNodeRef(tickerKey, el)}
                 />
@@ -3108,6 +3457,61 @@ export function ListBoard() {
         onNavigateTicker={handleNavigateBriefTicker}
         onClose={() => setQuickBriefTicker(null)}
       />
+
+      {/* In-Place "Should I Buy Now?" Anti-FOMO Decision Gate Modal */}
+      <BuyRealityCheckModal
+        open={buyCheckTicker != null}
+        onClose={() => setBuyCheckTicker(null)}
+        ticker={buyCheckTicker ?? ""}
+        companyName={
+          buyCheckTicker ? (TICKER_COMPANY_NAMES[buyCheckTicker] ?? null) : null
+        }
+        spot={buyCheckLevels.spot}
+        sma20={buyCheckLevels.sma20}
+        sma50={buyCheckLevels.sma50}
+        stop={buyCheckLevels.stop}
+        target={buyCheckLevels.target}
+        consensusSignal={buyCheckDesk?.consensus ?? "NEUTRAL"}
+        evidencePct={buyCheckDesk?.avgEvidencePct ?? null}
+        daysToEarnings={buyCheckDaysToEarnings}
+      />
+    </div>
+  );
+}
+
+function WatchlistSummaryTile({
+  label,
+  value,
+  sub,
+  adornment,
+  magneticProps,
+}: {
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  adornment?: ReactNode;
+  magneticProps: ReturnType<typeof useMagneticPointerProps<HTMLDivElement>>;
+}) {
+  return (
+    <div
+      {...magneticProps}
+      className="al-magnetic-card al-print-block flex min-w-0 flex-col gap-1 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4 shadow-[var(--al-shadow-premium)]"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="al-eyebrow">{label}</span>
+        {adornment ? <div className="shrink-0">{adornment}</div> : null}
+      </div>
+      <div
+        className="font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+        style={{ color: "var(--al-on-surface)" }}
+      >
+        {value}
+      </div>
+      {sub ? (
+        <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+          {sub}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -3588,6 +3992,7 @@ function RowActions({
   ticker,
   covered,
   onOpenQuickBrief,
+  onOpenBuyCheck,
   compareSelected,
   onToggleCompare,
   favourite,
@@ -3598,6 +4003,7 @@ function RowActions({
   ticker: string;
   covered: boolean;
   onOpenQuickBrief?: () => void;
+  onOpenBuyCheck?: () => void;
   compareSelected: boolean;
   onToggleCompare: () => void;
   favourite: boolean;
@@ -3608,7 +4014,7 @@ function RowActions({
   const tickerKey = ticker.trim().toUpperCase();
 
   return (
-    <span className="flex w-[5.75rem] shrink-0 flex-wrap items-center justify-end gap-0.5 print:hidden sm:w-[10.75rem] sm:flex-nowrap lg:w-[12.25rem] lg:gap-1">
+    <span className="flex w-[6.5rem] shrink-0 flex-wrap items-center justify-end gap-0.5 print:hidden sm:w-[10.5rem] lg:w-[14rem] lg:flex-nowrap xl:w-[15.75rem] xl:gap-1">
       {covered && onOpenQuickBrief ? (
         <button
           type="button"
@@ -3620,7 +4026,7 @@ function RowActions({
           aria-label={`Open 30s brief for ${ticker}`}
           title={`Open 30-second instant brief for ${ticker} (I)`}
           className={cn(
-            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 font-mono text-[10px] font-bold sm:h-7 sm:gap-1 sm:px-2 sm:text-[11px]",
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 font-mono text-[10px] font-bold sm:h-7 sm:gap-1 xl:px-2 xl:text-[11px]",
             "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 text-[var(--al-on-surface)]",
             "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98]",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
@@ -3632,6 +4038,31 @@ function RowActions({
             aria-hidden
           />
           <span>30s</span>
+        </button>
+      ) : null}
+      {covered && onOpenBuyCheck ? (
+        <button
+          type="button"
+          data-testid={`list-row-buy-check-${tickerKey}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenBuyCheck();
+          }}
+          aria-label={`Should I Buy ${tickerKey} Now?`}
+          title="Should I Buy Now? — 5-check Anti-FOMO Reality Gate"
+          className={cn(
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 font-mono text-[10px] font-bold print:hidden sm:h-7 sm:gap-1 xl:px-2 xl:text-[11px]",
+            "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+            "transition-all duration-150 hover:border-[var(--al-gold)]/70 hover:bg-[var(--al-gold-container)]/35 active:scale-[0.98]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          )}
+        >
+          <ShieldCheck
+            className="size-2.5 shrink-0 sm:size-3"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <span>Check</span>
         </button>
       ) : null}
       {covered ? (
@@ -3648,13 +4079,13 @@ function RowActions({
           aria-label={`Ask Evidence Chat about ${ticker}`}
           title={`Ask Evidence Chat about ${ticker}`}
           className={cn(
-            "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent lg:size-8",
+            "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-7 xl:size-8",
             "text-[var(--al-on-surface-muted)] transition-all duration-150 active:scale-[0.985]",
             "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60 hover:text-[var(--al-gold)]",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
           )}
         >
-          <MessageSquareText className="size-3.5 lg:size-4" aria-hidden />
+          <MessageSquareText className="size-3.5 xl:size-4" aria-hidden />
         </button>
       ) : null}
       <button
@@ -3672,14 +4103,14 @@ function RowActions({
             : `Select ${tickerKey} to compare`
         }
         className={cn(
-          "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.985] lg:size-8",
+          "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.985] sm:size-7 xl:size-8",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
           compareSelected
             ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
             : "border-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)]",
         )}
       >
-        <Scale className="size-3.5 lg:size-4" aria-hidden />
+        <Scale className="size-3.5 xl:size-4" aria-hidden />
       </button>
       <button
         type="button"
@@ -3688,14 +4119,14 @@ function RowActions({
         aria-label={favourite ? `Remove ${ticker} from favourites` : `Add ${ticker} to favourites`}
         title={favourite ? "Remove from favourites" : "Add to favourites"}
         className={cn(
-          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent lg:size-8",
+          "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-7 xl:size-8",
           "transition-all duration-150 active:scale-[0.985]",
           "hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         )}
       >
         <Heart
-          className="size-3.5 transition-transform duration-150 lg:size-4"
+          className="size-3.5 transition-transform duration-150 xl:size-4"
           style={{ color: favourite ? "#e11d48" : "var(--al-on-surface-muted)" }}
           fill={favourite ? "#e11d48" : "none"}
           aria-hidden
@@ -3708,7 +4139,7 @@ function RowActions({
         aria-label={scanning ? `Scanning ${ticker}` : `Scan ${ticker}`}
         title={scanning ? "Scanning…" : "Scan this stock"}
         className={cn(
-          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent lg:size-8",
+          "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-7 xl:size-8",
           "transition-all duration-150 active:scale-[0.985] disabled:cursor-default disabled:opacity-60",
           "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
@@ -3716,9 +4147,9 @@ function RowActions({
         style={{ color: "var(--al-gold)" }}
       >
         {scanning ? (
-          <LoaderCircle className="size-3.5 animate-spin lg:size-4" aria-hidden />
+          <LoaderCircle className="size-3.5 animate-spin xl:size-4" aria-hidden />
         ) : (
-          <ScanSearch className="size-3.5 lg:size-4" aria-hidden />
+          <ScanSearch className="size-3.5 xl:size-4" aria-hidden />
         )}
       </button>
     </span>
@@ -3776,6 +4207,7 @@ function QuoteLine({
   scanning,
   onScan,
   onOpenQuickBrief,
+  onOpenBuyCheck,
   keyboardFocused = false,
   rowRef,
 }: {
@@ -3795,6 +4227,7 @@ function QuoteLine({
   scanning: boolean;
   onScan: () => void;
   onOpenQuickBrief?: () => void;
+  onOpenBuyCheck?: () => void;
   keyboardFocused?: boolean;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
@@ -3961,6 +4394,7 @@ function QuoteLine({
         ticker={row.ticker}
         covered={Boolean(desk)}
         onOpenQuickBrief={onOpenQuickBrief}
+        onOpenBuyCheck={onOpenBuyCheck}
         compareSelected={compareSelected}
         onToggleCompare={onToggleCompare}
         favourite={favourite}

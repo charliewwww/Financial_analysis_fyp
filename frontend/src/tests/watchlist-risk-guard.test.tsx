@@ -30,6 +30,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getHktDateKey } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
   armTickerPlanAlerts,
@@ -121,6 +122,7 @@ vi.mock("@/lib/api", () => ({
 
 beforeEach(() => {
   window.localStorage.clear();
+  deskAudio.setDeskSoundEnabled(false);
   clearAllLevelAlerts();
   clearTradeJournal();
   window.history.replaceState({}, "", "/list");
@@ -132,6 +134,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  deskAudio.setDeskSoundEnabled(false);
   clearAllLevelAlerts();
   clearTradeJournal();
   clearGuardRegimeCache();
@@ -6310,6 +6313,653 @@ describe("ListBoard 1-Click Copy TradingView Watchlist (Track 65B)", () => {
       });
     } finally {
       vi.useRealTimers();
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+});
+
+describe("ListBoard In-Place Anti-FOMO Buy Reality Check & Craft Polish (Track 76B)", () => {
+  it("renders list-row-buy-check-${ticker} as a sibling button on covered rows only, opens BuyRealityCheckModal in-place hydrated with live spot + earnings catalyst + lazy levels + consensus without resetting /list filters, blocks J/K/I while open, and closes cleanly on Escape", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.4,
+          change_1w_pct: -2.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 165.0,
+          change_1d_pct: 1.5,
+          change_1w_pct: -2.5,
+          volume: 31_000_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: 0.9,
+          change_1w_pct: 1.2,
+          volume: 55_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 7601,
+      ticker: "NVDA",
+      run_id: "run-7601",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Hyperscaler demand accelerates.",
+      key_catalyst: "Blackwell rack shipments",
+      key_risk: "Supply constraint",
+      confidence: 0.9,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-12-22T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-28",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          dividend_date: null,
+          ex_dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // List card omits technical_snapshot so lazy fetchSignalCard hydration is exercised
+        makeCard({ id: 7601, ticker: "NVDA", signal: "BULLISH", confidence: 0.9 }),
+        makeCard({ id: 7602, ticker: "AMD", signal: "BULLISH", confidence: 0.84 }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue({
+      ...makeCard({ id: 7601, ticker: "NVDA", signal: "BULLISH", confidence: 0.9 }),
+      price_snapshot: [{ ticker: "NVDA", price: 190.0, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 180.0,
+          sma_50: 170.0,
+          support_level: 176.0,
+          resistance_level: 210.0,
+        },
+      ],
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      // Wait for covered rows & live catalyst cache to hydrate
+      await screen.findByTestId("list-catalyst-pill-NVDA");
+
+      const rowByTicker = (ticker: string) => {
+        const match = screen
+          .getAllByTestId("list-quote-row")
+          .find((el) => el.getAttribute("data-ticker") === ticker);
+        if (!match) throw new Error(`Row for ${ticker} not found`);
+        return match;
+      };
+
+      // Covered rows expose list-row-buy-check-${ticker} as a valid sibling button (never nested in <a>)
+      const nvdaCheckBtn = within(rowByTicker("NVDA")).getByTestId(
+        "list-row-buy-check-NVDA",
+      );
+      expect(nvdaCheckBtn.tagName).toBe("BUTTON");
+      expect(nvdaCheckBtn.closest("a")).toBeNull();
+      expect(nvdaCheckBtn).toHaveAttribute("aria-label", "Should I Buy NVDA Now?");
+      expect(nvdaCheckBtn).toHaveAttribute(
+        "title",
+        "Should I Buy Now? — 5-check Anti-FOMO Reality Gate",
+      );
+      expect(nvdaCheckBtn.className).toContain("print:hidden");
+      expect(
+        within(rowByTicker("AMD")).getByTestId("list-row-buy-check-AMD"),
+      ).toBeInTheDocument();
+
+      // Uncovered row omits the Check button cleanly
+      expect(
+        within(rowByTicker("PLTR")).queryByTestId("list-row-buy-check-PLTR"),
+      ).not.toBeInTheDocument();
+
+      // Activate lens, Setups filter, compare selection, and keyboard focus BEFORE opening modal
+      const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+      const commuterBtn = within(lensGroup).getByRole("button", { name: /commuter/i });
+      fireEvent.click(commuterBtn);
+      const setupsBtn = screen.getByTestId("list-setups-only-toggle");
+      fireEvent.click(setupsBtn);
+      fireEvent.click(screen.getByTestId("list-compare-select-NVDA"));
+      expect(screen.getByTestId("list-compare-floating-bar")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "j" });
+      expect(rowByTicker("NVDA")).toHaveAttribute("data-keyboard-focused", "true");
+
+      soundSpy.mockClear();
+
+      // Click Check on NVDA -> plays tick sound & opens BuyRealityCheckModal in-place
+      fireEvent.click(nvdaCheckBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const modal = await screen.findByTestId("buy-reality-check-modal");
+      expect(modal).toBeInTheDocument();
+      expect(within(modal).getByText("NVDA")).toBeInTheDocument();
+      expect(within(modal).getByText("NVIDIA")).toBeInTheDocument();
+      // Uses live row.price ($196.40) rather than stale snapshot price ($190.00)
+      expect(modal).toHaveTextContent("Spot $196.40");
+
+      // Wait for lazy fetchSignalCard hydration of SMA20 / support / resistance
+      await waitFor(() => {
+        expect(api.fetchSignalCard).toHaveBeenCalledWith(7601);
+        expect(within(modal).getByTestId("buy-check-row-chase")).toHaveAttribute(
+          "data-status",
+          "fail",
+        );
+      });
+
+      // Verify live earnings catalyst (5d) + consensus (BULLISH · 90% ev) + verdict (DO_NOT_CHASE)
+      expect(within(modal).getByTestId("buy-check-row-chase")).toHaveTextContent(
+        "+9.1%",
+      );
+      expect(within(modal).getByTestId("buy-check-row-event")).toHaveAttribute(
+        "data-status",
+        "fail",
+      );
+      expect(within(modal).getByTestId("buy-check-row-event")).toHaveTextContent(
+        "Earnings in 5d — binary gap trap",
+      );
+      expect(within(modal).getByTestId("buy-check-row-desk")).toHaveAttribute(
+        "data-status",
+        "pass",
+      );
+      expect(within(modal).getByTestId("buy-check-row-desk")).toHaveTextContent(
+        "BULLISH · 90% ev",
+      );
+      expect(within(modal).getByTestId("buy-check-verdict")).toHaveAttribute(
+        "data-verdict",
+        "DO_NOT_CHASE",
+      );
+
+      // While BuyRealityCheckModal is open, J / K / I are blocked completely
+      fireEvent.keyDown(window, { key: "j" });
+      expect(rowByTicker("NVDA")).toHaveAttribute("data-keyboard-focused", "true");
+      expect(rowByTicker("AMD")).not.toHaveAttribute("data-keyboard-focused");
+
+      fireEvent.keyDown(window, { key: "k" });
+      expect(rowByTicker("NVDA")).toHaveAttribute("data-keyboard-focused", "true");
+
+      fireEvent.keyDown(window, { key: "i" });
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+      // Layered Escape: first Escape closes BuyRealityCheckModal ONLY — preserving filters, focus & compare bar
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(commuterBtn).toHaveAttribute("aria-pressed", "true");
+      expect(setupsBtn).toHaveAttribute("aria-pressed", "true");
+      expect(rowByTicker("NVDA")).toHaveAttribute("data-keyboard-focused", "true");
+      expect(screen.getByTestId("list-compare-floating-bar")).toBeInTheDocument();
+
+      // Subsequent Escape presses resume ListBoard triage (focus first, then compare bar)
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(rowByTicker("NVDA")).not.toHaveAttribute("data-keyboard-focused");
+      expect(screen.getByTestId("list-compare-floating-bar")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        screen.queryByTestId("list-compare-floating-bar"),
+      ).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("hydrates HKEX BuyRealityCheckModal directly from embedded raw_pipeline_state without extra fetchSignalCard calls", async () => {
+    const api = await import("@/lib/api");
+    window.localStorage.setItem("marketpulse-market", "hk");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "hk", name: "HK", currency: "HKD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 2,
+      rows: [
+        {
+          ticker: "0700.HK",
+          sectors: ["HK Tech"],
+          price: 412.0,
+          change_1d_pct: 1.8,
+          change_1w_pct: 2.2,
+          volume: 18_000_000,
+          error: null,
+        },
+        {
+          ticker: "9988.HK",
+          sectors: ["HK Tech"],
+          price: 88.4,
+          change_1d_pct: -0.6,
+          change_1w_pct: 1.0,
+          volume: 24_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Value Analyst",
+        description: "Value lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 35,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          dividend_date: null,
+          ex_dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        {
+          id: 7610,
+          ticker: "0700.HK",
+          run_id: "run-7610",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          one_line: "WeChat gaming cash flow compounds.",
+          key_catalyst: "Mini-game monetization",
+          key_risk: "Regulatory noise",
+          confidence: 0.86,
+          signal_type: "value",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-22T10:00:00Z",
+          status: "active",
+          raw_pipeline_state: JSON.stringify({
+            prices: [{ ticker: "0700.HK", price: 412.0, currency: "HKD" }],
+            technicals: [
+              {
+                ticker: "0700.HK",
+                sma_20: 405.0,
+                support_level: 392.0,
+                resistance_level: 460.0,
+              },
+            ],
+          }),
+        } as SignalCard,
+      ],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("list-catalyst-pill-0700.HK");
+
+    const hkCheckBtn = screen.getByTestId("list-row-buy-check-0700.HK");
+    expect(hkCheckBtn.closest("a")).toBeNull();
+    expect(
+      screen.queryByTestId("list-row-buy-check-9988.HK"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(hkCheckBtn);
+
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(api.fetchSignalCard).not.toHaveBeenCalled();
+    expect(within(modal).getByText("0700.HK")).toBeInTheDocument();
+    expect(within(modal).getByText("Tencent 騰訊")).toBeInTheDocument();
+    expect(modal).toHaveTextContent("HKEX · HKD");
+    expect(modal).toHaveTextContent("Spot HK$412.00");
+    expect(modal).toHaveTextContent("1 lot = 100 sh");
+    expect(within(modal).getByTestId("buy-check-row-rr")).toHaveTextContent("2.4:1");
+    expect(within(modal).getByTestId("buy-check-row-event")).toHaveAttribute(
+      "data-status",
+      "pass",
+    );
+    expect(within(modal).getByTestId("buy-check-verdict")).toHaveAttribute(
+      "data-verdict",
+      "GO",
+    );
+  });
+
+  it("applies .al-magnetic-card specular craft (zero al-glass, reduced-motion safe) on summary & spectrum surfaces and fires opt-in playDeskSound('tick') on lens, Setups, Gaps, and TradingView controls", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.6,
+          change_1w_pct: -2.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.7,
+          change_1w_pct: 1.1,
+          volume: 19_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        {
+          id: 7621,
+          ticker: "NVDA",
+          run_id: "run-7621",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          one_line: "Demand check.",
+          key_catalyst: "Orders",
+          key_risk: "Supply",
+          confidence: 0.88,
+          signal_type: "supply_chain",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-22T10:00:00Z",
+          status: "active",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(16);
+        return 1;
+      });
+
+    // Lightweight Web Audio stub so opt-in playDeskSound("tick") actually executes end-to-end
+    const origAudioCtx = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    const oscStart = vi.fn();
+    class FakeAudioContext {
+      currentTime = 0;
+      state = "running";
+      destination = {};
+      createOscillator() {
+        return {
+          type: "triangle",
+          frequency: {
+            setValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: oscStart,
+          stop: vi.fn(),
+          onended: null,
+        };
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+    }
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      writable: true,
+      value: FakeAudioContext,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      const spectrum = await screen.findByTestId("list-coverage-spectrum");
+      const summaryStrip = screen.getByTestId("list-summary-strip");
+
+      // Both Coverage Stance Spectrum and all 4 Watchlist Summary tiles use .al-magnetic-card with ZERO .al-glass
+      expect(spectrum).toHaveClass("al-magnetic-card");
+      expect(spectrum).not.toHaveClass("al-glass");
+
+      const summaryTiles = summaryStrip.querySelectorAll(".al-magnetic-card");
+      expect(summaryTiles).toHaveLength(4);
+      for (const tile of Array.from(summaryTiles)) {
+        expect(tile).not.toHaveClass("al-glass");
+      }
+
+      // Pointer tracking updates --mx / --my and respects prefers-reduced-motion: reduce
+      vi.spyOn(spectrum, "getBoundingClientRect").mockReturnValue({
+        left: 20,
+        top: 50,
+        right: 620,
+        bottom: 150,
+        width: 600,
+        height: 100,
+        x: 20,
+        y: 50,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(spectrum, { clientX: 140, clientY: 90 });
+      expect(spectrum.style.getPropertyValue("--mx")).toBe("120px");
+      expect(spectrum.style.getPropertyValue("--my")).toBe("40px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(spectrum, { clientX: 300, clientY: 120 });
+      expect(spectrum.style.getPropertyValue("--mx")).toBe("120px");
+      expect(spectrum.style.getPropertyValue("--my")).toBe("40px");
+
+      // While muted (default), clicks invoke playDeskSound("tick") which silently returns false
+      const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+      expect(soundSpy).toHaveBeenLastCalledWith("tick");
+      expect(soundSpy.mock.results.at(-1)?.value).toBe(false);
+      expect(oscStart).not.toHaveBeenCalled();
+
+      // Enable opt-in desk audio -> lens switches, Setups, Gaps, and TradingView export all emit tick & play tone
+      deskAudio.setDeskSoundEnabled(true);
+      soundSpy.mockClear();
+      oscStart.mockClear();
+
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /swing/i }));
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /compounder/i }));
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /^all$/i }));
+      fireEvent.click(screen.getByTestId("list-setups-only-toggle"));
+      fireEvent.click(screen.getByTestId("list-filter-gaps"));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("list-copy-tv-btn"));
+        await Promise.resolve();
+      });
+
+      expect(soundSpy).toHaveBeenCalledTimes(6);
+      for (const [arg] of soundSpy.mock.calls) {
+        expect(arg).toBe("tick");
+      }
+      for (const result of soundSpy.mock.results) {
+        expect(result.value).toBe(true);
+      }
+      expect(oscStart).toHaveBeenCalledTimes(6);
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+      Object.defineProperty(window, "AudioContext", {
+        configurable: true,
+        writable: true,
+        value: origAudioCtx,
+      });
       Object.defineProperty(navigator, "clipboard", {
         value: originalClipboard,
         configurable: true,

@@ -25,7 +25,13 @@ import {
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
+import {
+  PortfolioRebalanceCard,
+  REBALANCE_UNDO_DURATION_MS,
+  type RebalanceApplyPayload,
+} from "@/components/PortfolioRebalanceCard";
 import { PortfolioStressSimulator } from "@/components/PortfolioStressSimulator";
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
@@ -58,6 +64,7 @@ import {
   type HoldingPrescriptionRow,
   type IdleCashRecommendation,
   type PortfolioCurrency,
+  type PortfolioState,
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
@@ -207,6 +214,13 @@ export function PortfolioCopilotPanel() {
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Position rebalance 5-second undo state
+  const [rebalanceUndo, setRebalanceUndo] = useState<{
+    snapshot: PortfolioState;
+    summary: string;
+  } | null>(null);
+  const rebalanceUndoTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -218,6 +232,10 @@ export function PortfolioCopilotPanel() {
       if (csvTimerRef.current !== null) {
         window.clearTimeout(csvTimerRef.current);
         csvTimerRef.current = null;
+      }
+      if (rebalanceUndoTimerRef.current !== null) {
+        window.clearTimeout(rebalanceUndoTimerRef.current);
+        rebalanceUndoTimerRef.current = null;
       }
     };
   }, []);
@@ -457,6 +475,21 @@ export function PortfolioCopilotPanel() {
     [evaluation.rows, armedStopByTicker, levelAlerts],
   );
 
+  const rebalanceHoldings = useMemo(
+    () =>
+      evaluation.rows.map((row) => ({
+        id: row.holding.id,
+        ticker: row.ticker,
+        shares: row.shares,
+        avgCost: row.avgCost,
+        spotPrice: row.spotPrice,
+        currency: row.currency,
+        market: (row.currency === "HKD" ? "HKEX" : "US") as "HKEX" | "US",
+        boardLot: getHkexBoardLotSize(row.ticker),
+      })),
+    [evaluation.rows],
+  );
+
   const parsedCsv = useMemo(
     () => parsePortfolioHoldingsCsv(importText),
     [importText],
@@ -577,6 +610,123 @@ export function PortfolioCopilotPanel() {
     const row = evaluation.rows.find((item) => item.ticker === sym);
     if (!row) return;
     handleArmHoldingStop(row);
+  }
+
+  function clearRebalanceUndoState() {
+    if (rebalanceUndoTimerRef.current !== null) {
+      window.clearTimeout(rebalanceUndoTimerRef.current);
+      rebalanceUndoTimerRef.current = null;
+    }
+    setRebalanceUndo(null);
+  }
+
+  function handleApplyRebalance(payload: RebalanceApplyPayload) {
+    const targetHolding = portfolio.holdings.find(
+      (h) =>
+        (payload.holdingId && h.id === payload.holdingId) ||
+        normalizePortfolioTicker(h.ticker) ===
+          normalizePortfolioTicker(payload.ticker),
+    );
+    if (!targetHolding) return;
+
+    const previousSnapshot: PortfolioState = {
+      holdings: portfolio.holdings.map((h) => ({ ...h })),
+      idleCashUsd: portfolio.idleCashUsd,
+      idleCashHkd: portfolio.idleCashHkd,
+    };
+
+    if (payload.mode === "trim") {
+      if (payload.newShares <= 0) {
+        removePortfolioHolding(targetHolding.id);
+      } else {
+        upsertPortfolioHolding({
+          id: targetHolding.id,
+          ticker: targetHolding.ticker,
+          shares: payload.newShares,
+          avgCost: targetHolding.avgCost,
+          currency: targetHolding.currency,
+          note: targetHolding.note,
+          addedAt: targetHolding.addedAt,
+        });
+      }
+      if (payload.currency === "HKD") {
+        setPortfolioIdleCash({
+          idleCashHkd: round2(
+            Math.max(0, portfolio.idleCashHkd + payload.cashDeltaLocal),
+          ),
+        });
+      } else {
+        setPortfolioIdleCash({
+          idleCashUsd: round2(
+            Math.max(0, portfolio.idleCashUsd + payload.cashDeltaLocal),
+          ),
+        });
+      }
+    } else {
+      upsertPortfolioHolding({
+        id: targetHolding.id,
+        ticker: targetHolding.ticker,
+        shares: payload.newShares,
+        avgCost: payload.newAvgCost,
+        currency: targetHolding.currency,
+        note: targetHolding.note,
+        addedAt: targetHolding.addedAt,
+      });
+      if (payload.currency === "HKD") {
+        setPortfolioIdleCash({
+          idleCashHkd: round2(
+            Math.max(0, portfolio.idleCashHkd + payload.cashDeltaLocal),
+          ),
+        });
+      } else {
+        setPortfolioIdleCash({
+          idleCashUsd: round2(
+            Math.max(0, portfolio.idleCashUsd + payload.cashDeltaLocal),
+          ),
+        });
+      }
+    }
+
+    const prefix: "$" | "HK$" = payload.currency === "HKD" ? "HK$" : "$";
+    const summary =
+      payload.mode === "trim"
+        ? `Trimmed ${payload.actionShares.toLocaleString("en-US")} sh ${payload.ticker} · +${fmtPrice(payload.cashDeltaLocal, prefix)} idle cash`
+        : `Added ${payload.actionShares.toLocaleString("en-US")} sh ${payload.ticker} · New avg ${fmtPrice(payload.newAvgCost, prefix)}`;
+
+    if (!mountedRef.current) return;
+    setRebalanceUndo({ snapshot: previousSnapshot, summary });
+    if (rebalanceUndoTimerRef.current !== null) {
+      window.clearTimeout(rebalanceUndoTimerRef.current);
+    }
+    rebalanceUndoTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setRebalanceUndo(null);
+      }
+      rebalanceUndoTimerRef.current = null;
+    }, REBALANCE_UNDO_DURATION_MS);
+  }
+
+  function handleUndoRebalance() {
+    if (!rebalanceUndo) return;
+    const { snapshot } = rebalanceUndo;
+    clearRebalanceUndoState();
+
+    clearPortfolioState();
+    for (const holding of snapshot.holdings) {
+      upsertPortfolioHolding({
+        id: holding.id,
+        ticker: holding.ticker,
+        shares: holding.shares,
+        avgCost: holding.avgCost,
+        currency: holding.currency,
+        note: holding.note,
+        addedAt: holding.addedAt,
+      });
+    }
+    setPortfolioIdleCash({
+      idleCashUsd: snapshot.idleCashUsd,
+      idleCashHkd: snapshot.idleCashHkd,
+    });
   }
 
   function handleArmRecommendationPullback(rec: IdleCashRecommendation) {
@@ -1046,7 +1196,10 @@ export function PortfolioCopilotPanel() {
               <button
                 type="button"
                 data-testid="portfolio-clear-btn"
-                onClick={() => clearPortfolioState()}
+                onClick={() => {
+                  clearRebalanceUndoState();
+                  clearPortfolioState();
+                }}
                 title="Clear saved portfolio holdings and idle cash"
                 className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
               >
@@ -1640,6 +1793,21 @@ export function PortfolioCopilotPanel() {
           holdings={catalystRadarHoldings}
           liveQuotesByTicker={liveQuotesByTicker}
           onArmStop={handleArmStopByTicker}
+        />
+      )}
+
+      {/* Interactive Position Trim / Add & Break-Even Rebalance Simulator */}
+      {(!isEmpty || rebalanceUndo !== null) && (
+        <PortfolioRebalanceCard
+          holdings={rebalanceHoldings}
+          idleCashUsd={portfolio.idleCashUsd}
+          idleCashHkd={portfolio.idleCashHkd}
+          totalPortfolioEquityDisplay={totalEquityDisplay}
+          fxRate={fxRate}
+          displayCurrency={displayCurrency}
+          onApplyRebalance={handleApplyRebalance}
+          undoSummary={rebalanceUndo?.summary ?? null}
+          onUndoRebalance={handleUndoRebalance}
         />
       )}
 

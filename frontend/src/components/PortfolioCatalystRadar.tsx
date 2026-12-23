@@ -39,10 +39,13 @@ export interface PortfolioCatalystHoldingInput {
 }
 
 export type HoldingCatalystEventType = "earnings" | "dividend";
+export type HoldingDividendKind = "ex_dividend" | "dividend";
 
 export interface HoldingCatalystEvent {
   ticker: string;
   type: HoldingCatalystEventType;
+  dividendKind?: HoldingDividendKind;
+  eventLabel?: "Earnings" | "Ex-Div" | "Dividend";
   date: string;
   daysAway: number;
   isAmbushRisk: boolean;
@@ -141,6 +144,69 @@ function fallbackDateFromDaysAway(daysAway: number, now?: Date): string {
   const base = now && !Number.isNaN(now.getTime()) ? now : new Date();
   const shifted = new Date(base.getTime() + daysAway * 24 * 60 * 60 * 1000);
   return shifted.toISOString().slice(0, 10);
+}
+
+interface ResolvedHoldingDividend {
+  date: string;
+  kind: HoldingDividendKind;
+  label: "Ex-Div" | "Dividend";
+}
+
+function getTodayUtcIso(now?: Date): string {
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  return refDate.toISOString().slice(0, 10);
+}
+
+/**
+ * Resolves the upcoming dividend date (>= todayUtc) from `ex_dividend_date` and
+ * `dividend_date`. Prefers an upcoming `ex_dividend_date`; falls back to an
+ * upcoming `dividend_date` labeled `"Dividend"` when `ex_dividend_date` is in
+ * the past; returns `null` when all supplied dates are strictly in the past.
+ */
+function resolveUpcomingHoldingDividend(
+  item: MarketCatalystItem,
+  daysAway: number,
+  now?: Date,
+): ResolvedHoldingDividend | null {
+  const todayUtc = getTodayUtcIso(now);
+  const exDivIso = extractIsoDateKey(item.ex_dividend_date);
+  const divIso = extractIsoDateKey(item.dividend_date);
+
+  const exDivUpcoming = exDivIso !== null && exDivIso >= todayUtc;
+  const divUpcoming = divIso !== null && divIso >= todayUtc;
+
+  if (exDivUpcoming && exDivIso !== null) {
+    return { date: exDivIso, kind: "ex_dividend", label: "Ex-Div" };
+  }
+
+  if (divUpcoming && divIso !== null) {
+    return { date: divIso, kind: "dividend", label: "Dividend" };
+  }
+
+  if (exDivIso !== null || divIso !== null) {
+    return null;
+  }
+
+  return {
+    date: fallbackDateFromDaysAway(daysAway, now),
+    kind: "dividend",
+    label: "Dividend",
+  };
+}
+
+function formatCatalystBadgeLabel(event: HoldingCatalystEvent): string {
+  if (event.type === "earnings") {
+    return event.daysAway === 0
+      ? "Earnings Today"
+      : `Earnings in ${event.daysAway}d`;
+  }
+  const baseLabel =
+    event.eventLabel === "Dividend" || event.dividendKind === "dividend"
+      ? "Dividend"
+      : "Ex-Div";
+  return event.daysAway === 0
+    ? `${baseLabel} Today`
+    : `${baseLabel} in ${event.daysAway}d`;
 }
 
 function buildQuotesLookup(
@@ -286,6 +352,7 @@ export function buildHoldingsCatalystEvents(
         events.push({
           ticker: sym,
           type: "earnings",
+          eventLabel: "Earnings",
           date: earningsDate,
           daysAway,
           isAmbushRisk: daysAway <= AMBUSH_RISK_WINDOW_DAYS,
@@ -306,7 +373,7 @@ export function buildHoldingsCatalystEvents(
       }
     }
 
-    // 2. Upcoming Ex-Dividend within [0, horizonDays]
+    // 2. Upcoming Ex-Dividend / Dividend within [0, horizonDays]
     if (
       typeof item.days_to_dividend === "number" &&
       Number.isFinite(item.days_to_dividend) &&
@@ -315,27 +382,31 @@ export function buildHoldingsCatalystEvents(
     ) {
       const daysAway = Math.round(item.days_to_dividend);
       if (daysAway >= 0 && daysAway <= effectiveHorizon) {
-        const divDate =
-          extractIsoDateKey(item.ex_dividend_date) ??
-          extractIsoDateKey(item.dividend_date) ??
-          fallbackDateFromDaysAway(daysAway, now);
-
-        events.push({
-          ticker: sym,
-          type: "dividend",
-          date: divDate,
+        const resolvedDividend = resolveUpcomingHoldingDividend(
+          item,
           daysAway,
-          isAmbushRisk: false,
-          shares,
-          spotPrice,
-          currency,
-          currencyPrefix,
-          positionValueLocal,
-          estimatedMove8PctLocal: null,
-          isEstimate: false,
-          epsEstimateAvg: null,
-          hasStopArmed,
-        });
+          now,
+        );
+        if (resolvedDividend !== null) {
+          events.push({
+            ticker: sym,
+            type: "dividend",
+            dividendKind: resolvedDividend.kind,
+            eventLabel: resolvedDividend.label,
+            date: resolvedDividend.date,
+            daysAway,
+            isAmbushRisk: false,
+            shares,
+            spotPrice,
+            currency,
+            currencyPrefix,
+            positionValueLocal,
+            estimatedMove8PctLocal: null,
+            isEstimate: false,
+            epsEstimateAvg: null,
+            hasStopArmed,
+          });
+        }
       }
     }
   }
@@ -425,9 +496,15 @@ export function buildHoldingsCatalystIcs(
     const tickerSlug = slugifyIcsIdPart(event.ticker);
     const isEarnings = event.type === "earnings";
 
+    const isDividendPayDate =
+      !isEarnings &&
+      (event.dividendKind === "dividend" || event.eventLabel === "Dividend");
+
     const summary = isEarnings
       ? `MarketPulse Holdings Radar: ${event.ticker} Earnings${event.isAmbushRisk ? " (Verify Stop)" : ""}`
-      : `MarketPulse Holdings Radar: ${event.ticker} Ex-Dividend`;
+      : isDividendPayDate
+        ? `MarketPulse Holdings Radar: ${event.ticker} Dividend`
+        : `MarketPulse Holdings Radar: ${event.ticker} Ex-Dividend`;
 
     const sharesText = event.shares.toLocaleString("en-US");
     const moveText =
@@ -437,11 +514,15 @@ export function buildHoldingsCatalystIcs(
 
     const description = isEarnings
       ? `${event.ticker} ${event.isEstimate ? "estimated " : ""}earnings on ${isoDate}. Hold ${sharesText} sh${moveText ? ` · ±8% move ≈ ±${moveText}` : ""}${event.epsEstimateAvg != null ? ` · Est. EPS ${event.epsEstimateAvg.toFixed(2)}` : ""}.\n08:30 HKT morning check-in: verify stop and position sizing in MarketPulse.`
-      : `${event.ticker} ex-dividend date on ${isoDate}. Hold ${sharesText} sh.\n08:30 HKT morning check-in: verify overnight price adjustment and open stops in MarketPulse.`;
+      : isDividendPayDate
+        ? `${event.ticker} dividend date on ${isoDate}. Hold ${sharesText} sh.\n08:30 HKT morning check-in: confirm dividend payout and review position sizing in MarketPulse.`
+        : `${event.ticker} ex-dividend date on ${isoDate}. Hold ${sharesText} sh.\n08:30 HKT morning check-in: verify overnight price adjustment and open stops in MarketPulse.`;
 
     const alarmDesc = isEarnings
       ? `08:30 HKT Reminder: ${event.ticker} Earnings today — verify stop in MarketPulse`
-      : `08:30 HKT Reminder: ${event.ticker} Ex-Dividend today — check stops in MarketPulse`;
+      : isDividendPayDate
+        ? `08:30 HKT Reminder: ${event.ticker} Dividend today — review position in MarketPulse`
+        : `08:30 HKT Reminder: ${event.ticker} Ex-Dividend today — check stops in MarketPulse`;
 
     lines.push(
       "BEGIN:VEVENT",
@@ -945,9 +1026,7 @@ export function PortfolioCatalystRadar({
                         : { color: "var(--al-on-surface-muted)" }
                     }
                   >
-                    {isEarnings
-                      ? `Earnings in ${event.daysAway}d`
-                      : `Ex-Div in ${event.daysAway}d`}
+                    {formatCatalystBadgeLabel(event)}
                   </span>
 
                   <span

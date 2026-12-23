@@ -41,12 +41,16 @@ import * as api from "@/lib/api";
 import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import {
   buildBuyCheckShareCardSvg,
+  buildCompareShareCardSvg,
   buildDisciplineStreakShareCardSvg,
   buildJournalScorecardShareCardSvg,
   buildPortfolioHealthShareCardSvg,
   buildTradePlanShareCardSvg,
+  COMPARE_CARD_WATERMARK,
+  compareShareCardFilename,
   DISCIPLINE_STREAK_WATERMARK,
   disciplineStreakShareCardFilename,
+  downloadCompareShareCardPng,
   downloadDisciplineStreakShareCardPng,
   downloadPortfolioHealthShareCardPng,
   downloadShareCardPng,
@@ -54,6 +58,7 @@ import {
   portfolioHealthShareCardFilename,
   SHARE_CARD_WATERMARK,
   shareCardFilename,
+  type CompareShareCardInput,
   type DisciplineStreakShareCardCell,
   type PortfolioHealthShareCardInput,
 } from "@/lib/share-card-export";
@@ -710,6 +715,176 @@ describe("share-card-export SVG builders & filename helpers", () => {
     expect(unmaskedSvg).toContain("+9.4%");
     expect(unmaskedSvg).toContain("Balanced · Max single-name 24.5%");
   });
+
+  it("builds a well-formed 1200×630 Head-to-Head Compare SVG with Edge Winner & Split Decision banners, $ & HK$ legs, XML escaping, and zero <script>", () => {
+    expect(compareShareCardFilename("NVDA", "0700.HK", FIXED_NOW)).toBe(
+      "marketpulse-compare-NVDA-vs-0700-HK-2026-12-23.png",
+    );
+    expect(compareShareCardFilename(" nvda ", "0700.hk", FIXED_NOW)).toBe(
+      "marketpulse-compare-NVDA-vs-0700-HK-2026-12-23.png",
+    );
+    expect(compareShareCardFilename("  ", "", FIXED_NOW)).toBe(
+      "marketpulse-compare-LEGA-vs-LEGB-2026-12-23.png",
+    );
+
+    const winnerInput: CompareShareCardInput = {
+      legA: {
+        ticker: "NVDA",
+        companyName: 'NVIDIA <"Blackwell"> & Co',
+        market: "US",
+        currencyPrefix: "$",
+        signal: "BULLISH",
+        spot: 196.4,
+        change1dPct: 1.4,
+        conviction: 4.0,
+        evidencePct: 82,
+        bullishCount: 2,
+        neutralCount: 1,
+        bearishCount: 1,
+        keyCatalyst:
+          'CoWoS & rack checks <script>alert("xss")</script> accelerating [SOURCE: Reuters].',
+        spotRr: 2.5,
+      },
+      legB: {
+        ticker: "0700.HK",
+        companyName: "Tencent 騰訊",
+        market: "HKEX",
+        currencyPrefix: "HK$",
+        signal: "BULLISH",
+        spot: 485.6,
+        change1dPct: 3.15,
+        conviction: 4.5,
+        evidencePct: 90,
+        bullishCount: 4,
+        neutralCount: 0,
+        bearishCount: 0,
+        keyCatalyst:
+          "WeChat Video Accounts & mini-games expanding margin mix [SOURCE: HKEX].",
+        spotRr: 2.8,
+      },
+      winnerTicker: "0700.HK",
+      now: FIXED_NOW,
+    };
+
+    const winnerSvg = buildCompareShareCardSvg(winnerInput);
+    expect(winnerSvg).toContain('width="1200"');
+    expect(winnerSvg).toContain('height="630"');
+    expect(winnerSvg).toContain('viewBox="0 0 1200 630"');
+    expect(winnerSvg).toContain("#0c1322");
+    expect(winnerSvg).toContain("#d4af37");
+    expect(winnerSvg).toContain("MARKETPULSE");
+    expect(winnerSvg).toContain("4-DESK HEAD-TO-HEAD COMPARISON");
+    expect(winnerSvg).toContain("2026-12-23 · 22:47 HKT");
+    expect(winnerSvg).toContain("EDGE WINNER · 0700.HK");
+    expect(winnerSvg).toContain("Higher 4-Desk Conviction, Evidence &amp; Desk Alignment");
+    expect(winnerSvg).toContain("NVDA");
+    expect(winnerSvg).toContain("0700.HK");
+    expect(winnerSvg).toContain("Tencent 騰訊");
+    expect(winnerSvg).toContain("US");
+    expect(winnerSvg).toContain("HKEX");
+    expect(winnerSvg).toContain("BULLISH");
+    expect(winnerSvg).toContain("$196.40");
+    expect(winnerSvg).toContain("HK$485.60");
+    expect(winnerSvg).toContain("1D +1.4%");
+    expect(winnerSvg).toContain("Gap +3.2%");
+    expect(winnerSvg).toContain("4.0/5");
+    expect(winnerSvg).toContain("4.5/5");
+    expect(winnerSvg).toContain("82%");
+    expect(winnerSvg).toContain("90%");
+    expect(winnerSvg).toContain("2 Bull");
+    expect(winnerSvg).toContain("1 Hold");
+    expect(winnerSvg).toContain("1 Bear");
+    expect(winnerSvg).toContain("4 Bull");
+    expect(winnerSvg).toContain("VS");
+    expect(winnerSvg).toContain(COMPARE_CARD_WATERMARK);
+    expect(winnerSvg).not.toContain("[SOURCE:");
+
+    // XML well-formedness, escaping & zero executable <script> tags
+    expect(winnerSvg).not.toContain("<script>");
+    expect(winnerSvg).toContain("NVIDIA &lt;&quot;Blackwell&quot;&gt; &amp; Co");
+    expect(winnerSvg).toContain("&lt;script&gt;");
+    const parsedWinner = new DOMParser().parseFromString(
+      winnerSvg,
+      "image/svg+xml",
+    );
+    expect(parsedWinner.querySelector("parsererror")).toBeNull();
+    expect(parsedWinner.querySelectorAll("script")).toHaveLength(0);
+    expect(
+      parsedWinner
+        .querySelector("#compare-verdict-banner")
+        ?.getAttribute("data-winner"),
+    ).toBe("0700.HK");
+    expect(
+      parsedWinner.querySelector("#compare-leg-A")?.getAttribute("data-winner"),
+    ).toBe("false");
+    expect(
+      parsedWinner.querySelector("#compare-leg-B")?.getAttribute("data-winner"),
+    ).toBe("true");
+    expect(parsedWinner.querySelector("#compare-vs-badge")).not.toBeNull();
+
+    // Split Decision mode + BEARISH / NEUTRAL badges + XSS in headline
+    const splitSvg = buildCompareShareCardSvg({
+      legA: {
+        ticker: "MSFT",
+        companyName: "Microsoft",
+        signal: "NEUTRAL",
+        spot: 432.1,
+        change1dPct: -0.3,
+        conviction: 3.5,
+        evidencePct: 88,
+        bullishCount: 1,
+        neutralCount: 2,
+        bearishCount: 1,
+        keyEdge: "Azure AI cloud margin durability",
+      },
+      legB: {
+        ticker: "9988.HK",
+        companyName: "Alibaba 阿里巴巴",
+        signal: "BEARISH",
+        spot: 92.5,
+        change1dPct: -3.4,
+        conviction: 3.8,
+        evidencePct: 76,
+        bullishCount: 1,
+        neutralCount: 1,
+        bearishCount: 2,
+        keyEdge: "Cloud spin-off valuation re-rating",
+      },
+      winnerTicker: null,
+      now: FIXED_NOW,
+    });
+    const parsedSplit = new DOMParser().parseFromString(
+      splitSvg,
+      "image/svg+xml",
+    );
+    expect(parsedSplit.querySelector("parsererror")).toBeNull();
+    expect(parsedSplit.querySelectorAll("script")).toHaveLength(0);
+    expect(splitSvg).toContain("SPLIT DECISION");
+    expect(splitSvg).toContain("Review Both Legs");
+    expect(splitSvg).toContain("NEUTRAL");
+    expect(splitSvg).toContain("BEARISH");
+    expect(splitSvg).toContain("$432.10");
+    expect(splitSvg).toContain("HK$92.50");
+    expect(splitSvg).toContain("1D -0.3%");
+    expect(splitSvg).toContain("Gap -3.4%");
+    expect(
+      parsedSplit
+        .querySelector("#compare-verdict-banner")
+        ?.getAttribute("data-winner"),
+    ).toBe("NONE");
+
+    // Explicit XSS payload in edgeHeadline & winnerTicker escapes safely
+    const xssSvg = buildCompareShareCardSvg({
+      ...winnerInput,
+      winnerTicker: '<script>"x"&y</script>',
+      edgeHeadline: '<script>alert("edge")</script> & check',
+    });
+    expect(xssSvg).not.toContain("<script>");
+    expect(xssSvg).toContain("&lt;script&gt;alert(&quot;edge&quot;)&lt;/script&gt; &amp; check");
+    const parsedXss = new DOMParser().parseFromString(xssSvg, "image/svg+xml");
+    expect(parsedXss.querySelector("parsererror")).toBeNull();
+    expect(parsedXss.querySelectorAll("script")).toHaveLength(0);
+  });
 });
 
 // ── 2. downloadShareCardPng (Canvas PNG + jsdom SVG Fallback) ─────────────────
@@ -1177,6 +1352,150 @@ describe("downloadShareCardPng", () => {
 
       vi.advanceTimersByTime(1050);
       expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-health-png-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
+    }
+  });
+
+  it("downloadCompareShareCardPng downloads marketpulse-compare-NVDA-vs-0700-HK-YYYY-MM-DD.png in Canvas mode and .svg in jsdom fallback", async () => {
+    vi.useFakeTimers();
+
+    const sampleInput: CompareShareCardInput = {
+      legA: {
+        ticker: "NVDA",
+        companyName: "NVIDIA",
+        market: "US",
+        currencyPrefix: "$",
+        signal: "BULLISH",
+        spot: 196.4,
+        change1dPct: 1.4,
+        conviction: 4.3,
+        evidencePct: 86,
+        bullishCount: 3,
+        neutralCount: 0,
+        bearishCount: 1,
+        keyCatalyst: "Blackwell rack shipments accelerating into Q3.",
+      },
+      legB: {
+        ticker: "0700.HK",
+        companyName: "Tencent 騰訊",
+        market: "HKEX",
+        currencyPrefix: "HK$",
+        signal: "NEUTRAL",
+        spot: 485.6,
+        change1dPct: -0.3,
+        conviction: 3.0,
+        evidencePct: 74,
+        bullishCount: 1,
+        neutralCount: 2,
+        bearishCount: 1,
+        keyCatalyst: "WeChat Video Accounts monetization scaling.",
+      },
+      winnerTicker: "NVDA",
+      now: FIXED_NOW,
+    };
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-compare-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback = await downloadCompareShareCardPng(sampleInput);
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual([
+        "marketpulse-compare-NVDA-vs-0700-HK-2026-12-23.svg",
+      ]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith("blob:mock-compare-svg");
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-compare-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const scaleMock = vi.fn();
+    const drawImageMock = vi.fn();
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: scaleMock,
+        fillRect: vi.fn(),
+        drawImage: drawImageMock,
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadCompareShareCardPng(sampleInput);
+      expect(okPng).toBe(true);
+      expect(scaleMock).toHaveBeenCalledWith(2, 2);
+      expect(drawImageMock).toHaveBeenCalledWith(
+        expect.any(MockImage),
+        0,
+        0,
+        1200,
+        630,
+      );
+      expect(pngDownloads).toEqual([
+        "marketpulse-compare-NVDA-vs-0700-HK-2026-12-23.png",
+      ]);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-compare-png-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-compare-png-2");
     } finally {
       vi.stubGlobal("Image", OriginalImage);
       toBlobSpy.mockRestore();

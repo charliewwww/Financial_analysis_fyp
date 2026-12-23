@@ -14,6 +14,7 @@ import {
   Check,
   ClipboardCheck,
   Copy,
+  ImageDown,
   MessageSquareText,
   Minus,
   Scale,
@@ -29,17 +30,20 @@ import * as api from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
   removeLevelAlert,
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker } from "@/lib/market-context";
 import {
   extractPriceLevels,
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
+import { downloadCompareShareCardPng } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   addTradeJournalEntry,
@@ -2163,6 +2167,7 @@ function CompareColumnCard({
   const [loggedTicker, setLoggedTicker] = useState<string | null>(null);
   const logTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
+  const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -2305,9 +2310,10 @@ function CompareColumnCard({
 
   return (
     <article
+      {...magneticCardProps}
       data-testid={`compare-col-${role}`}
       className={cn(
-        "relative flex min-w-0 flex-col gap-3.5 overflow-hidden rounded-2xl border bg-[var(--al-surface-elevated)]/90 p-4",
+        "al-magnetic-card relative flex min-w-0 flex-col gap-3.5 overflow-hidden rounded-2xl border bg-[var(--al-surface-elevated)] p-4",
         isPrimary
           ? "border-[var(--al-gold)]/45"
           : "border-[var(--al-outline)]",
@@ -2954,6 +2960,9 @@ export function TickerComparePanel({
   function selectPeer(raw: string) {
     const next = normalizeTicker(raw);
     if (!next || next === normalizedPrimary) return;
+    if (next !== peerTicker) {
+      playDeskSound("tick");
+    }
     setManualPeerState({ seed: selectionSeed, peer: next });
     setCustomPeerDraft("");
     onPeerChange?.(next);
@@ -3459,8 +3468,16 @@ export function TickerComparePanel({
   const pairKey = `${normalizedPrimary}:${peerTicker}`;
   const [copiedPairKey, setCopiedPairKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [sharedPairKey, setSharedPairKey] = useState<string | null>(null);
+  const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
   const briefCopied = copiedPairKey === pairKey;
+  const compareCardSaved = sharedPairKey === pairKey;
+  const canShareCompare =
+    !primaryLoading &&
+    !peerSignalsQuery.isLoading &&
+    primaryMetrics.cards.length > 0 &&
+    peerMetrics.cards.length > 0;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -3469,6 +3486,10 @@ export function TickerComparePanel({
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (shareTimerRef.current) {
+        clearTimeout(shareTimerRef.current);
+        shareTimerRef.current = null;
       }
     };
   }, []);
@@ -3493,11 +3514,71 @@ export function TickerComparePanel({
     }, 2000);
   }
 
+  async function handleShareCompareCard() {
+    if (!canShareCompare) return;
+    playDeskSound("tick");
+    const targetPairKey = pairKey;
+    const ok = await downloadCompareShareCardPng({
+      legA: {
+        ticker: primaryMetrics.ticker,
+        companyName: primaryMetrics.subtitle,
+        market: marketForTicker(primaryMetrics.ticker) === "hk" ? "HKEX" : "US",
+        currencyPrefix: resolveCurrencyPrefix(primaryMetrics),
+        signal: primaryMetrics.posture,
+        spot: primaryMetrics.spot,
+        change1dPct: primaryMove1dPill?.roundedPct ?? null,
+        move1dLabel: primaryMove1dPill?.label ?? null,
+        isGap: primaryMove1dPill?.isGap ?? false,
+        conviction: primaryMetrics.avgConviction,
+        evidencePct: primaryMetrics.avgEvidenceScore,
+        bullishCount: primaryMetrics.bullishCount,
+        neutralCount: primaryMetrics.neutralCount,
+        bearishCount: primaryMetrics.bearishCount,
+        keyCatalyst: primaryMetrics.topCatalyst,
+        spotRr: resolveLegSpotRr(primaryMetrics),
+        isWinner: edgeSummary?.winnerTicker === primaryMetrics.ticker,
+      },
+      legB: {
+        ticker: peerMetrics.ticker,
+        companyName: peerMetrics.subtitle,
+        market: marketForTicker(peerMetrics.ticker) === "hk" ? "HKEX" : "US",
+        currencyPrefix: resolveCurrencyPrefix(peerMetrics),
+        signal: peerMetrics.posture,
+        spot: peerMetrics.spot,
+        change1dPct: peerMove1dPill?.roundedPct ?? null,
+        move1dLabel: peerMove1dPill?.label ?? null,
+        isGap: peerMove1dPill?.isGap ?? false,
+        conviction: peerMetrics.avgConviction,
+        evidencePct: peerMetrics.avgEvidenceScore,
+        bullishCount: peerMetrics.bullishCount,
+        neutralCount: peerMetrics.neutralCount,
+        bearishCount: peerMetrics.bearishCount,
+        keyCatalyst: peerMetrics.topCatalyst,
+        spotRr: resolveLegSpotRr(peerMetrics),
+        isWinner: edgeSummary?.winnerTicker === peerMetrics.ticker,
+      },
+      winnerTicker: edgeSummary?.winnerTicker ?? null,
+      edgeTag: edgeSummary?.edgeTag ?? null,
+      edgeHeadline: edgeSummary?.headline ?? null,
+    });
+    if (!ok || !isMountedRef.current) return;
+    setSharedPairKey(targetPairKey);
+    if (shareTimerRef.current) clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) {
+        setSharedPairKey((current) =>
+          current === targetPairKey ? null : current,
+        );
+      }
+      shareTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <section
       aria-label={`Head-to-head comparison: ${normalizedPrimary} vs ${peerTicker}`}
       data-testid="ticker-compare-panel"
-      className="al-glass relative overflow-hidden p-4 sm:p-5 space-y-4"
+      className="relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border bg-[var(--al-surface)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4"
       style={{
         borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
       }}
@@ -3572,11 +3653,46 @@ export function TickerComparePanel({
               </>
             )}
           </button>
+          {canShareCompare ? (
+            <button
+              type="button"
+              data-testid="compare-share-card-btn"
+              onClick={() => void handleShareCompareCard()}
+              title={`Download 1200×630 ${normalizedPrimary} vs ${peerTicker} comparison PNG card`}
+              className="al-chip-btn al-print-hide max-w-full print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                compareCardSaved
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {compareCardSaved ? (
+                <span>✓ Saved PNG</span>
+              ) : (
+                <>
+                  <ImageDown
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Share Compare</span>
+                </>
+              )}
+            </button>
+          ) : null}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => onSwapPrimary(peerTicker)}
+            onClick={() => {
+              playDeskSound("tick");
+              onSwapPrimary(peerTicker);
+            }}
             disabled={!peerTicker || peerTicker === normalizedPrimary}
             className="rounded-full px-3"
             title={`Make ${peerTicker} the primary desk ticker`}
@@ -3656,7 +3772,7 @@ export function TickerComparePanel({
           data-testid="compare-edge-summary"
           data-winner={edgeSummary.winnerTicker ?? "NONE"}
           aria-label="Head-to-head edge summary"
-          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)]/90 py-2.5 pl-4 pr-3.5 sm:flex-row sm:items-center sm:gap-3"
+          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)] py-2.5 pl-4 pr-3.5 sm:flex-row sm:items-center sm:gap-3"
           style={{
             borderColor:
               "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
@@ -3708,7 +3824,7 @@ export function TickerComparePanel({
       ) : null}
 
       {/* 2-Column Side-by-Side Comparison Grid */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
         <CompareColumnCard
           role="primary"
           metrics={primaryMetrics}
