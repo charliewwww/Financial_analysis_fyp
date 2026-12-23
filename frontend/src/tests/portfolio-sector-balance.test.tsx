@@ -24,6 +24,7 @@ import {
   getPortfolioHoldingSector,
   PortfolioSectorBalanceStrip,
   type PortfolioSectorBalanceRowInput,
+  type PortfolioSectorSlice,
   type PortfolioSectorSummary,
 } from "@/components/PortfolioSectorBalanceStrip";
 import * as api from "@/lib/api";
@@ -538,14 +539,12 @@ describe("PortfolioSectorBalanceStrip component", () => {
     const detail = screen.getByTestId("sector-balance-detail");
     expect(detail).toHaveTextContent("Semiconductors & AI Hardware");
     expect(detail).toHaveTextContent("$24,000 (24.0%)");
-    expect(screen.getByTestId("sector-detail-ticker-NVDA")).toHaveAttribute(
-      "href",
-      "/tickers?ticker=NVDA",
-    );
-    expect(screen.getByTestId("sector-detail-ticker-AVGO")).toHaveAttribute(
-      "href",
-      "/tickers?ticker=AVGO",
-    );
+    expect(
+      screen.getByTestId("sector-inspector-holding-NVDA"),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(
+      screen.getByTestId("sector-inspector-holding-AVGO"),
+    ).toHaveAttribute("href", "/tickers?ticker=AVGO");
 
     // Click China Internet pill -> switches pinned detail to 0700.HK
     const chinaInternetPill = screen.getByTestId(
@@ -554,10 +553,9 @@ describe("PortfolioSectorBalanceStrip component", () => {
     fireEvent.click(chinaInternetPill);
     expect(chinaInternetPill).toHaveAttribute("aria-pressed", "true");
     expect(semisPill).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("sector-detail-ticker-0700.HK")).toHaveAttribute(
-      "href",
-      "/tickers?ticker=0700.HK",
-    );
+    expect(
+      screen.getByTestId("sector-inspector-holding-0700.HK"),
+    ).toHaveAttribute("href", "/tickers?ticker=0700.HK");
 
     // Click again to unpin cleanly
     fireEvent.click(chinaInternetPill);
@@ -650,7 +648,7 @@ describe("PortfolioSectorBalanceStrip integration inside PortfolioCopilotPanel",
       "HK$",
     );
     expect(
-      screen.getByTestId("sector-detail-ticker-0700.HK"),
+      screen.getByTestId("sector-inspector-holding-0700.HK"),
     ).toBeInTheDocument();
 
     // Toggle currency to US$ Equiv -> detail strip switches to USD formatting
@@ -878,5 +876,328 @@ describe("Cycle 89C: PortfolioSectorBalanceStrip compare bridge & Copy Mix Markd
       vi.advanceTimersByTime(2500);
     });
     expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ── 6. Cycle 108A: Interactive Click-to-Inspect Sector Drilldown Panel ───────
+
+describe("Cycle 108A: Interactive Click-to-Inspect Sector Drilldown Panel", () => {
+  it("populates holdingDetails sorted descending by valueDisplay with exact weightOfInvestedPct while keeping all existing slice fields unchanged", () => {
+    const summary = computePortfolioSectorBalance(
+      [
+        { ticker: "AMD", currency: "USD", marketValueUsd: 4_000 },
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+        { ticker: "AVGO", currency: "USD", marketValueUsd: 12_000 },
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 60_000 },
+      ],
+      7.8,
+      "USD",
+    );
+
+    const semis: PortfolioSectorSlice | undefined = summary.sectors.find(
+      (s) => s.slug === "semiconductors-ai-hardware",
+    );
+    expect(semis).toBeDefined();
+    expect(semis?.sector).toBe("Semiconductors & AI Hardware");
+    expect(semis?.isTechCluster).toBe(true);
+    expect(semis?.valueDisplay).toBe(40_000);
+    expect(semis?.weightPct).toBe(40);
+    expect(semis?.tickers).toEqual(["NVDA", "AVGO", "AMD"]);
+    expect(semis?.holdingCount).toBe(3);
+    expect(semis?.holdingDetails).toEqual([
+      { ticker: "NVDA", valueDisplay: 24_000, weightOfInvestedPct: 24 },
+      { ticker: "AVGO", valueDisplay: 12_000, weightOfInvestedPct: 12 },
+      { ticker: "AMD", valueDisplay: 4_000, weightOfInvestedPct: 4 },
+    ]);
+
+    const hkdSummary = computePortfolioSectorBalance(
+      [
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 10_000 },
+        { ticker: "1299.HK", currency: "HKD", marketValueHkd: 78_000 },
+      ],
+      7.8,
+      "HKD",
+    );
+    const hkdSemis = hkdSummary.sectors.find(
+      (s) => s.slug === "semiconductors-ai-hardware",
+    );
+    expect(hkdSemis?.holdingDetails).toEqual([
+      { ticker: "NVDA", valueDisplay: 78_000, weightOfInvestedPct: 50 },
+    ]);
+  });
+
+  it("opens solid opaque sector-balance-inspector on legend pill click with per-holding weights, formatted USD/HK$ values, Tech/AI Cluster badge, /tickers links, and brushed-gold active pill styling", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { rerender } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 16_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 60_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.8}
+      />,
+    );
+
+    // Closed by default
+    expect(
+      screen.queryByTestId("sector-balance-inspector"),
+    ).not.toBeInTheDocument();
+
+    const semisPill = screen.getByTestId(
+      "sector-balance-pill-semiconductors-ai-hardware",
+    );
+    expect(semisPill.tagName).toBe("BUTTON");
+    expect(semisPill).toHaveAttribute("type", "button");
+    expect(semisPill).toHaveAttribute("aria-pressed", "false");
+    expect(semisPill.className).not.toContain("al-chip-btn");
+    expect(semisPill.className).not.toContain("bg-[#fef9eb]");
+
+    fireEvent.click(semisPill);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(semisPill).toHaveAttribute("aria-pressed", "true");
+    expect(semisPill.className).toContain("border-[var(--al-gold)]");
+    expect(semisPill.className).toContain("bg-[#fef9eb]");
+    expect(semisPill.className).toContain("text-[#7c5a00]");
+    expect(semisPill.className).toContain("dark:bg-[#241d0c]");
+    expect(semisPill.className).toContain("dark:text-[#f5d57a]");
+
+    const inspector = screen.getByTestId("sector-balance-inspector");
+    expect(inspector.className).toContain("rounded-xl");
+    expect(inspector.className).toContain("border-[var(--al-outline)]");
+    expect(inspector.className).toContain("bg-slate-50");
+    expect(inspector.className).toContain("dark:bg-[#1e293b]");
+    expect(inspector.className).not.toContain("al-glass");
+    expect(inspector.className).not.toContain("backdrop-blur");
+    expect(inspector).toHaveTextContent("Semiconductors & AI Hardware");
+    expect(inspector).toHaveTextContent("$40,000 (40.0%)");
+    expect(
+      screen.getByTestId("sector-inspector-tech-badge"),
+    ).toHaveTextContent("Tech/AI Cluster");
+
+    const nvdaLink = screen.getByTestId("sector-inspector-holding-NVDA");
+    expect(nvdaLink.tagName).toBe("A");
+    expect(nvdaLink).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaLink).toHaveTextContent("NVDA");
+    expect(nvdaLink).toHaveTextContent("24.0%");
+    expect(nvdaLink).toHaveTextContent("$24,000");
+    expect(nvdaLink.className).toContain("font-mono");
+    expect(nvdaLink.className).toContain("tabular-nums");
+    expect(nvdaLink.className).toContain("hover:border-[var(--al-gold)]");
+
+    const avgoLink = screen.getByTestId("sector-inspector-holding-AVGO");
+    expect(avgoLink).toHaveAttribute("href", "/tickers?ticker=AVGO");
+    expect(avgoLink).toHaveTextContent("AVGO");
+    expect(avgoLink).toHaveTextContent("16.0%");
+    expect(avgoLink).toHaveTextContent("$16,000");
+
+    // Switching displayCurrency to HKD updates inspector + holding chips live
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 16_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 60_000 },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.8}
+      />,
+    );
+    expect(screen.getByTestId("sector-balance-inspector")).toHaveTextContent(
+      "HK$312,000 (40.0%)",
+    );
+    expect(
+      screen.getByTestId("sector-inspector-holding-NVDA"),
+    ).toHaveTextContent("HK$187,200");
+  });
+
+  it("opens, switches, and toggles closed when clicking stacked ribbon segments with tick sound and synced active styling", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 55_000 },
+          { ticker: "0700.HK", currency: "HKD", marketValueUsd: 45_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const finSegment = screen.getByTestId(
+      "sector-ribbon-segment-financials-insurance",
+    );
+    const chinaSegment = screen.getByTestId(
+      "sector-ribbon-segment-china-internet-platform",
+    );
+    const finPill = screen.getByTestId(
+      "sector-balance-pill-financials-insurance",
+    );
+    const chinaPill = screen.getByTestId(
+      "sector-balance-pill-china-internet-platform",
+    );
+
+    expect(finSegment.tagName).toBe("BUTTON");
+    expect(finSegment).toHaveAttribute("type", "button");
+    expect(finSegment).toHaveAttribute("aria-pressed", "false");
+
+    // 1. Click Financials ribbon segment -> opens non-tech inspector (no Tech/AI Cluster badge)
+    fireEvent.click(finSegment);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(finSegment).toHaveAttribute("aria-pressed", "true");
+    expect(finPill).toHaveAttribute("aria-pressed", "true");
+    expect(finPill.className).toContain("bg-[#fef9eb]");
+    expect(chinaSegment.style.opacity).toBe("0.32");
+
+    const inspector = screen.getByTestId("sector-balance-inspector");
+    expect(inspector).toHaveTextContent("Financials & Insurance");
+    expect(inspector).toHaveTextContent("$55,000 (55.0%)");
+    expect(
+      screen.queryByTestId("sector-inspector-tech-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("sector-inspector-holding-1299.HK"),
+    ).toHaveTextContent("1299.HK");
+    expect(
+      screen.getByTestId("sector-inspector-holding-1299.HK"),
+    ).toHaveTextContent("55.0%");
+    expect(
+      screen.getByTestId("sector-inspector-holding-1299.HK"),
+    ).toHaveTextContent("$55,000");
+
+    // 2. Click China Internet ribbon segment -> switches live + plays tick + moves gold highlight
+    fireEvent.click(chinaSegment);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(chinaSegment).toHaveAttribute("aria-pressed", "true");
+    expect(chinaPill).toHaveAttribute("aria-pressed", "true");
+    expect(chinaPill.className).toContain("bg-[#fef9eb]");
+    expect(finPill).toHaveAttribute("aria-pressed", "false");
+    expect(finPill.className).not.toContain("bg-[#fef9eb]");
+    expect(
+      screen.getByTestId("sector-inspector-tech-badge"),
+    ).toHaveTextContent("Tech/AI Cluster");
+    expect(
+      screen.getByTestId("sector-inspector-holding-0700.HK"),
+    ).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+
+    // 3. Click active China Internet ribbon segment again -> toggles closed cleanly
+    fireEvent.click(chinaSegment);
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+    expect(chinaSegment).toHaveAttribute("aria-pressed", "false");
+    expect(chinaPill).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.queryByTestId("sector-balance-inspector"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("dismisses sector-balance-inspector cleanly via sector-inspector-close-btn and plays tick", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 30_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 70_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const semisPill = screen.getByTestId(
+      "sector-balance-pill-semiconductors-ai-hardware",
+    );
+    fireEvent.click(semisPill);
+    expect(screen.getByTestId("sector-balance-inspector")).toBeInTheDocument();
+
+    const closeBtn = screen.getByTestId("sector-inspector-close-btn");
+    expect(closeBtn.tagName).toBe("BUTTON");
+    expect(closeBtn).toHaveAttribute("type", "button");
+    expect(closeBtn).toHaveTextContent("Close");
+    expect(closeBtn.className).toContain("print:hidden");
+
+    fireEvent.click(closeBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(
+      screen.queryByTestId("sector-balance-inspector"),
+    ).not.toBeInTheDocument();
+    expect(semisPill).toHaveAttribute("aria-pressed", "false");
+    expect(semisPill.className).not.toContain("bg-[#fef9eb]");
+  });
+
+  it("auto-closes sector-balance-inspector safely when holdings change and remove the selected sector", () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const { rerender } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 40_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 60_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-semiconductors-ai-hardware"),
+    );
+    expect(screen.getByTestId("sector-balance-inspector")).toHaveTextContent(
+      "Semiconductors & AI Hardware",
+    );
+
+    // Holdings change: NVDA sold, leaving only Financials & Insurance
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[{ ticker: "1299.HK", currency: "HKD", marketValueUsd: 60_000 }]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("sector-balance-inspector"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("sector-balance-pill-financials-insurance"),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it("enforces zero .al-glass, zero nested <a><button>, and mobile wrap-safe layout while sector-balance-inspector is open", () => {
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 20_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 15_000 },
+          { ticker: "AMD", currency: "USD", marketValueUsd: 10_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 55_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-semiconductors-ai-hardware"),
+    );
+
+    const strip = screen.getByTestId("portfolio-sector-balance-strip");
+    const inspector = screen.getByTestId("sector-balance-inspector");
+
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.innerHTML).not.toContain("backdrop-blur");
+    expect(strip.querySelector(".al-glass")).toBeNull();
+    expect(strip.querySelectorAll("a button")).toHaveLength(0);
+    expect(strip.querySelectorAll("button a")).toHaveLength(0);
+    expect(inspector.className).toContain("min-w-0");
+    expect(inspector.className).toContain("max-w-full");
   });
 });

@@ -11,6 +11,7 @@ import {
   Copy,
   Layers,
   ShieldCheck,
+  X,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -201,6 +202,12 @@ export interface SectorHoldingBreakdown {
   weightPct: number;
 }
 
+export interface SectorHoldingDetail {
+  ticker: string;
+  valueDisplay: number;
+  weightOfInvestedPct: number;
+}
+
 export interface PortfolioSectorBucket {
   sector: PortfolioSectorName;
   slug: string;
@@ -211,8 +218,11 @@ export interface PortfolioSectorBucket {
   weightPct: number;
   tickers: string[];
   holdings: SectorHoldingBreakdown[];
+  holdingDetails: SectorHoldingDetail[];
   holdingCount: number;
 }
+
+export type PortfolioSectorSlice = PortfolioSectorBucket;
 
 export interface PortfolioSectorBalanceSummary {
   sectors: PortfolioSectorBucket[];
@@ -472,6 +482,11 @@ export function computePortfolioSectorBalance(
         valueDisplay: round2(item.rawValue),
         weightPct: round1((item.rawValue / totalInvestedRaw) * 100),
       }));
+      const holdingDetails: SectorHoldingDetail[] = holdings.map((item) => ({
+        ticker: item.ticker,
+        valueDisplay: item.valueDisplay,
+        weightOfInvestedPct: item.weightPct,
+      }));
 
       return {
         sector,
@@ -483,6 +498,7 @@ export function computePortfolioSectorBalance(
         weightPct: round1(ratioPct),
         tickers: holdings.map((h) => h.ticker),
         holdings,
+        holdingDetails,
         holdingCount: holdings.length,
       };
     })
@@ -540,10 +556,8 @@ export function PortfolioSectorBalanceStrip({
   fxRate,
 }: PortfolioSectorBalanceStripProps) {
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
-  const [hoveredSector, setHoveredSector] =
-    useState<PortfolioSectorName | null>(null);
-  const [pinnedSector, setPinnedSector] =
-    useState<PortfolioSectorName | null>(null);
+  const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [copiedMix, setCopiedMix] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -569,14 +583,32 @@ export function PortfolioSectorBalanceStrip({
   }
 
   const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
-  const activeSector = hoveredSector ?? pinnedSector;
-  const activeBucket =
-    activeSector != null
-      ? summary.sectors.find((item) => item.sector === activeSector) ?? null
+  const effectiveSelectedSlug =
+    selectedSlug !== null &&
+    summary.sectors.some((bucket) => bucket.slug === selectedSlug)
+      ? selectedSlug
       : null;
+  const effectiveHoveredSlug =
+    hoveredSlug !== null &&
+    summary.sectors.some((bucket) => bucket.slug === hoveredSlug)
+      ? hoveredSlug
+      : null;
+  const selectedBucket =
+    effectiveSelectedSlug !== null
+      ? summary.sectors.find((item) => item.slug === effectiveSelectedSlug) ??
+        null
+      : null;
+  const visualHighlightSlug = effectiveSelectedSlug ?? effectiveHoveredSlug;
 
-  function handleToggleSector(sector: PortfolioSectorName) {
-    setPinnedSector((prev) => (prev === sector ? null : sector));
+  function handleToggleSector(slug: string) {
+    setHoveredSlug(null);
+    setSelectedSlug(effectiveSelectedSlug === slug ? null : slug);
+    playDeskSound("tick");
+  }
+
+  function handleCloseInspector() {
+    setHoveredSlug(null);
+    setSelectedSlug(null);
     playDeskSound("tick");
   }
 
@@ -794,7 +826,7 @@ export function PortfolioSectorBalanceStrip({
       <div className="min-w-0 max-w-full space-y-2.5">
         <div
           data-testid="sector-balance-ribbon"
-          role="img"
+          role="group"
           aria-label={`Sector allocation: ${summary.sectors
             .map((bucket) => `${bucket.sector} ${bucket.weightPct.toFixed(1)}%`)
             .join(", ")}`}
@@ -802,21 +834,29 @@ export function PortfolioSectorBalanceStrip({
         >
           {summary.sectors.map((bucket) => {
             if (bucket.ratioPct <= 0) return null;
-            const isActive = activeSector === bucket.sector;
-            const isDimmed = activeSector !== null && !isActive;
+            const isSelected = effectiveSelectedSlug === bucket.slug;
+            const isActive = visualHighlightSlug === bucket.slug;
+            const isDimmed = visualHighlightSlug !== null && !isActive;
             return (
-              <div
+              <button
                 key={`ribbon-${bucket.slug}`}
+                type="button"
                 data-testid={`sector-ribbon-segment-${bucket.slug}`}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isSelected}
+                aria-label={`Inspect ${bucket.sector}: ${bucket.weightPct.toFixed(1)}% (${bucket.tickers.join(", ")})`}
                 style={{
                   width: `${bucket.ratioPct}%`,
                   backgroundColor: bucket.color,
                   opacity: isDimmed ? 0.32 : 1,
                 }}
-                onMouseEnter={() => setHoveredSector(bucket.sector)}
-                onMouseLeave={() => setHoveredSector(null)}
-                onClick={() => handleToggleSector(bucket.sector)}
-                className="h-full cursor-pointer transition-opacity duration-150"
+                onMouseEnter={() => setHoveredSlug(bucket.slug)}
+                onMouseLeave={() => setHoveredSlug(null)}
+                onClick={() => handleToggleSector(bucket.slug)}
+                className={cn(
+                  "h-full min-w-0 shrink-0 cursor-pointer border-0 p-0 transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]",
+                  isSelected && "ring-1 ring-inset ring-white/70",
+                )}
                 title={`${bucket.sector}: ${bucket.weightPct.toFixed(1)}% (${bucket.tickers.join(", ")})`}
               />
             );
@@ -826,25 +866,25 @@ export function PortfolioSectorBalanceStrip({
         {/* Interactive Sector Legend Pills */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {summary.sectors.map((bucket) => {
-            const isActive = activeSector === bucket.sector;
-            const isPinned = pinnedSector === bucket.sector;
+            const isSelected = effectiveSelectedSlug === bucket.slug;
+            const isActive = visualHighlightSlug === bucket.slug;
             return (
               <button
                 key={bucket.slug}
                 type="button"
                 data-testid={`sector-balance-pill-${bucket.slug}`}
                 data-active={isActive ? "true" : "false"}
-                aria-pressed={isPinned}
-                onMouseEnter={() => setHoveredSector(bucket.sector)}
-                onMouseLeave={() => setHoveredSector(null)}
-                onFocus={() => setHoveredSector(bucket.sector)}
-                onBlur={() => setHoveredSector(null)}
-                onClick={() => handleToggleSector(bucket.sector)}
+                aria-pressed={isSelected}
+                onMouseEnter={() => setHoveredSlug(bucket.slug)}
+                onMouseLeave={() => setHoveredSlug(null)}
+                onFocus={() => setHoveredSlug(bucket.slug)}
+                onBlur={() => setHoveredSlug(null)}
+                onClick={() => handleToggleSector(bucket.slug)}
                 className={cn(
-                  "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-slate-50 dark:bg-[#1e293b] px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                  isActive
-                    ? "border-[var(--al-gold)] text-[var(--al-on-surface)]"
-                    : "border-[var(--al-outline)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                  "inline-flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  isSelected
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
                 )}
               >
                 <span
@@ -861,8 +901,15 @@ export function PortfolioSectorBalanceStrip({
                   />
                 </span>
                 <span
-                  className="font-mono text-[10px] tabular-nums"
-                  style={{ color: "var(--al-on-surface-muted)" }}
+                  className={cn(
+                    "font-mono text-[10px] tabular-nums",
+                    isSelected && "opacity-80",
+                  )}
+                  style={
+                    isSelected
+                      ? undefined
+                      : { color: "var(--al-on-surface-muted)" }
+                  }
                 >
                   ({bucket.holdingCount})
                 </span>
@@ -871,88 +918,116 @@ export function PortfolioSectorBalanceStrip({
           })}
         </div>
 
-        {/* Interactive Sector Holdings Breakdown Strip */}
+        {/* Interactive Click-to-Inspect Sector Drilldown Panel */}
         <div
           data-testid="sector-balance-detail"
-          className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2 text-[11px] text-[var(--al-on-surface)]"
+          className="min-w-0 max-w-full"
         >
-          {activeBucket ? (
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1.5">
-              <span className="inline-flex items-center gap-1.5 font-semibold">
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: activeBucket.color }}
-                />
-                <span>{activeBucket.sector}</span>
-              </span>
-              <span className="font-mono font-bold tabular-nums">
-                {fmtWholeMoney(activeBucket.valueDisplay, displayPrefix)} (
-                {activeBucket.weightPct.toFixed(1)}%)
-              </span>
-              {activeBucket.isTechCluster && (
-                <span
-                  className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-                  style={{
-                    backgroundColor: "var(--al-gold-container)",
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 35%, transparent)",
-                  }}
-                >
-                  Tech / AI Cluster
-                </span>
-              )}
-              <span
-                aria-hidden="true"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                ·
-              </span>
-              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                {activeBucket.holdings.map((holding) => (
+          {selectedBucket ? (
+            <div
+              data-testid="sector-balance-inspector"
+              className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3 space-y-2 text-[var(--al-on-surface)]"
+            >
+              {/* Inspector Header */}
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold text-[var(--al-on-surface)]">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block size-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: selectedBucket.color }}
+                    />
+                    <span className="break-words">{selectedBucket.sector}</span>
+                  </span>
+                  <span className="font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
+                    {fmtWholeMoney(selectedBucket.valueDisplay, displayPrefix)}{" "}
+                    ({selectedBucket.weightPct.toFixed(1)}%)
+                  </span>
+                  {selectedBucket.isTechCluster && (
+                    <span
+                      data-testid="sector-inspector-tech-badge"
+                      className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--al-gold-container)",
+                        color: "var(--al-gold)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 35%, transparent)",
+                      }}
+                    >
+                      Tech/AI Cluster
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
+                  {selectedBucket.holdingDetails.length >= 2 && (
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(selectedBucket.holdingDetails[0].ticker)}&compare=${encodeURIComponent(selectedBucket.holdingDetails[1].ticker)}`}
+                      data-testid="sector-balance-compare-btn"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      style={{
+                        backgroundColor: "var(--al-gold-container)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      }}
+                    >
+                      <ArrowLeftRight
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Compare {selectedBucket.holdingDetails[0].ticker} vs{" "}
+                        {selectedBucket.holdingDetails[1].ticker}
+                      </span>
+                    </Link>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="sector-inspector-close-btn"
+                    onClick={handleCloseInspector}
+                    aria-label={`Close ${selectedBucket.sector} inspector`}
+                    className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    <X className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Close</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Wrap-Safe Per-Holding Chips */}
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                {selectedBucket.holdingDetails.map((holding) => (
                   <Link
                     key={holding.ticker}
                     href={`/tickers?ticker=${encodeURIComponent(holding.ticker)}`}
-                    data-testid={`sector-detail-ticker-${holding.ticker}`}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]"
+                    data-testid={`sector-inspector-holding-${holding.ticker}`}
+                    className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   >
-                    <span>{holding.ticker}</span>
+                    <span className="font-bold">{holding.ticker}</span>
                     <span
-                      className="font-normal"
+                      className="font-semibold"
                       style={{ color: "var(--al-on-surface-muted)" }}
                     >
-                      {holding.weightPct.toFixed(1)}%
+                      {holding.weightOfInvestedPct.toFixed(1)}%
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      ·
+                    </span>
+                    <span className="font-semibold">
+                      {fmtWholeMoney(holding.valueDisplay, displayPrefix)}
                     </span>
                   </Link>
                 ))}
               </div>
-              {activeBucket.holdings.length >= 2 && (
-                <Link
-                  href={`/tickers?ticker=${encodeURIComponent(activeBucket.holdings[0].ticker)}&compare=${encodeURIComponent(activeBucket.holdings[1].ticker)}`}
-                  data-testid="sector-balance-compare-btn"
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:ml-auto"
-                  style={{
-                    backgroundColor: "var(--al-gold-container)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  }}
-                >
-                  <ArrowLeftRight
-                    className="size-3 shrink-0"
-                    style={{ color: "var(--al-gold)" }}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    Compare {activeBucket.holdings[0].ticker} vs{" "}
-                    {activeBucket.holdings[1].ticker}
-                  </span>
-                </Link>
-              )}
             </div>
           ) : (
             <div
-              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 font-mono tabular-nums"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2 font-mono text-[11px] tabular-nums"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               <span>

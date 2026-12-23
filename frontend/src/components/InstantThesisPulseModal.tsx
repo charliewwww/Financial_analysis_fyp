@@ -552,6 +552,90 @@ export function resolveInstantBriefComparePeer(
   return sym === "NVDA" ? "TSM" : "NVDA";
 }
 
+export interface NextUnreviewedTickerResult {
+  nextTicker: string | null;
+  remainingUnreviewedCount: number;
+}
+
+export function findNextUnreviewedTicker(
+  queue: readonly string[],
+  currentTicker: string,
+  reviewed: ReadonlySet<string> | undefined,
+): NextUnreviewedTickerResult {
+  const normalizedQueue: string[] = [];
+  const seen = new Set<string>();
+  for (const item of queue) {
+    const sym = item.trim().toUpperCase();
+    if (!sym || seen.has(sym)) continue;
+    seen.add(sym);
+    normalizedQueue.push(sym);
+  }
+
+  const normalizedCurrent = currentTicker.trim().toUpperCase();
+  const normalizedReviewed = new Set<string>();
+  if (reviewed) {
+    for (const sym of reviewed) {
+      const cleaned = sym.trim().toUpperCase();
+      if (cleaned) normalizedReviewed.add(cleaned);
+    }
+  }
+
+  let remainingUnreviewedCount = 0;
+  for (const sym of normalizedQueue) {
+    if (!normalizedReviewed.has(sym)) {
+      remainingUnreviewedCount += 1;
+    }
+  }
+
+  if (normalizedQueue.length === 0) {
+    return { nextTicker: null, remainingUnreviewedCount: 0 };
+  }
+
+  const currentIndex = normalizedCurrent
+    ? normalizedQueue.indexOf(normalizedCurrent)
+    : -1;
+
+  let nextTicker: string | null = null;
+  if (currentIndex >= 0) {
+    for (let offset = 1; offset < normalizedQueue.length; offset += 1) {
+      const candidate =
+        normalizedQueue[(currentIndex + offset) % normalizedQueue.length];
+      if (
+        candidate &&
+        candidate !== normalizedCurrent &&
+        !normalizedReviewed.has(candidate)
+      ) {
+        nextTicker = candidate;
+        break;
+      }
+    }
+  } else {
+    for (const candidate of normalizedQueue) {
+      if (
+        candidate !== normalizedCurrent &&
+        !normalizedReviewed.has(candidate)
+      ) {
+        nextTicker = candidate;
+        break;
+      }
+    }
+  }
+
+  return { nextTicker, remainingUnreviewedCount };
+}
+
+function isEditableKeyboardTarget(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.isContentEditable) return true;
+  const ce = htmlEl.getAttribute?.("contenteditable");
+  return ce === "" || ce === "true" || ce === "plaintext-only";
+}
+
 /**
  * Calm editorial signal palette:
  * Subtle emerald/crimson reserved strictly for BULLISH / BEARISH directional signals;
@@ -1633,6 +1717,9 @@ export function InstantThesisPulseModal({
   const currentIndex = normalizedTicker
     ? normalizedQueue.indexOf(normalizedTicker)
     : -1;
+  const hasMultiTickerQueue = Boolean(
+    onNavigateTicker && normalizedQueue.length >= 2,
+  );
   const canStep =
     Boolean(onNavigateTicker) &&
     normalizedQueue.length > 1 &&
@@ -1650,6 +1737,19 @@ export function InstantThesisPulseModal({
     }
     return count;
   }, [normalizedQueue, normalizedReviewed]);
+
+  const {
+    nextTicker: nextUnreviewedTicker,
+    remainingUnreviewedCount,
+  } = React.useMemo(
+    () =>
+      findNextUnreviewedTicker(
+        normalizedQueue,
+        normalizedTicker,
+        normalizedReviewed,
+      ),
+    [normalizedQueue, normalizedTicker, normalizedReviewed],
+  );
 
   const prevTicker = canStep
     ? normalizedQueue[
@@ -1742,28 +1842,38 @@ export function InstantThesisPulseModal({
     const markingReviewed = !normalizedReviewed.has(normalizedTicker);
     onToggleReviewed(normalizedTicker);
     playDeskSound("tick");
-    if (!markingReviewed || !canStep) return;
+    if (!markingReviewed || !canStep || !nextUnreviewedTicker) return;
 
-    // Advance cyclically to the next unreviewed stock in the queue.
-    const queueLen = normalizedQueue.length;
-    for (let offset = 1; offset < queueLen; offset += 1) {
-      const candidate = normalizedQueue[(currentIndex + offset) % queueLen];
-      if (
-        candidate &&
-        candidate !== normalizedTicker &&
-        !normalizedReviewed.has(candidate)
-      ) {
-        handleJumpToTicker(candidate);
-        return;
-      }
-    }
+    handleJumpToTicker(nextUnreviewedTicker);
   }, [
     onToggleReviewed,
     normalizedTicker,
     normalizedReviewed,
     canStep,
-    normalizedQueue,
-    currentIndex,
+    nextUnreviewedTicker,
+    handleJumpToTicker,
+  ]);
+
+  const handleNextUnreviewed = React.useCallback(() => {
+    if (!hasMultiTickerQueue || !onNavigateTicker || !nextUnreviewedTicker) {
+      return;
+    }
+    if (
+      onToggleReviewed &&
+      normalizedTicker &&
+      !normalizedReviewed.has(normalizedTicker)
+    ) {
+      onToggleReviewed(normalizedTicker);
+    }
+    playDeskSound("tick");
+    handleJumpToTicker(nextUnreviewedTicker);
+  }, [
+    hasMultiTickerQueue,
+    onNavigateTicker,
+    nextUnreviewedTicker,
+    onToggleReviewed,
+    normalizedTicker,
+    normalizedReviewed,
     handleJumpToTicker,
   ]);
 
@@ -1783,7 +1893,7 @@ export function InstantThesisPulseModal({
     noteInputRef.current?.focus();
   }, [noteEditorOpen]);
 
-  // Wire Escape + ArrowLeft/ArrowRight + R shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
+  // Wire Escape + ArrowLeft/ArrowRight + R + U shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
   React.useEffect(() => {
     if (!open || buyCheckOpen) return;
 
@@ -1803,13 +1913,10 @@ export function InstantThesisPulseModal({
         return;
       }
 
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName;
+      const target = event.target as Element | null;
       if (
-        tag === "INPUT" ||
-        tag === "TEXTAREA" ||
-        tag === "SELECT" ||
-        target?.isContentEditable
+        isEditableKeyboardTarget(target) ||
+        isEditableKeyboardTarget(document.activeElement)
       ) {
         return;
       }
@@ -1817,6 +1924,16 @@ export function InstantThesisPulseModal({
       if ((event.key === "r" || event.key === "R") && onToggleReviewed) {
         event.preventDefault();
         handleReviewShortcut();
+        return;
+      }
+
+      if (
+        (event.key === "u" || event.key === "U") &&
+        hasMultiTickerQueue &&
+        nextUnreviewedTicker !== null
+      ) {
+        event.preventDefault();
+        handleNextUnreviewed();
         return;
       }
 
@@ -1846,6 +1963,9 @@ export function InstantThesisPulseModal({
     handleStep,
     onToggleReviewed,
     handleReviewShortcut,
+    hasMultiTickerQueue,
+    nextUnreviewedTicker,
+    handleNextUnreviewed,
   ]);
 
   const brief = React.useMemo(() => {
@@ -3200,7 +3320,7 @@ export function InstantThesisPulseModal({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {reviewedInQueue > 0 ? (
                     <span
                       data-testid="instant-brief-reviewed-count"
@@ -3245,6 +3365,50 @@ export function InstantThesisPulseModal({
                     </button>
                   ) : null}
                 </div>
+              </div>
+
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-1.5">
+                <span
+                  data-testid="pulse-unreviewed-count"
+                  data-remaining={String(remainingUnreviewedCount)}
+                  data-complete={
+                    remainingUnreviewedCount === 0 ? "true" : "false"
+                  }
+                  aria-live="polite"
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
+                    remainingUnreviewedCount === 0
+                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  {remainingUnreviewedCount === 0
+                    ? `All ${normalizedQueue.length} triaged`
+                    : `${remainingUnreviewedCount} unreviewed`}
+                </span>
+
+                {nextUnreviewedTicker !== null ? (
+                  <button
+                    type="button"
+                    data-testid="pulse-next-unreviewed-btn"
+                    onClick={handleNextUnreviewed}
+                    title={
+                      onToggleReviewed && !isReviewed
+                        ? `Mark ${normalizedTicker} reviewed & jump to ${nextUnreviewedTicker} (U)`
+                        : `Jump to next unreviewed: ${nextUnreviewedTicker} (U)`
+                    }
+                    aria-label={`Next unreviewed stock: ${nextUnreviewedTicker}`}
+                    className="print:hidden inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 text-xs font-semibold text-[#7c5a00] transition-[background-color,border-color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  >
+                    <span>Next Unreviewed →</span>
+                    <kbd
+                      aria-hidden="true"
+                      className="hidden rounded border border-[var(--al-gold)]/45 bg-white px-1 font-mono text-[10px] font-bold leading-4 text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a] sm:inline"
+                    >
+                      U
+                    </kbd>
+                  </button>
+                ) : null}
               </div>
 
               <div className="flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-1.5">
@@ -3297,6 +3461,50 @@ export function InstantThesisPulseModal({
                     : "←/→ step · Esc close"}
                 </span>
               </div>
+            </div>
+          ) : hasMultiTickerQueue ? (
+            <div className="mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-2">
+              <span
+                data-testid="pulse-unreviewed-count"
+                data-remaining={String(remainingUnreviewedCount)}
+                data-complete={
+                  remainingUnreviewedCount === 0 ? "true" : "false"
+                }
+                aria-live="polite"
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
+                  remainingUnreviewedCount === 0
+                    ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
+                )}
+              >
+                {remainingUnreviewedCount === 0
+                  ? `All ${normalizedQueue.length} triaged`
+                  : `${remainingUnreviewedCount} unreviewed`}
+              </span>
+
+              {nextUnreviewedTicker !== null ? (
+                <button
+                  type="button"
+                  data-testid="pulse-next-unreviewed-btn"
+                  onClick={handleNextUnreviewed}
+                  title={
+                    onToggleReviewed && !isReviewed
+                      ? `Mark ${normalizedTicker} reviewed & jump to ${nextUnreviewedTicker} (U)`
+                      : `Jump to next unreviewed: ${nextUnreviewedTicker} (U)`
+                  }
+                  aria-label={`Next unreviewed stock: ${nextUnreviewedTicker}`}
+                  className="print:hidden inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 text-xs font-semibold text-[#7c5a00] transition-[background-color,border-color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                >
+                  <span>Next Unreviewed →</span>
+                  <kbd
+                    aria-hidden="true"
+                    className="hidden rounded border border-[var(--al-gold)]/45 bg-white px-1 font-mono text-[10px] font-bold leading-4 text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a] sm:inline"
+                  >
+                    U
+                  </kbd>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -3383,7 +3591,9 @@ export function InstantThesisPulseModal({
                     e.key === "ArrowLeft" ||
                     e.key === "ArrowRight" ||
                     e.key === "r" ||
-                    e.key === "R"
+                    e.key === "R" ||
+                    e.key === "u" ||
+                    e.key === "U"
                   ) {
                     e.stopPropagation();
                   }

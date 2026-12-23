@@ -2,10 +2,19 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { NotebookPen } from "lucide-react";
+import { BellRing, NotebookPen } from "lucide-react";
 
 import { stripInlineMarkupAndSourceTags } from "@/lib/citations";
+import { useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker } from "@/lib/market-context";
+import {
+  normalizePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import { useTickerNote } from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
@@ -173,6 +182,20 @@ function resolveIsHkMarket(
   return marketForTicker(normalizedTicker) === "hk";
 }
 
+function canonicalizePersonalTicker(raw: string): string {
+  const compact = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!compact) return "";
+  const hkNumericMatch = compact.match(/^(\d{1,5})(?:\.HK)?$/);
+  if (hkNumericMatch) {
+    const num = Number.parseInt(hkNumericMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return compact;
+}
+
 function formatSpotPrice(
   spotPrice: number | null | undefined,
   isHk: boolean,
@@ -328,7 +351,56 @@ export function TickerHoverPeek({
   );
 
   const normalizedTicker = ticker.trim().toUpperCase();
+  const canonicalTicker = canonicalizePersonalTicker(normalizedTicker);
   const savedNote = useTickerNote(normalizedTicker);
+  const portfolioState = usePortfolioState();
+  const levelAlerts = useLevelAlerts();
+  const pinnedTickers = usePinnedTickers();
+
+  const ownedHolding = React.useMemo(() => {
+    if (!canonicalTicker || portfolioState.holdings.length === 0) return null;
+    const exactMatch = portfolioState.holdings.find(
+      (holding) =>
+        holding.shares > 0 &&
+        normalizePortfolioTicker(holding.ticker) === normalizedTicker,
+    );
+    if (exactMatch) return exactMatch;
+    return (
+      portfolioState.holdings.find(
+        (holding) =>
+          holding.shares > 0 &&
+          canonicalizePersonalTicker(normalizePortfolioTicker(holding.ticker)) ===
+            canonicalTicker,
+      ) ?? null
+    );
+  }, [portfolioState.holdings, normalizedTicker, canonicalTicker]);
+
+  const tickerAlertsCount = React.useMemo(() => {
+    if (!canonicalTicker || levelAlerts.length === 0) return 0;
+    let count = 0;
+    for (const alert of levelAlerts) {
+      if (canonicalizePersonalTicker(alert.ticker) === canonicalTicker) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [levelAlerts, canonicalTicker]);
+
+  const isPinned = React.useMemo(() => {
+    if (!canonicalTicker || pinnedTickers.length === 0) return false;
+    return pinnedTickers.some((sym) => {
+      const normalized = normalizePinnedTicker(sym);
+      return (
+        normalized === normalizedTicker ||
+        canonicalizePersonalTicker(normalized) === canonicalTicker
+      );
+    });
+  }, [pinnedTickers, normalizedTicker, canonicalTicker]);
+
+  const hasPersonalContext = Boolean(
+    ownedHolding || tickerAlertsCount > 0 || isPinned,
+  );
+
   const signalTone = resolveSignalTone(signal);
   const cleanThesis = sanitizePeekThesis(thesis);
   const hasSpotPrice =
@@ -421,7 +493,7 @@ export function TickerHoverPeek({
     cardEl.style.top = `${refined.top}px`;
     cardEl.style.left = `${refined.left}px`;
     cardEl.dataset.placement = refined.placement;
-  }, [isVisible, savedNote?.note]);
+  }, [isVisible, savedNote?.note, hasPersonalContext]);
 
   if (!shouldRenderPeek) {
     return <>{children}</>;
@@ -557,6 +629,42 @@ export function TickerHoverPeek({
                       </span>
                     ) : null}
                   </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Row 2.5: Zero-API-call Personal Portfolio, Alerts & Pin Context Strip */}
+            {hasPersonalContext ? (
+              <div
+                data-testid="hover-peek-personal-strip"
+                className="mt-2 flex flex-wrap items-center gap-1.5"
+              >
+                {ownedHolding ? (
+                  <span
+                    data-testid="hover-peek-in-book"
+                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                  >
+                    {`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}
+                  </span>
+                ) : null}
+                {tickerAlertsCount > 0 ? (
+                  <span
+                    data-testid="hover-peek-alerts"
+                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    <BellRing className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {`${tickerAlertsCount} ${tickerAlertsCount === 1 ? "Alert" : "Alerts"}`}
+                    </span>
+                  </span>
+                ) : null}
+                {isPinned ? (
+                  <span
+                    data-testid="hover-peek-pinned"
+                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    ★ Pinned
+                  </span>
                 ) : null}
               </div>
             ) : null}

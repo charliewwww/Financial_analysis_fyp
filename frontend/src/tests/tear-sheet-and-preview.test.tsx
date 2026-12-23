@@ -40,12 +40,14 @@ import {
   readTradeJournal,
 } from "@/lib/trade-journal-store";
 import { MarketProvider } from "@/lib/market-context";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   InstantThesisPulseModal,
   buildInstantPulseMove1dPill,
   clearInstantPulseCatalystCache,
   clearInstantPulseQuoteCache,
   computePulseTradePlanDraft,
+  findNextUnreviewedTicker,
 } from "@/components/InstantThesisPulseModal";
 import { SignalCardItem } from "@/components/SignalCard";
 import SignalDetailPage from "@/app/signals/[id]/page";
@@ -2543,5 +2545,505 @@ describe("InstantThesisPulseModal 1-click Buy Check modal integration", () => {
       within(bareDrawer).queryByTestId("pulse-buy-check-btn"),
     ).not.toBeInTheDocument();
     bareView.unmount();
+  });
+});
+
+// ── 10. InstantThesisPulseModal Next Unreviewed Queue Accelerator (Cycle 108B) ──
+
+describe("InstantThesisPulseModal Next Unreviewed queue accelerator & hotkey U", () => {
+  const MSFT_QUEUE_CARD: SignalCard = {
+    ...NVDA_CARD,
+    id: 10801,
+    ticker: "MSFT",
+    one_line: "Azure AI capacity expansion drives durable cloud backlog.",
+    price_snapshot: [{ ticker: "MSFT", price: 432.1, currency: "USD" }],
+    technical_snapshot: [
+      {
+        ticker: "MSFT",
+        current_price: 432.1,
+        sma_20: 420.0,
+        sma_50: 408.0,
+        support_level: 410.0,
+        resistance_level: 470.0,
+      },
+    ],
+  };
+
+  const LLY_QUEUE_CARD: SignalCard = {
+    ...NVDA_CARD,
+    id: 10802,
+    ticker: "LLY",
+    one_line: "GLP-1 supply ramp sustains margin leadership.",
+    price_snapshot: [{ ticker: "LLY", price: 890.0, currency: "USD" }],
+    technical_snapshot: [
+      {
+        ticker: "LLY",
+        current_price: 890.0,
+        sma_20: 870.0,
+        sma_50: 840.0,
+        support_level: 835.0,
+        resistance_level: 980.0,
+      },
+    ],
+  };
+
+  it("findNextUnreviewedTicker normalizes symbols, wraps around skipping reviewed stocks, and returns null when all or only current remain", () => {
+    // Wrap-around skipping reviewed tail & reviewed head
+    expect(
+      findNextUnreviewedTicker(
+        [" nvda ", "0700.hk", "MSFT", "LLY", "NVDA"],
+        " msft ",
+        new Set([" lly", "nvda "]),
+      ),
+    ).toEqual({
+      nextTicker: "0700.HK",
+      remainingUnreviewedCount: 2,
+    });
+
+    // Forward skip over reviewed neighbor
+    expect(
+      findNextUnreviewedTicker(
+        ["NVDA", "0700.HK", "MSFT"],
+        "NVDA",
+        new Set(["0700.HK"]),
+      ),
+    ).toEqual({
+      nextTicker: "MSFT",
+      remainingUnreviewedCount: 2,
+    });
+
+    // Only current ticker remains unreviewed -> nextTicker null, count 1
+    expect(
+      findNextUnreviewedTicker(
+        ["NVDA", "0700.HK", "MSFT"],
+        "NVDA",
+        new Set(["0700.HK", "MSFT"]),
+      ),
+    ).toEqual({
+      nextTicker: null,
+      remainingUnreviewedCount: 1,
+    });
+
+    // All tickers reviewed -> nextTicker null, count 0
+    expect(
+      findNextUnreviewedTicker(
+        ["NVDA", "0700.HK", "MSFT"],
+        "0700.HK",
+        new Set(["nvda", "0700.hk", "msft"]),
+      ),
+    ).toEqual({
+      nextTicker: null,
+      remainingUnreviewedCount: 0,
+    });
+
+    // Undefined reviewed set -> full count & immediate next ticker
+    expect(
+      findNextUnreviewedTicker(["NVDA", "0700.HK"], "NVDA", undefined),
+    ).toEqual({
+      nextTicker: "0700.HK",
+      remainingUnreviewedCount: 2,
+    });
+
+    // Empty queue -> null & 0
+    expect(findNextUnreviewedTicker([], "NVDA", undefined)).toEqual({
+      nextTicker: null,
+      remainingUnreviewedCount: 0,
+    });
+  });
+
+  it("clicks Next Unreviewed -> marks current reviewed, plays tick, jumps circularly past reviewed tickers, and avoids unmarking already-reviewed current ticker", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const onToggleReviewed = vi.fn();
+    const onNavigateTicker = vi.fn();
+    const allCards = [NVDA_CARD, HK_CARD, MSFT_QUEUE_CARD, LLY_QUEUE_CARD];
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrap = (ui: React.ReactElement) => (
+        <QueryClientProvider client={qc}>
+          <MarketProvider>{ui}</MarketProvider>
+        </QueryClientProvider>
+      );
+
+      const { rerender } = render(
+        wrap(
+          <InstantThesisPulseModal
+            ticker="MSFT"
+            cards={allCards}
+            tickerQueue={["NVDA", "0700.HK", "MSFT", "LLY"]}
+            reviewedTickers={new Set(["LLY"])}
+            onToggleReviewed={onToggleReviewed}
+            onNavigateTicker={onNavigateTicker}
+            onClose={vi.fn()}
+          />,
+        ),
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      expect(drawer.className).not.toContain("al-glass");
+      expect(drawer.innerHTML).not.toContain("al-glass");
+
+      const remainingPill = within(drawer).getByTestId("pulse-unreviewed-count");
+      expect(remainingPill).toHaveTextContent("3 unreviewed");
+      expect(remainingPill.className).toContain("font-mono");
+
+      const nextBtn = within(drawer).getByTestId("pulse-next-unreviewed-btn");
+      expect(nextBtn).toHaveTextContent("Next Unreviewed →");
+      expect(nextBtn.className).toContain("print:hidden");
+      expect(nextBtn.className).toContain("border-[var(--al-gold)]");
+      expect(nextBtn.className).toContain("bg-[#fef9eb]");
+      expect(nextBtn.className).toContain("text-[#7c5a00]");
+      expect(nextBtn.className).toContain("hover:bg-[#fdf3d7]");
+      expect(nextBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(nextBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(nextBtn.className).toContain("dark:hover:bg-[#2e2510]");
+      expect(nextBtn.className).not.toContain("al-chip-btn");
+      expect(nextBtn.className).not.toContain("al-glass");
+
+      // Click Next Unreviewed on unreviewed MSFT -> marks MSFT reviewed, plays tick, wraps around LLY to NVDA
+      fireEvent.click(nextBtn);
+      expect(onToggleReviewed).toHaveBeenCalledTimes(1);
+      expect(onToggleReviewed).toHaveBeenCalledWith("MSFT");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(onNavigateTicker).toHaveBeenCalledTimes(1);
+      expect(onNavigateTicker).toHaveBeenCalledWith("NVDA");
+
+      // When current ticker is ALREADY reviewed, clicking Next Unreviewed must NOT call onToggleReviewed again
+      onToggleReviewed.mockClear();
+      onNavigateTicker.mockClear();
+      soundSpy.mockClear();
+
+      rerender(
+        wrap(
+          <InstantThesisPulseModal
+            ticker="LLY"
+            cards={allCards}
+            tickerQueue={["NVDA", "0700.HK", "MSFT", "LLY"]}
+            reviewedTickers={new Set(["LLY", "MSFT"])}
+            onToggleReviewed={onToggleReviewed}
+            onNavigateTicker={onNavigateTicker}
+            onClose={vi.fn()}
+          />,
+        ),
+      );
+
+      expect(within(drawer).getByTestId("pulse-unreviewed-count")).toHaveTextContent(
+        "2 unreviewed",
+      );
+      fireEvent.click(within(drawer).getByTestId("pulse-next-unreviewed-btn"));
+      expect(onToggleReviewed).not.toHaveBeenCalled();
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(onNavigateTicker).toHaveBeenCalledTimes(1);
+      expect(onNavigateTicker).toHaveBeenCalledWith("NVDA");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("supports keyboard U shortcut while isolating pulse-note-input typing, modifiers, and open BuyRealityCheckModal", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const onToggleReviewed = vi.fn();
+    const onNavigateTicker = vi.fn();
+    const allCards = [NVDA_CARD, HK_CARD, MSFT_QUEUE_CARD];
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={allCards}
+          tickerQueue={["NVDA", "0700.HK", "MSFT"]}
+          reviewedTickers={new Set(["0700.HK"])}
+          onToggleReviewed={onToggleReviewed}
+          onNavigateTicker={onNavigateTicker}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+
+      // 1. Focus inline private note input -> typing u / U (even dispatched on document) must NOT trigger navigation
+      fireEvent.click(within(drawer).getByTestId("pulse-note-toggle"));
+      const noteInput = within(drawer).getByTestId("pulse-note-input");
+      noteInput.focus();
+
+      fireEvent.keyDown(noteInput, { key: "u" });
+      fireEvent.keyDown(noteInput, { key: "U" });
+      fireEvent.keyDown(document, { key: "u" });
+      fireEvent.keyDown(document, { key: "U" });
+
+      expect(onToggleReviewed).not.toHaveBeenCalled();
+      expect(onNavigateTicker).not.toHaveBeenCalled();
+
+      // Close note editor via Escape (returns focus out of input)
+      fireEvent.keyDown(noteInput, { key: "Escape" });
+      expect(
+        within(drawer).queryByTestId("pulse-note-editor"),
+      ).not.toBeInTheDocument();
+
+      // 2. Modifier keys (Ctrl+U / Meta+U / Alt+U) must be ignored
+      fireEvent.keyDown(document, { key: "u", ctrlKey: true });
+      fireEvent.keyDown(document, { key: "U", metaKey: true });
+      fireEvent.keyDown(document, { key: "u", altKey: true });
+      expect(onToggleReviewed).not.toHaveBeenCalled();
+      expect(onNavigateTicker).not.toHaveBeenCalled();
+
+      // 3. When nested BuyRealityCheckModal is open, U shortcut must pause completely
+      fireEvent.click(within(drawer).getByTestId("pulse-buy-check-btn"));
+      expect(
+        await screen.findByTestId("buy-reality-check-modal"),
+      ).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "u" });
+      fireEvent.keyDown(document, { key: "U" });
+      expect(onToggleReviewed).not.toHaveBeenCalled();
+      expect(onNavigateTicker).not.toHaveBeenCalled();
+
+      // Close nested BuyRealityCheckModal with Escape
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("buy-reality-check-modal"),
+        ).not.toBeInTheDocument();
+      });
+
+      // 4. Plain keyboard U marks NVDA reviewed, plays tick, and jumps past reviewed 0700.HK -> MSFT
+      soundSpy.mockClear();
+      fireEvent.keyDown(document, { key: "u" });
+      expect(onToggleReviewed).toHaveBeenCalledTimes(1);
+      expect(onToggleReviewed).toHaveBeenCalledWith("NVDA");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(onNavigateTicker).toHaveBeenCalledTimes(1);
+      expect(onNavigateTicker).toHaveBeenCalledWith("MSFT");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders emerald 'All N triaged' completion badge and hides Next Unreviewed button when 0 unreviewed remain", async () => {
+    const allCards = [NVDA_CARD, HK_CARD, MSFT_QUEUE_CARD];
+    const onNavigateTicker = vi.fn();
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrap = (ui: React.ReactElement) => (
+      <QueryClientProvider client={qc}>
+        <MarketProvider>{ui}</MarketProvider>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(
+      wrap(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={allCards}
+          tickerQueue={["NVDA", "0700.HK", "MSFT"]}
+          reviewedTickers={new Set(["NVDA", "0700.HK", "MSFT"])}
+          onToggleReviewed={vi.fn()}
+          onNavigateTicker={onNavigateTicker}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const pill = within(drawer).getByTestId("pulse-unreviewed-count");
+    expect(pill).toHaveTextContent("All 3 triaged");
+    expect(pill).toHaveAttribute("data-remaining", "0");
+    expect(pill).toHaveAttribute("data-complete", "true");
+    expect(pill.className).toContain("font-mono");
+    expect(pill.className).toContain("text-emerald-700");
+    expect(pill.className).toContain("border-emerald-500/35");
+    expect(pill.className).toContain("bg-emerald-500/12");
+    expect(pill.innerHTML).not.toContain("✓");
+    expect(
+      within(drawer).queryByTestId("pulse-next-unreviewed-btn"),
+    ).not.toBeInTheDocument();
+
+    // Pressing U when all tickers are triaged is a safe no-op
+    fireEvent.keyDown(document, { key: "U" });
+    expect(onNavigateTicker).not.toHaveBeenCalled();
+
+    // When only the current ticker is unreviewed, shows "1 unreviewed" and hides Next Unreviewed button
+    rerender(
+      wrap(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={allCards}
+          tickerQueue={["NVDA", "0700.HK", "MSFT"]}
+          reviewedTickers={new Set(["0700.HK", "MSFT"])}
+          onToggleReviewed={vi.fn()}
+          onNavigateTicker={onNavigateTicker}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+
+    expect(within(drawer).getByTestId("pulse-unreviewed-count")).toHaveTextContent(
+      "1 unreviewed",
+    );
+    expect(
+      within(drawer).queryByTestId("pulse-next-unreviewed-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("stays 100% uncluttered on single-ticker launches or when onNavigateTicker is absent, and works cleanly without onToggleReviewed", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      // 1. Single-ticker launch (no tickerQueue)
+      const singleView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+      const singleDrawer = await screen.findByTestId("instant-brief-drawer");
+      expect(
+        within(singleDrawer).queryByTestId("pulse-unreviewed-count"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(singleDrawer).queryByTestId("pulse-next-unreviewed-btn"),
+      ).not.toBeInTheDocument();
+      singleView.unmount();
+
+      // 2. Queue length 1
+      const lenOneView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          tickerQueue={["NVDA"]}
+          onNavigateTicker={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const lenOneDrawer = await screen.findByTestId("instant-brief-drawer");
+      expect(
+        within(lenOneDrawer).queryByTestId("pulse-unreviewed-count"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(lenOneDrawer).queryByTestId("pulse-next-unreviewed-btn"),
+      ).not.toBeInTheDocument();
+      lenOneView.unmount();
+
+      // 3. Multi-ticker queue WITHOUT onNavigateTicker
+      const noNavView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD, HK_CARD]}
+          tickerQueue={["NVDA", "0700.HK"]}
+          onClose={vi.fn()}
+        />,
+      );
+      const noNavDrawer = await screen.findByTestId("instant-brief-drawer");
+      expect(
+        within(noNavDrawer).queryByTestId("pulse-unreviewed-count"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(noNavDrawer).queryByTestId("pulse-next-unreviewed-btn"),
+      ).not.toBeInTheDocument();
+      noNavView.unmount();
+
+      // 4. Multi-ticker queue with onNavigateTicker but WITHOUT onToggleReviewed -> still jumps & plays tick
+      const onNavigateTicker = vi.fn();
+      const noToggleView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD, HK_CARD]}
+          tickerQueue={["NVDA", "0700.HK"]}
+          onNavigateTicker={onNavigateTicker}
+          onClose={vi.fn()}
+        />,
+      );
+      const noToggleDrawer = await screen.findByTestId("instant-brief-drawer");
+      expect(
+        within(noToggleDrawer).getByTestId("pulse-unreviewed-count"),
+      ).toHaveTextContent("2 unreviewed");
+      fireEvent.click(
+        within(noToggleDrawer).getByTestId("pulse-next-unreviewed-btn"),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(onNavigateTicker).toHaveBeenCalledWith("0700.HK");
+      expect(noToggleDrawer.innerHTML).not.toContain("al-glass");
+      noToggleView.unmount();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("completes a full end-to-end 3-stock commute blitz with Next Unreviewed + U from 3 unreviewed down to All 3 triaged with zero .al-glass and mobile-safe flex-wrap classes", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const allCards = [NVDA_CARD, HK_CARD, MSFT_QUEUE_CARD];
+
+    function StatefulBlitzHarness() {
+      const [activeTicker, setActiveTicker] = React.useState<string>("NVDA");
+      const [reviewed, setReviewed] = React.useState<Set<string>>(
+        () => new Set(),
+      );
+      const toggleReviewed = React.useCallback((sym: string) => {
+        setReviewed((prev) => {
+          const next = new Set(prev);
+          if (next.has(sym)) next.delete(sym);
+          else next.add(sym);
+          return next;
+        });
+      }, []);
+
+      return (
+        <InstantThesisPulseModal
+          ticker={activeTicker}
+          cards={allCards}
+          tickerQueue={["NVDA", "0700.HK", "MSFT"]}
+          reviewedTickers={reviewed}
+          onToggleReviewed={toggleReviewed}
+          onNavigateTicker={setActiveTicker}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    try {
+      renderWithQuery(<StatefulBlitzHarness />);
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      expect(drawer.innerHTML).not.toContain("al-glass");
+      expect(drawer.className).toContain("overflow-x-hidden");
+
+      // Step 1: NVDA (3 unreviewed) -> click Next Unreviewed -> marks NVDA, jumps to 0700.HK (2 unreviewed)
+      expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+      expect(within(drawer).getByTestId("pulse-unreviewed-count")).toHaveTextContent(
+        "3 unreviewed",
+      );
+      const acceleratorRow = within(drawer).getByTestId("pulse-next-unreviewed-btn")
+        .parentElement as HTMLElement;
+      expect(acceleratorRow.className).toContain("flex-wrap");
+      expect(acceleratorRow.className).toContain("min-w-0");
+      expect(acceleratorRow.className).toContain("max-w-full");
+
+      fireEvent.click(within(drawer).getByTestId("pulse-next-unreviewed-btn"));
+      expect(within(drawer).getByRole("heading", { name: "0700.HK" })).toBeInTheDocument();
+      expect(within(drawer).getByTestId("pulse-unreviewed-count")).toHaveTextContent(
+        "2 unreviewed",
+      );
+
+      // Step 2: 0700.HK -> press U -> marks 0700.HK, jumps to MSFT (1 unreviewed, no other unreviewed left)
+      fireEvent.keyDown(document, { key: "U" });
+      expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+      expect(within(drawer).getByTestId("pulse-unreviewed-count")).toHaveTextContent(
+        "1 unreviewed",
+      );
+      expect(
+        within(drawer).queryByTestId("pulse-next-unreviewed-btn"),
+      ).not.toBeInTheDocument();
+
+      // Step 3: Mark final stock MSFT reviewed -> flips to emerald All 3 triaged
+      fireEvent.click(within(drawer).getByTestId("instant-brief-mark-reviewed"));
+      const donePill = within(drawer).getByTestId("pulse-unreviewed-count");
+      expect(donePill).toHaveTextContent("All 3 triaged");
+      expect(donePill).toHaveAttribute("data-complete", "true");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
   });
 });
