@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeftRight,
@@ -23,6 +23,11 @@ import {
 } from "@/lib/market-context";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { playDeskSound } from "@/lib/desk-audio";
+import {
+  useMagneticPointerProps,
+  type MagneticPointerProps,
+} from "@/lib/magnetic-hover";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import { MetricChip, Pill } from "@/components/primitives";
@@ -704,7 +709,7 @@ function SectorRotationLeaderboard({
   return (
     <section
       aria-label="Sector rotation momentum leaderboard"
-      className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-4"
+      className="relative min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4"
     >
       <div
         aria-hidden
@@ -1154,12 +1159,16 @@ function SectorPulseCard({
   quoteByTicker,
   reviewedTickers,
   onOpenBrief,
+  staggerIndex,
+  magneticProps,
 }: {
   sector: SectorRead;
   signalMap: Map<string, LiveSignalConsensus>;
   quoteByTicker: Map<string, QuoteRow>;
   reviewedTickers: ReadonlySet<string>;
   onOpenBrief: (ticker: string) => void;
+  staggerIndex: number;
+  magneticProps: MagneticPointerProps<HTMLElement>;
 }) {
   const { advancers, decliners, total } = sector.breadth;
   const momentum = sectorMomentum(sector, "1w");
@@ -1195,10 +1204,16 @@ function SectorPulseCard({
       leader.ticker.trim().toUpperCase() !== laggard.ticker.trim().toUpperCase(),
   );
 
+  const cappedStaggerIdx = Math.min(Math.max(0, staggerIndex), 8);
+
   return (
     <article
       id={`sector-${sector.id}`}
-      className="al-glass relative flex min-w-0 flex-col justify-between overflow-hidden p-4 sm:p-5 space-y-4 scroll-mt-24"
+      data-testid="sector-pulse-card"
+      data-sector-id={sector.id}
+      {...magneticProps}
+      className="al-magnetic-card al-stagger-in relative flex min-w-0 flex-col justify-between overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4 scroll-mt-24"
+      style={{ "--stagger-idx": cappedStaggerIdx } as CSSProperties}
     >
       <div
         aria-hidden
@@ -1494,6 +1509,7 @@ function SectorPulse() {
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   useEffect(
     () => () => {
@@ -1666,6 +1682,7 @@ function SectorPulse() {
   };
 
   const handleHorizonChange = (next: MomentumHorizon) => {
+    playDeskSound("tick");
     setHorizon(next);
     if (copyBriefTimerRef.current !== null) {
       window.clearTimeout(copyBriefTimerRef.current);
@@ -1698,6 +1715,7 @@ function SectorPulse() {
   const marketBadge = formatMarketBadge(market);
 
   const handleCopyBrief = async () => {
+    playDeskSound("tick");
     const markdown = buildSectorRotationBriefMarkdown({
       market,
       horizon,
@@ -1805,15 +1823,20 @@ function SectorPulse() {
         onCopyBrief={handleCopyBrief}
         onPrint={handlePrint}
       />
-      <div className="grid gap-4 md:grid-cols-2">
-        {sortedSectors.map((s) => (
+      <div
+        data-testid="sector-cards-grid"
+        className="grid gap-4 md:grid-cols-2"
+      >
+        {sortedSectors.map((s, idx) => (
           <SectorPulseCard
-            key={s.id}
+            key={`${market}:${horizon}:${s.id}`}
             sector={s}
             signalMap={signalMap}
             quoteByTicker={quoteByTicker}
             reviewedTickers={reviewedTickers}
             onOpenBrief={handleOpenBrief}
+            staggerIndex={idx}
+            magneticProps={magneticCardProps}
           />
         ))}
       </div>
@@ -1877,7 +1900,7 @@ function ArchiveTab() {
           detail="The current pipeline produces signal cards instead of long-form essays. This archive stays available for any legacy reports."
         />
       ) : (
-        <section className="al-glass overflow-hidden p-2">
+        <section className="overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-2 shadow-[var(--al-shadow-premium)]">
           <ReportTable reports={data?.items ?? []} />
         </section>
       )}

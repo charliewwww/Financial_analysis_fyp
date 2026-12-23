@@ -31,9 +31,13 @@ import {
   clearCommuteQuotesCache,
   clearCommuteRegimeCache,
 } from "@/components/CommuteBriefPanel";
+import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
+import * as shareCardExport from "@/lib/share-card-export";
 import { clearLastSeenSnapshots } from "@/lib/thesis-drift-store";
 import type { Signal, SignalCard } from "@/types/api";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("next/link", () => ({
   default: ({
@@ -552,5 +556,237 @@ describe("Cycle 73 Track 73B — Home Commute Brief Hover Peek, Triage Progress 
     expect(reducedMotionBlock).toMatch(
       /\.al-stagger-in\s*\{[\s\S]*?animation:\s*none\s*!important;[\s\S]*?opacity:\s*1\s*!important;[\s\S]*?transform:\s*none\s*!important;/,
     );
+  });
+});
+
+describe("Cycle 77 Track 77C — CommuteBrief Share Brief PNG Card & Mobile Chat FAB Clearance", () => {
+  it("renders commute-share-card-btn (print:hidden) beside Copy 60s Brief, triggers PNG/SVG download + playDeskSound('tick') + 2s emerald ✓ Saved PNG, and cleans up timer on unmount", async () => {
+    vi.useFakeTimers();
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+      as_of: "2026-12-23T00:15:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "US mega-cap & HK tech aligned higher.",
+      vix_level: 14.2,
+      indices: [
+        {
+          symbol: "^GSPC",
+          label: "S&P 500",
+          market: "us",
+          last: 6012.4,
+          change_1d_pct: 0.85,
+          change_5d_pct: 1.9,
+        },
+      ],
+    });
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => ({
+      market:
+        market === "hk"
+          ? { id: "hk", name: "HKEX", currency: "HKD" }
+          : { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766448900,
+      count: 2,
+      rows:
+        market === "hk"
+          ? [
+              {
+                ticker: "0700.HK",
+                sectors: ["HK Tech"],
+                price: 485.6,
+                change_1d_pct: 3.4,
+                change_1w_pct: 5.2,
+                volume: 18_500_000,
+                error: null,
+              },
+            ]
+          : [
+              {
+                ticker: "NVDA",
+                sectors: ["AI & Semiconductors"],
+                price: 196.4,
+                change_1d_pct: 1.4,
+                change_1w_pct: 4.1,
+                volume: 42_000_000,
+                error: null,
+              },
+            ],
+    }));
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const exportSpy = vi.spyOn(
+      shareCardExport,
+      "downloadDailyBriefShareCardPng",
+    );
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-commute-brief-card");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloadedFiles: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedFiles.push(this.download);
+      });
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const cards: SignalCard[] = [
+      // Action 1: 0700.HK (HKEX, Gap +3.4%)
+      makeCard("0700.HK", 1, "BULLISH", 5, {
+        confidence: 0.9,
+        one_line: "**WeChat** video margins accelerating [SOURCE: HKEX].",
+      }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      // Action 2: NVDA (US, +1.4%)
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        confidence: 0.86,
+        one_line: "Blackwell rack supply checks beat expectations.",
+      }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.84 }),
+      // Watch 1: LLY (split)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.82 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.8 }),
+      // Ignore 1: MSFT (4th row -> must be excluded from top 3!)
+      makeCard("MSFT", 1, "NEUTRAL", 2, { confidence: 0.78 }),
+      makeCard("MSFT", 2, "NEUTRAL", 2, { confidence: 0.76 }),
+    ];
+
+    try {
+      // Hidden while loading or when 0 rows exist
+      const loadingView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" isLoading />,
+      );
+      expect(
+        screen.queryByTestId("commute-share-card-btn"),
+      ).not.toBeInTheDocument();
+      loadingView.unmount();
+
+      const emptyView = render(
+        <CommuteBriefPanel cards={[]} activeMarket="us" />,
+      );
+      expect(
+        screen.queryByTestId("commute-share-card-btn"),
+      ).not.toBeInTheDocument();
+      emptyView.unmount();
+
+      // Active render with 4 rows + 1 reviewed ticker
+      const view = render(
+        <CommuteBriefPanel
+          cards={cards}
+          activeMarket="us"
+          reviewedTickers={new Set(["NVDA"])}
+          now={new Date("2026-12-23T00:15:00Z")}
+        />,
+      );
+
+      // Flush async regime + live quote hydration microtasks
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const copyBriefBtn = screen.getByRole("button", {
+        name: /Copy 60s Brief/i,
+      });
+      const shareBtn = screen.getByTestId("commute-share-card-btn");
+      expect(shareBtn).toBeInTheDocument();
+      expect(shareBtn).toHaveTextContent("Share Brief");
+      expect(shareBtn.className).toContain("print:hidden");
+      expect(copyBriefBtn.nextElementSibling).toBe(shareBtn);
+
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      // Plays tactile tick sound & passes rich scoped payload with top 3 rows (Action -> Watch -> Ignore)
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(exportSpy).toHaveBeenCalledTimes(1);
+      const exportArg = exportSpy.mock.calls[0][0];
+      expect(exportArg.marketScopeLabel).toBe("US + HKEX");
+      expect(exportArg.sessionWindowLabel).toBe("08:15 HKT · Pre-HKEX Brief");
+      expect(exportArg.macroRegimeLabel).toBe("Risk-On");
+      expect(exportArg.actionCount).toBe(2);
+      expect(exportArg.watchCount).toBe(1);
+      expect(exportArg.gapCount).toBe(1);
+      expect(exportArg.reviewedCount).toBe(1);
+      expect(exportArg.totalCount).toBe(4);
+      expect(exportArg.rows).toHaveLength(3);
+      expect(exportArg.rows.map((r) => r.ticker)).toEqual([
+        "NVDA",
+        "0700.HK",
+        "LLY",
+      ]);
+
+      // Blob download triggered & flips to emerald ✓ Saved PNG for 2s
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(downloadedFiles).toEqual([
+        "marketpulse-daily-brief-2026-12-23.svg",
+      ]);
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(shareBtn.style.color).toBe("var(--al-green-fg)");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Brief");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-commute-brief-card",
+      );
+
+      // Unmount-safe timer check: click then unmount immediately before 2s expires
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      view.unmount();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      exportSpy.mockRestore();
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("polishes FloatingEvidenceChat launcher with print:hidden and sleeker mobile 36px corner clearance while preserving sm desktop pill classes", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <FloatingEvidenceChat />
+      </QueryClientProvider>,
+    );
+
+    const launcher = screen.getByTestId("floating-chat-launcher");
+    expect(launcher.className).toContain("print:hidden");
+    expect(launcher.className).toContain("max-sm:bottom-3");
+    expect(launcher.className).toContain("max-sm:right-2.5");
+    expect(launcher.className).toContain("max-sm:h-9");
+    expect(launcher.className).toContain("max-sm:w-9");
+    expect(launcher.className).toContain("text-xs");
+    expect(launcher.className).toContain("sm:bottom-5");
+    expect(launcher.className).toContain("sm:right-5");
+    expect(launcher.className).toContain("sm:text-sm");
   });
 });

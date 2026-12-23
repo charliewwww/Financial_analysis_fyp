@@ -30,6 +30,9 @@ import type { AgentSummary, Signal, SignalCard } from "@/types/api";
 import { sortAgents } from "@/lib/agent-catalog";
 import { useMarket, type MarketId } from "@/lib/market-context";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { SignalCompassGauge } from "@/components/IntuitionSignals";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -604,6 +607,7 @@ export function AgentGallery() {
   const [copiedWeights, setCopiedWeights] = useState(false);
   const copyWeightsTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -907,6 +911,15 @@ export function AgentGallery() {
     return customWeights;
   }, [accuracyWeights, activePreset, customWeights]);
 
+  const totalDeskWeight = useMemo(
+    () =>
+      SANDBOX_DESKS.reduce(
+        (sum, desk) => sum + (effectiveWeights[desk.key] ?? 1.0),
+        0,
+      ),
+    [effectiveWeights],
+  );
+
   const sandboxVerdicts = useMemo(() => {
     if (!activeTickerEntry) return null;
     const equal = computeWeightedVerdict(activeTickerEntry.cardsByDesk, EQUAL_WEIGHTS);
@@ -941,6 +954,7 @@ export function AgentGallery() {
   }
 
   function handlePresetSelect(preset: Exclude<WeightPresetId, "custom">) {
+    playDeskSound("tick");
     setActivePreset(preset);
     if (preset === "equal") setCustomWeights(EQUAL_WEIGHTS);
     else if (preset === "risk_first") setCustomWeights(RISK_FIRST_WEIGHTS);
@@ -1021,6 +1035,7 @@ export function AgentGallery() {
       equalVerdict: sandboxVerdicts.equal,
     });
     if (!markdown) return;
+    playDeskSound("tick");
 
     let copied = false;
     try {
@@ -1158,7 +1173,7 @@ export function AgentGallery() {
           ))}
         </div>
       ) : agents.isError ? (
-        <div className="al-glass flex flex-col items-center gap-3 p-8 text-center">
+        <div className="flex flex-col items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]">
           <p className="text-sm font-semibold">Couldn&apos;t load analysts.</p>
           <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
             The backend didn&apos;t respond. No data is shown to avoid displaying anything inaccurate.
@@ -1172,7 +1187,7 @@ export function AgentGallery() {
           </Button>
         </div>
       ) : items.length === 0 ? (
-        <div className="al-glass flex flex-col items-center gap-2 p-8 text-center">
+        <div className="flex flex-col items-center gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]">
           <Sparkles className="size-6" style={{ color: "var(--al-gold)" }} aria-hidden />
           <p className="text-sm font-semibold">No analysts yet.</p>
           <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -1269,8 +1284,9 @@ export function AgentGallery() {
               <article
                 key={agent.id}
                 data-testid={`agent-card-${agent.id}`}
+                {...magneticCardProps}
                 className={cn(
-                  "al-glass al-card-interactive group relative flex min-h-[228px] min-w-0 flex-col overflow-hidden p-5",
+                  "al-magnetic-card al-card-interactive group relative flex min-h-[228px] min-w-0 flex-col overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]",
                   isUniqueTopDesk && "border-[var(--al-gold)]/45",
                   isPartialTieTopDesk && "border-[var(--al-gold)]/28",
                 )}
@@ -1624,7 +1640,8 @@ export function AgentGallery() {
         <section
           aria-label="Specialist desk weighting sandbox"
           data-testid="desk-weighting-sandbox"
-          className="al-glass relative min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
+          {...magneticCardProps}
+          className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
         >
           <span
             aria-hidden
@@ -1671,9 +1688,10 @@ export function AgentGallery() {
                     type="button"
                     aria-pressed={isSelected}
                     data-active={isSelected}
-                    onClick={() =>
-                      setTickerSelection({ market, ticker: entry.ticker })
-                    }
+                    onClick={() => {
+                      playDeskSound("tick");
+                      setTickerSelection({ market, ticker: entry.ticker });
+                    }}
                     className="al-chip-btn font-mono transition-shadow duration-150"
                   >
                     <span className="font-bold">{entry.ticker}</span>
@@ -1798,6 +1816,8 @@ export function AgentGallery() {
                     ? Math.max(0, Math.min(5, Math.round(card.conviction)))
                     : null;
                 const weight = effectiveWeights[desk.key];
+                const normalizedWeightPct =
+                  totalDeskWeight > 0 ? (weight / totalDeskWeight) * 100 : 25;
                 const deskRate = deskHitRates[desk.key];
 
                 return (
@@ -1850,7 +1870,7 @@ export function AgentGallery() {
                     </div>
 
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
                         <label
                           htmlFor={`weight-slider-${desk.key}`}
                           className="font-medium"
@@ -1858,12 +1878,26 @@ export function AgentGallery() {
                         >
                           Weight multiplier
                         </label>
-                        <span
-                          data-testid={`sandbox-weight-${desk.key}`}
-                          className="font-mono font-bold tabular-nums text-[var(--al-on-surface)]"
-                        >
-                          {weight.toFixed(2)}×
-                        </span>
+                        <div className="inline-flex items-baseline gap-1.5 font-mono tabular-nums">
+                          <AnimatedNumber
+                            testId={`sandbox-weight-${desk.key}`}
+                            value={weight}
+                            format={(n) => `${n.toFixed(2)}×`}
+                            className="font-bold text-[var(--al-on-surface)]"
+                          />
+                          <span
+                            className="text-[var(--al-on-surface-muted)]"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                          <AnimatedNumber
+                            testId={`sandbox-weight-pct-${desk.key}`}
+                            value={normalizedWeightPct}
+                            format={(n) => `${Math.round(n)}%`}
+                            className="text-[10px] font-semibold text-[var(--al-gold)]"
+                          />
+                        </div>
                       </div>
                       <input
                         id={`weight-slider-${desk.key}`}
@@ -1938,9 +1972,11 @@ export function AgentGallery() {
                   <span style={{ color: "var(--al-on-surface-muted)" }}>
                     Weighted score
                   </span>
-                  <span
-                    data-testid="sandbox-weighted-score"
-                    className="font-mono text-sm font-extrabold tabular-nums"
+                  <AnimatedNumber
+                    testId="sandbox-weighted-score"
+                    value={sandboxVerdicts.weighted.score}
+                    format={(n) => formatSignedScore(Math.round(n))}
+                    className="font-mono text-sm font-extrabold"
                     style={{
                       color:
                         sandboxVerdicts.weighted.score >= 15
@@ -1949,9 +1985,7 @@ export function AgentGallery() {
                             ? "var(--al-red-fg)"
                             : "var(--al-amber-fg)",
                     }}
-                  >
-                    {formatSignedScore(sandboxVerdicts.weighted.score)}
-                  </span>
+                  />
                 </div>
 
                 {/* Bipolar -100 to +100 center-anchored meter */}
@@ -2026,7 +2060,10 @@ export function AgentGallery() {
         </p>
       ) : null}
 
-      <section className="al-glass relative overflow-hidden p-5 pb-16 sm:p-6 sm:pb-6">
+      <section
+        {...magneticCardProps}
+        className="al-magnetic-card relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 pb-16 shadow-[var(--al-shadow-premium)] sm:p-6 sm:pb-6"
+      >
         <span
           aria-hidden
           className="absolute inset-x-0 top-0 h-[2px]"

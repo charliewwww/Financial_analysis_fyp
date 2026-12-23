@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -40,6 +40,8 @@ import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { cn } from "@/lib/utils";
 import {
   marketForTicker,
@@ -366,7 +368,7 @@ const RIPPLE_STYLES: Record<RippleTone, RippleStyleSpec> = {
     badgeBorder: "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
     accentBorder: "color-mix(in srgb, var(--al-bullish) 36%, var(--al-outline))",
     surfaceTint:
-      "color-mix(in srgb, var(--al-green-bg) 32%, var(--al-surface-card))",
+      "color-mix(in srgb, var(--al-green-bg) 32%, var(--al-surface-elevated))",
   },
   high_beta_tailwind: {
     badgeBg: "var(--al-green-bg)",
@@ -374,21 +376,21 @@ const RIPPLE_STYLES: Record<RippleTone, RippleStyleSpec> = {
     badgeBorder: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
     accentBorder: "color-mix(in srgb, var(--al-bullish) 44%, var(--al-outline))",
     surfaceTint:
-      "color-mix(in srgb, var(--al-green-bg) 42%, var(--al-surface-card))",
+      "color-mix(in srgb, var(--al-green-bg) 42%, var(--al-surface-elevated))",
   },
   volume_tailwind: {
     badgeBg: "var(--al-surface-elevated)",
     badgeFg: "var(--al-on-surface-muted)",
     badgeBorder: "var(--al-outline)",
     accentBorder: "var(--al-outline)",
-    surfaceTint: "var(--al-surface-card)",
+    surfaceTint: "var(--al-surface-elevated)",
   },
   amber_warning: {
     badgeBg: "var(--al-surface-elevated)",
     badgeFg: "var(--al-amber-fg)",
     badgeBorder: "color-mix(in srgb, var(--al-amber-bold) 32%, var(--al-outline))",
     accentBorder: "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
-    surfaceTint: "var(--al-surface-card)",
+    surfaceTint: "var(--al-surface-elevated)",
   },
   crimson_risk: {
     badgeBg: "var(--al-red-bg)",
@@ -396,7 +398,7 @@ const RIPPLE_STYLES: Record<RippleTone, RippleStyleSpec> = {
     badgeBorder: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
     accentBorder: "color-mix(in srgb, var(--al-bearish) 46%, var(--al-outline))",
     surfaceTint:
-      "color-mix(in srgb, var(--al-red-bg) 42%, var(--al-surface-card))",
+      "color-mix(in srgb, var(--al-red-bg) 42%, var(--al-surface-elevated))",
   },
 };
 
@@ -1337,6 +1339,7 @@ function RippleImpactSimulator({
   );
 
   const handleSelectScenario = (next: ShockScenarioId) => {
+    playDeskSound("tick");
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -1346,6 +1349,7 @@ function RippleImpactSimulator({
   };
 
   const handleCopyShockTable = async () => {
+    playDeskSound("tick");
     const snapshotDate = new Date().toISOString().slice(0, 10);
     const markdown = buildSupplyChainShockMarkdown({
       scenario,
@@ -1381,7 +1385,7 @@ function RippleImpactSimulator({
   return (
     <section
       aria-label="Supply chain shock simulator"
-      className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-3.5"
+      className="relative min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-3.5"
     >
       <div
         aria-hidden
@@ -1655,7 +1659,7 @@ function SegmentBars({
   const rows = Object.entries(data).sort((a, b) => b[1].pct - a[1].pct);
 
   return (
-    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
+    <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4">
       <div>
         <div className="al-eyebrow">{tone === "revenue" ? "Revenue breakdown" : "Cost structure"}</div>
         <h2 className="mt-1 text-lg">{title}</h2>
@@ -2015,7 +2019,7 @@ function CompanyAtGlance({
 
   return (
     <section
-      className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-5"
+      className="relative min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-5"
       style={
         companyImpactStyle
           ? { borderColor: companyImpactStyle.accentBorder }
@@ -2254,7 +2258,7 @@ function SectorComparison({ chain }: { chain: SupplyChainData }) {
   });
 
   return (
-    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
+    <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Sector revenue comparison</div>
@@ -2284,7 +2288,7 @@ function SectorComparison({ chain }: { chain: SupplyChainData }) {
 
 function NewsPulsePlaceholder({ chain }: { chain: SupplyChainData }) {
   return (
-    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
+    <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Research overlay</div>
@@ -2327,7 +2331,7 @@ function SupplyChainMap({
   const flowMap = useMemo(() => buildFlowMap(chain), [chain]);
 
   return (
-    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-5">
+    <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Supply chain flow</div>
@@ -2405,6 +2409,7 @@ export default function SupplyChainPage() {
   const [shockScenario, setShockScenario] = useState<ShockScenarioId>("baseline");
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
 
   const activeTicker = selectedCompany ?? firstCompany(chain);
   const activeCompany = chain?.companies.find((company) => company.ticker === activeTicker) ?? chain?.companies[0] ?? null;
@@ -2586,7 +2591,7 @@ export default function SupplyChainPage() {
             detail={`Curated supply-chain topology currently covers ${MARKET_LABELS.us.name} sectors only (AI & Semiconductors, Space & Rocket, Optical). Switch the market toggle back to ${MARKET_LABELS.us.short} to explore them.`}
           />
           {emptyStateBridge ? (
-            <section className="al-glass min-w-0 p-4 sm:p-5">
+            <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
               <CrossMarketBridgeStrip
                 bridge={emptyStateBridge}
                 signalMap={signalMap}
@@ -2619,7 +2624,7 @@ export default function SupplyChainPage() {
             onOpenQuickBrief={handleOpenQuickBrief}
           />
 
-          <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
+          <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="al-eyebrow">Ecosystem overview &amp; company deep dive</div>
@@ -2685,37 +2690,43 @@ export default function SupplyChainPage() {
               aria-label="Supply chain company cards"
               className="grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
             >
-              {chain.companies.map((company) => {
+              {chain.companies.map((company, idx) => {
                 const key = company.ticker.trim().toUpperCase();
                 const companySignal = getSignalForTicker(signalMap, company.ticker);
                 const isSelected = activeCompany?.ticker === company.ticker;
                 const impact = simulation.impactsByTicker.get(key) ?? null;
                 const impactStyle = impact ? RIPPLE_STYLES[impact.tone] : null;
                 const isReviewed = Boolean(companySignal && reviewedTickers.has(key));
+                const cappedStaggerIdx = Math.min(idx, 8);
 
                 return (
                   <div
-                    key={company.ticker}
+                    key={`${sectorId ?? "chain"}:${shockScenario}:${company.ticker}`}
+                    data-testid="supply-chain-company-card"
                     data-supply-chain-card={key}
+                    {...magneticCardProps}
                     className={cn(
-                      "al-card-interactive flex min-w-0 flex-col justify-between rounded-xl border px-3 py-2.5 transition-all",
+                      "al-magnetic-card al-stagger-in al-card-interactive flex min-w-0 flex-col justify-between rounded-xl border bg-[var(--al-surface-elevated)] px-3 py-2.5 transition-all",
                       isSelected && "shadow-sm",
                     )}
-                    style={{
-                      borderColor: impactStyle
-                        ? impactStyle.accentBorder
-                        : isSelected
-                          ? "var(--al-gold)"
-                          : "var(--al-outline)",
-                      background: impactStyle
-                        ? impactStyle.surfaceTint
-                        : isSelected
-                          ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))"
-                          : "transparent",
-                      boxShadow: isSelected
-                        ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 45%, transparent)"
-                        : undefined,
-                    }}
+                    style={
+                      {
+                        "--stagger-idx": cappedStaggerIdx,
+                        borderColor: impactStyle
+                          ? impactStyle.accentBorder
+                          : isSelected
+                            ? "var(--al-gold)"
+                            : "var(--al-outline)",
+                        background: impactStyle
+                          ? impactStyle.surfaceTint
+                          : isSelected
+                            ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))"
+                            : "var(--al-surface-elevated)",
+                        boxShadow: isSelected
+                          ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 45%, transparent)"
+                          : undefined,
+                      } as CSSProperties
+                    }
                   >
                     <TickerHoverPeek
                       ticker={company.ticker}
@@ -2846,7 +2857,7 @@ export default function SupplyChainPage() {
 
           <SectorComparison chain={chain} />
 
-          <section className="al-glass min-w-0 p-4 sm:p-5">
+          <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
             <div className="flex items-center gap-2">
               <Activity className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
               <h2 className="text-lg">Research use</h2>

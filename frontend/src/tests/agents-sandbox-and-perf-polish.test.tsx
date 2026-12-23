@@ -23,9 +23,14 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
 import type { AgentSummary, SignalCard } from "@/types/api";
-import type { PerformanceReport } from "@/lib/api";
+import type {
+  MarketSectorsResponse,
+  PerformanceReport,
+  SupplyChainData,
+} from "@/lib/api";
 
 let mockedPathname = "/agents";
 
@@ -37,8 +42,14 @@ vi.mock("@/lib/api", () => ({
   createAgentSkill: vi.fn(),
   deleteAgent: vi.fn(),
   fetchAgents: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchMarketSectors: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchReports: vi.fn(),
   fetchSignals: vi.fn(),
+  fetchSupplyChain: vi.fn(),
+  fetchSupplyChainSectors: vi.fn(),
   resolveOutcomes: vi.fn(),
 }));
 
@@ -887,6 +898,539 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
       } else {
         delete (document as { execCommand?: unknown }).execCommand;
       }
+    }
+  });
+
+  it("applies .al-magnetic-card specular craft with zero .al-glass, animates normalized desk weights & weighted score, and fires opt-in tick cues on presets, ticker chips, and Copy Desk Weights", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 501,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 502,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 503,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 504,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        makeSignalCard({
+          id: 505,
+          ticker: "MSFT",
+          agent_id: 3,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:30:00Z",
+        }),
+      ],
+      total: 5,
+      page: 1,
+      page_size: 40,
+    });
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    let rafNow = 0;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafNow += 300;
+        cb(rafNow);
+        return rafNow;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const { container } = renderWithProviders(<AgentGallery />);
+
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const firstCard = screen.getByTestId("agent-card-1");
+
+      // Zero legacy .al-glass anywhere in AgentGallery; specular .al-magnetic-card on specialist cards & sandbox
+      expect(container.querySelector(".al-glass")).toBeNull();
+      for (const id of [1, 2, 3, 4]) {
+        const card = screen.getByTestId(`agent-card-${id}`);
+        expect(card).toHaveClass("al-magnetic-card");
+        expect(card.className).toContain("bg-[var(--al-surface-card)]");
+        expect(card.className).not.toContain("al-glass");
+      }
+      expect(sandbox).toHaveClass("al-magnetic-card");
+      expect(sandbox.className).toContain("bg-[var(--al-surface-card)]");
+      expect(sandbox.className).not.toContain("al-glass");
+
+      // Specular pointer tracking writes --mx/--my and honors prefers-reduced-motion
+      vi.spyOn(firstCard, "getBoundingClientRect").mockReturnValue({
+        left: 20,
+        top: 30,
+        right: 320,
+        bottom: 260,
+        width: 300,
+        height: 230,
+        x: 20,
+        y: 30,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(firstCard, { clientX: 110, clientY: 95 });
+      expect(firstCard.style.getPropertyValue("--mx")).toBe("90px");
+      expect(firstCard.style.getPropertyValue("--my")).toBe("65px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(firstCard, { clientX: 200, clientY: 140 });
+      expect(firstCard.style.getPropertyValue("--mx")).toBe("90px");
+      expect(firstCard.style.getPropertyValue("--my")).toBe("65px");
+      reduceMotion = false;
+
+      // AnimatedNumber normalized desk weight % and composite score readouts
+      expect(
+        within(sandbox).getByTestId("sandbox-weight-pct-risk"),
+      ).toHaveTextContent("25%");
+      expect(
+        within(sandbox).getByTestId("sandbox-weighted-score"),
+      ).toHaveTextContent("+21");
+
+      // Preset switches emit opt-in playDeskSound("tick") & update normalized %
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(sandbox).getByRole("button", { name: "Risk-First" }),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(
+        within(sandbox).getByTestId("sandbox-weight-pct-risk"),
+      ).toHaveTextContent("40%");
+      expect(
+        within(sandbox).getByTestId("sandbox-weight-pct-supply_chain"),
+      ).toHaveTextContent("20%");
+      expect(
+        within(sandbox).getByTestId("sandbox-weighted-score"),
+      ).toHaveTextContent("-6");
+
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(sandbox).getByRole("button", { name: "Accuracy-Weighted" }),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(
+        within(sandbox).getByTestId("sandbox-weight-pct-supply_chain"),
+      ).toHaveTextContent("37%");
+      expect(
+        within(sandbox).getByTestId("sandbox-weight-pct-risk"),
+      ).toHaveTextContent("11%");
+
+      // Covered ticker chip click fires opt-in tick
+      soundSpy.mockClear();
+      const tickerGroup = within(sandbox).getByRole("group", {
+        name: /Covered tickers/i,
+      });
+      fireEvent.click(within(tickerGroup).getByRole("button", { name: /MSFT/i }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Copy Desk Weights fires opt-in tick
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(within(sandbox).getByTestId("agents-copy-sandbox-btn"));
+      });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});
+
+// ── Cycle 77B: /sectors & /supply-chain Specular Craft, Stagger & Exports ────
+
+describe("Cycle 77B: /sectors and /supply-chain default-only exports, specular craft, stagger & desk audio", () => {
+  it("enforces strictly default-only export on /sectors, applies .al-magnetic-card & capped .al-stagger-in on sector cards, and fires opt-in tick on horizon toggles and Copy Brief", async () => {
+    mockedPathname = "/sectors";
+    const sectorsModule = await import("@/app/sectors/page");
+    expect(Object.keys(sectorsModule)).toEqual(["default"]);
+    expect(typeof sectorsModule.default).toBe("function");
+
+    const SectorsPage = sectorsModule.default;
+
+    const tenSectors: MarketSectorsResponse = {
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: Array.from({ length: 10 }, (_, idx) => ({
+        id: `sector_${idx + 1}`,
+        name: `Sector ${String(idx + 1).padStart(2, "0")}`,
+        instrument: {
+          ticker: `XL${idx}`,
+          name: `Sector ${idx + 1} ETF`,
+          price: 100 + idx,
+          change_1w_pct: 5 - idx * 0.8,
+          change_1m_pct: -2 + idx * 0.9,
+        },
+        cap_weighted_change_1w_pct: 5 - idx * 0.8,
+        breadth: { advancers: 6, decliners: 2, total: 8 },
+        constituent_count: 8,
+        top_movers: [
+          {
+            ticker: `TOP${idx}`,
+            price: 120,
+            change_1w_pct: 4.2,
+            market_cap: 100_000_000_000,
+          },
+        ],
+        bottom_movers: [
+          {
+            ticker: `BOT${idx}`,
+            price: 45,
+            change_1w_pct: -2.1,
+            market_cap: 20_000_000_000,
+          },
+        ],
+      })),
+    };
+
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue(tenSectors);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1_750_000_000,
+      count: 0,
+      rows: [],
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchReports).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+    });
+
+    const origMatchMedia = window.matchMedia;
+    let reduceMotion = false;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(16);
+        return 1;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const { container } = renderWithProviders(<SectorsPage />);
+
+      const cards = await screen.findAllByTestId("sector-pulse-card");
+      expect(cards).toHaveLength(10);
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      cards.forEach((card, idx) => {
+        expect(card).toHaveClass("al-magnetic-card", "al-stagger-in");
+        expect(card.className).toContain("bg-[var(--al-surface-card)]");
+        expect(card).not.toHaveClass("al-glass");
+        expect(card.style.getPropertyValue("--stagger-idx")).toBe(
+          String(Math.min(idx, 8)),
+        );
+      });
+      expect(cards[9].style.getPropertyValue("--stagger-idx")).toBe("8");
+
+      // Specular pointer tracking writes --mx/--my and respects prefers-reduced-motion
+      vi.spyOn(cards[0], "getBoundingClientRect").mockReturnValue({
+        left: 10,
+        top: 15,
+        right: 310,
+        bottom: 215,
+        width: 300,
+        height: 200,
+        x: 10,
+        y: 15,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(cards[0], { clientX: 80, clientY: 70 });
+      expect(cards[0].style.getPropertyValue("--mx")).toBe("70px");
+      expect(cards[0].style.getPropertyValue("--my")).toBe("55px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(cards[0], { clientX: 160, clientY: 120 });
+      expect(cards[0].style.getPropertyValue("--mx")).toBe("70px");
+      expect(cards[0].style.getPropertyValue("--my")).toBe("55px");
+      reduceMotion = false;
+
+      // Horizon toggle replays stagger via fresh card mount and fires opt-in tick
+      const prevFirstCard = cards[0];
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("sector-horizon-1m"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const updatedCards = screen.getAllByTestId("sector-pulse-card");
+      expect(updatedCards[0]).not.toBe(prevFirstCard);
+      expect(updatedCards[0]).toHaveClass("al-magnetic-card", "al-stagger-in");
+
+      // Copy Rotation Brief fires opt-in tick
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("sectors-copy-brief-btn"));
+      });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("enforces strictly default-only export on /supply-chain, applies .al-magnetic-card & capped .al-stagger-in on solid company cards, and fires opt-in tick on shock switches and Copy Shock Table", async () => {
+    mockedPathname = "/supply-chain";
+    const supplyChainModule = await import("@/app/supply-chain/page");
+    expect(Object.keys(supplyChainModule)).toEqual(["default"]);
+    expect(typeof supplyChainModule.default).toBe("function");
+
+    const SupplyChainPage = supplyChainModule.default;
+
+    const tenCompanyChain: SupplyChainData = {
+      id: "ai_semiconductors",
+      name: "AI & Semiconductors",
+      description: "Upstream fabrication to cloud platforms",
+      chain_layers: [
+        { name: "Fabrication", color: "#90CAF9" },
+        { name: "Chip Design", color: "#81C784" },
+        { name: "Cloud Platforms", color: "#CE93D8" },
+      ],
+      companies: Array.from({ length: 10 }, (_, idx) => ({
+        ticker: `SYM${idx + 1}`,
+        name: `Company ${idx + 1}`,
+        layer:
+          idx < 3
+            ? "Fabrication"
+            : idx < 7
+              ? "Chip Design"
+              : "Cloud Platforms",
+        products: [`Product ${idx + 1}`],
+        supplies_to: idx < 9 ? [`SYM${idx + 2}`] : ["end_users"],
+        receives_from: idx > 0 ? [`SYM${idx}`] : ["ASML"],
+        revenue_segments: {
+          Core: { pct: 70, description: "Primary product line" },
+        },
+        cost_inputs: {
+          Silicon: { pct: 30, source: "Taiwan foundry" },
+        },
+      })),
+      key_flows: [
+        { from: "SYM1", to: "SYM4", label: "Wafers", value: 30 },
+        { from: "SYM4", to: "SYM10", label: "Accelerators", value: 45 },
+      ],
+    };
+
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue([
+      {
+        id: "ai_semiconductors",
+        name: "AI & Semiconductors",
+        description: "Upstream fabrication to cloud platforms",
+        market: "us",
+      },
+    ]);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(tenCompanyChain);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 601, ticker: "SYM1", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 602, ticker: "SYM10", agent_id: 1, signal: "BEARISH" }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const origMatchMedia = window.matchMedia;
+    let reduceMotion = false;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(16);
+        return 1;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const { container } = renderWithProviders(<SupplyChainPage />);
+
+      const cards = await screen.findAllByTestId("supply-chain-company-card");
+      expect(cards).toHaveLength(10);
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      cards.forEach((card, idx) => {
+        expect(card).toHaveClass("al-magnetic-card", "al-stagger-in");
+        expect(card.className).toContain("bg-[var(--al-surface-elevated)]");
+        expect(card).not.toHaveClass("al-glass");
+        expect(card.style.getPropertyValue("--stagger-idx")).toBe(
+          String(Math.min(idx, 8)),
+        );
+      });
+      expect(cards[9].style.getPropertyValue("--stagger-idx")).toBe("8");
+
+      // Specular pointer tracking writes --mx/--my and respects prefers-reduced-motion
+      vi.spyOn(cards[0], "getBoundingClientRect").mockReturnValue({
+        left: 5,
+        top: 10,
+        right: 185,
+        bottom: 130,
+        width: 180,
+        height: 120,
+        x: 5,
+        y: 10,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(cards[0], { clientX: 65, clientY: 50 });
+      expect(cards[0].style.getPropertyValue("--mx")).toBe("60px");
+      expect(cards[0].style.getPropertyValue("--my")).toBe("40px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(cards[0], { clientX: 120, clientY: 90 });
+      expect(cards[0].style.getPropertyValue("--mx")).toBe("60px");
+      expect(cards[0].style.getPropertyValue("--my")).toBe("40px");
+      reduceMotion = false;
+
+      // Switching shock scenario remounts cards cleanly to replay stagger & fires opt-in tick
+      const simulator = screen.getByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+      const prevFirstCard = cards[0];
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const shockedCards = screen.getAllByTestId("supply-chain-company-card");
+      expect(shockedCards[0]).not.toBe(prevFirstCard);
+      expect(shockedCards[0]).toHaveClass("al-magnetic-card", "al-stagger-in");
+
+      // Copy Shock Table fires opt-in tick
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(
+          within(simulator).getByTestId("supply-chain-copy-shock-btn"),
+        );
+      });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
     }
   });
 });

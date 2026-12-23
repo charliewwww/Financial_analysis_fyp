@@ -51,6 +51,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Signal, UserUpdateRequest, WatchlistItem } from "@/types/api";
 import { DisciplineHeatmapCard } from "@/components/DisciplineHeatmapCard";
+import { PersonalRiskDefaultsCard } from "@/components/PersonalRiskDefaultsCard";
 import { Pill } from "@/components/primitives";
 import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import { Button } from "@/components/ui/button";
@@ -1594,10 +1595,13 @@ export default function ProfilePage() {
         )}
       </section>
 
-      {/* 5. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
+      {/* 5. Personal Risk & Broker Defaults Synced to Trade Planner */}
+      <PersonalRiskDefaultsCard />
+
+      {/* 6. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
       <DisciplineHeatmapCard />
 
-      {/* 6. Personal Trade Plan Journal & Discipline Ledger */}
+      {/* 7. Personal Trade Plan Journal & Discipline Ledger */}
       <TradeJournalPanel />
 
       {/* 7. Workspace Preferences & Model Routing Card */}

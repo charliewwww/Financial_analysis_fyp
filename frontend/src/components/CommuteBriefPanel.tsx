@@ -26,6 +26,7 @@ import {
   Clock,
   Copy,
   Download,
+  ImageDown,
   Printer,
   RefreshCw,
   Scale,
@@ -37,12 +38,17 @@ import {
 import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { playDeskSound } from "@/lib/desk-audio";
 import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
 import {
   extractPriceLevels,
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
+import {
+  downloadDailyBriefShareCardPng,
+  type DailyBriefShareCardRow,
+} from "@/lib/share-card-export";
 import { downloadMarkdownFile } from "@/lib/tear-sheet";
 import {
   computeTickerVisitDeltas,
@@ -2654,6 +2660,7 @@ export function CommuteBriefPanel({
   const [marketScope, setMarketScope] =
     useState<CommuteMarketScope>("combined");
   const [copied, setCopied] = useState(false);
+  const [shareCardSaved, setShareCardSaved] = useState(false);
   const [packetSaved, setPacketSaved] = useState(false);
   const [icsSaved, setIcsSaved] = useState(false);
   const [alertConfirmNotice, setAlertConfirmNotice] = useState<string | null>(
@@ -2664,7 +2671,9 @@ export function CommuteBriefPanel({
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shareCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const packetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const icsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alertConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -2673,8 +2682,11 @@ export function CommuteBriefPanel({
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
       if (packetTimerRef.current) clearTimeout(packetTimerRef.current);
       if (icsTimerRef.current) clearTimeout(icsTimerRef.current);
       if (alertConfirmTimerRef.current) {
@@ -3497,6 +3509,107 @@ export function CommuteBriefPanel({
     } catch {
       /* ignore clipboard permission errors */
     }
+  }
+
+  async function handleShareBriefCard() {
+    if (isLoading || rows.length === 0) return;
+    playDeskSound("tick");
+
+    const exportDate = now ?? new Date();
+    const effectiveSessions = sessions ?? computeMarketSessions(exportDate);
+    const [hourStr, minStr] = effectiveSessions.hktTime.split(":");
+    const hktHour = Number(hourStr);
+    const hktMin = Number(minStr);
+    const hktMins =
+      Number.isFinite(hktHour) && Number.isFinite(hktMin)
+        ? hktHour * 60 + hktMin
+        : 0;
+
+    let sessionWindowSuffix: string;
+    if (effectiveSessions.hkexStatus === "Lunch") {
+      sessionWindowSuffix = "HKEX Lunch Brief";
+    } else if (effectiveSessions.hkexStatus === "Open") {
+      sessionWindowSuffix = "HKEX Live Brief";
+    } else if (effectiveSessions.usStatus === "Pre-Market") {
+      sessionWindowSuffix = "Pre-US Brief";
+    } else if (effectiveSessions.usStatus === "Open") {
+      sessionWindowSuffix = "US Live Brief";
+    } else if (hktMins < 10 * 60) {
+      sessionWindowSuffix = "Pre-HKEX Brief";
+    } else if (hktMins >= 16 * 60) {
+      sessionWindowSuffix = "Pre-US Brief";
+    } else {
+      sessionWindowSuffix = "Commute Brief";
+    }
+
+    const marketScopeLabel: "US + HKEX" | "US" | "HKEX" =
+      marketScope === "combined"
+        ? "US + HKEX"
+        : activeMarket === "hk"
+          ? "HKEX"
+          : "US";
+
+    const sourceRows = visibleRows.length > 0 ? visibleRows : rows;
+    const topSetupRows: DailyBriefShareCardRow[] = [...sourceRows]
+      .sort((a, b) => BUCKET_ORDER[a.bucket] - BUCKET_ORDER[b.bucket])
+      .slice(0, 3)
+      .map((row) => {
+        const liveQuote = scopedQuotesMap.get(row.ticker);
+        const move1dView = buildCommuteMove1dView(liveQuote?.change1dPct);
+        const extractedSpot = isPositiveFinite(liveQuote?.price)
+          ? liveQuote.price
+          : resolveRowPriceLevels(
+              row.cards,
+              row.ticker,
+              row.consensusSignal,
+            ).spotPrice;
+        const spot = isPositiveFinite(extractedSpot) ? extractedSpot : null;
+        const market: "US" | "HKEX" = row.market === "hk" ? "HKEX" : "US";
+        return {
+          ticker: row.ticker,
+          companyName: row.displayName,
+          market,
+          currencyPrefix: market === "HKEX" ? "HK$" : "$",
+          bucket: row.bucket,
+          signal: row.consensusSignal,
+          evidencePct: row.avgEvidencePct,
+          spot,
+          change1dPct: liveQuote?.change1dPct ?? null,
+          isGap: move1dView?.isGap ?? false,
+          thesis: row.bottomLine,
+          bullishCount: row.bullish,
+          neutralCount: row.neutral,
+          bearishCount: row.bearish,
+        };
+      });
+
+    const ok = await downloadDailyBriefShareCardPng({
+      marketScopeLabel,
+      sessionWindowLabel: `${effectiveSessions.hktTime} HKT · ${sessionWindowSuffix}`,
+      macroRegimeLabel: regimeTape?.regimeLabel ?? null,
+      macroRegimeKey: regimeTape?.regimeKey ?? null,
+      actionCount: counts.action,
+      watchCount: counts.watch,
+      ignoreCount: counts.ignore,
+      gapCount,
+      reviewedCount:
+        visibleRows.length > 0 ? visibleReviewedCount : reviewedCount,
+      totalCount: visibleRows.length > 0 ? visibleRows.length : rows.length,
+      rows: topSetupRows,
+      now: exportDate,
+    });
+
+    if (!ok || !mountedRef.current) return;
+    setShareCardSaved(true);
+    if (shareCardTimerRef.current) {
+      clearTimeout(shareCardTimerRef.current);
+    }
+    shareCardTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setShareCardSaved(false);
+      }
+      shareCardTimerRef.current = null;
+    }, 2000);
   }
 
   function handleDownloadMorningPacket() {
@@ -4922,6 +5035,39 @@ export function CommuteBriefPanel({
                 </>
               )}
             </button>
+
+            {!isLoading && rows.length > 0 ? (
+              <button
+                type="button"
+                data-testid="commute-share-card-btn"
+                onClick={() => void handleShareBriefCard()}
+                title="Download 1200×630 Daily Market Brief PNG card"
+                className="al-chip-btn al-print-hide max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                style={
+                  shareCardSaved
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-green-bold) 45%, var(--al-outline))",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {shareCardSaved ? (
+                  <span>✓ Saved PNG</span>
+                ) : (
+                  <>
+                    <ImageDown
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Share Brief</span>
+                  </>
+                )}
+              </button>
+            ) : null}
 
             <button
               type="button"

@@ -22,13 +22,17 @@ export const PORTFOLIO_HEALTH_WATERMARK =
 export const COMPARE_CARD_WATERMARK =
   "Audited 4-Desk Consensus Comparison · MarketPulse · Not financial advice";
 
+export const DAILY_BRIEF_WATERMARK =
+  "One-Click Multi-Desk Market Insight · MarketPulse · Not financial advice";
+
 export type ShareCardKind =
   | "plan"
   | "buy-check"
   | "scorecard"
   | "discipline-streak"
   | "portfolio-health"
-  | "compare";
+  | "compare"
+  | "daily-brief";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -230,6 +234,39 @@ export interface CompareShareCardInput {
   now?: Date;
 }
 
+export interface DailyBriefShareCardRow {
+  ticker: string;
+  companyName?: string | null;
+  market?: "US" | "HKEX";
+  currencyPrefix?: "$" | "HK$";
+  bucket: "action" | "watch" | "ignore";
+  signal: "BULLISH" | "NEUTRAL" | "BEARISH" | string;
+  evidencePct?: number | null;
+  spot?: number | null;
+  change1dPct?: number | null;
+  move1dLabel?: string | null;
+  isGap?: boolean;
+  thesis?: string | null;
+  bullishCount?: number;
+  neutralCount?: number;
+  bearishCount?: number;
+}
+
+export interface DailyBriefShareCardInput {
+  marketScopeLabel?: "US + HKEX" | "US" | "HKEX" | string;
+  sessionWindowLabel?: string | null;
+  macroRegimeLabel?: string | null;
+  macroRegimeKey?: "risk_on" | "cautious" | "risk_off" | "neutral" | string | null;
+  actionCount: number;
+  watchCount: number;
+  ignoreCount?: number;
+  gapCount?: number;
+  reviewedCount?: number;
+  totalCount?: number;
+  rows: readonly DailyBriefShareCardRow[];
+  now?: Date;
+}
+
 const FONT_SANS =
   "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const FONT_MONO =
@@ -357,6 +394,12 @@ export function compareShareCardFilename(
   const slugB = sanitizeCompareTickerSlug(tickerB, "LEGB");
   const safeStamp = formatHktDateStamp(now).slice(0, 10);
   return `marketpulse-compare-${slugA}-vs-${slugB}-${safeStamp}.png`;
+}
+
+/** Build a clean download filename for the Daily Market Brief PNG card: `marketpulse-daily-brief-YYYY-MM-DD.png`. */
+export function dailyBriefShareCardFilename(now?: Date): string {
+  const safeStamp = formatHktDateStamp(now).slice(0, 10);
+  return `marketpulse-daily-brief-${safeStamp}.png`;
 }
 
 function round2(value: number): number {
@@ -2336,6 +2379,471 @@ export async function downloadCompareShareCardPng(
     input.legB.ticker,
     input.now,
   );
+  return downloadShareCardPng(svg, filename);
+}
+
+const DAILY_BRIEF_BUCKET_ORDER: Record<"action" | "watch" | "ignore", number> = {
+  action: 0,
+  watch: 1,
+  ignore: 2,
+};
+
+function sanitizeDailyBriefThesis(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
+    .replace(/\s*\[SOURCE:[^\]]*\]/gi, "")
+    .replace(/\*\*([^*]*)\*\*/g, "$1")
+    .replace(/__([^_]*)__/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function defaultDailyBriefWindowLabel(now?: Date): string {
+  const base = resolveDate(now);
+  const hktMs = base.getTime() + 8 * 60 * 60 * 1000;
+  const hkt = new Date(hktMs);
+  const hh = hkt.getUTCHours();
+  const mm = hkt.getUTCMinutes();
+  const timeStr = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")} HKT`;
+  const mins = hh * 60 + mm;
+
+  if (mins < 9 * 60 + 30) return `${timeStr} · Pre-HKEX Brief`;
+  if (mins < 12 * 60) return `${timeStr} · HKEX Morning Brief`;
+  if (mins < 13 * 60) return `${timeStr} · HKEX Lunch Brief`;
+  if (mins < 16 * 60) return `${timeStr} · HKEX Afternoon Brief`;
+  if (mins < 21 * 60 + 30) return `${timeStr} · Pre-US Brief`;
+  return `${timeStr} · US Live Session`;
+}
+
+function resolveDailyBriefMacroTone(
+  regimeKey?: string | null,
+  regimeLabel?: string | null,
+): { label: string; bg: string; border: string; color: string } | null {
+  const cleanLabel = regimeLabel?.trim() || "";
+  const cleanKey = (regimeKey ?? "").trim().toLowerCase();
+  if (!cleanLabel && !cleanKey) return null;
+
+  const normalizedKey =
+    cleanKey ||
+    (/risk[\s_-]*on/i.test(cleanLabel)
+      ? "risk_on"
+      : /risk[\s_-]*off/i.test(cleanLabel)
+        ? "risk_off"
+        : /cautious/i.test(cleanLabel)
+          ? "cautious"
+          : "neutral");
+
+  if (normalizedKey === "risk_on") {
+    return {
+      label: cleanLabel || "Risk-On",
+      bg: COLORS.emeraldBg,
+      border: COLORS.emeraldBorder,
+      color: COLORS.emeraldText,
+    };
+  }
+  if (normalizedKey === "risk_off") {
+    return {
+      label: cleanLabel || "Risk-Off",
+      bg: COLORS.crimsonBg,
+      border: COLORS.crimsonBorder,
+      color: COLORS.crimsonText,
+    };
+  }
+  if (normalizedKey === "cautious") {
+    return {
+      label: cleanLabel || "Cautious",
+      bg: COLORS.amberBg,
+      border: COLORS.amberBorder,
+      color: COLORS.amberText,
+    };
+  }
+  return {
+    label: cleanLabel || "Neutral",
+    bg: COLORS.panelDeep,
+    border: COLORS.frameSoft,
+    color: COLORS.textSecondary,
+  };
+}
+
+function dailyBriefBucketStyle(bucket: "action" | "watch" | "ignore"): {
+  label: "ACTION" | "WATCH" | "IGNORE";
+  accent: string;
+  bg: string;
+  border: string;
+  color: string;
+} {
+  if (bucket === "action") {
+    return {
+      label: "ACTION",
+      accent: COLORS.gold,
+      bg: COLORS.goldSoftBg,
+      border: COLORS.gold,
+      color: COLORS.goldText,
+    };
+  }
+  if (bucket === "watch") {
+    return {
+      label: "WATCH",
+      accent: COLORS.sky,
+      bg: COLORS.skyBg,
+      border: COLORS.skyBorder,
+      color: COLORS.sky,
+    };
+  }
+  return {
+    label: "IGNORE",
+    accent: COLORS.textSubtle,
+    bg: COLORS.panelDeep,
+    border: COLORS.frameSoft,
+    color: COLORS.textMuted,
+  };
+}
+
+function normalizeDailyBriefSignal(
+  raw: string | null | undefined,
+): "BULLISH" | "BEARISH" | "NEUTRAL" {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
+function renderDailyBriefSetupRow(
+  row: DailyBriefShareCardRow,
+  index: number,
+): string {
+  const rowY = 204 + index * 120;
+  const rowH = 106;
+  const rowX = 48;
+  const rowW = 1104;
+
+  const ticker = row.ticker?.trim().toUpperCase() || "TICKER";
+  const market: "US" | "HKEX" =
+    row.market === "HKEX" || row.market === "US"
+      ? row.market
+      : row.currencyPrefix === "HK$" || ticker.endsWith(".HK")
+        ? "HKEX"
+        : "US";
+  const currencyPrefix: "$" | "HK$" =
+    row.currencyPrefix === "HK$" || row.currencyPrefix === "$"
+      ? row.currencyPrefix
+      : market === "HKEX"
+        ? "HK$"
+        : "$";
+
+  const bucketStyle = dailyBriefBucketStyle(row.bucket);
+  const signal = normalizeDailyBriefSignal(row.signal);
+  const signalTone = compareSignalTone(signal);
+
+  const evidencePct =
+    typeof row.evidencePct === "number" && Number.isFinite(row.evidencePct)
+      ? Math.max(0, Math.min(100, Math.round(row.evidencePct)))
+      : null;
+  const evidenceText = evidencePct != null ? `${evidencePct}% Evid` : "— Evid";
+
+  const spot =
+    typeof row.spot === "number" && Number.isFinite(row.spot) && row.spot > 0
+      ? row.spot
+      : null;
+  const spotText = spot != null ? fmtPrice(spot, currencyPrefix) : "—";
+
+  const movePill = resolveCompareMovePill({
+    ticker,
+    change1dPct: row.change1dPct,
+    move1dLabel: row.move1dLabel,
+    isGap: row.isGap,
+  });
+
+  const companyName = row.companyName?.trim() || "";
+  const cleanThesis =
+    sanitizeDailyBriefThesis(row.thesis) ||
+    "4-desk consensus ready to inspect.";
+
+  const hasDeskSplit =
+    typeof row.bullishCount === "number" &&
+    typeof row.neutralCount === "number" &&
+    typeof row.bearishCount === "number";
+  const deskSplitText = hasDeskSplit
+    ? `${clampNonNegativeInt(row.bullishCount, 0)}B · ${clampNonNegativeInt(row.neutralCount, 0)}H · ${clampNonNegativeInt(row.bearishCount, 0)}S`
+    : null;
+
+  // Layout inside top half (rowY + 14..52)
+  const bucketPillX = 68;
+  const bucketPillW = 78;
+  const tickerX = 160;
+  const approxTickerW = Math.min(168, Math.max(76, Math.round(ticker.length * 14.8)));
+  const companyX = tickerX + approxTickerW + 12;
+  const companyAvailPx = Math.max(0, 540 - companyX);
+  const companyMaxChars = Math.max(0, Math.floor(companyAvailPx / 8.5));
+
+  const stancePillX = 552;
+  const stancePillW = 92;
+  const evidPillX = 656;
+  const evidPillW = 96;
+  const spotRightX = 964;
+
+  const rightBadgeX = 980;
+  const rightBadgeW = 150;
+  const thesisMaxChars = deskSplitText ? 84 : 98;
+
+  const marketBadgeTone =
+    market === "HKEX"
+      ? {
+          bg: COLORS.goldSoftBg,
+          border: COLORS.goldSoftBorder,
+          color: COLORS.goldText,
+        }
+      : {
+          bg: COLORS.skyBg,
+          border: COLORS.skyBorder,
+          color: COLORS.sky,
+        };
+
+  return [
+    `  <g id="daily-brief-setup-${index + 1}" data-setup-row="true" data-ticker="${escapeXml(ticker)}" data-bucket="${escapeXml(row.bucket)}">`,
+    `    <rect x="${rowX}" y="${rowY}" width="${rowW}" height="${rowH}" rx="12" fill="${COLORS.panel}" stroke="${row.bucket === "action" ? COLORS.goldSoftBorder : COLORS.frame}" stroke-width="${row.bucket === "action" ? "1.3" : "1.1"}" />`,
+    `    <rect x="${rowX}" y="${rowY + 12}" width="4" height="${rowH - 24}" rx="2" fill="${bucketStyle.accent}" />`,
+    renderPill({
+      x: bucketPillX,
+      y: rowY + 16,
+      width: bucketPillW,
+      height: 28,
+      text: bucketStyle.label,
+      bg: bucketStyle.bg,
+      border: bucketStyle.border,
+      color: bucketStyle.color,
+      fontSize: 11,
+    }),
+    `    <text x="${tickerX}" y="${rowY + 38}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="24" font-weight="800" letter-spacing="-0.5">${truncateAndEscape(ticker, 12)}</text>`,
+    companyName && companyMaxChars >= 4
+      ? `    <text x="${companyX}" y="${rowY + 36}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="14" font-weight="600">${truncateAndEscape(companyName, companyMaxChars)}</text>`
+      : "",
+    renderPill({
+      x: stancePillX,
+      y: rowY + 16,
+      width: stancePillW,
+      height: 28,
+      text: signal,
+      bg: signalTone.bg,
+      border: signalTone.border,
+      color: signalTone.color,
+      fontSize: 11.5,
+    }),
+    renderPill({
+      x: evidPillX,
+      y: rowY + 16,
+      width: evidPillW,
+      height: 28,
+      text: evidenceText,
+      bg: COLORS.panelDeep,
+      border:
+        evidencePct != null && evidencePct >= 80
+          ? COLORS.emeraldBorder
+          : COLORS.frameSoft,
+      color:
+        evidencePct != null && evidencePct >= 80
+          ? COLORS.emeraldText
+          : COLORS.textSecondary,
+      fontSize: 11.5,
+    }),
+    `    <text x="${spotRightX}" y="${rowY + 37}" text-anchor="end" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="20" font-weight="800">${truncateAndEscape(spotText, 16)}</text>`,
+    movePill
+      ? renderPill({
+          x: rightBadgeX,
+          y: rowY + 16,
+          width: rightBadgeW,
+          height: 28,
+          text: movePill.label,
+          bg: movePill.bg,
+          border: movePill.border,
+          color: movePill.color,
+          fontSize: 11.5,
+        })
+      : renderPill({
+          x: rightBadgeX + 54,
+          y: rowY + 16,
+          width: 96,
+          height: 28,
+          text: market,
+          bg: marketBadgeTone.bg,
+          border: marketBadgeTone.border,
+          color: marketBadgeTone.color,
+          fontSize: 11,
+        }),
+    `    <line x1="68" y1="${rowY + 58}" x2="1130" y2="${rowY + 58}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="68" y="${rowY + 86}" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.2">THESIS</text>`,
+    `    <text x="132" y="${rowY + 86}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="13.5" font-weight="500">${truncateAndEscape(cleanThesis, thesisMaxChars)}</text>`,
+    deskSplitText
+      ? `    <text x="1130" y="${rowY + 86}" text-anchor="end" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700">${escapeXml(deskSplitText)}</text>`
+      : "",
+    `  </g>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * 7. Daily Market Brief Institutional Share Card (1200×630 SVG).
+ * Captures the `/` 60-Second Commute Brief: active market scope, HKT window stamp,
+ * macro regime + triage summary strip, and up to 3 prioritized top setup rows.
+ */
+export function buildDailyBriefShareCardSvg(
+  input: DailyBriefShareCardInput,
+): string {
+  const scopeLabel = input.marketScopeLabel?.trim() || "US + HKEX";
+  const windowLabel =
+    input.sessionWindowLabel?.trim() || defaultDailyBriefWindowLabel(input.now);
+
+  const actionCount = clampNonNegativeInt(input.actionCount, 0);
+  const watchCount = clampNonNegativeInt(input.watchCount, 0);
+  const gapCount = clampNonNegativeInt(input.gapCount, 0);
+  const totalCount = Math.max(
+    clampNonNegativeInt(input.totalCount, input.rows?.length ?? 0),
+    0,
+  );
+  const reviewedCount = Math.min(
+    totalCount > 0 ? totalCount : clampNonNegativeInt(input.reviewedCount, 0),
+    clampNonNegativeInt(input.reviewedCount, 0),
+  );
+  const allReviewed = totalCount > 0 && reviewedCount >= totalCount;
+
+  const macroTone = resolveDailyBriefMacroTone(
+    input.macroRegimeKey,
+    input.macroRegimeLabel,
+  );
+
+  // Prioritize Action -> Watch -> Ignore while preserving relative order, capped to top 3
+  const topRows = [...(input.rows ?? [])]
+    .map((row, idx) => ({ row, idx }))
+    .sort((a, b) => {
+      const rankDiff =
+        (DAILY_BRIEF_BUCKET_ORDER[a.row.bucket] ?? 2) -
+        (DAILY_BRIEF_BUCKET_ORDER[b.row.bucket] ?? 2);
+      return rankDiff !== 0 ? rankDiff : a.idx - b.idx;
+    })
+    .slice(0, 3)
+    .map((entry) => entry.row);
+
+  const scopePillW = Math.min(
+    146,
+    Math.max(76, estimatePillWidth(scopeLabel, 11.5, 24)),
+  );
+  const scopePillX = 368;
+
+  const windowPillW = Math.min(
+    360,
+    Math.max(210, estimatePillWidth(windowLabel, 12, 28)),
+  );
+  const windowPillX = 1152 - windowPillW;
+
+  const macroPillText = macroTone ? `MACRO · ${macroTone.label}` : "";
+  const macroPillW = macroTone
+    ? Math.min(238, Math.max(144, estimatePillWidth(macroPillText, 11.5, 26)))
+    : 0;
+
+  // 4 Summary Metric Chips inside Strip (x=330..1134, w=192 each, gap=12)
+  const statY = 136;
+  const statH = 38;
+  const statW = 192;
+  const statGap = 12;
+  const statX = (idx: number) => 330 + idx * (statW + statGap);
+
+  const gapChipLabel = `${gapCount} ${gapCount === 1 ? "Gap" : "Gaps"} (≥3%)`;
+  const reviewedChipLabel = `${reviewedCount} / ${totalCount} reviewed`;
+
+  const setupsSvg =
+    topRows.length > 0
+      ? topRows.map((row, idx) => renderDailyBriefSetupRow(row, idx)).join("\n")
+      : [
+          `  <rect x="48" y="204" width="1104" height="346" rx="14" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+          `  <text x="600" y="384" text-anchor="middle" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="16" font-weight="600">No covered setups in this market scope yet.</text>`,
+        ].join("\n");
+
+  const bodySvg = [
+    `  <!-- Hero Title, Active Market Scope & HKT Window Stamp -->`,
+    `  <text x="48" y="102" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="32" font-weight="800" letter-spacing="-0.7">Daily Market Brief</text>`,
+    renderPill({
+      x: scopePillX,
+      y: 77,
+      width: scopePillW,
+      height: 28,
+      text: scopeLabel,
+      bg: COLORS.goldSoftBg,
+      border: COLORS.goldSoftBorder,
+      color: COLORS.goldText,
+      fontSize: 11.5,
+    }),
+    renderPill({
+      x: windowPillX,
+      y: 77,
+      width: windowPillW,
+      height: 28,
+      text: windowLabel,
+      bg: COLORS.panel,
+      border: COLORS.frameSoft,
+      color: COLORS.textSecondary,
+      fontSize: 11.5,
+    }),
+    ``,
+    `  <!-- Macro & Triage Summary Strip -->`,
+    `  <g id="daily-brief-summary-strip">`,
+    `    <rect x="48" y="124" width="1104" height="62" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+    `    <rect x="48" y="132" width="4" height="46" rx="2" fill="${COLORS.gold}" />`,
+    macroTone
+      ? renderPill({
+          x: 68,
+          y: 140,
+          width: macroPillW,
+          height: 30,
+          text: macroPillText,
+          bg: macroTone.bg,
+          border: macroTone.border,
+          color: macroTone.color,
+          fontSize: 11.5,
+        })
+      : `    <text x="70" y="160" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="12" font-weight="700" letter-spacing="1.4">DESK TRIAGE SUMMARY</text>`,
+    `    <!-- Action Count -->`,
+    `    <rect x="${statX(0)}" y="${statY}" width="${statW}" height="${statH}" rx="9" fill="${actionCount > 0 ? COLORS.goldSoftBg : COLORS.panelDeep}" stroke="${actionCount > 0 ? COLORS.goldSoftBorder : COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${statX(0) + statW / 2}" y="${statY + 24}" text-anchor="middle" fill="${actionCount > 0 ? COLORS.goldText : COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="13" font-weight="700">${escapeXml(`${actionCount} Action`)}</text>`,
+    `    <!-- Watch Count -->`,
+    `    <rect x="${statX(1)}" y="${statY}" width="${statW}" height="${statH}" rx="9" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${statX(1) + statW / 2}" y="${statY + 24}" text-anchor="middle" fill="${COLORS.sky}" font-family="${FONT_MONO}" font-size="13" font-weight="700">${escapeXml(`${watchCount} Watch`)}</text>`,
+    `    <!-- Overnight Gaps -->`,
+    `    <rect x="${statX(2)}" y="${statY}" width="${statW}" height="${statH}" rx="9" fill="${gapCount > 0 ? COLORS.amberBg : COLORS.panelDeep}" stroke="${gapCount > 0 ? COLORS.amberBorder : COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${statX(2) + statW / 2}" y="${statY + 24}" text-anchor="middle" fill="${gapCount > 0 ? COLORS.amberText : COLORS.textMuted}" font-family="${FONT_MONO}" font-size="12.5" font-weight="700">${escapeXml(gapChipLabel)}</text>`,
+    `    <!-- Reviewed Progress -->`,
+    `    <rect x="${statX(3)}" y="${statY}" width="${statW}" height="${statH}" rx="9" fill="${allReviewed ? COLORS.emeraldBg : COLORS.panelDeep}" stroke="${allReviewed ? COLORS.emeraldBorder : COLORS.frame}" stroke-width="1" />`,
+    `    <text x="${statX(3) + statW / 2}" y="${statY + 24}" text-anchor="middle" fill="${allReviewed ? COLORS.emeraldText : COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12.5" font-weight="700">${escapeXml(reviewedChipLabel)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- Top Highlighted Setups (Up to 3) -->`,
+    `  <g id="daily-brief-setups">`,
+    setupsSvg,
+    `  </g>`,
+  ].join("\n");
+
+  return renderCardChrome({
+    eyebrow: "60-SECOND COMMUTE BRIEF",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: formatHktDateStamp(input.now),
+    footerLeft: DAILY_BRIEF_WATERMARK,
+    footerRight: `${scopeLabel} · ${topRows.length} ${topRows.length === 1 ? "SETUP" : "SETUPS"}`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Daily Market Brief PNG
+ * (`marketpulse-daily-brief-YYYY-MM-DD.png`) with graceful `.svg` fallback.
+ */
+export async function downloadDailyBriefShareCardPng(
+  input: DailyBriefShareCardInput,
+): Promise<boolean> {
+  const svg = buildDailyBriefShareCardSvg(input);
+  const filename = dailyBriefShareCardFilename(input.now);
   return downloadShareCardPng(svg, filename);
 }
 

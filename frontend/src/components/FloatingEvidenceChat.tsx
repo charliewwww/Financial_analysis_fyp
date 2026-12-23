@@ -415,8 +415,9 @@ export function FloatingEvidenceChat() {
         onClick={openPanel}
         data-testid="floating-chat-launcher"
         className={cn(
-          "al-gold-gradient fixed bottom-4 right-3 z-50 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 p-0 text-sm font-bold tracking-tight",
-          "sm:bottom-5 sm:right-5 sm:h-auto sm:w-auto sm:gap-2 sm:px-3.5 sm:py-2",
+          "al-gold-gradient al-print-hide fixed bottom-4 right-3 z-50 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 p-0 text-xs font-bold tracking-tight print:hidden",
+          "max-sm:bottom-3 max-sm:right-2.5 max-sm:h-9 max-sm:w-9",
+          "sm:bottom-5 sm:right-5 sm:h-auto sm:w-auto sm:gap-2 sm:px-3.5 sm:py-2 sm:text-sm",
           "text-[var(--al-gold-on)] ring-1 ring-black/10 shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985] dark:ring-white/15",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         )}
@@ -437,7 +438,7 @@ export function FloatingEvidenceChat() {
       data-testid="floating-chat-dialog"
       aria-label="MarketPulse evidence chat"
       tabIndex={-1}
-      className={`fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
+      className={`al-print-hide print:hidden fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
         expanded ? "sm:w-[640px]" : "sm:w-[392px]"
       }`}
       style={{

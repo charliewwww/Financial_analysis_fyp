@@ -35,6 +35,10 @@ import {
   type LevelAlertDirection,
 } from "@/lib/level-alerts-store";
 import {
+  savePersonalRiskProfile,
+  usePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
+import {
   buildTradePlanShareCardSvg,
   downloadShareCardPng,
   shareCardFilename,
@@ -48,7 +52,7 @@ import { cn } from "@/lib/utils";
 
 export type TradeConsensusSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
 export type TradeEntryAnchor = "spot" | "sma20" | "sma50";
-export type TradeRiskPct = 0.25 | 0.5 | 1 | 2;
+export type TradeRiskPct = number;
 export type GuardrailStatus = "pass" | "caution" | "flag";
 export type FlightCheckStatus = "pass" | "caution" | "neutral";
 export type FlightCheckId = "stop" | "rr" | "earnings" | "regime" | "lot";
@@ -317,13 +321,19 @@ function isPositiveFinite(value: number | null | undefined): value is number {
 }
 
 function isValidRiskPct(value: unknown): value is TradeRiskPct {
-  return value === 0.25 || value === 0.5 || value === 1 || value === 2;
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0.25 &&
+    value <= 5.0
+  );
 }
 
 function computeHalvedRiskPct(current: TradeRiskPct): TradeRiskPct {
   if (current === 2) return 1;
   if (current === 1) return 0.5;
-  return 0.25;
+  if (current <= 0.5) return 0.25;
+  return round2(Math.max(0.25, current / 2));
 }
 
 function formatRiskPctText(value: number): string {
@@ -624,16 +634,11 @@ function buildCatalystPillText(
   return null;
 }
 
-function readPersistedPrefs(): PersistedSizerPrefs {
-  const defaults: PersistedSizerPrefs = {
-    accountUsd: DEFAULT_USD_ACCOUNT,
-    accountHkd: DEFAULT_HKD_ACCOUNT,
-    riskPct: DEFAULT_RISK_PCT,
-  };
-  if (typeof window === "undefined") return defaults;
+function readLegacySizerPrefs(): PersistedSizerPrefs | null {
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedSizerPrefs> & {
       accountSize?: number;
     };
@@ -641,16 +646,16 @@ function readPersistedPrefs(): PersistedSizerPrefs {
       ? parsed.accountUsd
       : isPositiveFinite(parsed.accountSize)
         ? parsed.accountSize
-        : defaults.accountUsd;
+        : DEFAULT_USD_ACCOUNT;
     const accountHkd = isPositiveFinite(parsed.accountHkd)
       ? parsed.accountHkd
-      : defaults.accountHkd;
+      : DEFAULT_HKD_ACCOUNT;
     const riskPct = isValidRiskPct(parsed.riskPct)
       ? parsed.riskPct
-      : defaults.riskPct;
+      : DEFAULT_RISK_PCT;
     return { accountUsd, accountHkd, riskPct };
   } catch {
-    return defaults;
+    return null;
   }
 }
 
@@ -1549,8 +1554,26 @@ export function TradeDisciplinePlanner({
   const presets = isHk ? HK_PRESETS : US_PRESETS;
   const currencyKey = isHk ? "HKD" : "USD";
 
+  const riskProfile = usePersonalRiskProfile();
+  const profileSyncKey = `${riskProfile.usAccountUsd}|${riskProfile.hkAccountHkd}|${riskProfile.defaultRiskPct}|${riskProfile.customized ? 1 : 0}`;
+
   const [expanded, setExpanded] = useState(true);
-  const [prefs, setPrefs] = useState<PersistedSizerPrefs>(readPersistedPrefs);
+  const [localOverride, setLocalOverride] = useState<{
+    syncKey: string;
+    prefs: PersistedSizerPrefs;
+  } | null>(() => {
+    if (riskProfile.customized) return null;
+    const legacy = readLegacySizerPrefs();
+    return legacy ? { syncKey: profileSyncKey, prefs: legacy } : null;
+  });
+  const prefs: PersistedSizerPrefs =
+    localOverride != null && localOverride.syncKey === profileSyncKey
+      ? localOverride.prefs
+      : {
+          accountUsd: riskProfile.usAccountUsd,
+          accountHkd: riskProfile.hkAccountHkd,
+          riskPct: riskProfile.defaultRiskPct,
+        };
   const [customDraft, setCustomDraft] = useState<{
     currencyKey: string;
     value: string;
@@ -1567,6 +1590,8 @@ export function TradeDisciplinePlanner({
   const shareCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loggedToJournal, setLoggedToJournal] = useState(false);
   const journalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedAsDefault, setSavedAsDefault] = useState(false);
+  const saveDefaultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const [catalystState, setCatalystState] = useState<{
     ticker: string;
@@ -1606,6 +1631,7 @@ export function TradeDisciplinePlanner({
       if (copyTicketTimerRef.current) clearTimeout(copyTicketTimerRef.current);
       if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
       if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
+      if (saveDefaultTimerRef.current) clearTimeout(saveDefaultTimerRef.current);
     };
   }, []);
 
@@ -2047,13 +2073,35 @@ export function TradeDisciplinePlanner({
       ? customDraft.value
       : String(activeAccountSize);
 
+  const savedAccountForMarket = isHk
+    ? riskProfile.hkAccountHkd
+    : riskProfile.usAccountUsd;
+  const differsFromProfile =
+    activeAccountSize !== savedAccountForMarket ||
+    Math.abs(prefs.riskPct - riskProfile.defaultRiskPct) > 0.001;
+  const matchesSavedProfile = !differsFromProfile;
+  const isCustomRiskPill =
+    prefs.riskPct !== 0.25 &&
+    !RISK_OPTIONS.some((opt) => Math.abs(opt.value - prefs.riskPct) < 0.001);
+
+  function clearSavedDefaultFlash() {
+    if (savedAsDefault) {
+      setSavedAsDefault(false);
+    }
+    if (saveDefaultTimerRef.current) {
+      clearTimeout(saveDefaultTimerRef.current);
+      saveDefaultTimerRef.current = null;
+    }
+  }
+
   function updateAccountSize(nextAmount: number) {
     const clamped =
       Number.isFinite(nextAmount) && nextAmount >= 0 ? Math.round(nextAmount) : 0;
     const nextPrefs: PersistedSizerPrefs = isHk
       ? { ...prefs, accountHkd: clamped }
       : { ...prefs, accountUsd: clamped };
-    setPrefs(nextPrefs);
+    clearSavedDefaultFlash();
+    setLocalOverride({ syncKey: profileSyncKey, prefs: nextPrefs });
     writePersistedPrefs(nextPrefs);
   }
 
@@ -2082,9 +2130,36 @@ export function TradeDisciplinePlanner({
 
   function handleRiskChange(nextRisk: TradeRiskPct) {
     const nextPrefs: PersistedSizerPrefs = { ...prefs, riskPct: nextRisk };
-    setPrefs(nextPrefs);
+    clearSavedDefaultFlash();
+    setLocalOverride({ syncKey: profileSyncKey, prefs: nextPrefs });
     writePersistedPrefs(nextPrefs);
     playDeskSound("tick");
+  }
+
+  function handleSaveAsDefault() {
+    const saved = savePersonalRiskProfile(
+      isHk
+        ? { hkAccountHkd: activeAccountSize, defaultRiskPct: prefs.riskPct }
+        : { usAccountUsd: activeAccountSize, defaultRiskPct: prefs.riskPct },
+    );
+    writePersistedPrefs({
+      accountUsd: saved.usAccountUsd,
+      accountHkd: saved.hkAccountHkd,
+      riskPct: saved.defaultRiskPct,
+    });
+    setCustomDraft(null);
+    setLocalOverride(null);
+    playDeskSound("complete");
+    setSavedAsDefault(true);
+    if (saveDefaultTimerRef.current) {
+      clearTimeout(saveDefaultTimerRef.current);
+    }
+    saveDefaultTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedAsDefault(false);
+      }
+      saveDefaultTimerRef.current = null;
+    }, 2000);
   }
 
   function handleAnchorSelect(nextAnchor: TradeEntryAnchor) {
@@ -2448,7 +2523,11 @@ export function TradeDisciplinePlanner({
                   className="font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  {prefs.riskPct === 0.25 ? "0.25% · " : ""}
+                  {prefs.riskPct === 0.25
+                    ? "0.25% · "
+                    : isCustomRiskPill
+                      ? `${formatRiskPctText(prefs.riskPct)}% · `
+                      : ""}
                   <AnimatedNumber
                     value={plan.maxRiskDollars}
                     format={(v) =>
@@ -2477,6 +2556,24 @@ export function TradeDisciplinePlanner({
                   >
                     <span className="font-mono">0.25%</span>
                     <span className="font-normal opacity-80">Event Cap</span>
+                  </button>
+                ) : null}
+                {isCustomRiskPill ? (
+                  <button
+                    type="button"
+                    aria-pressed={true}
+                    data-active={true}
+                    onClick={() => handleRiskChange(prefs.riskPct)}
+                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="font-mono">
+                      {formatRiskPctText(prefs.riskPct)}%
+                    </span>
+                    <span className="font-normal opacity-80">
+                      {Math.abs(prefs.riskPct - 1.5) < 0.001
+                        ? "Moderate"
+                        : "Profile"}
+                    </span>
                   </button>
                 ) : null}
                 {RISK_OPTIONS.map((opt) => {
@@ -2575,6 +2672,61 @@ export function TradeDisciplinePlanner({
                 ) : null}
               </div>
             </div>
+
+            {savedAsDefault ||
+            differsFromProfile ||
+            (riskProfile.customized && matchesSavedProfile) ? (
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-2 lg:col-span-3">
+                {savedAsDefault || differsFromProfile ? (
+                  <>
+                    <span
+                      className="min-w-0 break-words text-[11px] tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {savedAsDefault
+                        ? `Default updated for ${isHk ? "HKEX" : "US"} · ${riskProfile.preferredBroker}`
+                        : `Saved default: ${fmtCash(savedAccountForMarket, plan.currencyPrefix)} · ${formatRiskPctText(riskProfile.defaultRiskPct)}%`}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="planner-save-default-btn"
+                      onClick={handleSaveAsDefault}
+                      className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      style={
+                        savedAsDefault
+                          ? {
+                              backgroundColor: "var(--al-green-bg)",
+                              color: "var(--al-green-fg)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                            }
+                          : undefined
+                      }
+                    >
+                      {savedAsDefault ? (
+                        <span>✓ Saved Default</span>
+                      ) : (
+                        <span>Save as Default</span>
+                      )}
+                    </button>
+                  </>
+                ) : (
+                  <span
+                    data-testid="planner-profile-synced-pill"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+                  >
+                    <Check
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {`Profile Default · ${riskProfile.preferredBroker}`}
+                    </span>
+                  </span>
+                )}
+              </div>
+            ) : null}
           </div>
 
           {/* Earnings Gap Risk Guard (<= 14 days to earnings) */}

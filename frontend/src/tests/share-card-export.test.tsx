@@ -42,15 +42,19 @@ import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import {
   buildBuyCheckShareCardSvg,
   buildCompareShareCardSvg,
+  buildDailyBriefShareCardSvg,
   buildDisciplineStreakShareCardSvg,
   buildJournalScorecardShareCardSvg,
   buildPortfolioHealthShareCardSvg,
   buildTradePlanShareCardSvg,
   COMPARE_CARD_WATERMARK,
   compareShareCardFilename,
+  DAILY_BRIEF_WATERMARK,
+  dailyBriefShareCardFilename,
   DISCIPLINE_STREAK_WATERMARK,
   disciplineStreakShareCardFilename,
   downloadCompareShareCardPng,
+  downloadDailyBriefShareCardPng,
   downloadDisciplineStreakShareCardPng,
   downloadPortfolioHealthShareCardPng,
   downloadShareCardPng,
@@ -59,6 +63,7 @@ import {
   SHARE_CARD_WATERMARK,
   shareCardFilename,
   type CompareShareCardInput,
+  type DailyBriefShareCardInput,
   type DisciplineStreakShareCardCell,
   type PortfolioHealthShareCardInput,
 } from "@/lib/share-card-export";
@@ -885,6 +890,214 @@ describe("share-card-export SVG builders & filename helpers", () => {
     expect(parsedXss.querySelector("parsererror")).toBeNull();
     expect(parsedXss.querySelectorAll("script")).toHaveLength(0);
   });
+
+  it("builds a well-formed 1200×630 Daily Market Brief SVG with macro regime pill, up to 3 prioritized $ & HK$ setups, sanitized thesis, XML escaping, and zero <script>", () => {
+    const preHkexNow = new Date("2026-12-23T00:15:00Z"); // 2026-12-23 · 08:15 HKT
+    const preUsNow = new Date("2026-12-23T13:00:00Z"); // 2026-12-23 · 21:00 HKT
+
+    expect(dailyBriefShareCardFilename(preHkexNow)).toBe(
+      "marketpulse-daily-brief-2026-12-23.png",
+    );
+    expect(dailyBriefShareCardFilename(preUsNow)).toBe(
+      "marketpulse-daily-brief-2026-12-23.png",
+    );
+
+    const briefInput: DailyBriefShareCardInput = {
+      marketScopeLabel: "US + HKEX",
+      sessionWindowLabel: "08:15 HKT · Pre-HKEX Brief",
+      macroRegimeLabel: "Risk-On",
+      macroRegimeKey: "risk_on",
+      actionCount: 2,
+      watchCount: 1,
+      ignoreCount: 1,
+      gapCount: 1,
+      reviewedCount: 2,
+      totalCount: 4,
+      rows: [
+        // Deliberately unsorted input to verify Action -> Watch -> Ignore prioritization & top-3 cap
+        {
+          ticker: "1299.HK",
+          companyName: "AIA 友邦",
+          market: "HKEX",
+          currencyPrefix: "HK$",
+          bucket: "ignore",
+          signal: "NEUTRAL",
+          evidencePct: 70,
+          spot: 64.5,
+          change1dPct: 0.2,
+          thesis: "Fourth-ranked Ignore row must be excluded beyond top 3.",
+        },
+        {
+          ticker: "LLY",
+          companyName: "Eli Lilly",
+          market: "US",
+          currencyPrefix: "$",
+          bucket: "watch",
+          signal: "NEUTRAL",
+          evidencePct: 72,
+          spot: 812.4,
+          change1dPct: -1.1,
+          thesis: "GLP-1 supply checks mixed; wait for support retest.",
+          bullishCount: 1,
+          neutralCount: 2,
+          bearishCount: 1,
+        },
+        {
+          ticker: "0700.HK",
+          companyName: "Tencent 騰訊",
+          market: "HKEX",
+          currencyPrefix: "HK$",
+          bucket: "action",
+          signal: "BULLISH",
+          evidencePct: 90,
+          spot: 485.6,
+          change1dPct: 3.4,
+          thesis:
+            "**WeChat Video** & mini-games margin expansion [SOURCE: HKEX Filing] <script>alert(\"xss\")</script>.",
+          bullishCount: 3,
+          neutralCount: 1,
+          bearishCount: 0,
+        },
+        {
+          ticker: "NVDA",
+          companyName: 'NVIDIA <"Blackwell"> & Co',
+          market: "US",
+          currencyPrefix: "$",
+          bucket: "action",
+          signal: "BEARISH",
+          evidencePct: 84,
+          spot: 196.4,
+          change1dPct: -1.8,
+          thesis:
+            "**Rack yield** checks flagged by supply desk [SOURCE: Reuters].",
+          bullishCount: 1,
+          neutralCount: 0,
+          bearishCount: 3,
+        },
+      ],
+      now: preHkexNow,
+    };
+
+    const svg = buildDailyBriefShareCardSvg(briefInput);
+    expect(svg).toContain('width="1200"');
+    expect(svg).toContain('height="630"');
+    expect(svg).toContain('viewBox="0 0 1200 630"');
+    expect(svg).toContain("#0c1322");
+    expect(svg).toContain("#d4af37");
+    expect(svg).toContain("MARKETPULSE");
+    expect(svg).toContain("60-SECOND COMMUTE BRIEF");
+    expect(svg).toContain("US + HKEX");
+    expect(svg).toContain("08:15 HKT · Pre-HKEX Brief");
+    expect(svg).toContain("2026-12-23 · 08:15 HKT");
+    expect(svg).toContain("MACRO · Risk-On");
+    expect(svg).toContain("2 Action");
+    expect(svg).toContain("1 Watch");
+    expect(svg).toContain("1 Gap (≥3%)");
+    expect(svg).toContain("2 / 4 reviewed");
+    expect(svg).toContain("ACTION");
+    expect(svg).toContain("WATCH");
+    expect(svg).toContain("0700.HK");
+    expect(svg).toContain("Tencent 騰訊");
+    expect(svg).toContain("HK$485.60");
+    expect(svg).toContain("Gap +3.4%");
+    expect(svg).toContain("BULLISH");
+    expect(svg).toContain("90% Evid");
+    expect(svg).toContain("NVDA");
+    expect(svg).toContain("$196.40");
+    expect(svg).toContain("1D -1.8%");
+    expect(svg).toContain("BEARISH");
+    expect(svg).toContain("84% Evid");
+    expect(svg).toContain("LLY");
+    expect(svg).toContain("NEUTRAL");
+    expect(svg).toContain("$812.40");
+    expect(svg).toContain(DAILY_BRIEF_WATERMARK);
+
+    // Markdown ** and [SOURCE: ...] stripped cleanly; 4th Ignore row excluded
+    expect(svg).not.toContain("**");
+    expect(svg).not.toContain("[SOURCE:");
+    expect(svg).not.toContain("1299.HK");
+    expect(svg).toContain("WeChat Video &amp; mini-games margin expansion");
+    expect(svg).toContain("Rack yield checks flagged by supply desk.");
+
+    // Strict XML escaping & zero executable <script> tags
+    expect(svg).not.toContain("<script>");
+    expect(svg).toContain("NVIDIA &lt;&quot;Blackwell&quot;&gt; &amp; Co");
+    expect(svg).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
+
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+    const setupRows = Array.from(
+      parsed.querySelectorAll('#daily-brief-setups g[data-setup-row="true"]'),
+    );
+    expect(setupRows).toHaveLength(3);
+    expect(setupRows.map((el) => el.getAttribute("data-ticker"))).toEqual([
+      "0700.HK",
+      "NVDA",
+      "LLY",
+    ]);
+
+    // Cautious & Risk-Off macro pills + default 21:00 HKT Pre-US window label + IGNORE pill + omitted macro
+    const cautiousSvg = buildDailyBriefShareCardSvg({
+      marketScopeLabel: "US",
+      macroRegimeLabel: "Cautious",
+      macroRegimeKey: "cautious",
+      actionCount: 0,
+      watchCount: 0,
+      gapCount: 0,
+      reviewedCount: 1,
+      totalCount: 1,
+      rows: [
+        {
+          ticker: "MSFT",
+          companyName: "Microsoft",
+          bucket: "ignore",
+          signal: "NEUTRAL",
+          evidencePct: 68,
+          spot: 432.1,
+          change1dPct: 0.0,
+          thesis: "Range-bound consolidation ahead of cloud guide.",
+        },
+      ],
+      now: preUsNow,
+    });
+    expect(cautiousSvg).toContain("21:00 HKT · Pre-US Brief");
+    expect(cautiousSvg).toContain("MACRO · Cautious");
+    expect(cautiousSvg).toContain("IGNORE");
+    expect(cautiousSvg).toContain("1 / 1 reviewed");
+    expect(cautiousSvg).toContain("0 Gaps (≥3%)");
+
+    const riskOffSvg = buildDailyBriefShareCardSvg({
+      marketScopeLabel: "HKEX",
+      macroRegimeLabel: "Risk-Off",
+      macroRegimeKey: "risk_off",
+      actionCount: 1,
+      watchCount: 0,
+      gapCount: 2,
+      reviewedCount: 0,
+      totalCount: 2,
+      rows: [],
+      now: preUsNow,
+    });
+    expect(riskOffSvg).toContain("MACRO · Risk-Off");
+    expect(riskOffSvg).toContain("2 Gaps (≥3%)");
+    expect(
+      new DOMParser()
+        .parseFromString(riskOffSvg, "image/svg+xml")
+        .querySelector("parsererror"),
+    ).toBeNull();
+
+    // Omitting macro regime renders calm DESK TRIAGE SUMMARY without macro pill
+    const noMacroSvg = buildDailyBriefShareCardSvg({
+      marketScopeLabel: "US + HKEX",
+      actionCount: 0,
+      watchCount: 0,
+      rows: [],
+      now: preHkexNow,
+    });
+    expect(noMacroSvg).toContain("DESK TRIAGE SUMMARY");
+    expect(noMacroSvg).not.toContain("MACRO ·");
+  });
 });
 
 // ── 2. downloadShareCardPng (Canvas PNG + jsdom SVG Fallback) ─────────────────
@@ -1496,6 +1709,154 @@ describe("downloadShareCardPng", () => {
 
       vi.advanceTimersByTime(1050);
       expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-compare-png-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
+    }
+  });
+
+  it("downloadDailyBriefShareCardPng downloads marketpulse-daily-brief-YYYY-MM-DD.png in Canvas mode and .svg in jsdom fallback", async () => {
+    vi.useFakeTimers();
+
+    const sampleInput: DailyBriefShareCardInput = {
+      marketScopeLabel: "US + HKEX",
+      sessionWindowLabel: "08:15 HKT · Pre-HKEX Brief",
+      macroRegimeLabel: "Risk-On",
+      macroRegimeKey: "risk_on",
+      actionCount: 2,
+      watchCount: 1,
+      gapCount: 1,
+      reviewedCount: 1,
+      totalCount: 3,
+      rows: [
+        {
+          ticker: "0700.HK",
+          companyName: "Tencent 騰訊",
+          market: "HKEX",
+          currencyPrefix: "HK$",
+          bucket: "action",
+          signal: "BULLISH",
+          evidencePct: 90,
+          spot: 485.6,
+          change1dPct: 3.4,
+          thesis: "WeChat Video Accounts monetization scaling.",
+        },
+        {
+          ticker: "NVDA",
+          companyName: "NVIDIA",
+          market: "US",
+          currencyPrefix: "$",
+          bucket: "action",
+          signal: "BULLISH",
+          evidencePct: 86,
+          spot: 196.4,
+          change1dPct: 1.4,
+          thesis: "Blackwell rack shipments accelerating into Q3.",
+        },
+      ],
+      now: FIXED_NOW,
+    };
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-daily-brief-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback = await downloadDailyBriefShareCardPng(sampleInput);
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual(["marketpulse-daily-brief-2026-12-23.svg"]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith(
+        "blob:mock-daily-brief-svg",
+      );
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-daily-brief-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const scaleMock = vi.fn();
+    const drawImageMock = vi.fn();
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: scaleMock,
+        fillRect: vi.fn(),
+        drawImage: drawImageMock,
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadDailyBriefShareCardPng(sampleInput);
+      expect(okPng).toBe(true);
+      expect(scaleMock).toHaveBeenCalledWith(2, 2);
+      expect(drawImageMock).toHaveBeenCalledWith(
+        expect.any(MockImage),
+        0,
+        0,
+        1200,
+        630,
+      );
+      expect(pngDownloads).toEqual([
+        "marketpulse-daily-brief-2026-12-23.png",
+      ]);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-daily-brief-png-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-daily-brief-png-2");
     } finally {
       vi.stubGlobal("Image", OriginalImage);
       toBlobSpy.mockRestore();
