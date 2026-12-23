@@ -655,10 +655,10 @@ function compareLeadPriority(a: SignalCard, b: SignalCard): number {
   return b.id - a.id;
 }
 
-export function selectTopActionableSetup(
+function rankTopSetupCandidates(
   cards: readonly SignalCard[],
   activeMarket?: MarketId,
-): TopSetupCandidate {
+): TopSetupCandidate[] {
   const grouped = new Map<string, SignalCard[]>();
   for (const card of cards ?? []) {
     const sym = card.ticker?.trim().toUpperCase();
@@ -670,22 +670,24 @@ export function selectTopActionableSetup(
 
   if (grouped.size === 0) {
     const fallbackTicker = activeMarket === "hk" ? "0700.HK" : "NVDA";
-    return {
-      ticker: fallbackTicker,
-      displayName: TICKER_DISPLAY_NAMES[fallbackTicker] ?? null,
-      market: marketForTicker(fallbackTicker),
-      consensusSignal: "NEUTRAL",
-      bullish: 0,
-      neutral: 0,
-      bearish: 0,
-      deskCount: 0,
-      avgEvidencePct: null,
-      avgConviction: null,
-      thesisPreview:
-        "No fresh specialist read loaded yet — inspect a flagship setup or pass today.",
-      isActionable: false,
-      hasCards: false,
-    };
+    return [
+      {
+        ticker: fallbackTicker,
+        displayName: TICKER_DISPLAY_NAMES[fallbackTicker] ?? null,
+        market: marketForTicker(fallbackTicker),
+        consensusSignal: "NEUTRAL",
+        bullish: 0,
+        neutral: 0,
+        bearish: 0,
+        deskCount: 0,
+        avgEvidencePct: null,
+        avgConviction: null,
+        thesisPreview:
+          "No fresh specialist read loaded yet — inspect a flagship setup or pass today.",
+        isActionable: false,
+        hasCards: false,
+      },
+    ];
   }
 
   const candidates: TopSetupCandidate[] = [];
@@ -830,7 +832,14 @@ export function selectTopActionableSetup(
     return a.ticker.localeCompare(b.ticker);
   });
 
-  return candidates[0];
+  return candidates;
+}
+
+export function selectTopActionableSetup(
+  cards: readonly SignalCard[],
+  activeMarket?: MarketId,
+): TopSetupCandidate {
+  return rankTopSetupCandidates(cards, activeMarket)[0];
 }
 
 // ── Broker Order Checklist Builder & Copy Formatter (Step 3) ─────────────────
@@ -1017,6 +1026,205 @@ export function buildFutuIbkrOrderChecklistText(
   return lines.join("\n");
 }
 
+// ── Daily Ritual Brief Markdown Builder (Cycle 103C) ─────────────────────────
+
+export const DAILY_BRIEF_COPY_FEEDBACK_MS = 2000;
+
+export interface DailyActionQueueBriefInput {
+  /** Calendar date key in YYYY-MM-DD (HKT) format. Defaults to getHktDateKey(). */
+  isoDate?: string;
+  /** Optional active HKT session window label. */
+  sessionLabel?: string;
+  /** Active market toggle ("us" | "hk"). Defaults to "us". */
+  activeMarket?: MarketId;
+  /** Current Sleep-Well discipline streak in days. */
+  streakDays: number;
+  /** Completed ritual steps out of 3 (0..3). */
+  completedSteps: number;
+  /** Step 1 — total tracked portfolio holdings. */
+  holdingsCount: number;
+  /** Step 1 — holdings currently covered by an armed stop alert. */
+  protectedCount: number;
+  /** Step 1 — optional count of holdings flagged STOP_AT_RISK. */
+  stopRiskCount?: number;
+  /** Step 1 — optional count of holdings flagged TRIM_PROTECT. */
+  trimCount?: number;
+  /** Step 1 — optional tickers needing urgent stop/trim review. */
+  urgentTickers?: readonly string[];
+  /** Step 1 — optional tickers currently missing an armed stop alert. */
+  missingStopTickers?: readonly string[];
+  /** Step 2 — top bullish / watchlist setups surfaced from specialist cards. */
+  topSetups: readonly TopSetupCandidate[];
+  /** Step 3 — active broker label (e.g. "Futu / Moomoo", "IBKR", "Futu / IBKR"). */
+  brokerLabel?: string;
+  /** Step 3 — staged broker order checklist items. */
+  brokerItems: readonly BrokerOrderChecklistItem[];
+  /** Step 3 — IDs of broker items already checked/staged. */
+  checkedBrokerIds?: ReadonlySet<string> | readonly string[];
+}
+
+/**
+ * Builds a concise, office-worker-friendly Markdown packet summarizing the
+ * 3-step Daily Action Queue ritual for pasting into personal notes or Slack.
+ */
+export function buildDailyActionQueueMarkdown(
+  input: DailyActionQueueBriefInput,
+): string {
+  const isoDate = input.isoDate?.trim() || getHktDateKey();
+  const marketLabel = input.activeMarket === "hk" ? "HKEX" : "US";
+  const safeStreak = Number.isFinite(input.streakDays)
+    ? Math.max(0, Math.floor(input.streakDays))
+    : 0;
+  const safeCompleted = Number.isFinite(input.completedSteps)
+    ? Math.max(0, Math.min(3, Math.floor(input.completedSteps)))
+    : 0;
+  const safeHoldings = Number.isFinite(input.holdingsCount)
+    ? Math.max(0, Math.floor(input.holdingsCount))
+    : 0;
+  const safeProtected = Number.isFinite(input.protectedCount)
+    ? Math.max(0, Math.min(safeHoldings, Math.floor(input.protectedCount)))
+    : 0;
+  const safeStopRisk =
+    typeof input.stopRiskCount === "number" &&
+    Number.isFinite(input.stopRiskCount)
+      ? Math.max(0, Math.floor(input.stopRiskCount))
+      : 0;
+  const safeTrim =
+    typeof input.trimCount === "number" && Number.isFinite(input.trimCount)
+      ? Math.max(0, Math.floor(input.trimCount))
+      : 0;
+  const urgentTickers = (input.urgentTickers ?? [])
+    .map((ticker) => ticker.trim())
+    .filter(Boolean);
+  const missingStopTickers = (input.missingStopTickers ?? [])
+    .map((ticker) => ticker.trim())
+    .filter(Boolean);
+
+  const activeBroker = input.brokerLabel?.trim() || "Futu / IBKR";
+  const checkedSet =
+    input.checkedBrokerIds instanceof Set
+      ? input.checkedBrokerIds
+      : new Set<string>(input.checkedBrokerIds ?? []);
+  const stagedCount = input.brokerItems.filter((item) =>
+    checkedSet.has(item.id),
+  ).length;
+
+  const lines: string[] = [
+    `# MarketPulse Daily Ritual Brief (${isoDate})`,
+    "",
+    `- **Active Market:** ${marketLabel}`,
+  ];
+
+  if (input.sessionLabel?.trim()) {
+    lines.push(`- **Session:** ${input.sessionLabel.trim()}`);
+  }
+
+  lines.push(
+    `- **Discipline Streak:** ${safeStreak} ${safeStreak === 1 ? "day" : "days"}`,
+    `- **Ritual Progress:** ${safeCompleted}/3 steps`,
+    "",
+    "## Step 1 — Portfolio Guard",
+  );
+
+  if (safeHoldings === 0) {
+    lines.push(
+      "- **Holdings:** 0 (Cash-only posture)",
+      "- **Stop Protection:** 0/0 protected",
+    );
+  } else {
+    lines.push(
+      `- **Holdings:** ${safeHoldings} tracked`,
+      `- **Stop Protection:** ${safeProtected}/${safeHoldings} protected`,
+    );
+
+    const attentionParts: string[] = [];
+    if (safeStopRisk > 0) {
+      attentionParts.push(`${safeStopRisk} stop at risk`);
+    }
+    if (safeTrim > 0) {
+      attentionParts.push(`${safeTrim} ${safeTrim === 1 ? "trim" : "trims"}`);
+    }
+    if (attentionParts.length > 0 || urgentTickers.length > 0) {
+      const summaryText =
+        attentionParts.length > 0
+          ? attentionParts.join(" · ")
+          : "Review required";
+      const tickersSuffix =
+        urgentTickers.length > 0 ? ` (${urgentTickers.join(", ")})` : "";
+      lines.push(`- **Urgent Review:** ${summaryText}${tickersSuffix}`);
+    }
+
+    if (missingStopTickers.length > 0) {
+      lines.push(`- **Missing Stops:** ${missingStopTickers.join(", ")}`);
+    } else if (safeProtected < safeHoldings) {
+      const unprotected = safeHoldings - safeProtected;
+      lines.push(
+        `- **Missing Stops:** ${unprotected} unprotected ${unprotected === 1 ? "holding" : "holdings"}`,
+      );
+    }
+
+    if (
+      attentionParts.length === 0 &&
+      urgentTickers.length === 0 &&
+      missingStopTickers.length === 0 &&
+      safeProtected === safeHoldings
+    ) {
+      lines.push("- **Status:** All stops armed and position sizing balanced.");
+    }
+  }
+
+  lines.push("", "## Step 2 — Top Setups");
+
+  const validSetups = input.topSetups.slice(0, 3);
+  if (validSetups.length === 0) {
+    lines.push(
+      "- No fresh specialist setups loaded yet — stay patient or pass today.",
+    );
+  } else {
+    for (const setup of validSetups) {
+      const nameSuffix = setup.displayName ? ` (${setup.displayName})` : "";
+      const evidPart =
+        setup.avgEvidencePct != null ? ` · ${setup.avgEvidencePct}% evid.` : "";
+      const splitPart = setup.hasCards
+        ? ` · ${setup.bullish}B/${setup.neutral}H/${setup.bearish}S`
+        : "";
+      const tierPart = setup.hasCards
+        ? setup.isActionable
+          ? " · Actionable"
+          : " · Watchlist"
+        : "";
+      lines.push(
+        `- **${setup.ticker}**${nameSuffix} · ${setup.consensusSignal}${evidPart}${splitPart}${tierPart} — ${setup.thesisPreview}`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "## Step 3 — Staged Broker Orders",
+    `- **Active Broker:** ${activeBroker}`,
+    `- **Staged Orders:** ${stagedCount}/${input.brokerItems.length}`,
+  );
+
+  if (input.brokerItems.length === 0) {
+    lines.push(
+      "- No new orders staged — stay cash-ready and keep existing stops active.",
+    );
+  } else {
+    for (const item of input.brokerItems) {
+      const mark = checkedSet.has(item.id) ? "x" : " ";
+      lines.push(`- [${mark}] ${formatBrokerChecklistLine(item)}`);
+    }
+  }
+
+  lines.push(
+    "",
+    `> Verify HKEX board-lot multiples, tick sizes, and hard stops in ${activeBroker} before submitting. Not financial advice.`,
+  );
+
+  return lines.join("\n");
+}
+
 // ── Stop Protection Helpers (matches PortfolioCopilotPanel Arm All Stops) ───
 
 function round2(value: number): number {
@@ -1121,10 +1329,12 @@ export function DailyActionQueuePanel({
 
   const [collapsed, setCollapsed] = useState(false);
   const [copiedBroker, setCopiedBroker] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
   const [justArmedStopsCount, setJustArmedStopsCount] = useState<number | null>(
     null,
   );
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const briefCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const armStopsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -1135,6 +1345,10 @@ export function DailyActionQueuePanel({
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (briefCopyTimerRef.current) {
+        clearTimeout(briefCopyTimerRef.current);
+        briefCopyTimerRef.current = null;
       }
       if (armStopsTimerRef.current) {
         clearTimeout(armStopsTimerRef.current);
@@ -1200,10 +1414,11 @@ export function DailyActionQueuePanel({
     [disciplineHistory, dateKey],
   );
 
-  const topSetup = useMemo(
-    () => selectTopActionableSetup(cards, activeMarket),
+  const topSetupList = useMemo(
+    () => rankTopSetupCandidates(cards, activeMarket).slice(0, 3),
     [cards, activeMarket],
   );
+  const topSetup = topSetupList[0];
 
   const brokerItems = useMemo(
     () => buildBrokerChecklistItems(journalEntries, levelAlerts),
@@ -1243,16 +1458,36 @@ export function DailyActionQueuePanel({
   const holdCount = prescriptions.actionCounts.HOLD;
   const attentionCount = stopRiskCount + trimCount;
 
-  const flaggedTickers = useMemo(
+  const allUrgentTickers = useMemo(
     () =>
       prescriptions.rows
         .filter(
           (row) =>
             row.action === "STOP_AT_RISK" || row.action === "TRIM_PROTECT",
         )
-        .slice(0, 2)
         .map((row) => row.ticker),
     [prescriptions.rows],
+  );
+
+  const flaggedTickers = useMemo(
+    () => allUrgentTickers.slice(0, 2),
+    [allUrgentTickers],
+  );
+
+  const protectedHoldingsCount = useMemo(
+    () =>
+      prescriptions.rows.filter((row) =>
+        hasArmedStop(row.ticker, levelAlerts),
+      ).length,
+    [prescriptions.rows, levelAlerts],
+  );
+
+  const unprotectedTickers = useMemo(
+    () =>
+      prescriptions.rows
+        .filter((row) => !hasArmedStop(row.ticker, levelAlerts))
+        .map((row) => row.ticker),
+    [prescriptions.rows, levelAlerts],
   );
 
   const missingStopRows = useMemo(
@@ -1406,6 +1641,56 @@ export function DailyActionQueuePanel({
     playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
+  function handleCompleteAllSteps() {
+    if (completedSteps >= 3) return;
+    const key = ensureDateKey();
+    const activeIds = brokerItems.map((item) => item.id);
+    updateDailyActionQueueState(key, (prev) => ({
+      step1Done: true,
+      step2Done: true,
+      step3Done: true,
+      checkedBrokerIds: Array.from(
+        new Set([...prev.checkedBrokerIds, ...activeIds]),
+      ),
+    }));
+    recordDailyDisciplineProgress(key, 3);
+    playDeskSound("complete");
+  }
+
+  async function handleCopyDailyBrief() {
+    const key = ensureDateKey();
+    const markdown = buildDailyActionQueueMarkdown({
+      isoDate: key,
+      sessionLabel: sessionWindow.label,
+      activeMarket,
+      streakDays: streak.currentStreakDays,
+      completedSteps,
+      holdingsCount: prescriptions.rows.length,
+      protectedCount: protectedHoldingsCount,
+      stopRiskCount,
+      trimCount,
+      urgentTickers: allUrgentTickers,
+      missingStopTickers: unprotectedTickers,
+      topSetups: topSetupList,
+      brokerLabel,
+      brokerItems,
+      checkedBrokerIds: checkedBrokerSet,
+    });
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedBrief(true);
+    if (briefCopyTimerRef.current) {
+      clearTimeout(briefCopyTimerRef.current);
+    }
+    briefCopyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedBrief(false);
+      }
+      briefCopyTimerRef.current = null;
+    }, DAILY_BRIEF_COPY_FEEDBACK_MS);
+  }
+
   function handleReset() {
     const key = ensureDateKey();
     clearDailyActionQueueState(key);
@@ -1421,11 +1706,14 @@ export function DailyActionQueuePanel({
       brokerLabel,
     );
     const ok = await copyTextToClipboard(text);
-    if (ok) {
+    if (ok && mountedRef.current) {
       setCopiedBroker(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
-        setCopiedBroker(false);
+        if (mountedRef.current) {
+          setCopiedBroker(false);
+        }
+        copyTimerRef.current = null;
       }, 2000);
     }
   }
@@ -1451,7 +1739,7 @@ export function DailyActionQueuePanel({
 
       <div className="min-w-0 space-y-4 p-4 sm:p-5">
         {/* Header Bar */}
-        <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="al-eyebrow">60-Second Daily Queue</span>
@@ -1472,8 +1760,8 @@ export function DailyActionQueuePanel({
             </p>
           </div>
 
-          {/* Live Progress Pill, Completion Badge, Reset & Collapse */}
-          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+          {/* Live Progress Pill, Completion Badge, Quick Actions, Reset & Collapse */}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 lg:justify-end">
             <span
               data-testid="action-queue-progress"
               className={cn(
@@ -1512,6 +1800,52 @@ export function DailyActionQueuePanel({
                 <span>✓ Session Complete · Sleep Well</span>
               </span>
             ) : null}
+
+            {!collapsed && completedSteps < 3 ? (
+              <button
+                type="button"
+                data-testid="daily-queue-complete-all-btn"
+                onClick={handleCompleteAllSteps}
+                aria-label="Complete all 3 daily ritual steps"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/45 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/70 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <CheckCircle2
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span>Complete Ritual</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              data-testid="daily-queue-copy-brief-btn"
+              onClick={() => void handleCopyDailyBrief()}
+              aria-label={
+                copiedBrief
+                  ? "Daily brief copied to clipboard"
+                  : "Copy daily ritual brief as Markdown"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                copiedBrief
+                  ? "border-[var(--al-bullish)]/45 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/25 dark:bg-[#161e2e]",
+              )}
+            >
+              {copiedBrief ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden />
+                  <span>Copied Brief</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3 shrink-0" aria-hidden />
+                  <span>Copy Daily Brief</span>
+                </>
+              )}
+            </button>
 
             {hasAnyProgress ? (
               <button
@@ -1947,7 +2281,7 @@ export function DailyActionQueuePanel({
                     {copiedBroker ? (
                       <>
                         <Check className="size-3 shrink-0" aria-hidden />
-                        <span>✓ Copied sheet</span>
+                        <span>Copied sheet</span>
                       </>
                     ) : (
                       <>

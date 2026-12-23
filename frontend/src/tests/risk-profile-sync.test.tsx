@@ -1125,7 +1125,8 @@ describe("Cycle 78 Track 78A — Complete Personal Risk Profile & Preferred Brok
     expect(writeTextMock.mock.calls[0]?.[0] as string).toContain(
       "# MarketPulse Pre-Sleep Order Sheet (IBKR)",
     );
-    expect(copyBtn).toHaveTextContent("✓ Copied sheet");
+    expect(copyBtn).toHaveTextContent("Copied sheet");
+    expect(copyBtn.textContent).not.toContain("✓");
 
     act(() => {
       vi.advanceTimersByTime(2100);

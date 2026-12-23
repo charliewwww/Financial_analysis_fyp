@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -12,19 +14,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   DAILY_ACTION_QUEUE_STORAGE_KEY,
+  DAILY_BRIEF_COPY_FEEDBACK_MS,
   DailyActionQueuePanel,
+  buildDailyActionQueueMarkdown,
   buildFutuIbkrOrderChecklistText,
   clearDailyActionQueueState,
   getActiveHktSessionWindow,
   getHktDateKey,
   resetDailyActionQueueMarketCache,
   type BrokerOrderChecklistItem,
+  type TopSetupCandidate,
 } from "@/components/DailyActionQueuePanel";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  DISCIPLINE_STREAK_STORAGE_KEY,
   clearDisciplineHistory,
   recordDailyDisciplineProgress,
+  type DisciplineHistoryMap,
 } from "@/lib/discipline-streak-store";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
@@ -38,6 +45,10 @@ import {
   loadSampleHkUsPortfolio,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import {
   clearTickerNotes,
   removeTickerNote,
@@ -140,6 +151,7 @@ beforeEach(() => {
   resetDailyActionQueueMarketCache();
   clearDisciplineHistory();
   clearPortfolioState();
+  resetPersonalRiskProfile();
   clearTradeJournal();
   clearAllLevelAlerts();
   clearTickerNotes();
@@ -166,6 +178,7 @@ afterEach(() => {
   resetDailyActionQueueMarketCache();
   clearDisciplineHistory();
   clearPortfolioState();
+  resetPersonalRiskProfile();
   clearTradeJournal();
   clearAllLevelAlerts();
   clearTickerNotes();
@@ -540,7 +553,9 @@ describe("DailyActionQueuePanel UI & persistence", () => {
     const copiedText = writeTextMock.mock.calls[0]?.[0] as string;
     expect(copiedText).toContain("LIMIT BUY 0700.HK · 200 sh (2 lots) @ HK$341.00");
     expect(copiedText).toContain("LIMIT BUY NVDA · 15 sh @ $134.50");
-    expect(copyBtn).toHaveTextContent("✓ Copied sheet");
+    expect(copyBtn).toHaveTextContent("Copied sheet");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
 
     // Reverts after 2 seconds
     act(() => {
@@ -1058,5 +1073,496 @@ describe("DailyActionQueuePanel UI & persistence", () => {
       screen.queryByTestId("daily-queue-notebook-link"),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId("daily-queue-payday-link")).toBeInTheDocument();
+  });
+});
+
+describe("Cycle 103 Track 103C — Daily Ritual Brief, Complete Ritual Accelerator & Single-Check Craft", () => {
+  it("builds concise Markdown ritual packets via buildDailyActionQueueMarkdown for both active portfolio and cash-only sessions", () => {
+    const setups: TopSetupCandidate[] = [
+      {
+        ticker: "0700.HK",
+        displayName: "Tencent 騰訊",
+        market: "hk",
+        consensusSignal: "BULLISH",
+        bullish: 3,
+        neutral: 1,
+        bearish: 0,
+        deskCount: 4,
+        avgEvidencePct: 88,
+        avgConviction: 4.25,
+        thesisPreview: "Evergreen games and Video Accounts expand gross margin.",
+        isActionable: true,
+        hasCards: true,
+      },
+      {
+        ticker: "NVDA",
+        displayName: "NVIDIA",
+        market: "us",
+        consensusSignal: "BULLISH",
+        bullish: 2,
+        neutral: 1,
+        bearish: 1,
+        deskCount: 4,
+        avgEvidencePct: 84,
+        avgConviction: 3.5,
+        thesisPreview: "Blackwell rack shipments accelerate data-center revenue.",
+        isActionable: true,
+        hasCards: true,
+      },
+    ];
+
+    const brokerItems: BrokerOrderChecklistItem[] = [
+      {
+        id: "ord-hk-1",
+        source: "journal",
+        ticker: "0700.HK",
+        action: "LIMIT BUY",
+        currencyPrefix: "HK$",
+        shares: 200,
+        lots: 2,
+        lotSize: 100,
+        entryPrice: 341,
+        stopPrice: 334.4,
+        targetPrice: 368,
+        timeInForce: "GTC",
+      },
+      {
+        id: "ord-us-2",
+        source: "journal",
+        ticker: "NVDA",
+        action: "LIMIT BUY",
+        currencyPrefix: "$",
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        entryPrice: 135,
+        stopPrice: 126,
+        targetPrice: 158,
+        timeInForce: "GTC",
+      },
+    ];
+
+    const fullBrief = buildDailyActionQueueMarkdown({
+      isoDate: "2026-06-15",
+      sessionLabel: "21:00 HKT · Pre-US Open & Sleep-Well Queue",
+      activeMarket: "hk",
+      streakDays: 5,
+      completedSteps: 2,
+      holdingsCount: 4,
+      protectedCount: 2,
+      stopRiskCount: 1,
+      trimCount: 1,
+      urgentTickers: ["9988.HK", "NVDA"],
+      missingStopTickers: ["NVDA", "MSFT"],
+      topSetups: setups,
+      brokerLabel: "IBKR",
+      brokerItems,
+      checkedBrokerIds: ["ord-hk-1"],
+    });
+
+    expect(fullBrief).toContain("# MarketPulse Daily Ritual Brief (2026-06-15)");
+    expect(fullBrief).toContain("- **Active Market:** HKEX");
+    expect(fullBrief).toContain(
+      "- **Session:** 21:00 HKT · Pre-US Open & Sleep-Well Queue",
+    );
+    expect(fullBrief).toContain("- **Discipline Streak:** 5 days");
+    expect(fullBrief).toContain("- **Ritual Progress:** 2/3 steps");
+    expect(fullBrief).toContain("## Step 1 — Portfolio Guard");
+    expect(fullBrief).toContain("- **Holdings:** 4 tracked");
+    expect(fullBrief).toContain("- **Stop Protection:** 2/4 protected");
+    expect(fullBrief).toContain(
+      "- **Urgent Review:** 1 stop at risk · 1 trim (9988.HK, NVDA)",
+    );
+    expect(fullBrief).toContain("- **Missing Stops:** NVDA, MSFT");
+    expect(fullBrief).toContain("## Step 2 — Top Setups");
+    expect(fullBrief).toContain(
+      "- **0700.HK** (Tencent 騰訊) · BULLISH · 88% evid. · 3B/1H/0S · Actionable — Evergreen games and Video Accounts expand gross margin.",
+    );
+    expect(fullBrief).toContain(
+      "- **NVDA** (NVIDIA) · BULLISH · 84% evid. · 2B/1H/1S · Actionable — Blackwell rack shipments accelerate data-center revenue.",
+    );
+    expect(fullBrief).toContain("## Step 3 — Staged Broker Orders");
+    expect(fullBrief).toContain("- **Active Broker:** IBKR");
+    expect(fullBrief).toContain("- **Staged Orders:** 1/2");
+    expect(fullBrief).toContain(
+      "- [x] LIMIT BUY 0700.HK · 200 sh (2 lots) @ HK$341.00 · Stop HK$334.40 · Target HK$368.00 · GTC",
+    );
+    expect(fullBrief).toContain(
+      "- [ ] LIMIT BUY NVDA · 10 sh @ $135.00 · Stop $126.00 · Target $158.00 · GTC",
+    );
+
+    const cashOnlyBrief = buildDailyActionQueueMarkdown({
+      isoDate: "2026-06-16",
+      activeMarket: "us",
+      streakDays: 1,
+      completedSteps: 3,
+      holdingsCount: 0,
+      protectedCount: 0,
+      topSetups: [],
+      brokerLabel: "Futu / Moomoo",
+      brokerItems: [],
+    });
+
+    expect(cashOnlyBrief).toContain(
+      "# MarketPulse Daily Ritual Brief (2026-06-16)",
+    );
+    expect(cashOnlyBrief).toContain("- **Active Market:** US");
+    expect(cashOnlyBrief).toContain("- **Discipline Streak:** 1 day");
+    expect(cashOnlyBrief).toContain("- **Ritual Progress:** 3/3 steps");
+    expect(cashOnlyBrief).toContain("- **Holdings:** 0 (Cash-only posture)");
+    expect(cashOnlyBrief).toContain("- **Stop Protection:** 0/0 protected");
+    expect(cashOnlyBrief).toContain("- **Active Broker:** Futu / Moomoo");
+    expect(cashOnlyBrief).toContain("- **Staged Orders:** 0/0");
+    expect(cashOnlyBrief).toContain("No new orders staged");
+  });
+
+  it("copies Daily Brief via daily-queue-copy-brief-btn with tick audio, single-check emerald Copied Brief confirmation, 2s revert, and clean unmount clearTimeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+      deskAudio.setDeskSoundEnabled(true);
+
+      const writeTextMock = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: writeTextMock },
+        configurable: true,
+      });
+
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 350,
+        currency: "HKD",
+      });
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 135,
+        currency: "USD",
+      });
+      upsertSingleLevelAlert({
+        id: "0700.HK:stop",
+        ticker: "0700.HK",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 334.4,
+        direction: "below",
+        currencyPrefix: "HK$",
+      });
+      savePersonalRiskProfile({ preferredBroker: "IBKR" });
+      recordDailyDisciplineProgress("2026-06-14", 3);
+
+      const { unmount } = render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          activeMarket="hk"
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+
+      const copyBriefBtn = screen.getByTestId("daily-queue-copy-brief-btn");
+      expect(copyBriefBtn).toHaveClass("print:hidden");
+      expect(copyBriefBtn).toHaveTextContent("Copy Daily Brief");
+      expect(copyBriefBtn.className).not.toContain("al-glass");
+      expect(copyBriefBtn.className).not.toContain("al-chip-btn");
+
+      await act(async () => {
+        fireEvent.click(copyBriefBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = writeTextMock.mock.calls[0]?.[0] as string;
+      expect(copiedMarkdown).toContain(
+        "# MarketPulse Daily Ritual Brief (2026-06-15)",
+      );
+      expect(copiedMarkdown).toContain("- **Active Market:** HKEX");
+      expect(copiedMarkdown).toContain("- **Discipline Streak:** 1 day");
+      expect(copiedMarkdown).toContain("- **Ritual Progress:** 0/3 steps");
+      expect(copiedMarkdown).toContain("- **Stop Protection:** 1/2 protected");
+      expect(copiedMarkdown).toContain("- **Missing Stops:** NVDA");
+      expect(copiedMarkdown).toContain("0700.HK");
+      expect(copiedMarkdown).toContain("- **Active Broker:** IBKR");
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyBriefBtn).toHaveTextContent("Copied Brief");
+      expect(copyBriefBtn.textContent).not.toContain("✓");
+      expect(copyBriefBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(copyBriefBtn.className).toContain("bg-[var(--al-green-bg)]");
+      expect(copyBriefBtn.className).toContain("text-[var(--al-green-fg)]");
+
+      // Reverts back to Copy Daily Brief after 2 seconds
+      act(() => {
+        vi.advanceTimersByTime(DAILY_BRIEF_COPY_FEEDBACK_MS + 50);
+      });
+      expect(copyBriefBtn).toHaveTextContent("Copy Daily Brief");
+
+      // Click again and unmount before timer expires -> clearTimeout fires cleanly
+      await act(async () => {
+        fireEvent.click(copyBriefBtn);
+        await Promise.resolve();
+      });
+      expect(copyBriefBtn).toHaveTextContent("Copied Brief");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(DAILY_BRIEF_COPY_FEEDBACK_MS + 500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders action-queue-copy-broker-btn with zero duplicate checkmark (single Check icon + Copied sheet) and cleans up timeout on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      const writeTextMock = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: writeTextMock },
+        configurable: true,
+      });
+
+      addTradeJournalEntry({
+        id: "tj-103c-0700",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 341,
+        stopPrice: 334.4,
+        targetPrice: 368,
+        plannedRr: 4.09,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 34_100,
+        riskAmount: 660,
+        riskPct: 1,
+        status: "planned",
+      });
+
+      const { unmount } = render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+
+      const copyBrokerBtn = screen.getByTestId("action-queue-copy-broker-btn");
+      expect(copyBrokerBtn).toHaveTextContent("Copy Futu / IBKR Sheet");
+
+      await act(async () => {
+        fireEvent.click(copyBrokerBtn);
+        await Promise.resolve();
+      });
+
+      expect(copyBrokerBtn).toHaveTextContent("Copied sheet");
+      expect(copyBrokerBtn.textContent).not.toContain("✓");
+      expect(copyBrokerBtn.querySelectorAll("svg")).toHaveLength(1);
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accelerates full 3/3 completion via daily-queue-complete-all-btn, checks off staged orders, advances discipline streak, fires complete audio, and hides when 3/3 or collapsed", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    // Seed yesterday's completed streak so completing today advances live 1d -> 2d
+    recordDailyDisciplineProgress("2026-06-14", 3);
+
+    const plannedOrder = addTradeJournalEntry({
+      id: "tj-103c-nvda",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 135,
+      stopPrice: 126,
+      targetPrice: 158,
+      plannedRr: 2.56,
+      shares: 10,
+      notional: 1350,
+      riskAmount: 90,
+      riskPct: 0.5,
+      status: "planned",
+    });
+
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
+      "1d Sleep-Well Streak",
+    );
+
+    const completeAllBtn = screen.getByTestId("daily-queue-complete-all-btn");
+    expect(completeAllBtn).toHaveTextContent("Complete Ritual");
+    expect(completeAllBtn).toHaveClass("print:hidden");
+    expect(completeAllBtn.className).not.toContain("al-glass");
+    expect(completeAllBtn.className).not.toContain("al-chip-btn");
+
+    // Collapsing panel hides Complete Ritual accelerator cleanly
+    fireEvent.click(
+      screen.getByRole("button", { name: /collapse 3-step daily action queue/i }),
+    );
+    expect(
+      screen.queryByTestId("daily-queue-complete-all-btn"),
+    ).not.toBeInTheDocument();
+
+    // Expanding restores it
+    fireEvent.click(
+      screen.getByRole("button", { name: /expand 3-step daily action queue/i }),
+    );
+    const restoredBtn = screen.getByTestId("daily-queue-complete-all-btn");
+    expect(restoredBtn).toBeInTheDocument();
+
+    // Click Complete Ritual -> all 3 steps + staged broker item marked done, streak advances to 2d, complete chime plays, button hides
+    fireEvent.click(restoredBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(screen.getByTestId("action-queue-progress")).toHaveTextContent(
+      "3 / 3 Steps",
+    );
+    expect(screen.getByTestId("action-queue-complete-badge")).toHaveTextContent(
+      "✓ Session Complete · Sleep Well",
+    );
+    expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
+      "2d Sleep-Well Streak",
+    );
+    expect(
+      screen.queryByTestId("daily-queue-complete-all-btn"),
+    ).not.toBeInTheDocument();
+
+    const storedQueue = JSON.parse(
+      window.localStorage.getItem(DAILY_ACTION_QUEUE_STORAGE_KEY) ?? "{}",
+    ) as Record<
+      string,
+      {
+        step1Done: boolean;
+        step2Done: boolean;
+        step3Done: boolean;
+        checkedBrokerIds: string[];
+      }
+    >;
+    expect(storedQueue["2026-06-15"]).toEqual({
+      step1Done: true,
+      step2Done: true,
+      step3Done: true,
+      checkedBrokerIds: [plannedOrder.id],
+    });
+
+    const storedHistory = JSON.parse(
+      window.localStorage.getItem(DISCIPLINE_STREAK_STORAGE_KEY) ?? "{}",
+    ) as DisciplineHistoryMap;
+    expect(storedHistory["2026-06-15"]).toMatchObject({
+      stepsDone: 3,
+      completed: true,
+    });
+  });
+
+  it("enforces zero .al-glass, zero .al-chip-btn, zero duplicate button checkmarks, and print:hidden on header controls across DailyActionQueuePanel", () => {
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/DailyActionQueuePanel.tsx",
+    );
+    const source = fs.readFileSync(sourcePath, "utf8");
+    const codeOnly = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1");
+
+    expect(codeOnly).not.toMatch(/\bal-glass\b/);
+    expect(codeOnly).not.toMatch(/\bal-chip-btn\b/);
+    expect(codeOnly).not.toContain("✓ Copied");
+
+    const { container } = render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector(".al-chip-btn")).toBeNull();
+
+    // Every interactive button must avoid rendering both an SVG icon and a literal checkmark glyph
+    const buttons = Array.from(container.querySelectorAll("button"));
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const btn of buttons) {
+      if (btn.querySelector("svg")) {
+        expect(btn.textContent ?? "").not.toContain("✓");
+      }
+    }
+
+    expect(screen.getByTestId("daily-queue-copy-brief-btn")).toHaveClass(
+      "print:hidden",
+    );
+    expect(screen.getByTestId("daily-queue-complete-all-btn")).toHaveClass(
+      "print:hidden",
+    );
+  });
+
+  it("syncs Complete Ritual -> Copy Daily Brief (3/3 steps + 1 day streak) and restores Complete Ritual button cleanly after Reset", async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        activeMarket="us"
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    // Complete Ritual in cash-only mode (0 staged orders)
+    fireEvent.click(screen.getByTestId("daily-queue-complete-all-btn"));
+    expect(
+      screen.queryByTestId("daily-queue-complete-all-btn"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("action-queue-progress")).toHaveTextContent(
+      "3 / 3 Steps",
+    );
+
+    // Copy Daily Brief immediately reflects 3/3 steps, 1 day streak, US market, and No new orders staged
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("daily-queue-copy-brief-btn"));
+      await Promise.resolve();
+    });
+
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+    const brief = writeTextMock.mock.calls[0]?.[0] as string;
+    expect(brief).toContain("- **Active Market:** US");
+    expect(brief).toContain("- **Discipline Streak:** 1 day");
+    expect(brief).toContain("- **Ritual Progress:** 3/3 steps");
+    expect(brief).toContain("- **Holdings:** 0 (Cash-only posture)");
+    expect(brief).toContain("No new orders staged");
+
+    // Reset returns queue to 0/3 and restores Complete Ritual button cleanly
+    fireEvent.click(screen.getByTestId("action-queue-reset-btn"));
+    expect(screen.getByTestId("action-queue-progress")).toHaveTextContent(
+      "0 / 3 Steps",
+    );
+    expect(
+      screen.getByTestId("daily-queue-complete-all-btn"),
+    ).toBeInTheDocument();
   });
 });

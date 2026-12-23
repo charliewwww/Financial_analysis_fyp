@@ -20,6 +20,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildPrivateNotebookMarkdown,
+  downloadPrivateNotebookMarkdown,
+  NOTEBOOK_TEMPLATE_CHIPS,
   ProfileNotebookCard,
 } from "@/components/ProfileNotebookCard";
 import * as api from "@/lib/api";
@@ -668,5 +670,364 @@ describe("ProfilePage mount verification & Next.js 16 export compliance", () => 
     expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
       "1 note",
     );
+  });
+});
+
+// ── 7. Cycle 103 Track 103B: Market Filter Pills, Quick-Template Chips & Download (.md) ──
+
+describe("Cycle 103 Track 103B: Market filter pills, quick-template chips & Download (.md)", () => {
+  it("renders Market Filter Pills (All / HKEX / US) when >= 2 notes exist with live counts, high-contrast brushed-gold styling (zero .al-chip-btn), tick cue, and combined search filtering", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // 1 note -> filter bar remains hidden
+    saveTickerNote("NVDA", "Hold above 50d SMA", new Date("2026-12-21T10:00:00.000Z"));
+    const { rerender } = render(<ProfileNotebookCard />);
+    expect(screen.queryByTestId("notebook-market-filter-group")).toBeNull();
+
+    // Add 1 HKEX + 1 more US note -> 3 total notes -> filter bar appears with live counts
+    act(() => {
+      saveTickerNote("0700.HK", "Core HKEX compounder", new Date("2026-12-23T08:00:00.000Z"));
+      saveTickerNote("LLY", "Keep position under 1% risk", new Date("2026-12-22T12:00:00.000Z"));
+    });
+    rerender(<ProfileNotebookCard />);
+
+    const filterGroup = screen.getByTestId("notebook-market-filter-group");
+    expect(filterGroup.className).toContain("print:hidden");
+    expect(filterGroup.className).toContain("min-w-0");
+    expect(filterGroup.className).toContain("max-w-full");
+    expect(filterGroup.className).toContain("flex-wrap");
+
+    const allBtn = screen.getByTestId("notebook-filter-all");
+    const hkBtn = screen.getByTestId("notebook-filter-hk");
+    const usBtn = screen.getByTestId("notebook-filter-us");
+
+    expect(allBtn).toHaveTextContent("All (3)");
+    expect(hkBtn).toHaveTextContent("HKEX (1)");
+    expect(usBtn).toHaveTextContent("US (2)");
+
+    // Active brushed-gold light/dark styling on All; solid neutral on inactive; NEVER .al-chip-btn or .al-glass
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hkBtn).toHaveAttribute("aria-pressed", "false");
+    expect(usBtn).toHaveAttribute("aria-pressed", "false");
+    expect(allBtn.className).toContain("border-[var(--al-gold)]");
+    expect(allBtn.className).toContain("bg-[#fef9eb]");
+    expect(allBtn.className).toContain("text-[#7c5a00]");
+    expect(allBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(allBtn.className).toContain("dark:text-[#f5d57a]");
+    for (const btn of [allBtn, hkBtn, usBtn]) {
+      expect(btn.className).not.toContain("al-chip-btn");
+      expect(btn.className).not.toContain("al-glass");
+    }
+
+    // Filter to HKEX
+    soundSpy.mockClear();
+    fireEvent.click(hkBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(hkBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkBtn.className).toContain("bg-[#fef9eb]");
+    expect(hkBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(screen.getByTestId("notebook-row-0700.HK")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-row-NVDA")).toBeNull();
+    expect(screen.queryByTestId("notebook-row-LLY")).toBeNull();
+
+    // Filter to US and combine with search keyword
+    soundSpy.mockClear();
+    fireEvent.click(usBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(usBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("notebook-row-0700.HK")).toBeNull();
+    expect(screen.getByTestId("notebook-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("notebook-row-LLY")).toBeInTheDocument();
+
+    const searchInput = screen.getByTestId("notebook-search-input");
+    fireEvent.change(searchInput, { target: { value: "risk" } });
+    expect(screen.getByTestId("notebook-row-LLY")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-row-NVDA")).toBeNull();
+
+    // Clear search and return to All
+    fireEvent.click(screen.getByTestId("notebook-search-clear"));
+    fireEvent.click(allBtn);
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("handles empty market filter results cleanly and avoids stale market filter lock when deleting down to 1 note", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // 2 US notes, 0 HKEX notes
+    saveTickerNote("NVDA", "Semiconductor leader", new Date("2026-12-22T10:00:00.000Z"));
+    saveTickerNote("MSFT", "Cloud compounder", new Date("2026-12-23T10:00:00.000Z"));
+
+    render(<ProfileNotebookCard />);
+    expect(screen.getByTestId("notebook-filter-hk")).toHaveTextContent("HKEX (0)");
+
+    fireEvent.click(screen.getByTestId("notebook-filter-hk"));
+    expect(screen.getByTestId("notebook-search-empty")).toHaveTextContent(
+      "No HKEX notes saved yet.",
+    );
+
+    // Clicking Clear filter restores All
+    fireEvent.click(within(screen.getByTestId("notebook-search-empty")).getByRole("button", { name: "Clear filter" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+
+    // Add an HKEX note, filter to HKEX, then delete that HKEX note when only 2 notes exist -> remaining US note stays visible
+    act(() => {
+      clearTickerNotes();
+      saveTickerNote("NVDA", "US core", new Date("2026-12-22T10:00:00.000Z"));
+      saveTickerNote("0700.HK", "HK core", new Date("2026-12-23T10:00:00.000Z"));
+    });
+
+    fireEvent.click(screen.getByTestId("notebook-filter-hk"));
+    expect(screen.getByTestId("notebook-row-0700.HK")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-row-NVDA")).toBeNull();
+
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("notebook-delete-btn-0700.HK"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByTestId("notebook-market-filter-group")).toBeNull();
+    expect(screen.getByTestId("notebook-row-NVDA")).toBeInTheDocument();
+  });
+
+  it("exposes NOTEBOOK_TEMPLATE_CHIPS and populates/prepends quick-template prefixes into addText within TICKER_NOTE_MAX_LENGTH with tick cue", () => {
+    expect(NOTEBOOK_TEMPLATE_CHIPS).toEqual([
+      { id: "support", label: "Support Zone", prefix: "Support buy zone: " },
+      { id: "earnings", label: "Earnings Watch", prefix: "Earnings catalyst: " },
+      { id: "trim", label: "Trim Target", prefix: "Trim target: " },
+      { id: "risk", label: "Thesis Risk", prefix: "Key invalidation risk: " },
+    ]);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    render(<ProfileNotebookCard />);
+
+    const chipRow = screen.getByTestId("notebook-template-chips");
+    expect(chipRow.className).toContain("print:hidden");
+    expect(chipRow.className).toContain("min-w-0");
+    expect(chipRow.className).toContain("max-w-full");
+    expect(chipRow.className).toContain("flex-wrap");
+
+    const textInput = screen.getByTestId("notebook-add-text") as HTMLInputElement;
+    const supportChip = screen.getByTestId("notebook-template-support");
+    const earningsChip = screen.getByTestId("notebook-template-earnings");
+    const trimChip = screen.getByTestId("notebook-template-trim");
+    const riskChip = screen.getByTestId("notebook-template-risk");
+
+    for (const chipBtn of [supportChip, earningsChip, trimChip, riskChip]) {
+      expect(chipBtn.className).not.toContain("al-chip-btn");
+      expect(chipBtn.className).not.toContain("al-glass");
+    }
+
+    // 1. Empty addText -> sets prefix cleanly and fires tick cue
+    fireEvent.click(supportChip);
+    expect(textInput.value).toBe("Support buy zone: ");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // 2. Clicking same chip again is idempotent (no duplicated prefix)
+    fireEvent.click(supportChip);
+    expect(textInput.value).toBe("Support buy zone: ");
+
+    // 3. Existing note text without prefix -> prepends cleanly
+    fireEvent.change(textInput, { target: { value: "HK$480 20d SMA bounce" } });
+    soundSpy.mockClear();
+    fireEvent.click(earningsChip);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(textInput.value).toBe("Earnings catalyst: HK$480 20d SMA bounce");
+
+    // 4. Trim chip on clean text
+    fireEvent.change(textInput, { target: { value: "Scale 25% above $220" } });
+    fireEvent.click(trimChip);
+    expect(textInput.value).toBe("Trim target: Scale 25% above $220");
+
+    // 5. Long text at max length -> prepends and slices strictly within TICKER_NOTE_MAX_LENGTH
+    const maxFiller = "A".repeat(TICKER_NOTE_MAX_LENGTH);
+    fireEvent.change(textInput, { target: { value: maxFiller } });
+    fireEvent.click(riskChip);
+    expect(textInput.value.startsWith("Key invalidation risk: ")).toBe(true);
+    expect(textInput.value.length).toBe(TICKER_NOTE_MAX_LENGTH);
+  });
+
+  it("downloadPrivateNotebookMarkdown downloads marketpulse-notebook-YYYY-MM-DD.md via Blob URL, revokes URL cleanly, and returns false in non-browser environments", () => {
+    const fixedNow = new Date("2026-12-23T14:00:00.000Z");
+    const entries: TickerNoteEntry[] = [
+      {
+        ticker: "0700.HK",
+        note: "Support buy zone: HK$480",
+        updatedAt: "2026-12-23T09:00:00.000Z",
+      },
+      {
+        ticker: "NVDA",
+        note: "Trim target: $220",
+        updatedAt: "2026-12-22T09:00:00.000Z",
+      },
+    ];
+
+    let capturedBlob: Blob | null = null;
+    const downloadedFiles: string[] = [];
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-private-notebook";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedFiles.push(this.download);
+      });
+
+    try {
+      const ok = downloadPrivateNotebookMarkdown(entries, fixedNow);
+      expect(ok).toBe(true);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      expect((capturedBlob as Blob | null)?.type).toBe(
+        "text/markdown;charset=utf-8",
+      );
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(downloadedFiles).toEqual(["marketpulse-notebook-2026-12-23.md"]);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-private-notebook",
+      );
+    } finally {
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+
+    // SSR / non-browser fallback when URL.createObjectURL is unavailable -> returns false cleanly
+    const originalCreateDescriptor = Object.getOwnPropertyDescriptor(
+      URL,
+      "createObjectURL",
+    );
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      expect(downloadPrivateNotebookMarkdown(entries, fixedNow)).toBe(false);
+    } finally {
+      if (originalCreateDescriptor) {
+        Object.defineProperty(URL, "createObjectURL", originalCreateDescriptor);
+      }
+    }
+  });
+
+  it("notebook-download-md-btn downloads marketpulse-notebook-YYYY-MM-DD.md, shows single-check emerald Saved .md for 2s (zero duplicate checkmark), and cleans up timeout on unmount", () => {
+    const fixedNow = new Date("2026-12-23T11:30:00.000Z");
+    saveTickerNote("NVDA", "Wait for 20d SMA retest", fixedNow);
+    saveTickerNote("0700.HK", "Accumulate near HK$480", fixedNow);
+
+    const downloadedFiles: string[] = [];
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-notebook-btn");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedFiles.push(this.download);
+      });
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    try {
+      const { unmount } = render(<ProfileNotebookCard now={fixedNow} />);
+
+      const copyBtn = screen.getByTestId("notebook-copy-btn");
+      const downloadBtn = screen.getByTestId("notebook-download-md-btn");
+      expect(downloadBtn.className).toContain("print:hidden");
+      expect(downloadBtn.className).not.toContain("al-glass");
+      expect(downloadBtn).not.toBeDisabled();
+      expect(downloadBtn).toHaveTextContent("Download (.md)");
+      // Placed directly beside Copy Notebook in the header action bar
+      expect(copyBtn.nextElementSibling).toBe(downloadBtn);
+
+      fireEvent.click(downloadBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(downloadedFiles).toEqual(["marketpulse-notebook-2026-12-23.md"]);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-notebook-btn");
+
+      // Single-check emerald confirmation: <Check /> icon + "Saved .md" with ZERO literal "✓"
+      expect(downloadBtn.textContent).toBe("Saved .md");
+      expect(downloadBtn.textContent).not.toContain("✓");
+      expect(downloadBtn.querySelector("svg")).not.toBeNull();
+      expect(downloadBtn.className).toContain("bg-emerald-50");
+      expect(downloadBtn.className).toContain("text-emerald-800");
+      expect(downloadBtn.className).toContain("dark:bg-[#0f2922]");
+      expect(downloadBtn.className).toContain("dark:text-emerald-200");
+
+      // Stays confirmed at 1900ms, reverts cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(downloadBtn.textContent).toBe("Saved .md");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(downloadBtn).toHaveTextContent("Download (.md)");
+
+      // Click again and unmount mid-timer -> clearTimeout called cleanly & zero React warnings
+      fireEvent.click(downloadBtn);
+      expect(downloadBtn.textContent).toBe("Saved .md");
+      clearTimeoutSpy.mockClear();
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      clearTimeoutSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("enforces zero .al-glass / backdrop-blur and wrap-safe mobile ergonomics across all Cycle 103B controls", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/ProfileNotebookCard.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+
+    saveTickerNote("NVDA", "Hold above 50d SMA");
+    saveTickerNote("0700.HK", "Accumulate on pullback");
+
+    const { container } = render(<ProfileNotebookCard />);
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    // Verify zero .al-chip-btn on new filter pills, template chips, and Download (.md) button
+    expect(screen.getByTestId("notebook-download-md-btn").className).not.toContain(
+      "al-chip-btn",
+    );
+    for (const id of ["all", "hk", "us"] as const) {
+      expect(screen.getByTestId(`notebook-filter-${id}`).className).not.toContain(
+        "al-chip-btn",
+      );
+    }
+    for (const chip of NOTEBOOK_TEMPLATE_CHIPS) {
+      expect(
+        screen.getByTestId(`notebook-template-${chip.id}`).className,
+      ).not.toContain("al-chip-btn");
+    }
   });
 });

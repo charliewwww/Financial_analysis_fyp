@@ -3,7 +3,15 @@
 import Link from "next/link";
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarCheck2, Check, Copy, Receipt, ShieldCheck } from "lucide-react";
+import {
+  CalendarCheck2,
+  Check,
+  Copy,
+  Plus,
+  Receipt,
+  RotateCcw,
+  ShieldCheck,
+} from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import {
@@ -21,8 +29,12 @@ import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   DEFAULT_USD_HKD_FX,
+  getPortfolioState,
   normalizePortfolioTicker,
+  upsertPortfolioHolding,
+  type HoldingThesisTag,
   type PortfolioCurrency,
+  type PortfolioHolding,
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
@@ -78,6 +90,27 @@ export interface ComputePaydayDcaPlanInput {
   strategy: PaydayDcaStrategy;
   maxSingleNameCapPct?: number;
 }
+
+export interface BlendedPaydayUpdate {
+  id: string;
+  ticker: string;
+  prevShares: number;
+  addedShares: number;
+  newShares: number;
+  prevAvgCost: number;
+  newAvgCost: number;
+  currency: PortfolioCurrency;
+  thesisTag?: HoldingThesisTag;
+  note?: string;
+  addedAt: string;
+}
+
+export interface ComputeBlendedPaydayUpdatesResult {
+  updates: BlendedPaydayUpdate[];
+  totalAddedCount: number;
+}
+
+export const PAYDAY_UNDO_DURATION_MS = 5000;
 
 export interface PortfolioPaydayDcaCardProps {
   holdings: readonly PaydayDcaHoldingInput[];
@@ -702,6 +735,107 @@ export function buildPaydayDcaMarkdown(
   return lines.join("\n");
 }
 
+/**
+ * Pure blended fill calculator:
+ * Matches each executable `"buy"` row in `plan.rows` against the live portfolio store holdings
+ * (by normalized ticker), computes the exact weighted blended average cost in local currency,
+ * and preserves `id`, `currency`, `thesisTag`, `note`, and `addedAt`.
+ */
+export function computeBlendedPaydayUpdates(
+  storeHoldings: readonly PortfolioHolding[],
+  plan: PaydayDcaPlan,
+  holdingsWithSpot?: readonly Pick<PaydayDcaHoldingInput, "ticker" | "spotPrice">[],
+): ComputeBlendedPaydayUpdatesResult {
+  const storeByTicker = new Map<string, PortfolioHolding>();
+  for (const holding of storeHoldings) {
+    if (!holding || typeof holding.ticker !== "string") continue;
+    const sym = normalizePortfolioTicker(holding.ticker);
+    if (!sym || storeByTicker.has(sym)) continue;
+    storeByTicker.set(sym, holding);
+  }
+
+  const spotByTicker = new Map<string, number>();
+  if (holdingsWithSpot) {
+    for (const item of holdingsWithSpot) {
+      if (!item || typeof item.ticker !== "string") continue;
+      const sym = normalizePortfolioTicker(item.ticker);
+      if (
+        !sym ||
+        typeof item.spotPrice !== "number" ||
+        !Number.isFinite(item.spotPrice) ||
+        item.spotPrice <= 0
+      ) {
+        continue;
+      }
+      spotByTicker.set(sym, item.spotPrice);
+    }
+  }
+
+  const updates: BlendedPaydayUpdate[] = [];
+
+  for (const row of plan.rows) {
+    if (
+      row.status !== "buy" ||
+      typeof row.suggestedShares !== "number" ||
+      !Number.isFinite(row.suggestedShares) ||
+      row.suggestedShares <= 0
+    ) {
+      continue;
+    }
+
+    const sym = normalizePortfolioTicker(row.ticker);
+    const prev = storeByTicker.get(sym);
+    if (!prev) continue;
+
+    const mapSpot = spotByTicker.get(sym);
+    const fallbackSpot =
+      row.actualSpendLocal > 0 && row.suggestedShares > 0
+        ? row.actualSpendLocal / row.suggestedShares
+        : 0;
+    const spotPrice =
+      mapSpot != null && Number.isFinite(mapSpot) && mapSpot > 0
+        ? mapSpot
+        : fallbackSpot;
+
+    if (!Number.isFinite(spotPrice) || spotPrice <= 0) continue;
+
+    const prevShares = prev.shares;
+    const addedShares = row.suggestedShares;
+    const newShares = round2(prevShares + addedShares);
+    if (!Number.isFinite(newShares) || newShares <= 0) continue;
+
+    const prevAvgCost = prev.avgCost;
+    const newAvgCost = round2(
+      (prevShares * prevAvgCost + addedShares * spotPrice) / newShares,
+    );
+    if (!Number.isFinite(newAvgCost) || newAvgCost <= 0) continue;
+
+    updates.push({
+      id: prev.id,
+      ticker: sym,
+      prevShares,
+      addedShares,
+      newShares,
+      prevAvgCost,
+      newAvgCost,
+      currency: prev.currency,
+      ...(prev.thesisTag ? { thesisTag: prev.thesisTag } : {}),
+      ...(prev.note ? { note: prev.note } : {}),
+      addedAt: prev.addedAt,
+    });
+  }
+
+  return {
+    updates,
+    totalAddedCount: updates.length,
+  };
+}
+
+interface PaydayFillUndoState {
+  priorHoldings: PortfolioHolding[];
+  updatedCount: number;
+}
+
 export function PortfolioPaydayDcaCard({
   holdings,
   displayCurrency,
@@ -717,8 +851,10 @@ export function PortfolioPaydayDcaCard({
     Partial<Record<PortfolioCurrency, string>>
   >({});
   const [copiedPlan, setCopiedPlan] = useState(false);
+  const [undoState, setUndoState] = useState<PaydayFillUndoState | null>(null);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -728,6 +864,10 @@ export function PortfolioPaydayDcaCard({
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (undoTimerRef.current !== null) {
+        clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
       }
     };
   }, []);
@@ -810,7 +950,10 @@ export function PortfolioPaydayDcaCard({
     return null;
   }
 
-  const buyCount = plan.rows.filter((r) => r.status === "buy").length;
+  const buyRows = plan.rows.filter(
+    (r) => r.status === "buy" && r.suggestedShares > 0,
+  );
+  const buyCount = buyRows.length;
   const saveForLotCount = plan.rows.filter(
     (r) => r.status === "save_for_lot",
   ).length;
@@ -840,6 +983,86 @@ export function PortfolioPaydayDcaCard({
 
   function handleStrategySelect(nextStrategy: PaydayDcaStrategy) {
     setStrategy(nextStrategy);
+    playDeskSound("tick");
+  }
+
+  function handleRecordPaydayFill() {
+    if (buyRows.length === 0) return;
+
+    const currentHoldings = getPortfolioState().holdings;
+    const { updates, totalAddedCount } = computeBlendedPaydayUpdates(
+      currentHoldings,
+      plan,
+      holdings,
+    );
+    if (totalAddedCount === 0) return;
+
+    const priorByTicker = new Map(
+      currentHoldings.map((h) => [
+        normalizePortfolioTicker(h.ticker),
+        { ...h },
+      ]),
+    );
+    const touchedPriorHoldings: PortfolioHolding[] = [];
+
+    for (const update of updates) {
+      const prior = priorByTicker.get(normalizePortfolioTicker(update.ticker));
+      if (prior) {
+        touchedPriorHoldings.push({ ...prior });
+      }
+      upsertPortfolioHolding({
+        id: update.id,
+        ticker: update.ticker,
+        shares: update.newShares,
+        avgCost: update.newAvgCost,
+        currency: update.currency,
+        thesisTag: update.thesisTag,
+        note: update.note,
+        addedAt: update.addedAt,
+      });
+    }
+
+    playDeskSound("complete");
+
+    if (!mountedRef.current) return;
+    setUndoState({
+      priorHoldings: touchedPriorHoldings,
+      updatedCount: totalAddedCount,
+    });
+    if (undoTimerRef.current !== null) {
+      clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setUndoState(null);
+      }
+      undoTimerRef.current = null;
+    }, PAYDAY_UNDO_DURATION_MS);
+  }
+
+  function handleUndoPaydayFill() {
+    if (!undoState) return;
+    const priorHoldings = undoState.priorHoldings;
+
+    if (undoTimerRef.current !== null) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoState(null);
+
+    for (const prev of priorHoldings) {
+      upsertPortfolioHolding({
+        id: prev.id,
+        ticker: prev.ticker,
+        shares: prev.shares,
+        avgCost: prev.avgCost,
+        currency: prev.currency,
+        thesisTag: prev.thesisTag,
+        note: prev.note,
+        addedAt: prev.addedAt,
+      });
+    }
+
     playDeskSound("tick");
   }
 
@@ -900,43 +1123,106 @@ export function PortfolioPaydayDcaCard({
           </div>
         </div>
 
-        <button
-          type="button"
-          data-testid="payday-copy-btn"
-          onClick={() => void handleCopyPaydayPlan()}
-          title="Copy Monthly Payday DCA Plan as Markdown"
-          aria-label={
-            copiedPlan
-              ? "Copied Payday Plan as Markdown"
-              : "Copy Payday Plan as Markdown"
-          }
-          className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-          style={
-            copiedPlan
-              ? {
-                  backgroundColor: "var(--al-green-bg)",
-                  color: "var(--al-green-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
-                }
-              : undefined
-          }
-        >
-          {copiedPlan ? (
-            <>
-              <Check className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                <span className="sr-only">✓ </span>Copied
-              </span>
-            </>
-          ) : (
-            <>
-              <Copy className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Copy Payday Plan</span>
-            </>
-          )}
-        </button>
+        <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="payday-apply-plan-btn"
+            disabled={buyRows.length === 0}
+            onClick={handleRecordPaydayFill}
+            title={
+              buyRows.length > 0
+                ? "Blend allocated shares/lots into your live portfolio holdings"
+                : "No executable buy orders in this payday plan"
+            }
+            aria-label="Record Payday Fill into portfolio holdings"
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              buyRows.length === 0
+                ? "cursor-not-allowed border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] opacity-55 dark:bg-slate-800/60"
+                : "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]",
+            )}
+          >
+            <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Record Payday Fill</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="payday-copy-btn"
+            onClick={() => void handleCopyPaydayPlan()}
+            title="Copy Monthly Payday DCA Plan as Markdown"
+            aria-label={
+              copiedPlan
+                ? "Copied Payday Plan as Markdown"
+                : "Copy Payday Plan as Markdown"
+            }
+            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            style={
+              copiedPlan
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedPlan ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="sr-only">✓ </span>Copied
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Payday Plan</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
+
+      {/* 5-Second Emerald Confirmation + Undo Banner */}
+      {undoState && (
+        <div
+          data-testid="payday-undo-banner"
+          role="status"
+          aria-live="polite"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+          style={{
+            backgroundColor: "var(--al-green-bg)",
+            borderColor:
+              "color-mix(in srgb, var(--al-bullish) 34%, var(--al-outline))",
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Check
+              className="size-4 shrink-0"
+              style={{ color: "var(--al-green-fg)" }}
+              aria-hidden="true"
+            />
+            <span
+              className="min-w-0 break-words font-semibold"
+              style={{ color: "var(--al-green-fg)" }}
+            >
+              Recorded fill across {undoState.updatedCount}{" "}
+              {undoState.updatedCount === 1 ? "holding" : "holdings"}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="payday-undo-btn"
+            onClick={handleUndoPaydayFill}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e]"
+          >
+            <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Undo</span>
+          </button>
+        </div>
+      )}
 
       {/* Controls Bar: Deposit Input + Presets + Strategy Pills */}
       <div className="al-print-hide print:hidden min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5 sm:p-4 space-y-3">
@@ -984,7 +1270,12 @@ export function PortfolioPaydayDcaCard({
                   data-active={isActive ? "true" : "false"}
                   aria-pressed={isActive}
                   onClick={() => handleDepositPresetClick(preset.amount)}
-                  className="al-chip-btn max-w-full whitespace-nowrap px-2.5 py-1 text-xs font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                  )}
                 >
                   {preset.label}
                 </button>
@@ -1016,7 +1307,12 @@ export function PortfolioPaydayDcaCard({
                   data-active={isActive ? "true" : "false"}
                   aria-pressed={isActive}
                   onClick={() => handleStrategySelect(option.id)}
-                  className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                  )}
                 >
                   {option.label}
                 </button>

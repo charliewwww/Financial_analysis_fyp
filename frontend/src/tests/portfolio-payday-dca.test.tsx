@@ -32,7 +32,9 @@ import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildPaydayDcaMarkdown,
+  computeBlendedPaydayUpdates,
   computePaydayDcaPlan,
+  PAYDAY_UNDO_DURATION_MS,
   PortfolioPaydayDcaCard,
   type PaydayDcaHoldingInput,
 } from "@/components/PortfolioPaydayDcaCard";
@@ -41,8 +43,11 @@ import * as deskAudio from "@/lib/desk-audio";
 import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import {
   clearPortfolioState,
+  getPortfolioState,
   loadSampleHkUsPortfolio,
   setPortfolioIdleCash,
+  upsertPortfolioHolding,
+  type PortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
   resetPersonalRiskProfile,
@@ -873,5 +878,564 @@ describe("PortfolioPaydayDcaCard integration inside PortfolioCopilotPanel", () =
     expect(
       screen.queryByTestId("portfolio-payday-dca-card"),
     ).not.toBeInTheDocument();
+  });
+
+  it("supports end-to-end 1-click Record Payday Fill + Undo inside PortfolioCopilotPanel with zero .al-glass", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    loadSampleHkUsPortfolio();
+
+    const baselineByTicker = new Map(
+      getPortfolioState().holdings.map((h) => [h.ticker, { ...h }]),
+    );
+
+    const { container } = render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("payday-row-NVDA")).toBeInTheDocument();
+      expect(screen.getByTestId("payday-apply-plan-btn")).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByTestId("payday-apply-plan-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(screen.getByTestId("payday-undo-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("payday-undo-btn")).toBeInTheDocument();
+
+    // At least one holding has increased shares with preserved thesisTag & note
+    const afterFillHoldings = getPortfolioState().holdings;
+    const touched = afterFillHoldings.filter((h) => {
+      const base = baselineByTicker.get(h.ticker);
+      return base != null && h.shares > base.shares;
+    });
+    expect(touched.length).toBeGreaterThanOrEqual(1);
+    for (const h of touched) {
+      const base = baselineByTicker.get(h.ticker)!;
+      expect(h.thesisTag).toBe(base.thesisTag);
+      expect(h.note).toBe(base.note);
+      expect(h.id).toBe(base.id);
+      expect(h.addedAt).toBe(base.addedAt);
+    }
+
+    // Undo restores every holding identically to baseline
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("payday-undo-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByTestId("payday-undo-banner")).not.toBeInTheDocument();
+    for (const h of getPortfolioState().holdings) {
+      const base = baselineByTicker.get(h.ticker)!;
+      expect(h.shares).toBe(base.shares);
+      expect(h.avgCost).toBe(base.avgCost);
+      expect(h.thesisTag).toBe(base.thesisTag);
+      expect(h.note).toBe(base.note);
+    }
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+  });
+});
+
+// ── 5. Cycle 103A: 1-Click Record Payday Fill + 5-Second Undo Restore ────────
+
+describe("Cycle 103A: computeBlendedPaydayUpdates & Record Payday Fill + Undo", () => {
+  it("computes exact weighted blended average cost in local currency, preserves thesisTag/note/id/addedAt, and skips non-buy rows", () => {
+    const storeHoldings: PortfolioHolding[] = [
+      {
+        id: "h-nvda",
+        ticker: " nvda ",
+        shares: 15,
+        avgCost: 136.5,
+        currency: "USD",
+        thesisTag: "Compounder",
+        note: "AI infrastructure capex leader",
+        addedAt: "2026-02-02T14:30:00.000Z",
+      },
+      {
+        id: "h-1299",
+        ticker: "1299.hk",
+        shares: 1000,
+        avgCost: 68.5,
+        currency: "HKD",
+        thesisTag: "Dividend",
+        note: "Defensive HK/Asia insurance anchor",
+        addedAt: "2026-03-04T01:45:00.000Z",
+      },
+      {
+        id: "h-0700",
+        ticker: "0700.HK",
+        shares: 100,
+        avgCost: 352.0,
+        currency: "HKD",
+        thesisTag: "Compounder",
+        note: "Core HKEX gaming moat",
+        addedAt: "2026-01-15T01:30:00.000Z",
+      },
+      {
+        id: "h-intc",
+        ticker: "INTC",
+        shares: 40,
+        avgCost: 28.0,
+        currency: "USD",
+        thesisTag: "Turnaround",
+        note: "Foundry turnaround watch",
+        addedAt: "2026-04-01T14:30:00.000Z",
+      },
+      {
+        id: "h-msft",
+        ticker: "MSFT",
+        shares: 30,
+        avgCost: 410.0,
+        currency: "USD",
+        thesisTag: "Compounder",
+        note: "Already above cap guard",
+        addedAt: "2026-01-05T14:30:00.000Z",
+      },
+    ];
+
+    const spotInputs: PaydayDcaHoldingInput[] = [
+      {
+        ticker: "1299.HK",
+        shares: 1000,
+        spotPrice: 72,
+        currency: "HKD",
+        boardLot: 200,
+        signal: "BULLISH",
+        conviction: 4,
+      },
+      {
+        ticker: "NVDA",
+        shares: 15,
+        spotPrice: 150,
+        currency: "USD",
+        signal: "BULLISH",
+        conviction: 5,
+      },
+      {
+        ticker: "0700.HK",
+        shares: 100,
+        spotPrice: 390,
+        currency: "HKD",
+        boardLot: 100,
+        signal: "NEUTRAL",
+        conviction: 2,
+      },
+      {
+        ticker: "INTC",
+        shares: 40,
+        spotPrice: 25,
+        currency: "USD",
+        signal: "BEARISH",
+        conviction: 2,
+      },
+      {
+        ticker: "MSFT",
+        shares: 30,
+        spotPrice: 450,
+        currency: "USD",
+        signal: "BULLISH",
+        conviction: 4,
+      },
+    ];
+
+    // Top conviction with HK$40,000 @ FX 7.8, cap 35%:
+    // - MSFT is capped (>35% of post-buy equity)
+    // - INTC is skipped_bearish
+    // - 0700.HK is save_for_lot (budget < 1 lot HK$39,000)
+    // - 1299.HK (1 lot = 200 sh) and NVDA (integer US shares) are "buy" rows
+    const plan = computePaydayDcaPlan({
+      holdings: spotInputs,
+      depositDisplay: 40_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "conviction",
+      maxSingleNameCapPct: 35,
+    });
+
+    const rowMap = new Map(plan.rows.map((r) => [r.ticker, r]));
+    expect(rowMap.get("MSFT")?.status).toBe("capped");
+    expect(rowMap.get("INTC")?.status).toBe("skipped_bearish");
+    expect(rowMap.get("0700.HK")?.status).toBe("save_for_lot");
+    expect(rowMap.get("NVDA")?.status).toBe("buy");
+    expect(rowMap.get("1299.HK")?.status).toBe("buy");
+
+    const result = computeBlendedPaydayUpdates(storeHoldings, plan, spotInputs);
+    expect(result.totalAddedCount).toBe(2);
+    expect(result.updates).toHaveLength(2);
+
+    const byTicker = new Map(result.updates.map((u) => [u.ticker, u]));
+    expect(byTicker.has("MSFT")).toBe(false);
+    expect(byTicker.has("INTC")).toBe(false);
+    expect(byTicker.has("0700.HK")).toBe(false);
+
+    const nvdaRow = rowMap.get("NVDA")!;
+    const nvdaUpdate = byTicker.get("NVDA")!;
+    const expectedNvdaShares = 15 + nvdaRow.suggestedShares;
+    const expectedNvdaAvg =
+      Math.round(
+        ((15 * 136.5 + nvdaRow.suggestedShares * 150) / expectedNvdaShares +
+          Number.EPSILON) *
+          100,
+      ) / 100;
+
+    expect(nvdaUpdate).toEqual({
+      id: "h-nvda",
+      ticker: "NVDA",
+      prevShares: 15,
+      addedShares: nvdaRow.suggestedShares,
+      newShares: expectedNvdaShares,
+      prevAvgCost: 136.5,
+      newAvgCost: expectedNvdaAvg,
+      currency: "USD",
+      thesisTag: "Compounder",
+      note: "AI infrastructure capex leader",
+      addedAt: "2026-02-02T14:30:00.000Z",
+    });
+
+    const aiaRow = rowMap.get("1299.HK")!;
+    const aiaUpdate = byTicker.get("1299.HK")!;
+    const expectedAiaShares = 1000 + aiaRow.suggestedShares;
+    const expectedAiaAvg =
+      Math.round(
+        ((1000 * 68.5 + aiaRow.suggestedShares * 72) / expectedAiaShares +
+          Number.EPSILON) *
+          100,
+      ) / 100;
+
+    expect(aiaUpdate).toEqual({
+      id: "h-1299",
+      ticker: "1299.HK",
+      prevShares: 1000,
+      addedShares: aiaRow.suggestedShares,
+      newShares: expectedAiaShares,
+      prevAvgCost: 68.5,
+      newAvgCost: expectedAiaAvg,
+      currency: "HKD",
+      thesisTag: "Dividend",
+      note: "Defensive HK/Asia insurance anchor",
+      addedAt: "2026-03-04T01:45:00.000Z",
+    });
+  });
+
+  it("clicks payday-apply-plan-btn to blend shares into portfolio-store, plays 'complete', and displays single-check emerald confirmation + Undo", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    upsertPortfolioHolding({
+      id: "pf-nvda-1",
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 120.0,
+      currency: "USD",
+      thesisTag: "Compounder",
+      note: "Core AI compute compounder",
+      addedAt: "2026-02-01T14:30:00.000Z",
+    });
+    upsertPortfolioHolding({
+      id: "pf-msft-1",
+      ticker: "MSFT",
+      shares: 10,
+      avgCost: 400.0,
+      currency: "USD",
+      thesisTag: "Compounder",
+      note: "Cloud operating leverage",
+      addedAt: "2026-02-10T14:30:00.000Z",
+    });
+
+    const holdingsInput: PaydayDcaHoldingInput[] = [
+      { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" },
+      { ticker: "MSFT", shares: 10, spotPrice: 440, currency: "USD" },
+    ];
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={holdingsInput}
+        displayCurrency="USD"
+        fxRate={7.78}
+        maxSingleNameCapPct={80}
+      />,
+    );
+
+    const applyBtn = screen.getByTestId("payday-apply-plan-btn");
+    expect(applyBtn).not.toBeDisabled();
+    expect(applyBtn.className).toContain("print:hidden");
+    expect(applyBtn).toHaveTextContent("Record Payday Fill");
+
+    fireEvent.click(applyBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    // Verify blended holdings in portfolio-store with preserved thesisTag, note, id, addedAt
+    const expectedPlan = computePaydayDcaPlan({
+      holdings: holdingsInput,
+      depositDisplay: 1_500,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 80,
+    });
+    const nvdaAdded = expectedPlan.rows.find((r) => r.ticker === "NVDA")!.suggestedShares;
+    const msftAdded = expectedPlan.rows.find((r) => r.ticker === "MSFT")!.suggestedShares;
+    expect(nvdaAdded).toBeGreaterThan(0);
+
+    const updatedStore = new Map(
+      getPortfolioState().holdings.map((h) => [h.ticker, h]),
+    );
+    const nvdaAfter = updatedStore.get("NVDA")!;
+    expect(nvdaAfter.shares).toBe(10 + nvdaAdded);
+    expect(nvdaAfter.avgCost).toBe(
+      Math.round(((10 * 120 + nvdaAdded * 150) / (10 + nvdaAdded) + Number.EPSILON) * 100) /
+        100,
+    );
+    expect(nvdaAfter.thesisTag).toBe("Compounder");
+    expect(nvdaAfter.note).toBe("Core AI compute compounder");
+    expect(nvdaAfter.id).toBe("pf-nvda-1");
+    expect(nvdaAfter.addedAt).toBe("2026-02-01T14:30:00.000Z");
+
+    const msftAfter = updatedStore.get("MSFT")!;
+    if (msftAdded > 0) {
+      expect(msftAfter.shares).toBe(10 + msftAdded);
+      expect(msftAfter.thesisTag).toBe("Compounder");
+      expect(msftAfter.note).toBe("Cloud operating leverage");
+    }
+
+    // Verify single-check emerald confirmation banner (zero duplicate ✓ characters) + Undo button
+    const undoBanner = screen.getByTestId("payday-undo-banner");
+    expect(undoBanner).toBeInTheDocument();
+    expect(undoBanner.className).toContain("print:hidden");
+    const expectedCount = (nvdaAdded > 0 ? 1 : 0) + (msftAdded > 0 ? 1 : 0);
+    expect(undoBanner).toHaveTextContent(
+      `Recorded fill across ${expectedCount} ${expectedCount === 1 ? "holding" : "holdings"}`,
+    );
+    expect(undoBanner.textContent).not.toContain("✓");
+    expect(undoBanner.textContent).not.toContain("✔");
+    const statusIconCount = undoBanner.querySelectorAll("div > svg").length;
+    expect(statusIconCount).toBe(1);
+    expect(screen.getByTestId("payday-undo-btn")).toHaveTextContent("Undo");
+  });
+
+  it("restores every touched holding's exact prior shares, avgCost, thesisTag, and note on Undo click and plays 'tick'", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    upsertPortfolioHolding({
+      id: "pf-nvda-undo",
+      ticker: "NVDA",
+      shares: 12,
+      avgCost: 118.25,
+      currency: "USD",
+      thesisTag: "Compounder",
+      note: "Hold through Blackwell ramp",
+      addedAt: "2026-01-20T14:30:00.000Z",
+    });
+    upsertPortfolioHolding({
+      id: "pf-1299-undo",
+      ticker: "1299.HK",
+      shares: 400,
+      avgCost: 65.5,
+      currency: "HKD",
+      thesisTag: "Dividend",
+      note: "Steady HK insurance dividend",
+      addedAt: "2026-01-25T01:30:00.000Z",
+    });
+    upsertPortfolioHolding({
+      id: "pf-untouched",
+      ticker: "0700.HK",
+      shares: 100,
+      avgCost: 350.0,
+      currency: "HKD",
+      thesisTag: "Compounder",
+      note: "Untouched lot-constrained position",
+      addedAt: "2026-01-10T01:30:00.000Z",
+    });
+
+    const holdingsInput: PaydayDcaHoldingInput[] = [
+      { ticker: "NVDA", shares: 12, spotPrice: 150, currency: "USD" },
+      {
+        ticker: "1299.HK",
+        shares: 400,
+        spotPrice: 70,
+        currency: "HKD",
+        boardLot: 200,
+      },
+      {
+        ticker: "0700.HK",
+        shares: 100,
+        spotPrice: 395,
+        currency: "HKD",
+        boardLot: 100,
+      },
+    ];
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={holdingsInput}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        maxSingleNameCapPct={60}
+      />,
+    );
+
+    // Select HK$25K + Non-Tech mode so both 1299.HK (1 lot = 200 sh) and NVDA buy while 0700.HK stays save_for_lot
+    fireEvent.click(screen.getByTestId("payday-preset-25000"));
+    fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+    soundSpy.mockClear();
+
+    fireEvent.click(screen.getByTestId("payday-apply-plan-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const afterApply = new Map(
+      getPortfolioState().holdings.map((h) => [h.ticker, h]),
+    );
+    expect(afterApply.get("NVDA")!.shares).toBeGreaterThan(12);
+    expect(afterApply.get("1299.HK")!.shares).toBeGreaterThan(400);
+    expect(afterApply.get("0700.HK")!.shares).toBe(100);
+
+    // Click Undo -> restores exact prior snapshot & plays 'tick' & dismisses banner immediately
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("payday-undo-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByTestId("payday-undo-banner")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("payday-undo-btn")).not.toBeInTheDocument();
+
+    const restored = new Map(
+      getPortfolioState().holdings.map((h) => [h.ticker, h]),
+    );
+    expect(restored.get("NVDA")).toEqual({
+      id: "pf-nvda-undo",
+      ticker: "NVDA",
+      shares: 12,
+      avgCost: 118.25,
+      currency: "USD",
+      thesisTag: "Compounder",
+      note: "Hold through Blackwell ramp",
+      addedAt: "2026-01-20T14:30:00.000Z",
+    });
+    expect(restored.get("1299.HK")).toEqual({
+      id: "pf-1299-undo",
+      ticker: "1299.HK",
+      shares: 400,
+      avgCost: 65.5,
+      currency: "HKD",
+      thesisTag: "Dividend",
+      note: "Steady HK insurance dividend",
+      addedAt: "2026-01-25T01:30:00.000Z",
+    });
+    expect(restored.get("0700.HK")).toEqual({
+      id: "pf-untouched",
+      ticker: "0700.HK",
+      shares: 100,
+      avgCost: 350.0,
+      currency: "HKD",
+      thesisTag: "Compounder",
+      note: "Untouched lot-constrained position",
+      addedAt: "2026-01-10T01:30:00.000Z",
+    });
+  });
+
+  it("auto-dismisses the Undo banner after 5 seconds and clears pending undo timeout cleanly on unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+      upsertPortfolioHolding({
+        id: "pf-nvda-timer",
+        ticker: "NVDA",
+        shares: 10,
+        avgCost: 130,
+        currency: "USD",
+      });
+
+      const holdingsInput: PaydayDcaHoldingInput[] = [
+        { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" },
+      ];
+
+      const { unmount } = render(
+        <PortfolioPaydayDcaCard
+          holdings={holdingsInput}
+          displayCurrency="USD"
+          fxRate={7.78}
+          maxSingleNameCapPct={100}
+        />,
+      );
+
+      // Part 1: Auto-dismiss at exactly 5000ms
+      fireEvent.click(screen.getByTestId("payday-apply-plan-btn"));
+      expect(screen.getByTestId("payday-undo-banner")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(PAYDAY_UNDO_DURATION_MS - 1);
+      });
+      expect(screen.getByTestId("payday-undo-banner")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(screen.queryByTestId("payday-undo-banner")).not.toBeInTheDocument();
+
+      // Part 2: Pending undo timeout is cleaned up on unmount via clearTimeout
+      clearTimeoutSpy.mockClear();
+      fireEvent.click(screen.getByTestId("payday-apply-plan-btn"));
+      expect(screen.getByTestId("payday-undo-banner")).toBeInTheDocument();
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(PAYDAY_UNDO_DURATION_MS * 2);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("disables payday-apply-plan-btn when buyRows is empty, applies high-contrast brushed-gold active pills, and keeps zero .al-glass", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    // Single HKEX holding where default HK$10,000 < 1 lot (HK$39,000) -> 0 buy rows!
+    const lotConstrainedHoldings: PaydayDcaHoldingInput[] = [
+      {
+        ticker: "0700.HK",
+        shares: 100,
+        spotPrice: 390,
+        currency: "HKD",
+        boardLot: 100,
+      },
+    ];
+
+    const { container } = render(
+      <PortfolioPaydayDcaCard
+        holdings={lotConstrainedHoldings}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        maxSingleNameCapPct={100}
+      />,
+    );
+
+    const applyBtn = screen.getByTestId("payday-apply-plan-btn");
+    expect(applyBtn).toBeDisabled();
+    fireEvent.click(applyBtn);
+    expect(soundSpy).not.toHaveBeenCalledWith("complete");
+    expect(screen.queryByTestId("payday-undo-banner")).not.toBeInTheDocument();
+
+    // Audit active deposit preset pill & active strategy pill brushed-gold Light/Dark styling
+    const activePreset = screen.getByTestId("payday-preset-10000");
+    expect(activePreset).toHaveAttribute("data-active", "true");
+    expect(activePreset.className).toContain("border-[var(--al-gold)]");
+    expect(activePreset.className).toContain("bg-[#fef9eb]");
+    expect(activePreset.className).toContain("text-[#7c5a00]");
+    expect(activePreset.className).toContain("dark:bg-[#241d0c]");
+    expect(activePreset.className).toContain("dark:text-[#f5d57a]");
+    expect(activePreset.className).not.toContain("al-chip-btn");
+
+    const activeStrategy = screen.getByTestId("payday-mode-underweight");
+    expect(activeStrategy).toHaveAttribute("data-active", "true");
+    expect(activeStrategy.className).toContain("border-[var(--al-gold)]");
+    expect(activeStrategy.className).toContain("bg-[#fef9eb]");
+    expect(activeStrategy.className).toContain("text-[#7c5a00]");
+    expect(activeStrategy.className).toContain("dark:bg-[#241d0c]");
+    expect(activeStrategy.className).toContain("dark:text-[#f5d57a]");
+    expect(activeStrategy.className).not.toContain("al-chip-btn");
+
+    // Zero .al-glass anywhere in the card DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
   });
 });

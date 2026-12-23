@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
+  Download,
   NotebookPen,
   Pencil,
   Plus,
@@ -77,6 +78,32 @@ function resolveMarketTag(ticker: string): "HKEX" | "US" {
   return marketForTicker(ticker) === "hk" ? "HKEX" : "US";
 }
 
+export interface NotebookTemplateChip {
+  readonly id: "support" | "earnings" | "trim" | "risk";
+  readonly label: string;
+  readonly prefix: string;
+}
+
+export const NOTEBOOK_TEMPLATE_CHIPS: readonly NotebookTemplateChip[] = [
+  { id: "support", label: "Support Zone", prefix: "Support buy zone: " },
+  { id: "earnings", label: "Earnings Watch", prefix: "Earnings catalyst: " },
+  { id: "trim", label: "Trim Target", prefix: "Trim target: " },
+  { id: "risk", label: "Thesis Risk", prefix: "Key invalidation risk: " },
+] as const;
+
+type NotebookMarketFilter = "all" | "hk" | "us";
+
+function applyNotebookTemplatePrefix(current: string, prefix: string): string {
+  const trimmedStart = current.trimStart();
+  if (!trimmedStart) {
+    return prefix.slice(0, TICKER_NOTE_MAX_LENGTH);
+  }
+  if (trimmedStart.toLowerCase().startsWith(prefix.toLowerCase())) {
+    return trimmedStart.slice(0, TICKER_NOTE_MAX_LENGTH);
+  }
+  return `${prefix}${trimmedStart}`.slice(0, TICKER_NOTE_MAX_LENGTH);
+}
+
 /**
  * Pure Markdown exporter producing a Notion / Obsidian / Apple Notes-ready
  * summary of all saved private per-ticker investment thesis notes.
@@ -115,6 +142,47 @@ export function buildPrivateNotebookMarkdown(
   return lines.join("\n");
 }
 
+/**
+ * Triggers a clean client-side `.md` Blob download (`marketpulse-notebook-YYYY-MM-DD.md`)
+ * ready for Obsidian vault drop-in or Notion Markdown import, safely revoking the object URL.
+ * Returns `true` when initiated cleanly in a browser environment, or `false` in SSR/non-browser contexts.
+ */
+export function downloadPrivateNotebookMarkdown(
+  notes: readonly TickerNoteEntry[],
+  now?: Date,
+): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    !document.body ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return false;
+  }
+
+  const markdown = buildPrivateNotebookMarkdown(notes, now);
+  const filename = `marketpulse-notebook-${resolveIsoDate(now)}.md`;
+  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    if (link.parentNode) {
+      link.parentNode.removeChild(link);
+    }
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }
+  return true;
+}
+
 export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const notesMap = useTickerNotes();
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
@@ -122,13 +190,17 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const [addTicker, setAddTicker] = useState("");
   const [addText, setAddText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [marketFilter, setMarketFilter] = useState<NotebookMarketFilter>("all");
   const [editingTicker, setEditingTicker] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [copiedNotebook, setCopiedNotebook] = useState(false);
+  const [downloadedNotebook, setDownloadedNotebook] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
 
+  const addTextInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
+  const downloadTimerRef = useRef<number | null>(null);
   const clearConfirmTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -139,6 +211,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         if (copyTimerRef.current !== null) {
           window.clearTimeout(copyTimerRef.current);
           copyTimerRef.current = null;
+        }
+        if (downloadTimerRef.current !== null) {
+          window.clearTimeout(downloadTimerRef.current);
+          downloadTimerRef.current = null;
         }
         if (clearConfirmTimerRef.current !== null) {
           window.clearTimeout(clearConfirmTimerRef.current);
@@ -153,13 +229,38 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     [notesMap],
   );
 
+  const effectiveMarketFilter: NotebookMarketFilter =
+    notes.length >= 2 ? marketFilter : "all";
+
+  const marketCounts = useMemo(() => {
+    let hk = 0;
+    let us = 0;
+    for (const entry of notes) {
+      if (marketForTicker(entry.ticker) === "hk") {
+        hk += 1;
+      } else {
+        us += 1;
+      }
+    }
+    return { all: notes.length, hk, us };
+  }, [notes]);
+
   const filteredNotes = useMemo(() => {
+    const byMarket =
+      effectiveMarketFilter === "all"
+        ? notes
+        : notes.filter((entry) =>
+            effectiveMarketFilter === "hk"
+              ? marketForTicker(entry.ticker) === "hk"
+              : marketForTicker(entry.ticker) !== "hk",
+          );
+
     const rawQuery = searchQuery.trim();
-    if (!rawQuery || notes.length < 2) return notes;
+    if (!rawQuery || notes.length < 2) return byMarket;
     const qLower = rawQuery.toLowerCase();
     const normalizedQueryTicker = normalizeNoteTicker(rawQuery).toLowerCase();
 
-    return notes.filter((entry) => {
+    return byMarket.filter((entry) => {
       const tickerLower = entry.ticker.toLowerCase();
       const noteLower = entry.note.toLowerCase();
       if (tickerLower.includes(qLower) || noteLower.includes(qLower)) {
@@ -173,7 +274,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
       }
       return false;
     });
-  }, [notes, searchQuery]);
+  }, [notes, effectiveMarketFilter, searchQuery]);
 
   const normalizedAddPreview = useMemo(
     () => normalizeNoteTicker(addTicker),
@@ -221,6 +322,42 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     }
   }, [notes, now]);
 
+  const handleDownloadNotebook = useCallback(() => {
+    if (notes.length === 0) return;
+    const ok = downloadPrivateNotebookMarkdown(notes, now);
+    if (!ok) return;
+    playDeskSound("tick");
+
+    if (!mountedRef.current) return;
+    setDownloadedNotebook(true);
+
+    if (typeof window !== "undefined") {
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+      }
+      downloadTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setDownloadedNotebook(false);
+        }
+        downloadTimerRef.current = null;
+      }, 2000);
+    }
+  }, [notes, now]);
+
+  const handleApplyTemplate = useCallback((prefix: string) => {
+    setAddText((prev) => applyNotebookTemplatePrefix(prev, prefix));
+    playDeskSound("tick");
+    addTextInputRef.current?.focus();
+  }, []);
+
+  const handleSelectMarketFilter = useCallback(
+    (next: NotebookMarketFilter) => {
+      setMarketFilter(next);
+      playDeskSound("tick");
+    },
+    [],
+  );
+
   const handleClearAllClick = useCallback(() => {
     if (notes.length === 0) return;
 
@@ -241,16 +378,29 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
       return;
     }
 
-    if (clearConfirmTimerRef.current !== null && typeof window !== "undefined") {
-      window.clearTimeout(clearConfirmTimerRef.current);
-      clearConfirmTimerRef.current = null;
+    if (typeof window !== "undefined") {
+      if (clearConfirmTimerRef.current !== null) {
+        window.clearTimeout(clearConfirmTimerRef.current);
+        clearConfirmTimerRef.current = null;
+      }
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+        downloadTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     }
     clearTickerNotes();
     playDeskSound("tick");
     setConfirmingClear(false);
+    setCopiedNotebook(false);
+    setDownloadedNotebook(false);
     setEditingTicker(null);
     setEditDraft("");
     setSearchQuery("");
+    setMarketFilter("all");
   }, [confirmingClear, notes.length]);
 
   const handleCancelClearAll = useCallback(() => {
@@ -298,6 +448,12 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
 
   const handleClearSearch = useCallback(() => {
     setSearchQuery("");
+    playDeskSound("tick");
+  }, []);
+
+  const handleClearAllFilters = useCallback(() => {
+    setSearchQuery("");
+    setMarketFilter("all");
     playDeskSound("tick");
   }, []);
 
@@ -388,6 +544,35 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
 
               <button
                 type="button"
+                data-testid="notebook-download-md-btn"
+                disabled={notes.length === 0}
+                onClick={handleDownloadNotebook}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50",
+                  downloadedNotebook
+                    ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                )}
+              >
+                {downloadedNotebook ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Saved .md</span>
+                  </>
+                ) : (
+                  <>
+                    <Download
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Download (.md)</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 data-testid="notebook-clear-all-btn"
                 onClick={handleClearAllClick}
                 className={cn(
@@ -438,6 +623,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
             />
 
             <input
+              ref={addTextInputRef}
               type="text"
               data-testid="notebook-add-text"
               aria-label="Private thesis note"
@@ -470,6 +656,30 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
             </button>
           </div>
 
+          {/* 1-Tap Quick-Template Starter Chips */}
+          <div
+            data-testid="notebook-template-chips"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            <span
+              className="shrink-0 text-[11px] font-medium"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Quick starters:
+            </span>
+            {NOTEBOOK_TEMPLATE_CHIPS.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                data-testid={`notebook-template-${chip.id}`}
+                onClick={() => handleApplyTemplate(chip.prefix)}
+                className="inline-flex max-w-full cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] whitespace-nowrap transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
           {addTicker.trim() || addText.length > 0 ? (
             <div
               className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-[11px]"
@@ -495,38 +705,86 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
           ) : null}
         </form>
 
-        {/* Instant Search Input (shown when >= 2 notes) */}
+        {/* Market Filter Pills + Instant Search Input (shown when >= 2 notes) */}
         {notes.length >= 2 ? (
-          <div className="al-print-hide print:hidden relative flex min-w-0 max-w-full items-center">
-            <Search
-              className="pointer-events-none absolute left-3 size-3.5 shrink-0"
-              style={{ color: "var(--al-on-surface-muted)" }}
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              data-testid="notebook-search-input"
-              aria-label="Search private ticker notes"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter notes by ticker (e.g. NVDA, 0700.HK) or keyword..."
-              className={cn(
-                "h-9 w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 pl-9 pr-9 text-xs text-[var(--al-on-surface)] dark:bg-[#0f172a]",
-                "placeholder:text-[var(--al-on-surface-muted)]",
-                "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
-              )}
-            />
-            {searchQuery.length > 0 ? (
-              <button
-                type="button"
-                data-testid="notebook-search-clear"
-                aria-label="Clear search filter"
-                onClick={handleClearSearch}
-                className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
+          <div className="al-print-hide print:hidden min-w-0 max-w-full space-y-2">
+            <div
+              role="group"
+              aria-label="Filter notes by market"
+              data-testid="notebook-market-filter-group"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  {
+                    id: "all",
+                    label: `All (${marketCounts.all})`,
+                    testId: "notebook-filter-all",
+                  },
+                  {
+                    id: "hk",
+                    label: `HKEX (${marketCounts.hk})`,
+                    testId: "notebook-filter-hk",
+                  },
+                  {
+                    id: "us",
+                    label: `US (${marketCounts.us})`,
+                    testId: "notebook-filter-us",
+                  },
+                ] as const
+              ).map((pill) => {
+                const isActive = effectiveMarketFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    data-testid={pill.testId}
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectMarketFilter(pill.id)}
+                    className={cn(
+                      "inline-flex max-w-full cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                    )}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="al-print-hide print:hidden relative flex min-w-0 max-w-full items-center">
+              <Search
+                className="pointer-events-none absolute left-3 size-3.5 shrink-0"
+                style={{ color: "var(--al-on-surface-muted)" }}
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                data-testid="notebook-search-input"
+                aria-label="Search private ticker notes"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter notes by ticker (e.g. NVDA, 0700.HK) or keyword..."
+                className={cn(
+                  "h-9 w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 pl-9 pr-9 text-xs text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  "placeholder:text-[var(--al-on-surface-muted)]",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                )}
+              />
+              {searchQuery.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="notebook-search-clear"
+                  aria-label="Clear search filter"
+                  onClick={handleClearSearch}
+                  className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : null}
 
@@ -547,11 +805,13 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             <span className="min-w-0 break-words">
-              No notes matching &ldquo;{searchQuery.trim()}&rdquo;.
+              {searchQuery.trim()
+                ? <>No notes matching &ldquo;{searchQuery.trim()}&rdquo;.</>
+                : `No ${effectiveMarketFilter === "hk" ? "HKEX" : "US"} notes saved yet.`}
             </span>
             <button
               type="button"
-              onClick={handleClearSearch}
+              onClick={handleClearAllFilters}
               className="al-chip-btn print:hidden px-3 py-1 text-xs font-semibold"
             >
               Clear filter
