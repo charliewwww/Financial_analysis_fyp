@@ -26,6 +26,8 @@ import {
 
 import type { RagMetadata, SignalSource } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export interface RichSource extends SignalSource {
@@ -345,6 +347,92 @@ function parseSectionBreadcrumb(sectionPath: string | null | undefined): string[
     .filter(Boolean);
 }
 
+export interface CitationsBundleOptions {
+  filterLabel?: string;
+  verifiedOnly?: boolean;
+}
+
+/**
+ * Build a clean institutional Markdown bibliography / provenance ledger from a list
+ * of RichSource items and optional RAG retrieval metadata.
+ * Pure & deterministic: returns "" when sources is empty.
+ */
+export function buildCitationsBundleMarkdown(
+  sources: RichSource[],
+  ragMetadata?: RagMetadataInput,
+  options?: CitationsBundleOptions,
+): string {
+  if (sources.length === 0) return "";
+
+  const filterParts: string[] = [];
+  const trimmedFilterLabel = options?.filterLabel?.trim() ?? "";
+  if (trimmedFilterLabel && trimmedFilterLabel.toLowerCase() !== "all") {
+    filterParts.push(trimmedFilterLabel);
+  }
+  if (options?.verifiedOnly) {
+    filterParts.push("Verified Only");
+  }
+  const headingSuffix =
+    filterParts.length > 0 ? ` (${filterParts.join(" · ")})` : "";
+
+  const metrics = computeProvenanceMetrics(sources, ragMetadata);
+  const lines: string[] = [
+    `# Grounded Citation Provenance Ledger${headingSuffix}`,
+    "",
+    `**Verification:** ${metrics.verifiedCount}/${sources.length} verified · **PageIndex:** ${metrics.pageIndexCount} · **Hybrid RRF:** ${metrics.hybridRrfCount} · **Episodic Memory:** ${metrics.episodicMemoryCount}`,
+    "",
+  ];
+
+  sources.forEach((src, idx) => {
+    const sourceType = classifySourceType(src);
+    const retrievalMethod = normalizeRetrievalMethod(src, sourceType);
+    const verificationBadge = src.verified === false ? "Unverified" : "Grounded";
+    const domain = (src.domain ?? "").trim();
+    const published = (src.published ?? "").trim();
+    const title = (src.title ?? "").trim() || domain || "Untitled source";
+    const breadcrumbs = parseSectionBreadcrumb(src.section_path);
+    const hasPage =
+      typeof src.page_number === "number" && Number.isFinite(src.page_number);
+    const quote = (src.quote ?? src.summary ?? "")
+      .replace(/\r?\n+/g, " ")
+      .trim();
+    const validUrl = isValidHttpUrl(src.url) ? src.url.trim() : "";
+
+    const metaSegments = [`[${sourceType}]`, retrievalMethod, verificationBadge];
+    const originSegments = [domain, published].filter(Boolean);
+    if (originSegments.length > 0) {
+      metaSegments.push(originSegments.join(" · "));
+    }
+
+    lines.push(`${idx + 1}. **${title}** — ${metaSegments.join(" · ")}`);
+
+    if (breadcrumbs.length > 0 || hasPage) {
+      const locationParts: string[] = [];
+      if (breadcrumbs.length > 0) {
+        locationParts.push(breadcrumbs.join(" > "));
+      }
+      if (hasPage) {
+        locationParts.push(`p. ${src.page_number}`);
+      }
+      lines.push(`   - **Section:** ${locationParts.join(" · ")}`);
+    }
+
+    if (quote) {
+      lines.push(`   > "${quote}"`);
+    }
+
+    if (validUrl) {
+      lines.push(`   - **URL:** ${validUrl}`);
+    }
+
+    if (idx < sources.length - 1) {
+      lines.push("");
+    }
+  });
+
+  return lines.join("\n");
+}
+
 function matchInitialSourceKey(
   sources: RichSource[],
   activeSourceId?: string | null,
@@ -493,13 +581,19 @@ export function CitationDrawer({
   const isClient = useIsClient();
   const [searchQuery, setSearchQuery] = React.useState("");
   const [category, setCategory] = React.useState<ProvenanceCategory>("all");
+  const [verifiedOnly, setVerifiedOnly] = React.useState(false);
   const [copiedQuoteKey, setCopiedQuoteKey] = React.useState<string | null>(null);
+  const [copiedAll, setCopiedAll] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
+  const copyAllTimerRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     return () => {
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (copyAllTimerRef.current != null) {
+        window.clearTimeout(copyAllTimerRef.current);
       }
     };
   }, []);
@@ -591,6 +685,7 @@ export function CitationDrawer({
     const q = searchQuery.trim().toLowerCase();
     return enrichedSources.filter((item) => {
       if (category !== "all" && item.category !== category) return false;
+      if (verifiedOnly && item.src.verified === false) return false;
       if (!q) return true;
       const haystack = [
         item.src.title,
@@ -605,9 +700,10 @@ export function CitationDrawer({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [enrichedSources, category, searchQuery]);
+  }, [enrichedSources, category, verifiedOnly, searchQuery]);
 
-  const isFilterActive = category !== "all" || searchQuery.trim().length > 0;
+  const isFilterActive =
+    category !== "all" || searchQuery.trim().length > 0 || verifiedOnly;
 
   const stepList = React.useMemo(() => {
     if (
@@ -716,6 +812,44 @@ export function CitationDrawer({
           current === activeEntryKey ? null : current,
         );
         copyTimerRef.current = null;
+      }, 1800);
+    }
+  }
+
+  async function handleCopyAllCitations() {
+    if (filteredSources.length === 0) return;
+    const activeCategoryLabel =
+      category !== "all"
+        ? CATEGORY_TABS.find((t) => t.id === category)?.label
+        : undefined;
+    const trimmedSearch = searchQuery.trim();
+    const filterLabelParts = [
+      activeCategoryLabel,
+      trimmedSearch ? `Search: "${trimmedSearch}"` : undefined,
+    ].filter((part): part is string => Boolean(part));
+    const filterLabel =
+      filterLabelParts.length > 0 ? filterLabelParts.join(" · ") : undefined;
+
+    const markdown = buildCitationsBundleMarkdown(
+      filteredSources.map((entry) => entry.src),
+      isFilterActive ? undefined : ragMetadata,
+      {
+        filterLabel,
+        verifiedOnly,
+      },
+    );
+    if (!markdown) return;
+
+    const copiedOk = await copyTextToClipboard(markdown);
+    if (copiedOk) {
+      playDeskSound("tick");
+      setCopiedAll(true);
+      if (copyAllTimerRef.current != null) {
+        window.clearTimeout(copyAllTimerRef.current);
+      }
+      copyAllTimerRef.current = window.setTimeout(() => {
+        setCopiedAll(false);
+        copyAllTimerRef.current = null;
       }, 1800);
     }
   }
@@ -1022,10 +1156,43 @@ export function CitationDrawer({
 
           {/* Filter & Search controls */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="al-eyebrow">
                 All Sources ({filteredSources.length}/{sources.length})
               </span>
+
+              <button
+                type="button"
+                data-testid="citation-copy-all-btn"
+                onClick={handleCopyAllCitations}
+                disabled={filteredSources.length === 0}
+                aria-label={
+                  copiedAll
+                    ? "Copied all citations"
+                    : `Copy all ${filteredSources.length} visible citations as Markdown`
+                }
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold",
+                  "transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  filteredSources.length === 0
+                    ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-50"
+                    : copiedAll
+                      ? "cursor-pointer border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 active:scale-[0.98]"
+                      : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] active:scale-[0.98]",
+                )}
+              >
+                {copiedAll ? (
+                  <>
+                    <Check className="size-3" aria-hidden />
+                    <span>Copied all</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3" aria-hidden />
+                    <span>Copy All (.md)</span>
+                  </>
+                )}
+              </button>
             </div>
 
             <div className="relative">
@@ -1063,32 +1230,56 @@ export function CitationDrawer({
               )}
             </div>
 
-            {/* Category filter pills */}
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by source type">
-              {CATEGORY_TABS.map((tab) => {
-                const active = category === tab.id;
-                const count = categoryCounts[tab.id];
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setCategory(tab.id)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
-                      "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                      active
-                        ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)] text-[var(--al-gold)] shadow-xs"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-                    )}
-                  >
-                    <span>{tab.label}</span>
-                    <span className="tabular-nums opacity-75">{count}</span>
-                  </button>
-                );
-              })}
+            {/* Category filter pills + Verified only toggle */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by source type">
+                {CATEGORY_TABS.map((tab) => {
+                  const active = category === tab.id;
+                  const count = categoryCounts[tab.id];
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setCategory(tab.id)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                        "cursor-pointer transition-all duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        active
+                          ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)] text-[var(--al-gold)] shadow-xs"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="tabular-nums opacity-75">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                data-testid="citation-verified-only-btn"
+                aria-pressed={verifiedOnly}
+                onClick={() => {
+                  setVerifiedOnly((prev) => !prev);
+                  playDeskSound("tick");
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                  "cursor-pointer transition-all duration-150 active:scale-[0.985]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  verifiedOnly
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <ShieldCheck className="size-3" aria-hidden />
+                <span>Verified only</span>
+                <span className="tabular-nums opacity-75">{metrics.verifiedCount}</span>
+              </button>
             </div>
           </div>
 
@@ -1101,14 +1292,15 @@ export function CitationDrawer({
               <p className="mt-1 text-xs text-[var(--al-on-surface-muted)]">
                 {sources.length === 0
                   ? "No citations were attached to this analysis card."
-                  : "Adjust your search or category filter to view all provenance records."}
+                  : "Adjust your search, category, or verification filter to view all provenance records."}
               </p>
-              {(searchQuery || category !== "all") && (
+              {(searchQuery || category !== "all" || verifiedOnly) && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery("");
                     setCategory("all");
+                    setVerifiedOnly(false);
                   }}
                   className={cn(
                     "mt-3 inline-flex items-center rounded-lg border px-3 py-1.5 text-xs font-semibold",

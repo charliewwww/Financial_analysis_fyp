@@ -1,16 +1,22 @@
 "use client";
 
 import * as React from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Layers, MessageSquare } from "lucide-react";
+import { Check, Copy, Layers, MessageSquare, NotebookPen } from "lucide-react";
 
 import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   normalizeSupplyChainRipple,
   type SupplyChainRippleDirection,
 } from "@/lib/citations";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { NOISY_SUPPLY_CHAIN_ENTITIES } from "@/components/SignalCard";
 import type { ExtractedPriceLevels } from "@/lib/price-levels";
 import {
@@ -61,6 +67,118 @@ export interface ComputedFactorMatrix {
   compositeScore: number;
   compositeGrade: FactorGrade;
   rows: FactorAngleRow[];
+}
+
+export type FactorAxisFilter = "all" | "strengths" | "watch";
+
+export function filterFactorAngleRows(
+  rows: FactorAngleRow[],
+  filter: FactorAxisFilter,
+): FactorAngleRow[] {
+  if (filter === "strengths") {
+    return rows.filter((row) => row.score >= 75);
+  }
+  if (filter === "watch") {
+    return rows.filter((row) => row.score < 65);
+  }
+  return [...rows];
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function escapeMarkdownCell(text: string): string {
+  return collapseWhitespace(text).replaceAll("|", "\\|");
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const collapsed = collapseWhitespace(raw);
+  if (collapsed.length <= maxLength) return collapsed;
+  const budget = Math.max(1, maxLength - 1);
+  return `${collapsed.slice(0, budget).trimEnd()}…`;
+}
+
+/**
+ * Builds a clean institutional Markdown scorecard covering all computed factor axes
+ * and optional cross-desk tension spotlight.
+ */
+export function buildFactorMatrixMarkdown(
+  symbol: string,
+  matrix: ComputedFactorMatrix,
+  tension?: FactorTensionSummary | null,
+): string {
+  const cleanSymbol = symbol.trim().toUpperCase() || "TICKER";
+  const lines: string[] = [
+    `# ${cleanSymbol} — 6-Axis Institutional Factor Matrix (Composite ${matrix.compositeGrade} · ${matrix.compositeScore}/100)`,
+  ];
+
+  if (tension) {
+    lines.push("");
+    lines.push(`> ${collapseWhitespace(tension.badge)}: ${collapseWhitespace(tension.headline)}`);
+  }
+
+  lines.push("");
+  lines.push("| Angle | Grade | Score | Quantitative Read |");
+  lines.push("| --- | --- | --- | --- |");
+  for (const row of matrix.rows) {
+    lines.push(
+      `| ${escapeMarkdownCell(row.label)} | ${escapeMarkdownCell(row.grade)} | ${row.score}/100 | ${escapeMarkdownCell(row.read)} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Builds a single-line private ticker notebook summary capped strictly at
+ * `TICKER_NOTE_MAX_LENGTH` (200 chars), truncated cleanly with `…` if needed.
+ */
+export function buildFactorMatrixNoteSummary(
+  symbol: string,
+  matrix: ComputedFactorMatrix,
+  tension?: FactorTensionSummary | null,
+): string {
+  const cleanSymbol = symbol.trim().toUpperCase();
+  const prefix = `[6-Axis · ${matrix.compositeGrade} ${matrix.compositeScore}/100]`;
+  if (!matrix.rows.length) {
+    return truncateToNoteLimit(
+      cleanSymbol ? `${prefix} ${cleanSymbol}` : prefix,
+      TICKER_NOTE_MAX_LENGTH,
+    );
+  }
+
+  const byScoreDesc = [...matrix.rows].sort((a, b) => b.score - a.score);
+  const byScoreAsc = [...matrix.rows].sort((a, b) => a.score - b.score);
+  const strongest = byScoreDesc[0];
+  let weakest = byScoreAsc[0];
+  if (weakest.id === strongest.id && byScoreAsc.length > 1) {
+    weakest = byScoreAsc.find((row) => row.id !== strongest.id) ?? weakest;
+  }
+
+  const bodyParts: string[] = [];
+  if (weakest.id !== strongest.id) {
+    bodyParts.push(
+      `Best: ${strongest.label} (${strongest.grade} ${strongest.score}) · Weakest: ${weakest.label} (${weakest.grade} ${weakest.score})`,
+    );
+  } else {
+    bodyParts.push(`Top: ${strongest.label} (${strongest.grade} ${strongest.score})`);
+  }
+
+  if (tension?.headline) {
+    const cleanHeadline = collapseWhitespace(tension.headline);
+    if (cleanHeadline) {
+      bodyParts.push(cleanHeadline);
+    }
+  }
+
+  return truncateToNoteLimit(
+    `${prefix} ${bodyParts.join(" · ")}`,
+    TICKER_NOTE_MAX_LENGTH,
+  );
 }
 
 export interface FactorAngleMatrixProps {
@@ -913,10 +1031,43 @@ export function FactorAngleMatrix({
   currencyPrefix,
   ecosystemPeers,
 }: FactorAngleMatrixProps) {
-  const [activeAngleId, setActiveAngleId] = useState<FactorAngleId | null>(null);
+  const symbol = ticker.trim().toUpperCase();
+  const [activeAngleState, setActiveAngleState] = useState<{
+    symbol: string;
+    angleId: FactorAngleId | null;
+  }>({ symbol, angleId: null });
+  const [axisFilterState, setAxisFilterState] = useState<{
+    symbol: string;
+    filter: FactorAxisFilter;
+  }>({ symbol, filter: "all" });
+  const [copiedSymbol, setCopiedSymbol] = useState<string | null>(null);
+  const [savedNoteSymbol, setSavedNoteSymbol] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const magneticAngleProps = useMagneticPointerProps<HTMLDivElement>();
 
-  const symbol = ticker.trim().toUpperCase();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const activeAngleId =
+    activeAngleState.symbol === symbol ? activeAngleState.angleId : null;
+  const axisFilter: FactorAxisFilter =
+    axisFilterState.symbol === symbol ? axisFilterState.filter : "all";
+  const isCopied = copiedSymbol === symbol;
+  const isSavedNote = savedNoteSymbol === symbol;
 
   const matrix = useMemo(
     () =>
@@ -938,7 +1089,65 @@ export function FactorAngleMatrix({
     [matrix, symbol],
   );
 
+  const strengthsCount = useMemo(
+    () => (matrix ? filterFactorAngleRows(matrix.rows, "strengths").length : 0),
+    [matrix],
+  );
+
+  const watchCount = useMemo(
+    () => (matrix ? filterFactorAngleRows(matrix.rows, "watch").length : 0),
+    [matrix],
+  );
+
+  const visibleRows = useMemo(
+    () => (matrix ? filterFactorAngleRows(matrix.rows, axisFilter) : []),
+    [matrix, axisFilter],
+  );
+
   if (!matrix) return null;
+
+  function handleSelectFilter(nextFilter: FactorAxisFilter) {
+    setAxisFilterState({ symbol, filter: nextFilter });
+    playDeskSound("tick");
+  }
+
+  async function handleCopyScorecard() {
+    if (!matrix) return;
+    const markdown = buildFactorMatrixMarkdown(symbol, matrix, tension);
+    const copiedOk = await copyTextToClipboard(markdown);
+    if (!copiedOk || !mountedRef.current) return;
+    playDeskSound("tick");
+    const targetSymbol = symbol;
+    setCopiedSymbol(targetSymbol);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedSymbol((current) => (current === targetSymbol ? null : current));
+      }
+      copyTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleSaveToNote() {
+    if (!matrix || !symbol) return;
+    const noteSummary = buildFactorMatrixNoteSummary(symbol, matrix, tension);
+    const saved = saveTickerNote(symbol, noteSummary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetSymbol = symbol;
+    setSavedNoteSymbol(targetSymbol);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteSymbol((current) => (current === targetSymbol ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
+  }
 
   function handleAskTension() {
     if (!tension) return;
@@ -950,7 +1159,7 @@ export function FactorAngleMatrix({
   }
 
   function handleInspectRow(row: FactorAngleRow) {
-    setActiveAngleId(row.id);
+    setActiveAngleState({ symbol, angleId: row.id });
     if (typeof document !== "undefined") {
       for (const targetId of row.targetIds) {
         const target = document.getElementById(targetId);
@@ -962,6 +1171,32 @@ export function FactorAngleMatrix({
     }
     openEvidenceChat({ ticker: symbol, cardId: row.cardId });
   }
+
+  const filterOptions: ReadonlyArray<{
+    id: FactorAxisFilter;
+    testId: string;
+    label: string;
+    title: string;
+  }> = [
+    {
+      id: "all",
+      testId: "factor-filter-all",
+      label: `All (${matrix.rows.length})`,
+      title: `Show all ${matrix.rows.length} institutional factor axes`,
+    },
+    {
+      id: "strengths",
+      testId: "factor-filter-strengths",
+      label: `Strengths (${strengthsCount})`,
+      title: "Focus on high-conviction axes scoring 75 or higher",
+    },
+    {
+      id: "watch",
+      testId: "factor-filter-watch",
+      label: `Watchlist Risks (${watchCount})`,
+      title: "Focus on watchlist risk axes scoring below 65",
+    },
+  ];
 
   return (
     <section
@@ -993,14 +1228,62 @@ export function FactorAngleMatrix({
           </p>
         </div>
 
-        <span
-          data-testid="factor-composite-grade"
-          className="inline-block shrink-0 rounded-full border px-3 py-1 font-mono text-xs font-bold tabular-nums"
-          style={gradePillStyle(matrix.compositeGrade)}
-        >
-          <span>Composite {matrix.compositeGrade}</span>
-          <span className="opacity-75">{" · "}{matrix.compositeScore}/100</span>
-        </span>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <span
+            data-testid="factor-composite-grade"
+            className="inline-block max-w-full shrink-0 rounded-full border px-3 py-1 font-mono text-xs font-bold tabular-nums"
+            style={gradePillStyle(matrix.compositeGrade)}
+          >
+            <span>Composite {matrix.compositeGrade}</span>
+            <span className="opacity-75">{" · "}{matrix.compositeScore}/100</span>
+          </span>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden">
+            <button
+              type="button"
+              data-testid="factor-matrix-copy-btn"
+              data-copied={isCopied ? "true" : "false"}
+              onClick={() => void handleCopyScorecard()}
+              title={`Copy ${symbol} 6-axis institutional factor matrix as Markdown`}
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isCopied &&
+                  "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-300",
+              )}
+            >
+              {isCopied ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy Scorecard"}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="factor-matrix-save-note-btn"
+              data-saved={isSavedNote ? "true" : "false"}
+              onClick={handleSaveToNote}
+              title={`Save ${symbol} 6-axis factor summary to private ticker notebook`}
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isSavedNote &&
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {isSavedNote ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{isSavedNote ? "Saved" : "Save to Note"}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Cross-Desk Disagreement Spotlight + 1-Click Co-Pilot Debate Launch */}
@@ -1079,6 +1362,48 @@ export function FactorAngleMatrix({
         </div>
       ) : null}
 
+      {/* 1-Click Axis Focus Filter */}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 print:hidden">
+        <div
+          data-testid="factor-matrix-filter-group"
+          role="group"
+          aria-label="Filter factor axes"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {filterOptions.map((option) => {
+            const active = axisFilter === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                data-testid={option.testId}
+                data-active={active ? "true" : "false"}
+                aria-pressed={active}
+                title={option.title}
+                onClick={() => handleSelectFilter(option.id)}
+                className={cn(
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  active
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <span>{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {axisFilter !== "all" ? (
+          <span
+            className="font-mono text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Showing {visibleRows.length} of {matrix.rows.length} axes
+          </span>
+        ) : null}
+      </div>
+
       {/* 6-Row Matrix */}
       <div
         className="overflow-hidden rounded-2xl border p-1.5 sm:p-2"
@@ -1087,132 +1412,163 @@ export function FactorAngleMatrix({
           background: "var(--al-surface-elevated)",
         }}
       >
-        {/* Desktop Column Labels */}
-        <div
-          className="hidden px-4 pb-2 pt-1 text-[10px] font-bold uppercase tracking-wider sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3"
-          style={{
-            color: "var(--al-on-surface-muted)",
-          }}
-          aria-hidden="true"
-        >
-          <span>Angle</span>
-          <span>Grade &amp; Score</span>
-          <span>Strength</span>
-          <span>Quantitative Read</span>
-          <span className="text-right print:hidden">Action</span>
-        </div>
+        {visibleRows.length === 0 ? (
+          <div
+            data-testid="factor-filter-empty-state"
+            className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-6 text-center"
+          >
+            <p className="text-xs font-semibold text-foreground">
+              {axisFilter === "watch"
+                ? `No watchlist risk axes scoring below 65 for ${symbol}.`
+                : `No strength axes scoring 75 or higher for ${symbol}.`}
+            </p>
+            <p
+              className="max-w-md text-xs leading-5"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {axisFilter === "watch"
+                ? `All ${matrix.rows.length} institutional axes hold 65/100 or above.`
+                : `None of the ${matrix.rows.length} institutional axes currently clear the ≥75 strength threshold.`}
+            </p>
+            <button
+              type="button"
+              data-testid="factor-filter-reset-btn"
+              onClick={() => handleSelectFilter("all")}
+              className="mt-1 inline-flex max-w-full shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            >
+              Show all {matrix.rows.length} axes
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Desktop Column Labels */}
+            <div
+              className="hidden px-4 pb-2 pt-1 text-[10px] font-bold uppercase tracking-wider sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3"
+              style={{
+                color: "var(--al-on-surface-muted)",
+              }}
+              aria-hidden="true"
+            >
+              <span>Angle</span>
+              <span>Grade &amp; Score</span>
+              <span>Strength</span>
+              <span>Quantitative Read</span>
+              <span className="text-right print:hidden">Action</span>
+            </div>
 
-        <div className="space-y-1.5">
-          {matrix.rows.map((row) => {
-            const highlighted = activeAngleId === row.id;
-            return (
-              <div
-                key={row.id}
-                data-testid={`factor-row-${row.id}`}
-                data-grade={row.grade}
-                data-score={row.score}
-                {...magneticAngleProps}
-                className={cn(
-                  "al-magnetic-card flex min-w-0 max-w-full flex-col gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 transition-colors sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3 sm:px-4",
-                  highlighted && "border-[var(--al-gold)]/55 bg-[var(--al-surface)]",
-                )}
-              >
-                {/* Row top line on mobile / Angle column on desktop */}
-                <div className="flex items-center justify-between gap-2 sm:contents">
-                  <button
-                    type="button"
-                    onClick={() => handleInspectRow(row)}
-                    className="min-w-0 cursor-pointer text-left text-xs font-semibold text-foreground transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:underline"
-                    title={`Inspect ${row.label} section`}
-                  >
-                    {row.label}
-                  </button>
-
-                  {/* Grade & Score */}
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <span
-                      data-testid={`factor-grade-${row.id}`}
-                      className="inline-flex min-w-[28px] justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
-                      style={gradePillStyle(row.grade)}
-                    >
-                      {row.grade}
-                    </span>
-                    <span
-                      className="font-mono text-[11px] font-semibold tabular-nums"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      {row.score}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Progress Bar */}
-                <div
-                  className="h-1.5 w-full overflow-hidden rounded-full"
-                  style={{ background: "var(--al-bar-track)" }}
-                  role="progressbar"
-                  aria-label={`${row.label} score`}
-                  aria-valuenow={row.score}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
+            <div className="space-y-1.5">
+              {visibleRows.map((row) => {
+                const highlighted = activeAngleId === row.id;
+                return (
                   <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${row.score}%`,
-                      backgroundColor: progressBarColor(row.score),
-                    }}
-                  />
-                </div>
-
-                {/* 1-Line Quantitative Read + Action triggers */}
-                <div className="flex min-w-0 items-center justify-between gap-2 sm:contents">
-                  <button
-                    type="button"
-                    onClick={() => handleInspectRow(row)}
-                    className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs leading-5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:underline print:whitespace-normal print:overflow-visible"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                    title={row.read}
+                    key={row.id}
+                    data-testid={`factor-row-${row.id}`}
+                    data-grade={row.grade}
+                    data-score={row.score}
+                    {...magneticAngleProps}
+                    className={cn(
+                      "al-magnetic-card flex min-w-0 max-w-full flex-col gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 transition-colors sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3 sm:px-4",
+                      highlighted && "border-[var(--al-gold)]/55 bg-[var(--al-surface)]",
+                    )}
                   >
-                    {row.read}
-                  </button>
-
-                  <div className="flex shrink-0 items-center justify-end gap-1.5 print:hidden">
-                    {row.id === "supply-chain" ? (
-                      <Link
-                        href="/supply-chain"
-                        data-testid="factor-supply-chain-map-link"
-                        title={`Simulate ${symbol} shock in Supply Chain Map`}
-                        className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
-                        style={{
-                          borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                          background: "var(--al-surface)",
-                          color: "var(--al-gold)",
-                        }}
+                    {/* Row top line on mobile / Angle column on desktop */}
+                    <div className="flex items-center justify-between gap-2 sm:contents">
+                      <button
+                        type="button"
+                        onClick={() => handleInspectRow(row)}
+                        className="min-w-0 cursor-pointer text-left text-xs font-semibold text-foreground transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:underline"
+                        title={`Inspect ${row.label} section`}
                       >
-                        Map →
-                      </Link>
-                    ) : null}
+                        {row.label}
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => openEvidenceChat({ ticker: symbol, cardId: row.cardId })}
-                      aria-label={`Ask Evidence Chat about ${row.label} for ${symbol}`}
-                      className="inline-flex shrink-0 cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
-                      style={{
-                        borderColor: "var(--al-outline)",
-                        background: "var(--al-surface)",
-                        color: "var(--al-on-surface-muted)",
-                      }}
+                      {/* Grade & Score */}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          data-testid={`factor-grade-${row.id}`}
+                          className="inline-flex min-w-[28px] justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                          style={gradePillStyle(row.grade)}
+                        >
+                          {row.grade}
+                        </span>
+                        <span
+                          className="font-mono text-[11px] font-semibold tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {row.score}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Progress Bar */}
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ background: "var(--al-bar-track)" }}
+                      role="progressbar"
+                      aria-label={`${row.label} score`}
+                      aria-valuenow={row.score}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
                     >
-                      Ask →
-                    </button>
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${row.score}%`,
+                          backgroundColor: progressBarColor(row.score),
+                        }}
+                      />
+                    </div>
+
+                    {/* 1-Line Quantitative Read + Action triggers */}
+                    <div className="flex min-w-0 items-center justify-between gap-2 sm:contents">
+                      <button
+                        type="button"
+                        onClick={() => handleInspectRow(row)}
+                        className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs leading-5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:underline print:whitespace-normal print:overflow-visible"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                        title={row.read}
+                      >
+                        {row.read}
+                      </button>
+
+                      <div className="flex shrink-0 items-center justify-end gap-1.5 print:hidden">
+                        {row.id === "supply-chain" ? (
+                          <Link
+                            href="/supply-chain"
+                            data-testid="factor-supply-chain-map-link"
+                            title={`Simulate ${symbol} shock in Supply Chain Map`}
+                            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                            style={{
+                              borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+                              background: "var(--al-surface)",
+                              color: "var(--al-gold)",
+                            }}
+                          >
+                            Map →
+                          </Link>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          onClick={() => openEvidenceChat({ ticker: symbol, cardId: row.cardId })}
+                          aria-label={`Ask Evidence Chat about ${row.label} for ${symbol}`}
+                          className="inline-flex shrink-0 cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                          style={{
+                            borderColor: "var(--al-outline)",
+                            background: "var(--al-surface)",
+                            color: "var(--al-on-surface-muted)",
+                          }}
+                        >
+                          Ask →
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </section>
   );
