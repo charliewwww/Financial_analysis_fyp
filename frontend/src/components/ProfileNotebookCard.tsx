@@ -632,7 +632,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               onChange={(e) => setAddText(e.target.value)}
               placeholder="Private entry trigger, thesis, or anti-panic rule..."
               className={cn(
-                "h-9 w-full min-w-0 flex-1 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-xs text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                "h-9 min-h-9 w-full min-w-0 shrink-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-xs text-[var(--al-on-surface)] sm:flex-1 sm:shrink dark:bg-[#161e2e]",
                 "placeholder:text-[var(--al-on-surface-muted)]",
                 "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
               )}

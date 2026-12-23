@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Calculator,
   Check,
+  Copy,
   ImageDown,
   Receipt,
   TrendingDown,
@@ -26,9 +27,12 @@ import {
   downloadPerformanceProofShareCardPng,
   formatHktDateStamp,
 } from "@/lib/share-card-export";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export type PositionSlicePct = 10 | 20 | 33;
+
+export type SimCallSubset = "all" | "bullish" | "high_conviction";
 
 export interface PaperEquitySimInput {
   calls: readonly PerformanceCall[];
@@ -37,6 +41,16 @@ export interface PaperEquitySimInput {
   includeFees: boolean;
   broker: BrokerFeeProfileId;
   market: "us" | "hk";
+  subset?: SimCallSubset;
+}
+
+export interface PaperEquityReportMarkdownInput {
+  result: PaperEquitySimResult;
+  market: "us" | "hk";
+  subset: SimCallSubset;
+  positionSlicePct: PositionSlicePct;
+  includeFees: boolean;
+  brokerLabel: string;
 }
 
 export interface PaperEquitySimResult {
@@ -66,6 +80,7 @@ type SimulatableCall = PerformanceCall & {
   benchmark_return_pct?: number | null;
   benchmark_return?: number | null;
   signal?: string | null;
+  action?: string | null;
   date?: string | null;
   hit?: boolean | null;
 };
@@ -100,6 +115,70 @@ const CAPITAL_PRESETS: Record<
 };
 
 const SLICE_PRESETS: readonly PositionSlicePct[] = [10, 20, 33];
+
+const SUBSET_OPTIONS: readonly {
+  id: SimCallSubset;
+  pillLabel: string;
+  reportLabel: string;
+}[] = [
+  { id: "all", pillLabel: "All Calls", reportLabel: "All Directional" },
+  { id: "bullish", pillLabel: "Bullish Only", reportLabel: "Bullish Only" },
+  {
+    id: "high_conviction",
+    pillLabel: "High Conv ≥4",
+    reportLabel: "High Conviction ≥4",
+  },
+];
+
+const SUBSET_REPORT_LABELS: Record<SimCallSubset, string> = {
+  all: "All Directional",
+  bullish: "Bullish Only",
+  high_conviction: "High Conviction ≥4",
+};
+
+function normalizeCallDirection(call: SimulatableCall): string {
+  return String(call.direction ?? call.signal ?? call.action ?? "")
+    .trim()
+    .toUpperCase();
+}
+
+function isEligibleDirectionalCall(call: SimulatableCall): boolean {
+  if (extractRawReturnPct(call) === null) return false;
+  const label = normalizeCallDirection(call);
+  return UP_DIRECTIONS.has(label) || DOWN_DIRECTIONS.has(label);
+}
+
+/**
+ * Pure subset filter for the Paper-Equity Track Record Simulator.
+ * - `"all"`: returns all calls unchanged.
+ * - `"bullish"`: keeps calls whose normalized direction (`direction` / `signal` / `action`)
+ *   is in `UP_DIRECTIONS` (`BULLISH`, `BUY`, `LONG`).
+ * - `"high_conviction"`: keeps directional calls with numeric `conviction >= 4`.
+ */
+export function filterCallsForSubset(
+  calls: readonly PerformanceCall[],
+  subset: SimCallSubset,
+): PerformanceCall[] {
+  if (subset === "all") {
+    return [...calls];
+  }
+  return calls.filter((rawCall) => {
+    const call = rawCall as SimulatableCall;
+    const direction = normalizeCallDirection(call);
+    if (subset === "bullish") {
+      return UP_DIRECTIONS.has(direction);
+    }
+    const isDirectional =
+      UP_DIRECTIONS.has(direction) || DOWN_DIRECTIONS.has(direction);
+    const conviction = call.conviction;
+    return (
+      isDirectional &&
+      typeof conviction === "number" &&
+      Number.isFinite(conviction) &&
+      conviction >= 4
+    );
+  });
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -155,6 +234,7 @@ function parseTimestampMs(raw: string): number {
  */
 export function computePaperEquitySimulation(
   input: PaperEquitySimInput,
+  subsetArg?: SimCallSubset,
 ): PaperEquitySimResult {
   const {
     calls,
@@ -165,6 +245,9 @@ export function computePaperEquitySimulation(
     market,
   } = input;
 
+  const activeSubset: SimCallSubset = subsetArg ?? input.subset ?? "all";
+  const scopedCalls = filterCallsForSubset(calls, activeSubset);
+
   const safeStartingCapital =
     Number.isFinite(startingCapital) && startingCapital > 0
       ? startingCapital
@@ -172,14 +255,12 @@ export function computePaperEquitySimulation(
 
   const eligible: NormalizedSimCall[] = [];
 
-  for (let index = 0; index < calls.length; index += 1) {
-    const call = calls[index] as SimulatableCall;
+  for (let index = 0; index < scopedCalls.length; index += 1) {
+    const call = scopedCalls[index] as SimulatableCall;
     const rawReturnPct = extractRawReturnPct(call);
     if (rawReturnPct === null) continue;
 
-    const label = String(call.direction ?? call.signal ?? "")
-      .trim()
-      .toUpperCase();
+    const label = normalizeCallDirection(call);
 
     let directionalReturnPct: number;
     if (UP_DIRECTIONS.has(label)) {
@@ -391,6 +472,65 @@ function polarityColor(value: number | null): string {
 }
 
 /**
+ * Pure Markdown report builder for 1-click clipboard sharing to Notion, Slack, or WhatsApp.
+ */
+export function buildPaperEquityReportMarkdown({
+  result,
+  market,
+  subset,
+  positionSlicePct,
+  includeFees,
+  brokerLabel,
+}: PaperEquityReportMarkdownInput): string {
+  const currencyPrefix: "$" | "HK$" = market === "hk" ? "HK$" : "$";
+  const marketCode = market === "hk" ? "HKEX" : "US";
+  const benchmarkSymbol = market === "hk" ? "^HSI" : "SPY";
+  const subsetLabel = SUBSET_REPORT_LABELS[subset];
+  const winRatePct =
+    result.eligibleCount > 0
+      ? Math.round((result.winsCount / result.eligibleCount) * 100)
+      : 0;
+  const callsUnit = result.eligibleCount === 1 ? "call" : "calls";
+
+  const feeDragLine = includeFees
+    ? `Included (${brokerLabel} · Est. ${formatFeeMoney(result.totalEstFees, currencyPrefix)})`
+    : `Excluded (Gross paper · ${brokerLabel})`;
+
+  const benchmarkValue =
+    result.benchmarkReturnPct !== null && result.benchmarkEndingEquity !== null
+      ? `${formatSignedPct(result.benchmarkReturnPct)} (${formatWholeMoney(result.benchmarkEndingEquity, currencyPrefix)})`
+      : "Unavailable";
+
+  const alphaValue =
+    result.alphaReturnPct !== null && result.alphaPnl !== null
+      ? `${formatSignedPct(result.alphaReturnPct)} (${formatSignedWholeMoney(result.alphaPnl, currencyPrefix)})`
+      : "Unavailable";
+
+  return [
+    "# MarketPulse Paper-Equity Track Record Simulation",
+    "",
+    `- **Market:** ${marketCode} (\`${benchmarkSymbol}\` benchmark)`,
+    `- **Subset Filter:** ${subsetLabel}`,
+    `- **Starting Capital:** ${formatWholeMoney(result.startingCapital, currencyPrefix)}`,
+    `- **Position Slice:** ${positionSlicePct}% per call`,
+    `- **Broker Fee Drag:** ${feeDragLine}`,
+    "",
+    "## Simulation Results",
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Ending Equity | ${formatWholeMoney(result.endingEquity, currencyPrefix)} (${formatSignedWholeMoney(result.netPnl, currencyPrefix)}) |`,
+    `| Net Return | ${formatSignedPct(result.netReturnPct)} |`,
+    `| Benchmark Return (${benchmarkSymbol}) | ${benchmarkValue} |`,
+    `| Alpha vs ${benchmarkSymbol} | ${alphaValue} |`,
+    `| Win / Loss | ${result.winsCount}W / ${result.lossesCount}L (${winRatePct}% · ${result.eligibleCount} scored ${callsUnit}) |`,
+    `| Max Drawdown | ${formatDrawdownPct(result.maxDrawdownPct)} |`,
+    "",
+    "> Illustrative fixed-slice paper simulation on audited historical calls — not live brokerage execution or financial advice.",
+  ].join("\n");
+}
+
+/**
  * Interactive Paper-Equity Track Record Simulator.
  * Lets traders test starting capital, fixed-slice position sizing, and real
  * broker fee drag against SPY / ^HSI across the currently active /performance slice.
@@ -413,8 +553,11 @@ export function PerformanceEquitySimulator({
   const [positionSlicePct, setPositionSlicePct] =
     useState<PositionSlicePct>(20);
   const [includeFees, setIncludeFees] = useState<boolean>(false);
+  const [subset, setSubset] = useState<SimCallSubset>("all");
   const [shareSaved, setShareSaved] = useState<boolean>(false);
+  const [reportCopied, setReportCopied] = useState<boolean>(false);
   const shareTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -424,6 +567,10 @@ export function PerformanceEquitySimulator({
       if (shareTimerRef.current !== null) {
         window.clearTimeout(shareTimerRef.current);
         shareTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -436,6 +583,18 @@ export function PerformanceEquitySimulator({
       ? capitalSelection.amount
       : presets[0].amount;
 
+  const subsetCounts = useMemo<Record<SimCallSubset, number>>(() => {
+    const eligibleAll = calls.filter((call) =>
+      isEligibleDirectionalCall(call as SimulatableCall),
+    );
+    return {
+      all: eligibleAll.length,
+      bullish: filterCallsForSubset(eligibleAll, "bullish").length,
+      high_conviction: filterCallsForSubset(eligibleAll, "high_conviction")
+        .length,
+    };
+  }, [calls]);
+
   const simulation = useMemo(
     () =>
       computePaperEquitySimulation({
@@ -445,6 +604,7 @@ export function PerformanceEquitySimulator({
         includeFees,
         broker: brokerProfile,
         market,
+        subset,
       }),
     [
       calls,
@@ -453,10 +613,11 @@ export function PerformanceEquitySimulator({
       includeFees,
       brokerProfile,
       market,
+      subset,
     ],
   );
 
-  if (simulation.eligibleCount < 2) {
+  if (subsetCounts.all < 2) {
     return null;
   }
 
@@ -507,9 +668,47 @@ export function PerformanceEquitySimulator({
     setIncludeFees((prev) => !prev);
   };
 
+  const handleSelectSubset = (nextSubset: SimCallSubset) => {
+    if (subset !== nextSubset) {
+      playDeskSound("tick");
+    }
+    setSubset(nextSubset);
+  };
+
+  const handleCopyReport = async () => {
+    if (simulation.eligibleCount === 0) return;
+    const markdown = buildPaperEquityReportMarkdown({
+      result: simulation,
+      market,
+      subset,
+      positionSlicePct,
+      includeFees,
+      brokerLabel,
+    });
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setReportCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setReportCopied(false);
+      }
+    }, 2000);
+  };
+
   const handleShareProofCard = async () => {
+    if (simulation.eligibleCount === 0) return;
+    const baseMarketLabel = market === "hk" ? "HKEX Equities" : "US Equities";
+    const marketLabel =
+      subset === "all"
+        ? baseMarketLabel
+        : `${baseMarketLabel} · ${SUBSET_REPORT_LABELS[subset]}`;
     const ok = await downloadPerformanceProofShareCardPng({
-      marketLabel: market === "hk" ? "HKEX Equities" : "US Equities",
+      marketLabel,
       benchmarkLabel: benchmarkSymbol,
       currencyPrefix,
       startingCapital: simulation.startingCapital,
@@ -581,7 +780,8 @@ export function PerformanceEquitySimulator({
                 color: "var(--al-on-surface-muted)",
               }}
             >
-              {simulation.eligibleCount} scored calls
+              {simulation.eligibleCount} scored{" "}
+              {simulation.eligibleCount === 1 ? "call" : "calls"}
             </span>
           </div>
           <h2 className="text-base font-bold text-[var(--al-on-surface)] sm:text-lg">
@@ -621,13 +821,46 @@ export function PerformanceEquitySimulator({
 
           <button
             type="button"
+            data-testid="perf-sim-copy-btn"
+            disabled={simulation.eligibleCount === 0}
+            onClick={() => {
+              void handleCopyReport();
+            }}
+            title="Copy Markdown simulation report for Notion, Slack, or WhatsApp"
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
+              reportCopied
+                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-500/50 dark:bg-emerald-950/80 dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+            )}
+          >
+            {reportCopied ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied Report</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Report</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="perf-sim-share-card-btn"
+            disabled={simulation.eligibleCount === 0}
             onClick={() => {
               void handleShareProofCard();
             }}
             title="Export 1200×630 Retina Track Record Proof Card PNG"
             className={cn(
-              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
               shareSaved
                 ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/50 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors dark:border-emerald-500/50 dark:bg-emerald-950/80 dark:text-emerald-300"
                 : "al-chip-btn",
@@ -652,58 +885,114 @@ export function PerformanceEquitySimulator({
         </div>
       </div>
 
-      {/* Controls Strip: Starting Capital & Position Slice Presets */}
-      <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 px-3 py-2.5 print:hidden">
-        <div
-          role="group"
-          aria-label="Starting capital presets"
-          className="flex min-w-0 flex-wrap items-center gap-1.5"
-        >
-          <span className="al-eyebrow mr-1 shrink-0">Starting Capital</span>
-          {presets.map((preset) => {
-            const isActive = startingCapital === preset.amount;
-            return (
-              <button
-                key={preset.testId}
-                type="button"
-                data-testid={preset.testId}
-                aria-pressed={isActive}
-                data-active={isActive}
-                onClick={() => handleSelectCapital(preset.amount)}
-                className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              >
-                {preset.label}
-              </button>
-            );
-          })}
+      {/* Controls Strip: Starting Capital, Position Slice & Call Subset Filter */}
+      <div className="al-print-hide min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 px-3 py-2.5 print:hidden">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3">
+          <div
+            role="group"
+            aria-label="Starting capital presets"
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
+          >
+            <span className="al-eyebrow mr-1 shrink-0">Starting Capital</span>
+            {presets.map((preset) => {
+              const isActive = startingCapital === preset.amount;
+              return (
+                <button
+                  key={preset.testId}
+                  type="button"
+                  data-testid={preset.testId}
+                  aria-pressed={isActive}
+                  data-active={isActive}
+                  onClick={() => handleSelectCapital(preset.amount)}
+                  className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Position slice per call"
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
+          >
+            <span className="al-eyebrow mr-1 shrink-0">Slice / Call</span>
+            {SLICE_PRESETS.map((slice) => {
+              const isActive = positionSlicePct === slice;
+              return (
+                <button
+                  key={slice}
+                  type="button"
+                  data-testid={`perf-sim-slice-${slice}`}
+                  aria-pressed={isActive}
+                  data-active={isActive}
+                  onClick={() => handleSelectSlice(slice)}
+                  className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  {slice}%
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div
           role="group"
-          aria-label="Position slice per call"
-          className="flex min-w-0 flex-wrap items-center gap-1.5"
+          aria-label="Call subset filter"
+          data-testid="perf-sim-subset-group"
+          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/60 pt-2.5 print:hidden"
         >
-          <span className="al-eyebrow mr-1 shrink-0">Slice / Call</span>
-          {SLICE_PRESETS.map((slice) => {
-            const isActive = positionSlicePct === slice;
+          <span className="al-eyebrow mr-1 shrink-0">Call Subset</span>
+          {SUBSET_OPTIONS.map((opt) => {
+            const isActive = subset === opt.id;
+            const count = subsetCounts[opt.id];
             return (
               <button
-                key={slice}
+                key={opt.id}
                 type="button"
-                data-testid={`perf-sim-slice-${slice}`}
+                data-testid={`perf-sim-subset-${opt.id}`}
                 aria-pressed={isActive}
                 data-active={isActive}
-                onClick={() => handleSelectSlice(slice)}
-                className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                onClick={() => handleSelectSubset(opt.id)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                )}
               >
-                {slice}%
+                <span>{opt.pillLabel}</span>{" "}
+                <span className="font-mono text-[11px] tabular-nums opacity-85">
+                  ({count})
+                </span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* 4 AnimatedNumber KPI Tiles */}
+      {simulation.eligibleCount === 0 ? (
+        <div
+          data-testid="perf-sim-empty-subset"
+          role="status"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-4 py-4 text-sm text-[var(--al-on-surface-muted)]"
+        >
+          <p className="min-w-0 leading-relaxed">
+            No resolved calls match this subset — switch back to All Calls
+          </p>
+          <button
+            type="button"
+            data-testid="perf-sim-empty-reset-btn"
+            onClick={() => handleSelectSubset("all")}
+            className="al-print-hide inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510] print:hidden"
+          >
+            All Calls ({subsetCounts.all})
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* 4 AnimatedNumber KPI Tiles */}
       <div className="grid min-w-0 grid-cols-2 gap-2.5 lg:grid-cols-4">
         {/* Tile 1: Simulated Equity */}
         <div
@@ -911,7 +1200,9 @@ export function PerformanceEquitySimulator({
                 />
               )}
               <span>
-                MarketPulse Paper{includeFees ? " (Net of Est. Fees)" : " (Gross)"}
+                MarketPulse Paper
+                {subset !== "all" ? ` · ${SUBSET_REPORT_LABELS[subset]}` : ""}
+                {includeFees ? " (Net of Est. Fees)" : " (Gross)"}
               </span>
             </span>
             <span
@@ -985,6 +1276,8 @@ export function PerformanceEquitySimulator({
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* Honest Transparent Footnote */}
       <p

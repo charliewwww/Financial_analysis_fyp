@@ -22,9 +22,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildBuyCheckNoteSnippet,
+  buildBuyCheckVerdictMarkdown,
   BuyRealityCheckModal,
   computePreBuyPortfolioImpact,
   evaluateBuyRealityCheck,
+  mergeBuyCheckNoteSnippet,
   PORTFOLIO_HOLDINGS_STORAGE_KEY,
 } from "@/components/BuyRealityCheckModal";
 import * as deskAudio from "@/lib/desk-audio";
@@ -47,6 +50,13 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import * as tearSheet from "@/lib/tear-sheet";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   clearTradeJournal,
   readTradeJournal,
@@ -121,6 +131,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   clearAllLevelAlerts();
   clearPinnedTickers();
+  clearTickerNotes();
   clearTradeJournal();
   const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
     await import("@/components/TickerBoard");
@@ -135,6 +146,7 @@ afterEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
   clearPinnedTickers();
+  clearTickerNotes();
   clearTradeJournal();
   document.body.style.overflow = "";
 });
@@ -1526,5 +1538,458 @@ describe("Cycle 91A: Your Book Impact pre-buy portfolio guard", () => {
     expect(grid?.className).toContain("sm:grid-cols-3");
     expect(strip.innerHTML).not.toContain("al-glass");
     expect(strip.innerHTML).not.toContain("backdrop-blur");
+  });
+});
+
+// ── 5. Cycle 104A: Save Verdict to Note, Copy Verdict (.md) & Dark Mode Contrast ──
+
+describe("Cycle 104A: Save Verdict to Note, Copy Verdict (.md) & Dark Mode Nudge Contrast", () => {
+  beforeEach(() => {
+    clearTickerNotes();
+    clearPortfolioState();
+    resetPersonalRiskProfile();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearTickerNotes();
+    clearPortfolioState();
+    resetPersonalRiskProfile();
+  });
+
+  it("buildBuyCheckNoteSnippet formats HK$/$ pullback limit vs GO spot, appends book-impact caution, and strictly caps <= TICKER_NOTE_MAX_LENGTH", () => {
+    // 1. HKEX WAIT_PULLBACK with pullback limit
+    const hkWait = evaluateBuyRealityCheck({
+      ticker: "0700.HK",
+      budget: 50_000,
+      spot: 356,
+      sma20: 341, // +4.4% -> caution -> WAIT_PULLBACK
+      sma50: 325,
+      stop: 318,
+      target: 394, // Pullback R:R @ 341 = (394 - 341) / (341 - 318) = 53 / 23 = 2.30:1
+      consensusSignal: "BULLISH",
+      evidencePct: 86,
+      daysToEarnings: 35,
+    });
+    expect(hkWait.verdict).toBe("WAIT_PULLBACK");
+
+    const hkSnippet = buildBuyCheckNoteSnippet({
+      result: hkWait,
+      activeLimitPrice: 341,
+      activePullbackRr: 2.3,
+    });
+    expect(hkSnippet).toBe(
+      "[Buy Check · WAIT] 0700.HK pullback limit HK$341.00 · Stop HK$318.00 · R:R 2.3:1",
+    );
+    expect(hkSnippet.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hkSnippet).not.toMatch(/[\r\n]/);
+
+    // 2. US GO defaults to spot entry, and switches to pullback limit when nudged
+    const usGo = evaluateBuyRealityCheck({
+      ticker: "NVDA",
+      budget: 5_000,
+      spot: 140,
+      sma20: 138,
+      sma50: 130,
+      stop: 130,
+      target: 165,
+      consensusSignal: "BULLISH",
+      evidencePct: 88,
+      daysToEarnings: 40,
+    });
+    expect(usGo.verdict).toBe("GO");
+
+    const usGoSpotSnippet = buildBuyCheckNoteSnippet({ result: usGo });
+    expect(usGoSpotSnippet).toBe(
+      "[Buy Check · GO] NVDA spot $140.00 · Stop $130.00 · R:R 2.5:1",
+    );
+
+    const usGoNudgedSnippet = buildBuyCheckNoteSnippet({
+      result: usGo,
+      activeLimitPrice: 137.2,
+      activePullbackRr: 3.86,
+      usePullbackLimit: true,
+    });
+    expect(usGoNudgedSnippet).toBe(
+      "[Buy Check · GO] NVDA pullback limit $137.20 · Stop $130.00 · R:R 3.9:1",
+    );
+
+    // 3. Optional book-impact caution & hard length cap
+    const cautionSnippet = buildBuyCheckNoteSnippet({
+      result: hkWait,
+      activeLimitPrice: 341,
+      activePullbackRr: 2.3,
+      portfolioImpact: {
+        isOwned: true,
+        existingShares: 200,
+        sectorLabel: "China Internet & Platform",
+        isTechClusterTicker: true,
+        currentWeightPct: 50,
+        postWeightPct: 66.7,
+        exceedsSingleNameCap: true,
+        maxSingleNameCapPct: 30,
+        currentTechClusterPct: 50,
+        postTechClusterPct: 66.7,
+        elevatesTechClusterWarning: true,
+        idleCashLocal: 20_000,
+        buyCapitalLocal: 34_100,
+        cashCovered: false,
+        cashShortfallLocal: 14_100,
+      },
+    });
+    expect(cautionSnippet).toContain("Caution:");
+    expect(cautionSnippet).toContain(">30% cap (66.7%)");
+    expect(cautionSnippet).toContain("Cash -HK$14,100");
+    expect(cautionSnippet.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // Synthetic oversized ticker forces clamp strictly <= TICKER_NOTE_MAX_LENGTH
+    const oversized = buildBuyCheckNoteSnippet({
+      result: {
+        ...hkWait,
+        ticker: "VERY-LONG-SYNTHETIC-TICKER-".repeat(8),
+      },
+      activeLimitPrice: 341,
+      activePullbackRr: 2.3,
+    });
+    expect(oversized.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(oversized.endsWith("…")).toBe(true);
+  });
+
+  it("mergeBuyCheckNoteSnippet appends custom notes with ' · ', replaces prior Buy Check blocks without spamming, and clamps <= TICKER_NOTE_MAX_LENGTH", () => {
+    const first =
+      "[Buy Check · WAIT] 0700.HK pullback limit HK$341.00 · Stop HK$318.00 · R:R 2.3:1";
+    const updated =
+      "[Buy Check · WAIT] 0700.HK pullback limit HK$321.18 · Stop HK$318.00 · R:R 22.9:1";
+
+    // Fresh note
+    expect(mergeBuyCheckNoteSnippet(null, first)).toBe(first);
+
+    // Append cleanly to existing custom thesis
+    const merged = mergeBuyCheckNoteSnippet("Core HK compounder", first);
+    expect(merged).toBe(`Core HK compounder · ${first}`);
+
+    // Idempotent repeated click
+    expect(mergeBuyCheckNoteSnippet(merged, first)).toBe(merged);
+
+    // Updating pullback limit replaces prior [Buy Check · ...] cleanly while keeping custom note
+    const replaced = mergeBuyCheckNoteSnippet(merged, updated);
+    expect(replaced).toBe(`Core HK compounder · ${updated}`);
+    expect(replaced.match(/\[Buy Check · /g)).toHaveLength(1);
+
+    // Replacing a leading [Buy Check · ...] prefix keeps trailing custom prose
+    const replacedPrefix = mergeBuyCheckNoteSnippet(
+      `${first} · Review after Q3 earnings`,
+      updated,
+    );
+    expect(replacedPrefix).toBe(`${updated} · Review after Q3 earnings`);
+
+    // Very long existing custom note clamps cleanly <= TICKER_NOTE_MAX_LENGTH while retaining verdict
+    const longCustom = "A".repeat(190);
+    const clamped = mergeBuyCheckNoteSnippet(longCustom, first);
+    expect(clamped.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(clamped).toContain(first);
+  });
+
+  it("buildBuyCheckVerdictMarkdown builds complete Notion/WhatsApp brief with 5 checks and optional Your Book Impact", () => {
+    const res = evaluateBuyRealityCheck({
+      ticker: "0700.HK",
+      budget: 50_000,
+      spot: 356,
+      sma20: 341,
+      sma50: 325,
+      stop: 318,
+      target: 394,
+      consensusSignal: "BULLISH",
+      evidencePct: 86,
+      daysToEarnings: 35,
+    });
+
+    const mdWithoutBook = buildBuyCheckVerdictMarkdown({
+      result: res,
+      companyName: "Tencent 騰訊",
+      budget: 50_000,
+      activeLimitPrice: 341,
+      activeLimitBasis: "20d SMA pullback",
+      activePullbackRr: 2.3,
+      portfolioImpact: null,
+    });
+
+    expect(mdWithoutBook).toContain(
+      '# MarketPulse "Should I Buy Now?" Verdict — 0700.HK',
+    );
+    expect(mdWithoutBook).toContain("**Company:** Tencent 騰訊");
+    expect(mdWithoutBook).toContain("**Verdict:** WAIT FOR PULLBACK");
+    expect(mdWithoutBook).toContain("**Score:** 3/5 pass · 1 caution · 1 fail");
+    expect(mdWithoutBook).toContain(
+      "Spot HK$356.00 · Pullback Limit HK$341.00 (20d SMA pullback) · Stop HK$318.00 · Target HK$394.00",
+    );
+    expect(mdWithoutBook).toContain("## 5 Institutional Checks");
+    expect(mdWithoutBook).toContain("| 20d SMA Extension |");
+    expect(mdWithoutBook).toContain("| Spot Reward-to-Risk |");
+    expect(mdWithoutBook).toContain("| Earnings Trap Guard |");
+    expect(mdWithoutBook).toContain("| HKEX Board-Lot Sizing |");
+    expect(mdWithoutBook).toContain("| Desk & Concentration |");
+    expect(mdWithoutBook).not.toContain("## Your Book Impact");
+
+    const mdWithBook = buildBuyCheckVerdictMarkdown({
+      result: res,
+      companyName: "Tencent 騰訊",
+      budget: 50_000,
+      activeLimitPrice: 341,
+      activeLimitBasis: "20d SMA pullback",
+      activePullbackRr: 2.3,
+      portfolioImpact: {
+        isOwned: true,
+        existingShares: 200,
+        sectorLabel: "China Internet & Platform",
+        isTechClusterTicker: true,
+        currentWeightPct: 50,
+        postWeightPct: 60.2,
+        exceedsSingleNameCap: true,
+        maxSingleNameCapPct: 30,
+        currentTechClusterPct: 50,
+        postTechClusterPct: 60.2,
+        elevatesTechClusterWarning: false,
+        idleCashLocal: 40_000,
+        buyCapitalLocal: 34_100,
+        cashCovered: true,
+        cashShortfallLocal: 0,
+      },
+    });
+
+    expect(mdWithBook).toContain("## Your Book Impact");
+    expect(mdWithBook).toContain("In Book · 200 sh (50.0% → 60.2%)");
+    expect(mdWithBook).toContain("Exceeds 30% single-name cap");
+    expect(mdWithBook).toContain("China Internet & Platform");
+    expect(mdWithBook).toContain("Idle Cash (HKD):");
+    expect(mdWithBook).toContain("Covered (HK$40,000 idle vs HK$34,100 ticket)");
+  });
+
+  it("clicking buy-check-save-note-btn saves fresh & merged notes to ticker-notes-store, plays complete sound, flips to single-check solid emerald Saved to Note, and reverts after 2s", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    vi.useFakeTimers();
+    try {
+      render(
+        <BuyRealityCheckModal
+          open
+          onClose={vi.fn()}
+          ticker="0700.HK"
+          companyName="Tencent 騰訊"
+          spot={356}
+          sma20={341}
+          sma50={325}
+          stop={318}
+          target={394}
+          consensusSignal="BULLISH"
+          evidencePct={86}
+          daysToEarnings={35}
+        />,
+      );
+
+      const saveBtn = screen.getByTestId("buy-check-save-note-btn");
+      expect(saveBtn).toHaveClass("print:hidden");
+      expect(saveBtn).toHaveTextContent("Save to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // 1. Fresh note save
+      fireEvent.click(saveBtn);
+
+      expect(playSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn).toHaveTextContent("Saved to Note");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+      expect(saveBtn.className).toContain("bg-emerald-600");
+      expect(saveBtn.className).toContain("dark:bg-emerald-500");
+
+      const firstSaved = getTickerNote("0700.HK");
+      expect(firstSaved?.note).toBe(
+        "[Buy Check · WAIT] 0700.HK pullback limit HK$341.00 · Stop HK$318.00 · R:R 2.3:1",
+      );
+
+      // Reverts cleanly after 2s
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save to Note");
+
+      // 2. Existing custom note preserved & subsequent pullback-limit update replaces prior block without spam
+      act(() => {
+        saveTickerNote("0700.HK", "Core HK compounder");
+      });
+      fireEvent.click(saveBtn);
+
+      const mergedNote = getTickerNote("0700.HK");
+      expect(mergedNote?.note).toBe(
+        "Core HK compounder · [Buy Check · WAIT] 0700.HK pullback limit HK$341.00 · Stop HK$318.00 · R:R 2.3:1",
+      );
+
+      // Nudge to Near Support (+1% = HK$321.18) and click Save to Note again
+      fireEvent.click(screen.getByTestId("buy-check-limit-preset-near-support"));
+      fireEvent.click(saveBtn);
+
+      const updatedNote = getTickerNote("0700.HK");
+      expect(updatedNote?.note).toContain("Core HK compounder · ");
+      expect(updatedNote?.note).toContain("pullback limit HK$321.18");
+      expect(updatedNote?.note).not.toContain("HK$341.00");
+      expect(updatedNote?.note.match(/\[Buy Check · /g)).toHaveLength(1);
+      expect(updatedNote!.note.length).toBeLessThanOrEqual(
+        TICKER_NOTE_MAX_LENGTH,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clicking buy-check-copy-btn copies Markdown brief, flips to single-check solid emerald Copied Verdict for 2s, and cleans up pending timeouts on unmount", async () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 50, avgCost: 100 });
+    setPortfolioIdleCash({ idleCashUsd: 6_000 });
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const { unmount } = render(
+        <BuyRealityCheckModal
+          open
+          onClose={vi.fn()}
+          ticker="NVDA"
+          companyName="NVIDIA"
+          spot={150}
+          sma20={139.31}
+          sma50={130}
+          stop={130}
+          target={178}
+          consensusSignal="BULLISH"
+          evidencePct={86}
+          daysToEarnings={30}
+        />,
+      );
+
+      const copyBtn = screen.getByTestId("buy-check-copy-btn");
+      expect(copyBtn).toHaveClass("print:hidden");
+      expect(copyBtn).toHaveTextContent("Copy Verdict");
+      expect(copyBtn).toHaveAttribute("data-copied", "false");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = copySpy.mock.calls[0][0];
+      expect(copiedMarkdown).toContain(
+        '# MarketPulse "Should I Buy Now?" Verdict — NVDA',
+      );
+      expect(copiedMarkdown).toContain("**Verdict:** DO NOT CHASE");
+      expect(copiedMarkdown).toContain("## 5 Institutional Checks");
+      expect(copiedMarkdown).toContain("## Your Book Impact");
+      expect(playSpy).toHaveBeenCalledWith("tick");
+
+      expect(copyBtn).toHaveAttribute("data-copied", "true");
+      expect(copyBtn).toHaveTextContent("Copied Verdict");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.className).toContain("bg-emerald-600");
+      expect(copyBtn.className).toContain("dark:bg-emerald-500");
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(copyBtn).toHaveAttribute("data-copied", "false");
+      expect(copyBtn).toHaveTextContent("Copy Verdict");
+
+      // Trigger both feedback timers and unmount early -> both timers cleared cleanly
+      clearTimeoutSpy.mockClear();
+      fireEvent.click(screen.getByTestId("buy-check-save-note-btn"));
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("buy-check-save-note-btn")).toHaveAttribute(
+        "data-saved",
+        "true",
+      );
+      expect(copyBtn).toHaveAttribute("data-copied", "true");
+
+      unmount();
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("audits Pullback Limit Nudge Pills for high-contrast Light/Dark brushed-gold styling and enforces zero .al-glass & wrap-safe utility actions", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    const recBtn = screen.getByTestId("buy-check-limit-preset-recommended");
+    const dip2Btn = screen.getByTestId("buy-check-limit-preset-dip-2pct");
+    const nearSupportBtn = screen.getByTestId(
+      "buy-check-limit-preset-near-support",
+    );
+
+    const expectedActiveGoldClasses = [
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    ];
+
+    // Default active pill: Recommended
+    for (const cls of expectedActiveGoldClasses) {
+      expect(recBtn.className).toContain(cls);
+    }
+    expect(recBtn.textContent).not.toContain("✓");
+
+    // Click -2% Dip -> inherits high-contrast Light/Dark gold styling
+    fireEvent.click(dip2Btn);
+    for (const cls of expectedActiveGoldClasses) {
+      expect(dip2Btn.className).toContain(cls);
+    }
+    expect(dip2Btn.textContent).not.toContain("✓");
+
+    // Click Near Support (+1%) -> inherits high-contrast Light/Dark gold styling
+    fireEvent.click(nearSupportBtn);
+    for (const cls of expectedActiveGoldClasses) {
+      expect(nearSupportBtn.className).toContain(cls);
+    }
+    expect(nearSupportBtn.textContent).not.toContain("✓");
+
+    // Utility row is print:hidden, wrap-safe, non-truncating, with zero .al-glass / backdrop-blur
+    const utilityRow = screen.getByTestId("buy-check-utility-actions");
+    expect(utilityRow.className).toContain("print:hidden");
+    expect(utilityRow.className).toContain("flex-wrap");
+    expect(utilityRow.className).toContain("min-w-0");
+    expect(utilityRow.className).toContain("max-w-full");
+
+    const modal = screen.getByTestId("buy-reality-check-modal");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.innerHTML).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.innerHTML).not.toContain("backdrop-blur");
   });
 });

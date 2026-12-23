@@ -19,7 +19,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildPaperEquityReportMarkdown,
   computePaperEquitySimulation,
+  filterCallsForSubset,
   PerformanceEquitySimulator,
 } from "@/components/PerformanceEquitySimulator";
 import type { PerformanceCall, PerformanceReport } from "@/lib/api";
@@ -31,6 +33,7 @@ import {
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
 import * as shareCardExport from "@/lib/share-card-export";
+import * as tearSheet from "@/lib/tear-sheet";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/performance",
@@ -929,5 +932,594 @@ describe("PerformancePage integration & architecture invariants", () => {
     expect(screen.getByTestId("perf-sim-sample-badge")).toHaveTextContent(
       "3 scored calls",
     );
+  });
+});
+
+// ── 4. Cycle 104B: Call Subset Filter Pills & 1-Click Copy Sim Report (.md) ──
+
+describe("Cycle 104B: Call Subset Filter Pills & Copy Sim Report (.md)", () => {
+  const mixedCalls: PerformanceCall[] = [
+    // #1 BULLISH conv 5 (included in all, bullish, high_conviction)
+    makeCall({
+      id: 201,
+      ticker: "NVDA",
+      direction: "BULLISH",
+      conviction: 5,
+      change_pct: 10.0,
+      excess_return_pct: 7.0,
+      correct: true,
+      created_at: "2026-12-01",
+      market: "us",
+    }),
+    // #2 BULLISH conv 3 (included in all, bullish; excluded from high_conviction)
+    makeCall({
+      id: 202,
+      ticker: "MSFT",
+      direction: "BULLISH",
+      conviction: 3,
+      change_pct: -4.0,
+      excess_return_pct: -5.0,
+      correct: false,
+      created_at: "2026-12-04",
+      market: "us",
+    }),
+    // #3 BEARISH conv 4 (included in all, high_conviction; excluded from bullish)
+    makeCall({
+      id: 203,
+      ticker: "TSLA",
+      direction: "BEARISH",
+      conviction: 4,
+      change_pct: -8.0,
+      excess_return_pct: -6.0,
+      correct: true,
+      created_at: "2026-12-08",
+      market: "us",
+    }),
+    // #4 BULLISH conv 4 (included in all, bullish, high_conviction)
+    makeCall({
+      id: 204,
+      ticker: "LLY",
+      direction: "BUY",
+      conviction: 4,
+      change_pct: 6.0,
+      excess_return_pct: 4.0,
+      correct: true,
+      created_at: "2026-12-12",
+      market: "us",
+    }),
+    // Pending bullish conv 5 (unresolved -> must NOT inflate live eligible counts)
+    makeCall({
+      id: 205,
+      ticker: "AAPL",
+      direction: "BULLISH",
+      conviction: 5,
+      change_pct: null,
+      excess_return_pct: null,
+      correct: null,
+      created_at: "2026-12-15",
+      market: "us",
+    }),
+    // Non-directional HOLD conv 5 (must be excluded from bullish & high_conviction)
+    makeCall({
+      id: 206,
+      ticker: "META",
+      direction: "HOLD",
+      conviction: 5,
+      change_pct: 2.0,
+      excess_return_pct: 1.0,
+      correct: true,
+      created_at: "2026-12-16",
+      market: "us",
+    }),
+  ];
+
+  it("filterCallsForSubset accurately filters 'all', 'bullish' (direction/signal/action), and 'high_conviction' (directional with numeric conviction >= 4), and integrates with computePaperEquitySimulation", () => {
+    const aliasCalls = [
+      makeCall({ id: 1, direction: "BULLISH", conviction: 4, change_pct: 6 }),
+      {
+        ...makeCall({ id: 2, direction: null, conviction: 3, change_pct: 4 }),
+        signal: "buy",
+      },
+      {
+        ...makeCall({ id: 3, direction: null, conviction: 5, change_pct: 5 }),
+        action: " long ",
+      },
+      makeCall({ id: 4, direction: "BEARISH", conviction: 4.5, change_pct: -7 }),
+      makeCall({ id: 5, direction: "SHORT", conviction: 3.9, change_pct: -2 }),
+      makeCall({ id: 6, direction: "HOLD", conviction: 5, change_pct: 1 }),
+      makeCall({ id: 7, direction: "NO_EDGE", conviction: 5, change_pct: 2 }),
+      makeCall({ id: 8, direction: "BULLISH", conviction: null, change_pct: 3 }),
+      makeCall({
+        id: 9,
+        direction: "BEARISH",
+        conviction: Number.NaN,
+        change_pct: -1,
+      }),
+    ] as unknown as PerformanceCall[];
+
+    // "all" returns all calls unchanged without mutating input
+    const allFiltered = filterCallsForSubset(aliasCalls, "all");
+    expect(allFiltered).toHaveLength(aliasCalls.length);
+    expect(allFiltered).not.toBe(aliasCalls);
+    expect(allFiltered.map((c) => c.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+    // "bullish" keeps BULLISH / BUY / LONG across direction, signal, action
+    const bullishFiltered = filterCallsForSubset(aliasCalls, "bullish");
+    expect(bullishFiltered.map((c) => c.id)).toEqual([1, 2, 3, 8]);
+
+    // "high_conviction" keeps directional calls with finite numeric conviction >= 4 only
+    const highConvFiltered = filterCallsForSubset(aliasCalls, "high_conviction");
+    expect(highConvFiltered.map((c) => c.id)).toEqual([1, 3, 4]);
+
+    // computePaperEquitySimulation defaults to "all" when subset is omitted and scopes cleanly when provided
+    const simDefault = computePaperEquitySimulation({
+      calls: mixedCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    const simAllExplicit = computePaperEquitySimulation({
+      calls: mixedCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+      subset: "all",
+    });
+    expect(simDefault).toEqual(simAllExplicit);
+    expect(simDefault.eligibleCount).toBe(4);
+
+    const simBullish = computePaperEquitySimulation({
+      calls: mixedCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+      subset: "bullish",
+    });
+    expect(simBullish.eligibleCount).toBe(3);
+    expect(simBullish.winsCount).toBe(2);
+    expect(simBullish.lossesCount).toBe(1);
+
+    const simHighConv = computePaperEquitySimulation({
+      calls: mixedCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+      subset: "high_conviction",
+    });
+    expect(simHighConv.eligibleCount).toBe(3);
+    expect(simHighConv.winsCount).toBe(3);
+    expect(simHighConv.lossesCount).toBe(0);
+    expect(simHighConv.endingEquity).toBeGreaterThan(simDefault.endingEquity);
+    expect(simHighConv.maxDrawdownPct).toBe(0);
+  });
+
+  it("buildPaperEquityReportMarkdown formats US & HKEX Markdown reports with all required metrics, subset labels, fee drag, and unavailable benchmark fallback", () => {
+    const usRes = computePaperEquitySimulation({
+      calls: mixedCalls,
+      startingCapital: 25_000,
+      positionSlicePct: 33,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+      subset: "all",
+    });
+
+    const usMd = buildPaperEquityReportMarkdown({
+      result: usRes,
+      market: "us",
+      subset: "all",
+      positionSlicePct: 33,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+    });
+
+    expect(usMd).toContain("# MarketPulse Paper-Equity Track Record Simulation");
+    expect(usMd).toContain("US");
+    expect(usMd).toContain("SPY");
+    expect(usMd).toContain("All Directional");
+    expect(usMd).toContain("$25,000");
+    expect(usMd).toContain("33%");
+    expect(usMd).toContain("Excluded (Gross paper · Futu / Moomoo)");
+    expect(usMd).toContain("Ending Equity");
+    expect(usMd).toContain("Net Return");
+    expect(usMd).toContain("Benchmark Return (SPY)");
+    expect(usMd).toContain("Alpha vs SPY");
+    expect(usMd).toContain("3W / 1L");
+    expect(usMd).toContain("Max Drawdown");
+
+    const hkRes = computePaperEquitySimulation({
+      calls: [
+        makeCall({
+          id: 301,
+          ticker: "0700.HK",
+          direction: "BULLISH",
+          conviction: 5,
+          change_pct: 8.0,
+          excess_return_pct: 5.5,
+          correct: true,
+          created_at: "2026-12-01",
+          market: "hk",
+        }),
+        makeCall({
+          id: 302,
+          ticker: "9988.HK",
+          direction: "BEARISH",
+          conviction: 4,
+          change_pct: -5.0,
+          excess_return_pct: -3.0,
+          correct: true,
+          created_at: "2026-12-06",
+          market: "hk",
+        }),
+      ],
+      startingCapital: 100_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "ibkr",
+      market: "hk",
+      subset: "high_conviction",
+    });
+
+    const hkMd = buildPaperEquityReportMarkdown({
+      result: hkRes,
+      market: "hk",
+      subset: "high_conviction",
+      positionSlicePct: 20,
+      includeFees: true,
+      brokerLabel: "IBKR",
+    });
+
+    expect(hkMd).toContain("HKEX");
+    expect(hkMd).toContain("^HSI");
+    expect(hkMd).toContain("High Conviction ≥4");
+    expect(hkMd).toContain("HK$100,000");
+    expect(hkMd).toContain("Included (IBKR · Est. HK$");
+    expect(hkMd).toContain("2W / 0L");
+
+    // Null benchmark fallback renders cleanly as Unavailable
+    const noBenchRes = computePaperEquitySimulation({
+      calls: [
+        makeCall({
+          id: 303,
+          direction: "BULLISH",
+          conviction: 4,
+          change_pct: 5.0,
+          excess_return_pct: null,
+          correct: true,
+          created_at: "2026-12-01",
+        }),
+      ],
+      startingCapital: 10_000,
+      positionSlicePct: 10,
+      includeFees: false,
+      broker: "zero",
+      market: "us",
+      subset: "bullish",
+    });
+    const noBenchMd = buildPaperEquityReportMarkdown({
+      result: noBenchRes,
+      market: "us",
+      subset: "bullish",
+      positionSlicePct: 10,
+      includeFees: false,
+      brokerLabel: "Zero-Commission",
+    });
+    expect(noBenchMd).toContain("Bullish Only");
+    expect(noBenchMd).toContain("1W / 0L (100% · 1 scored call)");
+    expect(noBenchMd).toContain("| Benchmark Return (SPY) | Unavailable |");
+    expect(noBenchMd).toContain("| Alpha vs SPY | Unavailable |");
+  });
+
+  it("renders subset pills with live eligible counts, plays tick on switch, and recalculates KPIs, Share Proof Card payload, and Copy Report output live", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const exportSpy = vi
+      .spyOn(shareCardExport, "downloadPerformanceProofShareCardPng")
+      .mockResolvedValue(true);
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    render(<PerformanceEquitySimulator calls={mixedCalls} market="us" />);
+
+    const subsetGroup = screen.getByTestId("perf-sim-subset-group");
+    expect(subsetGroup).toHaveClass("print:hidden");
+
+    const allPill = screen.getByTestId("perf-sim-subset-all");
+    const bullishPill = screen.getByTestId("perf-sim-subset-bullish");
+    const highConvPill = screen.getByTestId("perf-sim-subset-high_conviction");
+
+    expect(allPill).toHaveTextContent("All Calls (4)");
+    expect(bullishPill).toHaveTextContent("Bullish Only (3)");
+    expect(highConvPill).toHaveTextContent("High Conv ≥4 (3)");
+    expect(allPill).toHaveAttribute("aria-pressed", "true");
+
+    const allEquity = screen.getByTestId("perf-sim-equity-value").textContent;
+    expect(screen.getByTestId("perf-sim-winloss-value")).toHaveTextContent(
+      "3W / 1L",
+    );
+
+    // Switch to Bullish Only -> plays tick, updates KPIs, Share Proof Card & Copy Report
+    fireEvent.click(bullishPill);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(bullishPill).toHaveAttribute("aria-pressed", "true");
+    expect(allPill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("perf-sim-sample-badge")).toHaveTextContent(
+      "3 scored calls",
+    );
+    expect(screen.getByTestId("perf-sim-winloss-value")).toHaveTextContent(
+      "2W / 1L",
+    );
+    expect(screen.getByTestId("perf-sim-equity-value").textContent).not.toBe(
+      allEquity,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-share-card-btn"));
+    });
+    expect(exportSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        marketLabel: "US Equities · Bullish Only",
+        eligibleCount: 3,
+        winsCount: 2,
+        lossesCount: 1,
+      }),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-copy-btn"));
+    });
+    const bullishMarkdown = copySpy.mock.calls.at(-1)?.[0] ?? "";
+    expect(bullishMarkdown).toContain("- **Subset Filter:** Bullish Only");
+    expect(bullishMarkdown).toContain("2W / 1L");
+
+    // Switch to High Conv >=4 -> 3W / 0L, 0.0% drawdown, updates Share Card & Copy Report
+    fireEvent.click(highConvPill);
+    expect(highConvPill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("perf-sim-winloss-value")).toHaveTextContent(
+      "3W / 0L",
+    );
+    expect(screen.getByTestId("perf-sim-drawdown-value")).toHaveTextContent(
+      "0.0%",
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-share-card-btn"));
+    });
+    expect(exportSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        marketLabel: "US Equities · High Conviction ≥4",
+        eligibleCount: 3,
+        winsCount: 3,
+        lossesCount: 0,
+        maxDrawdownPct: 0,
+      }),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-copy-btn"));
+    });
+    const highConvMarkdown = copySpy.mock.calls.at(-1)?.[0] ?? "";
+    expect(highConvMarkdown).toContain(
+      "- **Subset Filter:** High Conviction ≥4",
+    );
+    expect(highConvMarkdown).toContain("3W / 0L");
+  });
+
+  it("shows calm inline empty-subset state without crashing or disappearing when a subset matches 0 resolved calls, and switches cleanly back to All Calls", () => {
+    const bearishLowConvCalls: PerformanceCall[] = [
+      makeCall({
+        id: 401,
+        ticker: "TSLA",
+        direction: "BEARISH",
+        conviction: 3,
+        change_pct: -6.0,
+        excess_return_pct: -4.0,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 402,
+        ticker: "NIO",
+        direction: "BEARISH",
+        conviction: 2,
+        change_pct: -4.0,
+        excess_return_pct: -3.0,
+        correct: true,
+        created_at: "2026-12-05",
+      }),
+    ];
+
+    render(
+      <PerformanceEquitySimulator calls={bearishLowConvCalls} market="us" />,
+    );
+
+    expect(screen.getByTestId("perf-sim-subset-all")).toHaveTextContent(
+      "All Calls (2)",
+    );
+    expect(screen.getByTestId("perf-sim-subset-bullish")).toHaveTextContent(
+      "Bullish Only (0)",
+    );
+    expect(
+      screen.getByTestId("perf-sim-subset-high_conviction"),
+    ).toHaveTextContent("High Conv ≥4 (0)");
+
+    // Switch to Bullish Only (0 matches) -> stays mounted with calm empty state
+    fireEvent.click(screen.getByTestId("perf-sim-subset-bullish"));
+    expect(
+      screen.getByTestId("performance-equity-simulator"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("perf-sim-empty-subset")).toHaveTextContent(
+      "No resolved calls match this subset — switch back to All Calls",
+    );
+    expect(screen.getByTestId("perf-sim-sample-badge")).toHaveTextContent(
+      "0 scored calls",
+    );
+    expect(screen.getByTestId("perf-sim-copy-btn")).toBeDisabled();
+    expect(screen.getByTestId("perf-sim-share-card-btn")).toBeDisabled();
+    expect(screen.queryByTestId("perf-sim-kpi-equity")).not.toBeInTheDocument();
+
+    // Switch back via empty-state reset button -> KPIs return
+    fireEvent.click(screen.getByTestId("perf-sim-empty-reset-btn"));
+    expect(screen.queryByTestId("perf-sim-empty-subset")).not.toBeInTheDocument();
+    expect(screen.getByTestId("perf-sim-kpi-equity")).toBeInTheDocument();
+    expect(screen.getByTestId("perf-sim-copy-btn")).not.toBeDisabled();
+
+    // Switch to High Conv >=4 (0 matches) -> calm empty state again
+    fireEvent.click(screen.getByTestId("perf-sim-subset-high_conviction"));
+    expect(screen.getByTestId("perf-sim-empty-subset")).toHaveTextContent(
+      "No resolved calls match this subset — switch back to All Calls",
+    );
+
+    // Switch back via All Calls pill
+    fireEvent.click(screen.getByTestId("perf-sim-subset-all"));
+    expect(screen.getByTestId("perf-sim-kpi-equity")).toBeInTheDocument();
+  });
+
+  it("copies Markdown report via perf-sim-copy-btn beside Share Proof Card, plays tick, shows 2s single-check emerald Copied Report (no literal '✓'), and reverts cleanly", async () => {
+    try {
+      vi.useFakeTimers();
+      const soundSpy = vi
+        .spyOn(deskAudio, "playDeskSound")
+        .mockReturnValue(true);
+      const copySpy = vi
+        .spyOn(tearSheet, "copyTextToClipboard")
+        .mockResolvedValue(true);
+
+      render(<PerformanceEquitySimulator calls={mixedCalls} market="us" />);
+
+      const copyBtn = screen.getByTestId("perf-sim-copy-btn");
+      const shareBtn = screen.getByTestId("perf-sim-share-card-btn");
+
+      expect(copyBtn).toHaveTextContent("Copy Report");
+      expect(copyBtn).toHaveClass("print:hidden");
+      expect(copyBtn.parentElement).toBe(shareBtn.parentElement);
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedText = copySpy.mock.calls[0][0];
+      expect(copiedText).toContain(
+        "# MarketPulse Paper-Equity Track Record Simulation",
+      );
+      expect(copiedText).toContain("- **Market:** US (`SPY` benchmark)");
+      expect(copiedText).toContain("- **Subset Filter:** All Directional");
+      expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+      // Single SVG Check icon + Copied Report text, emerald classes, ZERO literal "✓"
+      expect(copyBtn).toHaveTextContent("Copied Report");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(copyBtn.className).toContain("emerald");
+
+      // Stays Copied Report before 2000ms and reverts at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("Copied Report");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Report");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the 2s Copied Report timeout on unmount and leaves state unchanged on failed clipboard copy", async () => {
+    try {
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      const soundSpy = vi
+        .spyOn(deskAudio, "playDeskSound")
+        .mockReturnValue(true);
+      const copySpy = vi
+        .spyOn(tearSheet, "copyTextToClipboard")
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      const { unmount } = render(
+        <PerformanceEquitySimulator calls={mixedCalls} market="us" />,
+      );
+
+      const copyBtn = screen.getByTestId("perf-sim-copy-btn");
+
+      // Failed clipboard write -> stays Copy Report, does not play tick
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Report");
+      expect(soundSpy).not.toHaveBeenCalledWith("tick");
+
+      // Successful write -> flips to Copied Report and arms 2s timer
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(copyBtn).toHaveTextContent("Copied Report");
+
+      // Unmount before expiry clears the pending copy timer cleanly
+      const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length;
+      unmount();
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+        clearsBeforeUnmount,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(copySpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces high-contrast Light & Dark Mode brushed-gold subset pill styling (no .al-chip-btn clash) and zero .al-glass tokens", () => {
+    const { container } = render(
+      <PerformanceEquitySimulator calls={mixedCalls} market="us" />,
+    );
+
+    const allPill = screen.getByTestId("perf-sim-subset-all");
+    const bullishPill = screen.getByTestId("perf-sim-subset-bullish");
+    const highConvPill = screen.getByTestId("perf-sim-subset-high_conviction");
+    const copyBtn = screen.getByTestId("perf-sim-copy-btn");
+
+    // Active pill uses explicit high-contrast Light & Dark Mode brushed-gold tokens, NEVER .al-chip-btn
+    expect(allPill.className).toContain("border-[var(--al-gold)]");
+    expect(allPill.className).toContain("bg-[#fef9eb]");
+    expect(allPill.className).toContain("text-[#7c5a00]");
+    expect(allPill.className).toContain("dark:bg-[#241d0c]");
+    expect(allPill.className).toContain("dark:text-[#f5d57a]");
+    expect(allPill.className).not.toContain("al-chip-btn");
+
+    // Inactive pills use solid neutral surface tokens, NEVER .al-chip-btn
+    for (const inactive of [bullishPill, highConvPill]) {
+      expect(inactive.className).toContain("border-[var(--al-outline)]");
+      expect(inactive.className).toContain("bg-[var(--al-surface-card)]");
+      expect(inactive.className).not.toContain("al-chip-btn");
+      expect(inactive.className).not.toContain("al-glass");
+    }
+
+    // Copy button uses solid high-contrast tokens and zero .al-glass
+    expect(copyBtn.className).toContain("border-[var(--al-outline)]");
+    expect(copyBtn.className).toContain("bg-[var(--al-surface-card)]");
+    expect(copyBtn.className).not.toContain("al-glass");
+
+    // Zero .al-glass anywhere in rendered DOM or source file
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const simSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/PerformanceEquitySimulator.tsx"),
+      "utf8",
+    );
+    expect(simSource).not.toMatch(/\bal-glass\b/);
   });
 });

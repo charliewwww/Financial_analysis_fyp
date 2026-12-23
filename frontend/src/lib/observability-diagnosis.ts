@@ -195,3 +195,103 @@ export function diagnosePipelineBottleneck(
     actionNote,
   };
 }
+
+export type PipelineSlaTargetSeconds = 30 | 60 | 120;
+
+export type PipelineSlaStatus = "on_budget" | "near_limit" | "over_sla";
+
+export interface PipelineSlaPreset {
+  seconds: PipelineSlaTargetSeconds;
+  label: string;
+  note: string;
+}
+
+export const PIPELINE_SLA_PRESETS: readonly PipelineSlaPreset[] = [
+  { seconds: 30, label: "30s Fast", note: "Cloud / high-throughput" },
+  { seconds: 60, label: "60s Standard", note: "Balanced 4-analyst board" },
+  { seconds: 120, label: "120s Deep Local", note: "Zero-key local Ollama" },
+] as const;
+
+export interface PipelineSlaForecast {
+  targetSeconds: number;
+  totalAvgSeconds: number;
+  budgetUtilizationPct: number;
+  headroomSeconds: number;
+  status: PipelineSlaStatus;
+  boardsPerHourSequential: number;
+  boardsPerHourConcurrent2x: number;
+  slowestStageNode: string | null;
+  slowestStageLabel: string | null;
+  slowestStageSeconds: number;
+  slowestStagePctOfBudget: number;
+}
+
+/**
+ * Evaluate average multi-agent pipeline stage durations against a target SLA
+ * budget, returning utilization, headroom/overage, sequential & 2x concurrent
+ * hourly board throughput capacity, and the top budget-consuming stage.
+ */
+export function computePipelineSlaForecast(
+  stages: readonly ObservabilityStage[] | null | undefined,
+  targetSeconds: number,
+): PipelineSlaForecast {
+  const safeTarget =
+    typeof targetSeconds === "number" && Number.isFinite(targetSeconds) && targetSeconds > 0
+      ? targetSeconds
+      : 0;
+  const list = Array.isArray(stages) ? stages : [];
+
+  let rawTotal = 0;
+  let slowestStage: ObservabilityStage | null = null;
+  let slowestSeconds = 0;
+
+  for (const stage of list) {
+    const avg = finiteNonNegative(stage.avg_seconds) ?? 0;
+    rawTotal += avg;
+    if (
+      avg > 0 &&
+      (slowestStage === null ||
+        avg > slowestSeconds ||
+        (avg === slowestSeconds && stageTotalTokens(stage) > stageTotalTokens(slowestStage)))
+    ) {
+      slowestStage = stage;
+      slowestSeconds = avg;
+    }
+  }
+
+  const totalAvgSeconds = Math.round(rawTotal * 10000) / 10000;
+  const budgetUtilizationPct =
+    safeTarget > 0 ? (totalAvgSeconds / safeTarget) * 100 : 0;
+  const headroomSeconds = Math.round((safeTarget - totalAvgSeconds) * 10000) / 10000;
+
+  let status: PipelineSlaStatus = "on_budget";
+  if (budgetUtilizationPct > 100) {
+    status = "over_sla";
+  } else if (budgetUtilizationPct > 85) {
+    status = "near_limit";
+  }
+
+  const boardsPerHourSequential =
+    totalAvgSeconds > 0 ? Math.floor(3600 / totalAvgSeconds) : 0;
+  const boardsPerHourConcurrent2x =
+    totalAvgSeconds > 0 ? Math.floor((3600 * 2) / totalAvgSeconds) : 0;
+
+  const slowestStageNode = slowestStage ? slowestStage.node_name : null;
+  const slowestStageLabel = slowestStage ? formatStageLabel(slowestStage.node_name) : null;
+  const slowestStagePctOfBudget =
+    slowestStage && safeTarget > 0 ? Math.round((slowestSeconds / safeTarget) * 100) : 0;
+
+  return {
+    targetSeconds: safeTarget,
+    totalAvgSeconds,
+    budgetUtilizationPct,
+    headroomSeconds,
+    status,
+    boardsPerHourSequential,
+    boardsPerHourConcurrent2x,
+    slowestStageNode,
+    slowestStageLabel,
+    slowestStageSeconds: slowestSeconds,
+    slowestStagePctOfBudget,
+  };
+}

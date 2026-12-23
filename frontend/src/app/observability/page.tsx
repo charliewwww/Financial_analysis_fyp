@@ -26,12 +26,15 @@ import { downloadObservabilityCsv, fetchObservability, type ObservabilitySummary
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
+  PIPELINE_SLA_PRESETS,
+  computePipelineSlaForecast,
   diagnosePipelineBottleneck,
   formatStageDuration,
   formatStageLabel,
   partitionWaterfallStages,
   type IndexedObservabilityStage,
   type PipelineBottleneckDiagnosis,
+  type PipelineSlaTargetSeconds,
 } from "@/lib/observability-diagnosis";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { ErrorState } from "@/components/StateMessage";
@@ -635,6 +638,7 @@ function HorizonAccuracySection({
 export default function ObservabilityPage() {
   const [hoveredTokenStage, setHoveredTokenStage] = useState<string | null>(null);
   const [showFastStages, setShowFastStages] = useState(false);
+  const [slaTargetSeconds, setSlaTargetSeconds] = useState<PipelineSlaTargetSeconds>(60);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -713,6 +717,8 @@ export default function ObservabilityPage() {
   }
 
   const stages = data.stages;
+  const slaForecast = computePipelineSlaForecast(stages, slaTargetSeconds);
+  const slaClampedPct = Math.min(100, Math.max(0, slaForecast.budgetUtilizationPct));
   const { primaryStages, fastStages } = partitionWaterfallStages(stages);
   const maxStageSeconds = stages.reduce(
     (max, s) => Math.max(max, s.avg_seconds ?? 0),
@@ -1123,6 +1129,213 @@ export default function ObservabilityPage() {
               >
                 Inspect Spend →
               </Link>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Interactive Pipeline SLA Latency Budget & Throughput Forecaster */}
+      {stages.length > 0 ? (
+        <section
+          data-testid="observability-sla-budget-card"
+          aria-label="Pipeline SLA latency budget and throughput forecaster"
+          className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 shadow-xs space-y-4"
+        >
+          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <div className="al-eyebrow inline-flex items-center gap-1.5">
+                <Gauge
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>SLA Latency Budget &amp; Throughput Forecaster</span>
+              </div>
+              <h2 className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
+                Target End-to-End Board SLA
+              </h2>
+              <p
+                className="text-xs leading-5"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Benchmark average multi-agent pipeline duration against cloud or zero-key local Ollama latency targets.
+              </p>
+            </div>
+
+            <div
+              data-testid="obs-sla-status-pill"
+              className={`inline-flex max-w-full shrink-0 flex-wrap items-center gap-1.5 self-start rounded-full border px-3 py-1.5 text-xs font-bold tabular-nums ${
+                slaForecast.status === "on_budget"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#062e22] dark:text-emerald-300"
+                  : slaForecast.status === "near_limit"
+                    ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#2b1f06] dark:text-amber-300"
+                    : "border-red-300 bg-red-50 text-red-800 dark:border-red-700 dark:bg-[#2e0c10] dark:text-red-300"
+              }`}
+            >
+              {slaForecast.status === "on_budget" ? (
+                <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : slaForecast.status === "near_limit" ? (
+                <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {slaForecast.status === "on_budget"
+                  ? "ON BUDGET"
+                  : slaForecast.status === "near_limit"
+                    ? "NEAR LIMIT"
+                    : "OVER SLA"}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {slaForecast.headroomSeconds >= 0
+                  ? `${slaForecast.headroomSeconds.toFixed(1)}s headroom`
+                  : `+${Math.abs(slaForecast.headroomSeconds).toFixed(1)}s over`}
+              </span>
+            </div>
+          </div>
+
+          {/* Selectable SLA Preset Buttons */}
+          <div
+            role="group"
+            aria-label="Target SLA latency presets"
+            className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            {PIPELINE_SLA_PRESETS.map((preset) => {
+              const isActive = slaTargetSeconds === preset.seconds;
+              return (
+                <button
+                  key={preset.seconds}
+                  type="button"
+                  data-testid={`obs-sla-target-${preset.seconds}`}
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    playDeskSound("tick");
+                    setSlaTargetSeconds(preset.seconds);
+                  }}
+                  className={`flex min-w-0 max-w-full cursor-pointer flex-col items-start gap-0.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-[#273449]"
+                  }`}
+                >
+                  <span className="text-xs font-extrabold tracking-tight">
+                    {preset.label}
+                  </span>
+                  <span className="text-[11px] leading-4 opacity-85">
+                    {preset.note}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* SLA Budget Utilization Progress Meter */}
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="font-semibold text-[var(--al-on-surface)]">
+                SLA Budget Utilization
+              </span>
+              <span style={{ color: "var(--al-on-surface-muted)" }}>
+                <strong className="font-bold text-[var(--al-on-surface)]">
+                  {Math.round(slaForecast.budgetUtilizationPct)}%
+                </strong>{" "}
+                of {slaTargetSeconds}s target ({slaForecast.totalAvgSeconds.toFixed(1)}s avg)
+              </span>
+            </div>
+            <div
+              data-testid="obs-sla-progressbar"
+              className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+              role="progressbar"
+              aria-label={`Pipeline SLA budget utilization (${Math.round(slaForecast.budgetUtilizationPct)}%)`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(slaClampedPct)}
+            >
+              <div
+                className={`al-bar-fill-smooth h-full rounded-full ${
+                  slaForecast.status === "on_budget"
+                    ? "bg-emerald-600 dark:bg-emerald-500"
+                    : slaForecast.status === "near_limit"
+                      ? "bg-amber-500 dark:bg-amber-400"
+                      : "bg-red-600 dark:bg-red-500"
+                }`}
+                style={{ width: `${slaClampedPct.toFixed(1)}%` }}
+              />
+            </div>
+          </div>
+
+          {/* 3 Compact Tabular KPI Cells */}
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+            <div
+              data-testid="obs-sla-latency"
+              className="min-w-0 space-y-1 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5"
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Board Latency vs SLA
+              </div>
+              <div className="font-heading text-base font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)] sm:text-lg">
+                {slaForecast.totalAvgSeconds.toFixed(1)}s / {slaTargetSeconds}s
+              </div>
+              <div
+                className="text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {slaForecast.headroomSeconds >= 0
+                  ? `${slaForecast.headroomSeconds.toFixed(1)}s remaining headroom`
+                  : `+${Math.abs(slaForecast.headroomSeconds).toFixed(1)}s above target`}
+              </div>
+            </div>
+
+            <div
+              data-testid="obs-sla-throughput"
+              className="min-w-0 space-y-1 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5"
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Throughput (1× / 2× Concurrency)
+              </div>
+              <div className="font-heading text-base font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)] sm:text-lg">
+                {slaForecast.totalAvgSeconds > 0
+                  ? `~${slaForecast.boardsPerHourSequential.toLocaleString("en-US")} / ~${slaForecast.boardsPerHourConcurrent2x.toLocaleString("en-US")} boards/hr`
+                  : "0 / 0 boards/hr"}
+              </div>
+              <div
+                className="text-[11px] leading-4"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Estimated hourly board capacity
+              </div>
+            </div>
+
+            <div
+              data-testid="obs-sla-top-stage"
+              className="min-w-0 space-y-1 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5"
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Top Budget Consumer
+              </div>
+              <div className="break-words font-heading text-sm font-extrabold leading-snug tracking-tight tabular-nums text-[var(--al-on-surface)] sm:text-base">
+                {slaForecast.slowestStageLabel
+                  ? `${slaForecast.slowestStageLabel} (${slaForecast.slowestStagePctOfBudget}% of SLA)`
+                  : "No timed stage (0% of SLA)"}
+              </div>
+              <div
+                className="text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {slaForecast.slowestStageLabel
+                  ? `${formatStageDuration(slaForecast.slowestStageSeconds)} avg stage runtime`
+                  : "Awaiting positive stage duration"}
+              </div>
             </div>
           </div>
         </section>

@@ -13,10 +13,12 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  Copy,
   ImageDown,
   ShieldAlert,
   ShieldCheck,
   Star,
+  StickyNote,
   X,
 } from "lucide-react";
 
@@ -52,6 +54,12 @@ import {
   downloadShareCardPng,
   shareCardFilename,
 } from "@/lib/share-card-export";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+  useTickerNote,
+} from "@/lib/ticker-notes-store";
 import { addTradeJournalEntry } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 
@@ -166,6 +174,26 @@ export interface ComputePreBuyPortfolioImpactInput {
   portfolioState: PortfolioState;
   maxSingleNameCapPct: number;
   fxRate?: number;
+}
+
+export interface BuyCheckNoteSnippetInput {
+  result: BuyRealityCheckResult;
+  activeLimitPrice?: number | null;
+  activeLimitBasis?: string | null;
+  activePullbackRr?: number | null;
+  usePullbackLimit?: boolean;
+  portfolioImpact?: PreBuyPortfolioImpact | null;
+}
+
+export interface BuyCheckVerdictMarkdownInput {
+  result: BuyRealityCheckResult;
+  companyName?: string | null;
+  budget?: number | null;
+  activeLimitPrice?: number | null;
+  activeLimitBasis?: string | null;
+  activePullbackRr?: number | null;
+  portfolioImpact?: PreBuyPortfolioImpact | null;
+  preferredBroker?: string | null;
 }
 
 const TECH_CLUSTER_SECTOR_SET = new Set<PortfolioSectorName>(
@@ -883,6 +911,330 @@ export function computePreBuyPortfolioImpact({
   };
 }
 
+const BUY_CHECK_NOTE_PREFIX = "[Buy Check · ";
+const BUY_CHECK_CLAUSE_RE =
+  /^(?:Stop |R:R |Caution:|Book |Tech\/AI |Cash )/;
+
+/**
+ * Splits a single-line personal note on `" · "` while keeping bracketed tags
+ * such as `[Buy Check · WAIT]` intact as a single segment.
+ */
+function splitNoteSegments(text: string): string[] {
+  const segments: string[] = [];
+  let bracketDepth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
+    } else if (
+      bracketDepth === 0 &&
+      text.startsWith(" · ", i)
+    ) {
+      const part = text.slice(start, i).trim();
+      if (part) segments.push(part);
+      start = i + 3;
+      i += 2;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) segments.push(tail);
+  return segments;
+}
+
+function formatCompactNoteVerdictTag(verdict: BuyCheckVerdict): string {
+  if (verdict === "GO") return "GO";
+  if (verdict === "WAIT_PULLBACK") return "WAIT";
+  if (verdict === "DO_NOT_CHASE") return "DO NOT CHASE";
+  return "PASS";
+}
+
+function clampSingleLineNote(text: string, maxLen = TICKER_NOTE_MAX_LENGTH): string {
+  const clean = text.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  if (maxLen <= 1) return clean.slice(0, Math.max(0, maxLen));
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function escapeMarkdownTableCell(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim().replaceAll("|", "\\|");
+}
+
+/**
+ * Pure helper building a crisp single-line personal ticker note snippet
+ * (`<= TICKER_NOTE_MAX_LENGTH`) from the current Anti-FOMO Buy Check verdict.
+ */
+export function buildBuyCheckNoteSnippet({
+  result,
+  activeLimitPrice,
+  activePullbackRr,
+  usePullbackLimit,
+  portfolioImpact,
+}: BuyCheckNoteSnippetInput): string {
+  const prefix = result.currencyPrefix;
+  const tag = formatCompactNoteVerdictTag(result.verdict);
+  const resolvedLimit = isPositiveFinite(activeLimitPrice)
+    ? round2(activeLimitPrice)
+    : result.recommendedLimitPrice;
+  const resolvedSpot = isPositiveFinite(result.spot) ? round2(result.spot) : null;
+
+  const preferPullback =
+    usePullbackLimit === true ||
+    result.verdict === "WAIT_PULLBACK" ||
+    result.verdict === "DO_NOT_CHASE" ||
+    result.verdict === "PASS" ||
+    result.cautionCount > 0 ||
+    result.failCount > 0 ||
+    (usePullbackLimit !== false &&
+      resolvedLimit != null &&
+      result.recommendedLimitPrice != null &&
+      Math.abs(resolvedLimit - result.recommendedLimitPrice) >= 0.005);
+
+  let entryClause = "";
+  let resolvedRr: number | null = null;
+  if (preferPullback && resolvedLimit != null) {
+    entryClause = `pullback limit ${fmtPrice(resolvedLimit, prefix)}`;
+    resolvedRr = activePullbackRr ?? result.pullbackRr ?? result.spotRr;
+  } else if (resolvedSpot != null) {
+    entryClause = `spot ${fmtPrice(resolvedSpot, prefix)}`;
+    resolvedRr = result.spotRr ?? activePullbackRr ?? result.pullbackRr;
+  } else if (resolvedLimit != null) {
+    entryClause = `pullback limit ${fmtPrice(resolvedLimit, prefix)}`;
+    resolvedRr = activePullbackRr ?? result.pullbackRr ?? result.spotRr;
+  }
+
+  const head = entryClause
+    ? `[Buy Check · ${tag}] ${result.ticker} ${entryClause}`
+    : `[Buy Check · ${tag}] ${result.ticker}`;
+
+  const parts: string[] = [head];
+  if (isPositiveFinite(result.stop)) {
+    parts.push(`Stop ${fmtPrice(result.stop, prefix)}`);
+  }
+  if (typeof resolvedRr === "number" && Number.isFinite(resolvedRr)) {
+    parts.push(`R:R ${resolvedRr.toFixed(1)}:1`);
+  }
+
+  const cautions: string[] = [];
+  if (portfolioImpact) {
+    if (portfolioImpact.exceedsSingleNameCap) {
+      cautions.push(
+        `>${portfolioImpact.maxSingleNameCapPct}% cap (${portfolioImpact.postWeightPct.toFixed(1)}%)`,
+      );
+    }
+    if (portfolioImpact.elevatesTechClusterWarning) {
+      cautions.push(`Tech/AI ${portfolioImpact.postTechClusterPct.toFixed(1)}%`);
+    }
+    if (!portfolioImpact.cashCovered && portfolioImpact.cashShortfallLocal > 0) {
+      cautions.push(`Cash -${fmtCash(portfolioImpact.cashShortfallLocal, prefix)}`);
+    }
+  }
+
+  if (cautions.length > 0) {
+    const withCaution = `${parts.join(" · ")} · Caution: ${cautions.join(", ")}`;
+    if (withCaution.length <= TICKER_NOTE_MAX_LENGTH) {
+      return clampSingleLineNote(withCaution, TICKER_NOTE_MAX_LENGTH);
+    }
+    const withPrimaryCaution = `${parts.join(" · ")} · Caution: ${cautions[0]}`;
+    if (withPrimaryCaution.length <= TICKER_NOTE_MAX_LENGTH) {
+      return clampSingleLineNote(withPrimaryCaution, TICKER_NOTE_MAX_LENGTH);
+    }
+  }
+
+  return clampSingleLineNote(parts.join(" · "), TICKER_NOTE_MAX_LENGTH);
+}
+
+/**
+ * Pure helper merging a newly generated `[Buy Check · ...]` snippet into an
+ * existing personal ticker note without duplicating or spamming repeated clicks.
+ * - Replaces any prior `[Buy Check · ...]` block cleanly while preserving custom prose.
+ * - Appends with `" · "` when custom prose exists, clamped safely to `TICKER_NOTE_MAX_LENGTH`.
+ */
+export function mergeBuyCheckNoteSnippet(
+  existingNote: string | null | undefined,
+  snippet: string,
+): string {
+  const cleanSnippet = clampSingleLineNote(snippet, TICKER_NOTE_MAX_LENGTH);
+  const cleanExisting = (existingNote ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (!cleanExisting) return cleanSnippet;
+  if (cleanExisting === cleanSnippet || cleanExisting.includes(cleanSnippet)) {
+    return clampSingleLineNote(cleanExisting, TICKER_NOTE_MAX_LENGTH);
+  }
+
+  // Strip any previous [Buy Check · ...] block while keeping user-authored prose intact.
+  const segments = splitNoteSegments(cleanExisting);
+  const customSegments: string[] = [];
+  let inBuyCheckBlock = false;
+  let hadBuyCheckPrefix = false;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg.startsWith(BUY_CHECK_NOTE_PREFIX)) {
+      inBuyCheckBlock = true;
+      if (i === 0) hadBuyCheckPrefix = true;
+      continue;
+    }
+    if (inBuyCheckBlock && BUY_CHECK_CLAUSE_RE.test(seg)) {
+      continue;
+    }
+    inBuyCheckBlock = false;
+    customSegments.push(seg);
+  }
+
+  const customNote = customSegments.join(" · ").trim();
+  if (!customNote) {
+    return cleanSnippet;
+  }
+
+  const separator = " · ";
+  const combined = hadBuyCheckPrefix
+    ? `${cleanSnippet}${separator}${customNote}`
+    : `${customNote}${separator}${cleanSnippet}`;
+  if (combined.length <= TICKER_NOTE_MAX_LENGTH) {
+    return combined;
+  }
+
+  const maxCustomLen =
+    TICKER_NOTE_MAX_LENGTH - cleanSnippet.length - separator.length;
+  if (maxCustomLen < 8) {
+    return cleanSnippet;
+  }
+  const trimmedCustom = clampSingleLineNote(customNote, maxCustomLen);
+  return hadBuyCheckPrefix
+    ? `${cleanSnippet}${separator}${trimmedCustom}`
+    : `${trimmedCustom}${separator}${cleanSnippet}`;
+}
+
+/**
+ * Pure helper building a Notion/WhatsApp-ready Markdown brief for the
+ * "Should I Buy Now?" Anti-FOMO verdict, 5 institutional checks, and
+ * optional Your Book Impact summary.
+ */
+export function buildBuyCheckVerdictMarkdown({
+  result,
+  companyName,
+  budget,
+  activeLimitPrice,
+  activeLimitBasis,
+  activePullbackRr,
+  portfolioImpact,
+  preferredBroker,
+}: BuyCheckVerdictMarkdownInput): string {
+  const prefix = result.currencyPrefix;
+  const resolvedLimit = isPositiveFinite(activeLimitPrice)
+    ? round2(activeLimitPrice)
+    : result.recommendedLimitPrice;
+  const resolvedBasis = activeLimitBasis ?? result.recommendedLimitBasis;
+  const resolvedPullbackRr = activePullbackRr ?? result.pullbackRr;
+
+  const scoreParts = [`${result.passedCount}/${result.criteria.length} pass`];
+  if (result.cautionCount > 0) scoreParts.push(`${result.cautionCount} caution`);
+  if (result.failCount > 0) scoreParts.push(`${result.failCount} fail`);
+
+  const lines: string[] = [];
+  lines.push(`# MarketPulse "Should I Buy Now?" Verdict — ${result.ticker}`);
+  lines.push("");
+
+  if (companyName && companyName.trim()) {
+    lines.push(`- **Company:** ${companyName.trim()}`);
+  }
+  lines.push(`- **Verdict:** ${result.verdictLabel}`);
+  lines.push(`- **Score:** ${scoreParts.join(" · ")}`);
+  lines.push(`- **Summary:** ${result.summary}`);
+
+  if (isPositiveFinite(budget)) {
+    const lotSuffix =
+      result.isHk && result.affordableLots != null && result.affordableShares > 0
+        ? ` (${result.affordableShares.toLocaleString("en-US")} sh · ${result.affordableLots} ${result.affordableLots === 1 ? "lot" : "lots"})`
+        : result.affordableShares > 0
+          ? ` (${result.affordableShares.toLocaleString("en-US")} sh)`
+          : "";
+    lines.push(`- **Ticket Budget:** ${fmtCash(budget, prefix)}${lotSuffix}`);
+  }
+
+  if (preferredBroker && preferredBroker.trim() && preferredBroker !== "Generic") {
+    lines.push(`- **Order Venue:** Limit Order · ${preferredBroker.trim()}`);
+  }
+
+  const levelParts: string[] = [];
+  if (isPositiveFinite(result.spot)) {
+    levelParts.push(`Spot ${fmtPrice(result.spot, prefix)}`);
+  }
+  if (resolvedLimit != null) {
+    const basisSuffix = resolvedBasis ? ` (${resolvedBasis})` : "";
+    levelParts.push(`Pullback Limit ${fmtPrice(resolvedLimit, prefix)}${basisSuffix}`);
+  }
+  if (isPositiveFinite(result.stop)) {
+    levelParts.push(`Stop ${fmtPrice(result.stop, prefix)}`);
+  }
+  if (isPositiveFinite(result.target)) {
+    levelParts.push(`Target ${fmtPrice(result.target, prefix)}`);
+  }
+  if (levelParts.length > 0) {
+    lines.push(`- **Key Levels:** ${levelParts.join(" · ")}`);
+  }
+
+  if (result.spotRr != null && resolvedPullbackRr != null) {
+    lines.push(
+      `- **Reward-to-Risk:** Spot ${result.spotRr.toFixed(1)}:1 → Pullback ${resolvedPullbackRr.toFixed(1)}:1`,
+    );
+  } else if (resolvedPullbackRr != null) {
+    lines.push(`- **Reward-to-Risk:** Pullback ${resolvedPullbackRr.toFixed(1)}:1`);
+  } else if (result.spotRr != null) {
+    lines.push(`- **Reward-to-Risk:** Spot ${result.spotRr.toFixed(1)}:1`);
+  }
+
+  lines.push("");
+  lines.push(`## ${result.criteria.length} Institutional Checks`);
+  lines.push("");
+  lines.push("| Check | Reading | Status | Detail |");
+  lines.push("| --- | --- | --- | --- |");
+  for (const criterion of result.criteria) {
+    lines.push(
+      `| ${escapeMarkdownTableCell(criterion.label)} | ${escapeMarkdownTableCell(criterion.metric)} | ${statusBadgeLabel(criterion.status)} | ${escapeMarkdownTableCell(criterion.detail)} |`,
+    );
+  }
+
+  if (portfolioImpact) {
+    lines.push("");
+    lines.push("## Your Book Impact");
+    lines.push("");
+    const weightLine = portfolioImpact.isOwned
+      ? `In Book · ${portfolioImpact.existingShares.toLocaleString("en-US")} sh (${portfolioImpact.currentWeightPct.toFixed(1)}% → ${portfolioImpact.postWeightPct.toFixed(1)}%)`
+      : `New position → ${portfolioImpact.postWeightPct.toFixed(1)}%`;
+    const capNote = portfolioImpact.exceedsSingleNameCap
+      ? ` — Exceeds ${portfolioImpact.maxSingleNameCapPct}% single-name cap`
+      : ` — Within ${portfolioImpact.maxSingleNameCapPct}% single-name cap`;
+    lines.push(`- **Position Weight:** ${weightLine}${capNote}`);
+
+    const techNote = portfolioImpact.elevatesTechClusterWarning
+      ? ` (>${TECH_CLUSTER_CONCENTRATION_PCT}% cluster warning)`
+      : "";
+    lines.push(
+      `- **Sector / Tech Beta:** ${portfolioImpact.sectorLabel} · Tech/AI ${portfolioImpact.currentTechClusterPct.toFixed(1)}% → ${portfolioImpact.postTechClusterPct.toFixed(1)}%${techNote}`,
+    );
+
+    const cashCurrency = result.isHk ? "HKD" : "USD";
+    const cashLine = portfolioImpact.cashCovered
+      ? `Covered (${fmtCash(portfolioImpact.idleCashLocal, prefix)} idle vs ${fmtCash(portfolioImpact.buyCapitalLocal, prefix)} ticket)`
+      : `Shortfall ${fmtCash(portfolioImpact.cashShortfallLocal, prefix)} (${fmtCash(portfolioImpact.idleCashLocal, prefix)} idle vs ${fmtCash(portfolioImpact.buyCapitalLocal, prefix)} ticket)`;
+    lines.push(`- **Idle Cash (${cashCurrency}):** ${cashLine}`);
+  }
+
+  lines.push("");
+  lines.push(
+    "> Math-only anti-FOMO discipline gate — not financial advice. Generated by MarketPulse.",
+  );
+
+  return lines.join("\n");
+}
+
 /**
  * Safely reads optional portfolio holdings from localStorage (without importing
  * portfolio-store.ts) to compute existing position weight for concentration checks.
@@ -1105,6 +1457,8 @@ export function BuyRealityCheckModal({
   } | null>(null);
   const [loggedKey, setLoggedKey] = React.useState<string | null>(null);
   const [savedShareCard, setSavedShareCard] = React.useState(false);
+  const [savedNote, setSavedNote] = React.useState(false);
+  const [copiedVerdict, setCopiedVerdict] = React.useState(false);
   const [limitPreset, setLimitPreset] =
     React.useState<PullbackLimitPresetId>("recommended");
   const [prevOpen, setPrevOpen] = React.useState(open);
@@ -1115,6 +1469,12 @@ export function BuyRealityCheckModal({
   const shareCardTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const saveNoteTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const copyVerdictTimerRef = React.useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   const mountedRef = React.useRef(true);
 
   if (prevOpen !== open) {
@@ -1123,6 +1483,8 @@ export function BuyRealityCheckModal({
       setBudgetDraft(null);
       setLoggedKey(null);
       setSavedShareCard(false);
+      setSavedNote(false);
+      setCopiedVerdict(false);
       setLimitPreset("recommended");
       if (isPositiveFinite(initialBudget)) {
         setCustomBudgets((prev) => ({
@@ -1138,6 +1500,8 @@ export function BuyRealityCheckModal({
   if (prevTicker !== normalizedTicker) {
     setPrevTicker(normalizedTicker);
     setLimitPreset("recommended");
+    setSavedNote(false);
+    setCopiedVerdict(false);
   }
 
   React.useEffect(() => {
@@ -1148,13 +1512,31 @@ export function BuyRealityCheckModal({
         clearTimeout(shareCardTimerRef.current);
         shareCardTimerRef.current = null;
       }
+      if (saveNoteTimerRef.current) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+      if (copyVerdictTimerRef.current) {
+        clearTimeout(copyVerdictTimerRef.current);
+        copyVerdictTimerRef.current = null;
+      }
     };
   }, []);
 
   React.useEffect(() => {
-    if (!open && shareCardTimerRef.current) {
-      clearTimeout(shareCardTimerRef.current);
-      shareCardTimerRef.current = null;
+    if (!open) {
+      if (shareCardTimerRef.current) {
+        clearTimeout(shareCardTimerRef.current);
+        shareCardTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+      if (copyVerdictTimerRef.current) {
+        clearTimeout(copyVerdictTimerRef.current);
+        copyVerdictTimerRef.current = null;
+      }
     }
   }, [open]);
 
@@ -1172,6 +1554,7 @@ export function BuyRealityCheckModal({
   const pinnedTickers = usePinnedTickers();
   const pinnedSymbol = normalizePinnedTicker(normalizedTicker);
   const isPinned = Boolean(pinnedSymbol && pinnedTickers.includes(pinnedSymbol));
+  const existingTickerNote = useTickerNote(normalizedTicker);
 
   const allAlerts = useLevelAlerts();
   const tickerAlerts = React.useMemo(
@@ -1662,6 +2045,68 @@ export function BuyRealityCheckModal({
     }, 2000);
   }
 
+  function handleSaveToNote() {
+    const snippet = buildBuyCheckNoteSnippet({
+      result,
+      activeLimitPrice,
+      activeLimitBasis,
+      activePullbackRr,
+      usePullbackLimit:
+        effectiveLimitPreset !== "recommended"
+          ? true
+          : result.verdict !== "GO",
+      portfolioImpact,
+    });
+    const nextNote = mergeBuyCheckNoteSnippet(existingTickerNote?.note, snippet);
+    const saved = saveTickerNote(normalizedTicker, nextNote);
+    if (!saved) return;
+    playDeskSound("complete");
+    setSavedNote(true);
+    if (saveNoteTimerRef.current) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNote(false);
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
+  }
+
+  async function handleCopyVerdict() {
+    const markdown = buildBuyCheckVerdictMarkdown({
+      result,
+      companyName,
+      budget: activeBudget,
+      activeLimitPrice,
+      activeLimitBasis,
+      activePullbackRr,
+      portfolioImpact,
+      preferredBroker:
+        riskProfile.customized && riskProfile.preferredBroker !== "Generic"
+          ? riskProfile.preferredBroker
+          : null,
+    });
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+    if (!copied || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedVerdict(true);
+    if (copyVerdictTimerRef.current) {
+      clearTimeout(copyVerdictTimerRef.current);
+    }
+    copyVerdictTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedVerdict(false);
+      }
+      copyVerdictTimerRef.current = null;
+    }, 2000);
+  }
+
   if (!isClient || !open) return null;
 
   const bannerTone = verdictBannerClasses(result.verdict);
@@ -1937,7 +2382,7 @@ export function BuyRealityCheckModal({
                           className={cn(
                             "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-45",
                             selected
-                              ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                               : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#161e2e]",
                           )}
                         >
@@ -1991,7 +2436,7 @@ export function BuyRealityCheckModal({
                       className={cn(
                         "cursor-pointer rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                         selected
-                          ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#161e2e]",
                       )}
                     >
@@ -2383,6 +2828,75 @@ export function BuyRealityCheckModal({
                     aria-hidden="true"
                   />
                   <span>Share Card</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div
+            data-testid="buy-check-utility-actions"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2"
+          >
+            <button
+              type="button"
+              data-testid="buy-check-save-note-btn"
+              data-saved={savedNote ? "true" : "false"}
+              onClick={handleSaveToNote}
+              title={
+                existingTickerNote
+                  ? `Update personal note for ${normalizedTicker} with this Buy Check verdict`
+                  : `Save Buy Check verdict to ${normalizedTicker} personal note`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:flex-1",
+                savedNote
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                  : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:border-slate-600 dark:bg-[#161e2e]",
+              )}
+            >
+              {savedNote ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Saved to Note</span>
+                </>
+              ) : (
+                <>
+                  <StickyNote
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save to Note</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="buy-check-copy-btn"
+              data-copied={copiedVerdict ? "true" : "false"}
+              onClick={() => void handleCopyVerdict()}
+              title="Copy structured Buy Check verdict brief as Markdown"
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 sm:flex-1",
+                copiedVerdict
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                  : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:border-slate-600 dark:bg-[#161e2e]",
+              )}
+            >
+              {copiedVerdict ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied Verdict</span>
+                </>
+              ) : (
+                <>
+                  <Copy
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Copy Verdict</span>
                 </>
               )}
             </button>

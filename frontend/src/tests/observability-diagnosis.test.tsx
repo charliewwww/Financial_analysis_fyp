@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ObservabilitySummary } from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  PIPELINE_SLA_PRESETS,
+  computePipelineSlaForecast,
   diagnosePipelineBottleneck,
   partitionWaterfallStages,
 } from "@/lib/observability-diagnosis";
@@ -600,5 +602,335 @@ describe("Cycle 78B: ObservabilityPage zero-glass craft, magnetic specular hover
         value: origMatchMedia,
       });
     }
+  });
+});
+
+// ── 5. Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster ────────
+
+describe("Cycle 104C: Pipeline SLA Latency Budget & Throughput Forecaster", () => {
+  it("exports canonical PIPELINE_SLA_PRESETS and classifies on_budget (<=85%), near_limit (85%-100%], and over_sla (>100%) accurately", () => {
+    expect(PIPELINE_SLA_PRESETS).toEqual([
+      { seconds: 30, label: "30s Fast", note: "Cloud / high-throughput" },
+      { seconds: 60, label: "60s Standard", note: "Balanced 4-analyst board" },
+      { seconds: 120, label: "120s Deep Local", note: "Zero-key local Ollama" },
+    ]);
+
+    // Exact 85% boundary -> on_budget (51s / 60s = 85%)
+    const onBudget = computePipelineSlaForecast(
+      [
+        {
+          node_name: "synthesize_thesis",
+          n: 10,
+          avg_seconds: 31.0,
+          avg_slot_wait_ms: 0,
+          prompt_tokens: 15000,
+          completion_tokens: 3000,
+          failures: 0,
+        },
+        {
+          node_name: "fetch_news",
+          n: 10,
+          avg_seconds: 20.0,
+          avg_slot_wait_ms: 0,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          failures: 0,
+        },
+      ],
+      60,
+    );
+    expect(onBudget.status).toBe("on_budget");
+    expect(onBudget.totalAvgSeconds).toBe(51);
+    expect(onBudget.budgetUtilizationPct).toBe(85);
+    expect(onBudget.headroomSeconds).toBe(9);
+
+    // Near limit: 54s / 60s = 90% and exact 100% boundary (60s / 60s)
+    const nearLimit90 = computePipelineSlaForecast(
+      [
+        {
+          node_name: "validate_reasoning",
+          n: 10,
+          avg_seconds: 54.0,
+          avg_slot_wait_ms: 0,
+          prompt_tokens: 20000,
+          completion_tokens: 4000,
+          failures: 0,
+        },
+      ],
+      60,
+    );
+    expect(nearLimit90.status).toBe("near_limit");
+    expect(nearLimit90.budgetUtilizationPct).toBe(90);
+    expect(nearLimit90.headroomSeconds).toBe(6);
+
+    const nearLimit100 = computePipelineSlaForecast(
+      [
+        {
+          node_name: "validate_reasoning",
+          n: 10,
+          avg_seconds: 60.0,
+          avg_slot_wait_ms: 0,
+          prompt_tokens: 20000,
+          completion_tokens: 4000,
+          failures: 0,
+        },
+      ],
+      60,
+    );
+    expect(nearLimit100.status).toBe("near_limit");
+    expect(nearLimit100.budgetUtilizationPct).toBe(100);
+    expect(nearLimit100.headroomSeconds).toBe(0);
+
+    // Over SLA: REALISTIC_SUMMARY = 78.45s against 60s -> 130.75%, -18.45s headroom
+    const overSla = computePipelineSlaForecast(REALISTIC_SUMMARY.stages, 60);
+    expect(overSla.status).toBe("over_sla");
+    expect(overSla.totalAvgSeconds).toBe(78.45);
+    expect(overSla.budgetUtilizationPct).toBeCloseTo(130.75, 2);
+    expect(overSla.headroomSeconds).toBe(-18.45);
+  });
+
+  it("computes sequential 1x & 2x concurrent hourly throughput and top budget consumer share accurately", () => {
+    const forecast60 = computePipelineSlaForecast(REALISTIC_SUMMARY.stages, 60);
+    // 3600 / 78.45 = 45.889 -> 45; (3600 * 2) / 78.45 = 91.778 -> 91
+    expect(forecast60.boardsPerHourSequential).toBe(45);
+    expect(forecast60.boardsPerHourConcurrent2x).toBe(91);
+    expect(forecast60.slowestStageNode).toBe("validate_reasoning");
+    expect(forecast60.slowestStageLabel).toBe("validate reasoning");
+    expect(forecast60.slowestStageSeconds).toBe(43.1);
+    // 43.1 / 60 * 100 = 71.83% -> 72%
+    expect(forecast60.slowestStagePctOfBudget).toBe(72);
+
+    // Same stages against 30s Fast -> slowest stage alone exceeds 100% of SLA (144%)
+    const forecast30 = computePipelineSlaForecast(REALISTIC_SUMMARY.stages, 30);
+    expect(forecast30.status).toBe("over_sla");
+    expect(forecast30.headroomSeconds).toBe(-48.45);
+    expect(forecast30.slowestStagePctOfBudget).toBe(144);
+
+    // Same stages against 120s Deep Local -> on_budget (65.375%, +41.55s headroom, 36% top stage)
+    const forecast120 = computePipelineSlaForecast(REALISTIC_SUMMARY.stages, 120);
+    expect(forecast120.status).toBe("on_budget");
+    expect(forecast120.headroomSeconds).toBe(41.55);
+    expect(forecast120.slowestStagePctOfBudget).toBe(36);
+  });
+
+  it("handles empty stages, zero/null durations, and zero target safely", () => {
+    const emptyForecast = computePipelineSlaForecast([], 60);
+    expect(emptyForecast).toEqual({
+      targetSeconds: 60,
+      totalAvgSeconds: 0,
+      budgetUtilizationPct: 0,
+      headroomSeconds: 60,
+      status: "on_budget",
+      boardsPerHourSequential: 0,
+      boardsPerHourConcurrent2x: 0,
+      slowestStageNode: null,
+      slowestStageLabel: null,
+      slowestStageSeconds: 0,
+      slowestStagePctOfBudget: 0,
+    });
+
+    const nullDurationForecast = computePipelineSlaForecast(
+      [
+        {
+          node_name: "fetch_prices",
+          n: 4,
+          avg_seconds: null,
+          avg_slot_wait_ms: null,
+          prompt_tokens: null,
+          completion_tokens: null,
+          failures: 0,
+        },
+      ],
+      60,
+    );
+    expect(nullDurationForecast.totalAvgSeconds).toBe(0);
+    expect(nullDurationForecast.boardsPerHourSequential).toBe(0);
+    expect(nullDurationForecast.boardsPerHourConcurrent2x).toBe(0);
+    expect(nullDurationForecast.slowestStageLabel).toBeNull();
+
+    const zeroTargetForecast = computePipelineSlaForecast(REALISTIC_SUMMARY.stages, 0);
+    expect(zeroTargetForecast.budgetUtilizationPct).toBe(0);
+    expect(zeroTargetForecast.slowestStagePctOfBudget).toBe(0);
+    expect(Number.isFinite(zeroTargetForecast.headroomSeconds)).toBe(true);
+  });
+
+  it("mounts observability-sla-budget-card with default 60s SLA KPIs and omits it when stages are empty", async () => {
+    const { unmount } = renderWithQueryClient(<ObservabilityPage />);
+
+    const card = await screen.findByTestId("observability-sla-budget-card");
+    expect(card).toBeInTheDocument();
+
+    // Defaults to 60s Standard selected
+    expect(screen.getByTestId("obs-sla-target-30")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("obs-sla-target-60")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("obs-sla-target-120")).toHaveAttribute("aria-pressed", "false");
+
+    // Status pill & progressbar
+    const statusPill = screen.getByTestId("obs-sla-status-pill");
+    expect(statusPill).toHaveTextContent("OVER SLA");
+    expect(statusPill).toHaveTextContent("+18.4s over");
+
+    const progress = within(card).getByRole("progressbar");
+    expect(progress).toHaveAttribute("aria-valuemin", "0");
+    expect(progress).toHaveAttribute("aria-valuemax", "100");
+    expect(progress).toHaveAttribute("aria-valuenow", "100");
+
+    // 3 tabular KPI cells
+    expect(screen.getByTestId("obs-sla-latency")).toHaveTextContent("78.5s / 60s");
+    expect(screen.getByTestId("obs-sla-throughput")).toHaveTextContent("~45 / ~91 boards/hr");
+    expect(screen.getByTestId("obs-sla-top-stage")).toHaveTextContent(
+      "validate reasoning (72% of SLA)",
+    );
+
+    unmount();
+
+    // Omit card cleanly when stages is empty
+    mockFetchObservability.mockResolvedValue(makeSummary([]));
+    renderWithQueryClient(<ObservabilityPage />);
+    await screen.findByText("No stages recorded.");
+    expect(screen.queryByTestId("observability-sla-budget-card")).not.toBeInTheDocument();
+  });
+
+  it("switches live between 30s, 60s, and 120s presets, updating status pill, utilization, top stage share, throughput, and firing playDeskSound('tick')", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithQueryClient(<ObservabilityPage />);
+
+      const card = await screen.findByTestId("observability-sla-budget-card");
+      const btn30 = screen.getByTestId("obs-sla-target-30");
+      const btn60 = screen.getByTestId("obs-sla-target-60");
+      const btn120 = screen.getByTestId("obs-sla-target-120");
+      const statusPill = screen.getByTestId("obs-sla-status-pill");
+      const latencyCell = screen.getByTestId("obs-sla-latency");
+      const throughputCell = screen.getByTestId("obs-sla-throughput");
+      const topStageCell = screen.getByTestId("obs-sla-top-stage");
+      const progress = within(card).getByRole("progressbar");
+
+      // Switch to 120s Deep Local -> flips from OVER SLA to ON BUDGET
+      soundSpy.mockClear();
+      fireEvent.click(btn120);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn120).toHaveAttribute("aria-pressed", "true");
+      expect(btn60).toHaveAttribute("aria-pressed", "false");
+      expect(statusPill).toHaveTextContent("ON BUDGET");
+      expect(statusPill).toHaveTextContent("41.5s headroom");
+      expect(statusPill.className).toContain("emerald");
+      expect(progress).toHaveAttribute("aria-valuenow", "65");
+      expect(latencyCell).toHaveTextContent("78.5s / 120s");
+      expect(throughputCell).toHaveTextContent("~45 / ~91 boards/hr");
+      expect(topStageCell).toHaveTextContent("validate reasoning (36% of SLA)");
+
+      // Switch to 30s Fast -> OVER SLA with +48.5s over and 144% top stage share
+      soundSpy.mockClear();
+      fireEvent.click(btn30);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn30).toHaveAttribute("aria-pressed", "true");
+      expect(btn120).toHaveAttribute("aria-pressed", "false");
+      expect(statusPill).toHaveTextContent("OVER SLA");
+      expect(statusPill).toHaveTextContent("+48.5s over");
+      expect(statusPill.className).toContain("red");
+      expect(progress).toHaveAttribute("aria-valuenow", "100");
+      expect(latencyCell).toHaveTextContent("78.5s / 30s");
+      expect(topStageCell).toHaveTextContent("validate reasoning (144% of SLA)");
+
+      // Switch back to 60s Standard
+      soundSpy.mockClear();
+      fireEvent.click(btn60);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn60).toHaveAttribute("aria-pressed", "true");
+      expect(statusPill).toHaveTextContent("OVER SLA");
+      expect(statusPill).toHaveTextContent("+18.4s over");
+      expect(topStageCell).toHaveTextContent("validate reasoning (72% of SLA)");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders amber NEAR LIMIT status pill and accurate throughput when pipeline sits between 85% and 100% of SLA", async () => {
+    // 54.0s total -> 90% of 60s SLA -> NEAR LIMIT, 6.0s headroom, ~66 / ~133 boards/hr
+    mockFetchObservability.mockResolvedValue(
+      makeSummary([
+        {
+          node_name: "synthesize_thesis",
+          n: 12,
+          avg_seconds: 36.0,
+          avg_slot_wait_ms: 0,
+          prompt_tokens: 24000,
+          completion_tokens: 4800,
+          failures: 0,
+        },
+        {
+          node_name: "fetch_news",
+          n: 12,
+          avg_seconds: 18.0,
+          avg_slot_wait_ms: 0,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          failures: 0,
+        },
+      ]),
+    );
+
+    renderWithQueryClient(<ObservabilityPage />);
+
+    const card = await screen.findByTestId("observability-sla-budget-card");
+    const statusPill = screen.getByTestId("obs-sla-status-pill");
+
+    expect(statusPill).toHaveTextContent("NEAR LIMIT");
+    expect(statusPill).toHaveTextContent("6.0s headroom");
+    expect(statusPill.className).toContain("amber");
+    expect(within(card).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "90");
+    expect(screen.getByTestId("obs-sla-latency")).toHaveTextContent("54.0s / 60s");
+    expect(screen.getByTestId("obs-sla-throughput")).toHaveTextContent("~66 / ~133 boards/hr");
+    expect(screen.getByTestId("obs-sla-top-stage")).toHaveTextContent(
+      "synthesize thesis (60% of SLA)",
+    );
+  });
+
+  it("enforces high-contrast brushed-gold preset styling (no .al-chip-btn), solid opaque surface (zero .al-glass / backdrop-blur), zero duplicate checkmarks, and strict default-only export", async () => {
+    const observabilityModule = await import("@/app/observability/page");
+    expect(Object.keys(observabilityModule)).toEqual(["default"]);
+    expect(typeof observabilityModule.default).toBe("function");
+
+    const { container } = renderWithQueryClient(<ObservabilityPage />);
+    const card = await screen.findByTestId("observability-sla-budget-card");
+
+    // Solid opaque museum-editorial surface: zero .al-glass, zero backdrop-blur
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.className).toContain("bg-white");
+    expect(card.className).toContain("dark:bg-[#161e2e]");
+    expect(card.className).toContain("border-[var(--al-outline)]");
+    expect(card.className).not.toContain("al-glass");
+    expect(card.className).not.toContain("backdrop-blur");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    // Active 60s button carries explicit high-contrast light & dark brushed-gold classes and NEVER .al-chip-btn
+    const activeBtn = screen.getByTestId("obs-sla-target-60");
+    expect(activeBtn.className).not.toContain("al-chip-btn");
+    expect(activeBtn.className).toContain("border-[var(--al-gold)]");
+    expect(activeBtn.className).toContain("bg-[#fef9eb]");
+    expect(activeBtn.className).toContain("text-[#7c5a00]");
+    expect(activeBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(activeBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Inactive buttons carry solid neutral styling and NEVER .al-chip-btn
+    const inactiveBtn = screen.getByTestId("obs-sla-target-120");
+    expect(inactiveBtn.className).not.toContain("al-chip-btn");
+    expect(inactiveBtn.className).toContain("bg-slate-50");
+    expect(inactiveBtn.className).toContain("dark:bg-[#1e293b]");
+
+    // KPI cells use solid bg-slate-50 dark:bg-[#1e293b]
+    for (const kpiId of ["obs-sla-latency", "obs-sla-throughput", "obs-sla-top-stage"]) {
+      const cell = screen.getByTestId(kpiId);
+      expect(cell.className).toContain("bg-slate-50");
+      expect(cell.className).toContain("dark:bg-[#1e293b]");
+    }
+
+    // Switch to 120s ON BUDGET and verify no duplicate literal checkmark alongside SVG icon
+    fireEvent.click(inactiveBtn);
+    const statusPill = screen.getByTestId("obs-sla-status-pill");
+    expect(statusPill).toHaveTextContent("ON BUDGET");
+    expect(statusPill.textContent).not.toContain("✓");
   });
 });
