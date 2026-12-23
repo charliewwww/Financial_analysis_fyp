@@ -29,11 +29,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildPassiveIncomeBriefMarkdown,
   CASH_YIELD_PRESETS,
   computeIdleCashRunway,
+  computePerHoldingDividendBreakdown,
   computePortfolioDividendReality,
   DEFAULT_CASH_YIELD_PCT,
   getHoldingDividendProfile,
+  INCOME_BRIEF_COPY_FEEDBACK_MS,
   PortfolioIncomeCard,
 } from "@/components/PortfolioIncomeCard";
 import * as api from "@/lib/api";
@@ -890,5 +893,470 @@ describe("HK/US Dividend & Tax Reality Engine (Cycle 96B)", () => {
     expect(
       screen.queryByTestId("income-dividend-tax-strip"),
     ).not.toBeInTheDocument();
+  });
+});
+
+// ── 5. Cycle 102B: Expandable Per-Holding Ledger & 1-Click Copy Income Brief ─
+
+describe("Cycle 102B: Per-Holding Dividend & Tax Jurisdiction Ledger + Copy Income Brief", () => {
+  it("computes ranked computePerHoldingDividendBreakdown across 0% HK Local, 10% H-Share, 30% US W-8BEN, tax-off mode, tie-breaking, and invalid entries", () => {
+    const holdings = [
+      // 30% US W-8BEN: 100,000 * 2.2% = 2,200 gross -> 660 WHT -> 1,540 net (tax ON) / 2,200 (tax OFF)
+      { ticker: "jpm", valueDisplay: 100_000, currency: "USD" as const },
+      // 0% HK Local: 180,000 * 1.0% = 1,800 gross -> 0 WHT -> 1,800 net
+      { ticker: "700.hk", valueDisplay: 180_000, currency: "HKD" as const },
+      // 10% H-Share: 100,000 * 6.4% = 6,400 gross -> 640 WHT -> 5,760 net
+      { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      // 0% HK Local: 100,000 * 5.8% = 5,800 gross -> 0 WHT -> 5,800 net
+      { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      // Two zero-yield holdings to verify alphabetical ticker tie-breaker (AMZN before TSLA)
+      { ticker: "TSLA", valueDisplay: 50_000, currency: "USD" as const },
+      { ticker: "AMZN", valueDisplay: 50_000, currency: "USD" as const },
+      // Invalid zero/negative/blank entries should be ignored cleanly
+      { ticker: "NVDA", valueDisplay: 0, currency: "USD" as const },
+      { ticker: "   ", valueDisplay: 10_000, currency: "USD" as const },
+    ];
+
+    const taxOn = computePerHoldingDividendBreakdown(holdings, true);
+    expect(taxOn.map((item) => item.ticker)).toEqual([
+      "0005.HK", // 5,800 net
+      "0941.HK", // 5,760 net
+      "0700.HK", // 1,800 net
+      "JPM", // 1,540 net
+      "AMZN", // 0 net (tie -> alphabetical)
+      "TSLA", // 0 net
+    ]);
+
+    expect(taxOn[0]).toEqual({
+      ticker: "0005.HK",
+      valueDisplay: 100_000,
+      estYieldPct: 5.8,
+      jurisdiction: "hk_local_0",
+      jurisdictionLabel: "HK Local (0%)",
+      withholdingRatePct: 0,
+      grossAnnualDisplay: 5_800,
+      taxWithheldDisplay: 0,
+      netAnnualDisplay: 5_800,
+    });
+
+    expect(taxOn[1]).toEqual({
+      ticker: "0941.HK",
+      valueDisplay: 100_000,
+      estYieldPct: 6.4,
+      jurisdiction: "hk_hshare_10",
+      jurisdictionLabel: "H-Share (10%)",
+      withholdingRatePct: 10,
+      grossAnnualDisplay: 6_400,
+      taxWithheldDisplay: 640,
+      netAnnualDisplay: 5_760,
+    });
+
+    expect(taxOn[3]).toEqual({
+      ticker: "JPM",
+      valueDisplay: 100_000,
+      estYieldPct: 2.2,
+      jurisdiction: "us_30",
+      jurisdictionLabel: "US W-8BEN (30%)",
+      withholdingRatePct: 30,
+      grossAnnualDisplay: 2_200,
+      taxWithheldDisplay: 660,
+      netAnnualDisplay: 1_540,
+    });
+
+    // Tax OFF: withholding drops to 0 and rankings reorder dynamically (0941.HK > 0005.HK > JPM > 0700.HK)
+    const taxOff = computePerHoldingDividendBreakdown(holdings, false);
+    expect(taxOff.map((item) => item.ticker)).toEqual([
+      "0941.HK", // 6,400 gross
+      "0005.HK", // 5,800 gross
+      "JPM", // 2,200 gross (now beats 0700.HK!)
+      "0700.HK", // 1,800 gross
+      "AMZN",
+      "TSLA",
+    ]);
+    for (const row of taxOff) {
+      expect(row.withholdingRatePct).toBe(0);
+      expect(row.taxWithheldDisplay).toBe(0);
+      expect(row.netAnnualDisplay).toBe(row.grossAnnualDisplay);
+    }
+    expect(taxOff.find((r) => r.ticker === "JPM")?.jurisdictionLabel).toBe(
+      "US W-8BEN (30%)",
+    );
+  });
+
+  it("builds a complete Markdown passive-income brief with Idle Cash MMF Yield, Dividend Cashflow, and per-holding table (HKD tax-ON, USD tax-OFF, and empty holdings)", () => {
+    const holdings = [
+      { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      { ticker: "JPM", valueDisplay: 100_000, currency: "USD" as const },
+    ];
+    const runway = computeIdleCashRunway({
+      idleCashUsd: 12_000,
+      idleCashHkd: 120_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      annualYieldPct: 3.8,
+      totalPortfolioEquityDisplay: 513_600,
+      defaultRiskPct: 1.0,
+    });
+    const dividendSummary = computePortfolioDividendReality(
+      holdings,
+      runway.annualYieldDisplay,
+      true,
+    );
+    const perHoldingBreakdown = computePerHoldingDividendBreakdown(
+      holdings,
+      true,
+    );
+
+    const mdHkd = buildPassiveIncomeBriefMarkdown({
+      runway,
+      dividendSummary,
+      perHoldingBreakdown,
+      applyTaxReality: true,
+      displayCurrency: "HKD",
+    });
+
+    expect(mdHkd).toContain(
+      "# MarketPulse Passive Income & Dry-Powder Cashflow Brief",
+    );
+    expect(mdHkd).toContain("3.8% APY");
+    expect(mdHkd).toContain("+HK$8,117 / yr");
+    expect(mdHkd).toContain("≈ HK$676 / mo");
+    expect(mdHkd).toContain("3 full setups");
+    expect(mdHkd).toContain("+HK$14,400 / yr");
+    expect(mdHkd).toContain("-HK$1,300 / yr (9.0% effective WHT)");
+    expect(mdHkd).toContain("+HK$13,100 / yr");
+    expect(mdHkd).toContain("+HK$21,217 / yr");
+    expect(mdHkd).toContain("≈ HK$1,768 / mo");
+    expect(mdHkd).toContain(
+      "| Ticker | Est. Yield | Tax Jurisdiction | Net Annual Dividend |",
+    );
+    expect(mdHkd).toContain("| 0005.HK | 5.8% | HK Local (0%) | +HK$5,800 / yr |");
+    expect(mdHkd).toContain("| 0941.HK | 6.4% | H-Share (10%) | +HK$5,760 / yr |");
+    expect(mdHkd).toContain("| JPM | 2.2% | US W-8BEN (30%) | +HK$1,540 / yr |");
+
+    // USD mode with tax OFF + empty holdings fallback
+    const usdRunway = computeIdleCashRunway({
+      idleCashUsd: 25_000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      fxRate: 7.8,
+      annualYieldPct: 4.5,
+      totalPortfolioEquityDisplay: 100_000,
+      defaultRiskPct: 1.0,
+    });
+    const usdDivEmpty = computePortfolioDividendReality(
+      [],
+      usdRunway.annualYieldDisplay,
+      false,
+    );
+    const mdUsdEmpty = buildPassiveIncomeBriefMarkdown({
+      runway: usdRunway,
+      dividendSummary: usdDivEmpty,
+      perHoldingBreakdown: [],
+      applyTaxReality: false,
+      displayCurrency: "USD",
+    });
+
+    expect(mdUsdEmpty).toContain("Display Currency:** USD (US$)");
+    expect(mdUsdEmpty).toContain("Tax off — gross pre-tax");
+    expect(mdUsdEmpty).toContain("4.5% APY");
+    expect(mdUsdEmpty).toContain("+US$1,125 / yr");
+    expect(mdUsdEmpty).toContain(
+      "_No equity holdings included — idle cash yield only._",
+    );
+  });
+
+  it("renders collapsed per-holding dividend & tax ledger by default, toggles open/closed with tick audio, displays solid jurisdiction pills, and switches pills to Tax off when tax mode is OFF", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioIncomeCard
+        idleCashUsd={0}
+        idleCashHkd={200_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={550_000}
+        holdings={[
+          { ticker: "JPM", valueDisplay: 100_000, currency: "USD" },
+          { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" },
+        ]}
+      />,
+    );
+
+    const toggle = screen.getByTestId("income-holding-breakdown-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("income-holding-breakdown-list"),
+    ).not.toBeInTheDocument();
+
+    // Expand ledger
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    const list = screen.getByTestId("income-holding-breakdown-list");
+    expect(list).toBeInTheDocument();
+    expect(list.className).toContain("bg-white");
+    expect(list.className).toContain("dark:bg-[#161e2e]");
+    expect(list.className).toContain("border");
+    expect(list.className).toContain("rounded-xl");
+    expect(list.className).not.toContain("al-glass");
+
+    // Verify descending net-dividend order: 0005.HK (5,800) -> 0941.HK (5,760) -> JPM (1,540)
+    const renderedRows = list.querySelectorAll("li[data-testid^='income-holding-row-']");
+    expect(Array.from(renderedRows).map((el) => el.getAttribute("data-testid"))).toEqual([
+      "income-holding-row-0005.HK",
+      "income-holding-row-0941.HK",
+      "income-holding-row-JPM",
+    ]);
+
+    // Verify exact Tax Jurisdiction pill copy & Light/Dark color classes
+    const hkPill = screen.getByTestId("income-holding-jurisdiction-0005.HK");
+    expect(hkPill).toHaveTextContent("0% HK Local");
+    expect(hkPill.className).toContain("bg-emerald-50");
+    expect(hkPill.className).toContain("dark:bg-emerald-950");
+
+    const hsharePill = screen.getByTestId("income-holding-jurisdiction-0941.HK");
+    expect(hsharePill).toHaveTextContent("10% H-Share");
+    expect(hsharePill.className).toContain("bg-amber-50");
+    expect(hsharePill.className).toContain("dark:bg-amber-950");
+
+    const usPill = screen.getByTestId("income-holding-jurisdiction-JPM");
+    expect(usPill).toHaveTextContent("30% US W-8BEN");
+    expect(usPill.className).toContain("bg-slate-100");
+    expect(usPill.className).toContain("dark:bg-slate-800");
+
+    expect(screen.getByTestId("income-holding-yield-0005.HK")).toHaveTextContent("5.8%");
+    expect(screen.getByTestId("income-holding-net-0005.HK")).toHaveTextContent("+HK$5,800 / yr");
+    expect(screen.getByTestId("income-holding-net-0941.HK")).toHaveTextContent("+HK$5,760 / yr");
+    expect(screen.getByTestId("income-holding-net-JPM")).toHaveTextContent("+HK$1,540 / yr");
+
+    // Flip tax reality OFF -> pills show "Tax off", JPM & 0941.HK jump to gross, 0941.HK moves to #1
+    fireEvent.click(screen.getByTestId("income-tax-mode-toggle"));
+    expect(screen.getByTestId("income-holding-jurisdiction-0005.HK")).toHaveTextContent("Tax off");
+    expect(screen.getByTestId("income-holding-jurisdiction-0941.HK")).toHaveTextContent("Tax off");
+    expect(screen.getByTestId("income-holding-jurisdiction-JPM")).toHaveTextContent("Tax off");
+    expect(screen.getByTestId("income-holding-net-0941.HK")).toHaveTextContent("+HK$6,400 / yr");
+    expect(screen.getByTestId("income-holding-net-JPM")).toHaveTextContent("+HK$2,200 / yr");
+
+    const reorderedRows = list.querySelectorAll("li[data-testid^='income-holding-row-']");
+    expect(Array.from(reorderedRows).map((el) => el.getAttribute("data-testid"))).toEqual([
+      "income-holding-row-0941.HK",
+      "income-holding-row-0005.HK",
+      "income-holding-row-JPM",
+    ]);
+
+    // Collapse ledger back
+    soundSpy.mockClear();
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("income-holding-breakdown-list"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("copies Markdown passive-income brief via income-copy-brief-btn with tick audio, single-check emerald Copied Brief confirmation (NO literal checkmark), and 2s revert", async () => {
+    vi.useFakeTimers();
+    try {
+      const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      render(
+        <PortfolioIncomeCard
+          idleCashUsd={10_000}
+          idleCashHkd={120_000}
+          displayCurrency="HKD"
+          fxRate={7.8}
+          totalPortfolioEquityDisplay={498_000}
+          holdings={[
+            { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" },
+            { ticker: "MSFT", valueDisplay: 200_000, currency: "USD" },
+          ]}
+        />,
+      );
+
+      const copyBtn = screen.getByTestId("income-copy-brief-btn");
+      expect(copyBtn).toHaveClass("print:hidden");
+      expect(copyBtn).toHaveTextContent("Copy Income Brief");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = writeText.mock.calls[0][0] as string;
+      expect(copiedMarkdown).toContain(
+        "# MarketPulse Passive Income & Dry-Powder Cashflow Brief",
+      );
+      expect(copiedMarkdown).toContain("3.8% APY");
+      expect(copiedMarkdown).toContain("| 0005.HK | 5.8% | HK Local (0%) | +HK$5,800 / yr |");
+      expect(copiedMarkdown).toContain("| MSFT | 0.75% | US W-8BEN (30%) | +HK$1,050 / yr |");
+
+      // Single <Check /> icon + "Copied Brief" in solid emerald confirmation, ZERO literal "✓"
+      expect(copyBtn).toHaveTextContent("Copied Brief");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(copyBtn.className).toContain("bg-emerald-50");
+      expect(copyBtn.className).toContain("text-emerald-800");
+      expect(copyBtn.className).toContain("dark:bg-emerald-950");
+      expect(copyBtn.className).toContain("dark:text-emerald-300");
+
+      // Still confirmed just before 2s
+      act(() => {
+        vi.advanceTimersByTime(INCOME_BRIEF_COPY_FEEDBACK_MS - 100);
+      });
+      expect(copyBtn).toHaveTextContent("Copied Brief");
+
+      // Reverts cleanly at 2s
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Income Brief");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cleans up the Copy Income Brief 2s confirmation timer cleanly on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const { unmount } = render(
+        <PortfolioIncomeCard
+          idleCashUsd={10_000}
+          idleCashHkd={0}
+          displayCurrency="USD"
+          fxRate={7.78}
+          totalPortfolioEquityDisplay={50_000}
+          holdings={[{ ticker: "JPM", valueDisplay: 40_000, currency: "USD" }]}
+        />,
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("income-copy-brief-btn"));
+      });
+      expect(screen.getByTestId("income-copy-brief-btn")).toHaveTextContent(
+        "Copied Brief",
+      );
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(INCOME_BRIEF_COPY_FEEDBACK_MS + 500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces high-contrast Light & Dark brushed-gold active styles on cash yield presets and tax toggle with zero .al-chip-btn clash, zero .al-glass, and mobile-safe layout", () => {
+    const { container } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={500_000}
+        holdings={[
+          { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "MSFT", valueDisplay: 100_000, currency: "USD" },
+        ]}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-income-card");
+    const mmfBtn = screen.getByTestId("portfolio-cash-yield-preset-mmf");
+    const bankBtn = screen.getByTestId("portfolio-cash-yield-preset-bank");
+    const tbillBtn = screen.getByTestId("portfolio-cash-yield-preset-tbill");
+    const taxToggle = screen.getByTestId("income-tax-mode-toggle");
+
+    // Active MMF preset (3.8%) & active Tax toggle use explicit high-contrast brushed-gold Light/Dark classes
+    for (const activeBtn of [mmfBtn, taxToggle]) {
+      expect(activeBtn).toHaveAttribute("data-active", "true");
+      expect(activeBtn).toHaveAttribute("aria-pressed", "true");
+      expect(activeBtn.className).toContain("border-[var(--al-gold)]");
+      expect(activeBtn.className).toContain("bg-[#fef9eb]");
+      expect(activeBtn.className).toContain("text-[#7c5a00]");
+      expect(activeBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(activeBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(activeBtn.className).not.toContain("al-chip-btn");
+    }
+
+    // Switching active preset transfers explicit high-contrast gold classes cleanly
+    fireEvent.click(tbillBtn);
+    expect(tbillBtn).toHaveAttribute("data-active", "true");
+    expect(tbillBtn.className).toContain("border-[var(--al-gold)]");
+    expect(tbillBtn.className).toContain("bg-[#fef9eb]");
+    expect(tbillBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(tbillBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(mmfBtn).toHaveAttribute("data-active", "false");
+    expect(mmfBtn.className).not.toContain("bg-[#fef9eb]");
+    expect(bankBtn.className).not.toContain("al-chip-btn");
+
+    // Expand ledger and confirm zero .al-glass & zero .al-chip-btn anywhere inside PortfolioIncomeCard
+    fireEvent.click(screen.getByTestId("income-holding-breakdown-toggle"));
+    const list = screen.getByTestId("income-holding-breakdown-list");
+    expect(list.className).toContain("min-w-0");
+    expect(list.className).toContain("max-w-full");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector(".al-chip-btn")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("al-chip-btn");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+  });
+
+  it("integrates expandable holding ledger and Copy Income Brief seamlessly inside PortfolioCopilotPanel with live HK$/US$ sync", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<PortfolioCopilotPanel />);
+    act(() => {
+      loadSampleHkUsPortfolio();
+    });
+
+    const toggle = await screen.findByTestId("income-holding-breakdown-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+    const list = await screen.findByTestId("income-holding-breakdown-list");
+    expect(list).toBeInTheDocument();
+    expect(
+      screen.getByTestId("income-holding-jurisdiction-1299.HK"),
+    ).toHaveTextContent("0% HK Local");
+    expect(
+      screen.getByTestId("income-holding-jurisdiction-MSFT"),
+    ).toHaveTextContent("30% US W-8BEN");
+
+    // Switch currency HK$ -> US$ and copy brief -> Markdown reflects US$ figures
+    fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("income-copy-brief-btn"));
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const md = writeText.mock.calls[0][0] as string;
+    expect(md).toContain("Display Currency:** USD (US$)");
+    expect(md).toContain("1299.HK");
+    expect(md).toContain("MSFT");
   });
 });

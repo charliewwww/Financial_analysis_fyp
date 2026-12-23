@@ -4,6 +4,8 @@
  * - 1-Click `Log Journal` Bridge inside `PortfolioCopilotPanel.tsx`
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -18,19 +20,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildUnderwaterRecoveryPlanMarkdown,
+  computeHalveBreakevenPlan,
   computeUnderwaterRecoveryRows,
   PortfolioRecoveryStrip,
+  TRIM_ONE_THIRD_PAIN_FRACTION,
   type UnderwaterRecoveryRowInput,
 } from "@/components/PortfolioRecoveryStrip";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
-import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  clearAllLevelAlerts,
+  upsertSingleLevelAlert,
+} from "@/lib/level-alerts-store";
 import {
   clearPortfolioState,
   setPortfolioIdleCash,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
 import { resetPersonalRiskProfile } from "@/lib/risk-profile-store";
+import * as tearSheet from "@/lib/tear-sheet";
 import {
   addTradeJournalEntry,
   clearTradeJournal,
@@ -941,5 +950,452 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
       },
       { timeout: 2500 },
     );
+  });
+});
+
+// ── 4. Cycle 102C: Halve-Breakeven Average-Down Math & Copy Recovery Plan ───
+
+describe("Cycle 102C: computeHalveBreakevenPlan & buildUnderwaterRecoveryPlanMarkdown", () => {
+  it("computes exact US whole-share math for Halve-Breakeven (0.5) and arbitrary Trim-1/3-Pain (0.67) target reductions", () => {
+    // US NVDA underwater -20% (avg $150 vs spot $120 -> needs +25.0% rally)
+    const halveUs = computeHalveBreakevenPlan({
+      shares: 20,
+      avgCost: 150,
+      spotPrice: 120,
+      boardLotSize: null,
+    });
+    expect(halveUs).toEqual({
+      currentGainNeededPct: 25,
+      targetGainFraction: 0.5,
+      targetAvgCost: 135,
+      rawAddShares: 20,
+      boardLotSize: null,
+      addBoardLots: null,
+      addShares: 20,
+      extraCapitalRequired: 2400,
+      currentMarketValue: 2400,
+      currentCostBasis: 3000,
+      exposureMultiplierAdded: 1,
+      doublesExposure: true,
+      totalSharesAfter: 40,
+      newBlendedAvgCost: 135,
+      newGainNeededPct: 12.5,
+    });
+
+    // Arbitrary targetGainFraction = 0.67 (Trim ~1/3 of required rebound pain)
+    const trimThirdUs = computeHalveBreakevenPlan({
+      shares: 100,
+      avgCost: 100,
+      spotPrice: 80,
+      boardLotSize: null,
+      targetGainFraction: TRIM_ONE_THIRD_PAIN_FRACTION,
+    });
+    expect(trimThirdUs).toMatchObject({
+      currentGainNeededPct: 25,
+      targetGainFraction: 0.67,
+      targetAvgCost: 93.4,
+      rawAddShares: 49.25,
+      boardLotSize: null,
+      addBoardLots: null,
+      addShares: 50,
+      extraCapitalRequired: 4000,
+      exposureMultiplierAdded: 0.5,
+      doublesExposure: false,
+      totalSharesAfter: 150,
+      newBlendedAvgCost: 93.33,
+      newGainNeededPct: 16.7,
+    });
+  });
+
+  it("snaps HKEX positions cleanly to board lots (exact multiples & minimum 1-lot floor)", () => {
+    // 0700.HK: 200 sh (2 lots of 100), avg HK$400, spot HK$320 -> +200 sh (2 lots), +HK$64,000, avg HK$360.00 (+12.5%)
+    const tencent = computeHalveBreakevenPlan({
+      shares: 200,
+      avgCost: 400,
+      spotPrice: 320,
+      boardLotSize: 100,
+    });
+    expect(tencent).toMatchObject({
+      currentGainNeededPct: 25,
+      boardLotSize: 100,
+      addBoardLots: 2,
+      addShares: 200,
+      extraCapitalRequired: 64_000,
+      totalSharesAfter: 400,
+      newBlendedAvgCost: 360,
+      newGainNeededPct: 12.5,
+      doublesExposure: true,
+    });
+
+    // 0005.HK: 400 sh/lot, odd-lot 200 sh held -> minimum 1 lot = 400 sh added -> avg drops below exact half!
+    const hsbcMinOneLot = computeHalveBreakevenPlan({
+      shares: 200,
+      avgCost: 75,
+      spotPrice: 60,
+      boardLotSize: 400,
+    });
+    expect(hsbcMinOneLot).toMatchObject({
+      boardLotSize: 400,
+      addBoardLots: 1,
+      addShares: 400,
+      extraCapitalRequired: 24_000,
+      totalSharesAfter: 600,
+      newBlendedAvgCost: 65,
+      newGainNeededPct: 8.3,
+      exposureMultiplierAdded: 2,
+      doublesExposure: true,
+    });
+
+    // 1299.HK: 200 sh/lot, 250 odd shares -> raw 250 sh snaps up cleanly to 2 lots (400 sh)
+    const aiaSnapUp = computeHalveBreakevenPlan({
+      shares: 250,
+      avgCost: 80,
+      spotPrice: 64,
+      boardLotSize: 200,
+    });
+    expect(aiaSnapUp).toMatchObject({
+      boardLotSize: 200,
+      addBoardLots: 2,
+      addShares: 400,
+      extraCapitalRequired: 25_600,
+      totalSharesAfter: 650,
+      newBlendedAvgCost: 70.15,
+      newGainNeededPct: 9.6,
+    });
+  });
+
+  it("returns null cleanly for non-underwater or invalid inputs", () => {
+    // Green position (spot > avg)
+    expect(
+      computeHalveBreakevenPlan({ shares: 10, avgCost: 100, spotPrice: 120 }),
+    ).toBeNull();
+    // Exact breakeven (spot === avg)
+    expect(
+      computeHalveBreakevenPlan({ shares: 10, avgCost: 100, spotPrice: 100 }),
+    ).toBeNull();
+    // Zero / negative shares, spot, or avgCost
+    expect(
+      computeHalveBreakevenPlan({ shares: 0, avgCost: 100, spotPrice: 80 }),
+    ).toBeNull();
+    expect(
+      computeHalveBreakevenPlan({ shares: -5, avgCost: 100, spotPrice: 80 }),
+    ).toBeNull();
+    expect(
+      computeHalveBreakevenPlan({ shares: 10, avgCost: 100, spotPrice: 0 }),
+    ).toBeNull();
+    expect(
+      computeHalveBreakevenPlan({ shares: 10, avgCost: Number.NaN, spotPrice: 80 }),
+    ).toBeNull();
+    // Invalid boardLotSize or out-of-range targetGainFraction
+    expect(
+      computeHalveBreakevenPlan({
+        shares: 100,
+        avgCost: 100,
+        spotPrice: 80,
+        boardLotSize: -100,
+      }),
+    ).toBeNull();
+    expect(
+      computeHalveBreakevenPlan({
+        shares: 100,
+        avgCost: 100,
+        spotPrice: 80,
+        targetGainFraction: 1,
+      }),
+    ).toBeNull();
+    expect(
+      computeHalveBreakevenPlan({
+        shares: 100,
+        avgCost: 100,
+        spotPrice: 80,
+        targetGainFraction: 0,
+      }),
+    ).toBeNull();
+  });
+
+  it("builds crisp # MarketPulse Underwater Recovery & Loss-Asymmetry Plan Markdown with drawdown, rebound, hard-stop status, and Halve-Breakeven math", () => {
+    const markdown = buildUnderwaterRecoveryPlanMarkdown(
+      [
+        {
+          ticker: "0700.HK",
+          shares: 200,
+          avgCost: 400,
+          spotPrice: 320,
+          currency: "HKD",
+          hasHardStop: false,
+        },
+        {
+          ticker: "NVDA",
+          shares: 20,
+          avgCost: 100,
+          spotPrice: 88,
+          currency: "USD",
+          stopPrice: 82,
+          hasHardStop: true,
+        },
+        {
+          ticker: "MSFT",
+          shares: 10,
+          avgCost: 400,
+          spotPrice: 450,
+          currency: "USD",
+        },
+      ],
+      "HKD",
+    );
+
+    expect(markdown).toContain(
+      "# MarketPulse Underwater Recovery & Loss-Asymmetry Plan",
+    );
+    expect(markdown).toContain("**Display Currency:** HKD");
+    expect(markdown).toContain("**Underwater Positions:** 2");
+    expect(markdown).toContain("**Hard-Stop Coverage:** 1/2 armed");
+    expect(markdown).toContain(
+      "| 0700.HK | HKEX | HK$320.00 / HK$400.00 | -20.0% | +25.0% | Unstopped (Caution) | +200 sh (2 lots · 100/lot) | +HK$64,000 | HK$360.00 (+12.5%) |",
+    );
+    expect(markdown).toContain(
+      "| NVDA | US | $88.00 / $100.00 | -12.0% | +13.6% | Armed ($82.00) | +20 sh | +$1,760 | $94.00 (+6.8%) |",
+    );
+    expect(markdown).toContain(
+      "Averaging down doubles exposure on unstopped position(s): 0700.HK",
+    );
+    // Green holding MSFT must not appear in recovery brief
+    expect(markdown).not.toContain("MSFT");
+
+    // Empty / all-green fallback stays clean
+    const emptyBrief = buildUnderwaterRecoveryPlanMarkdown([], "USD");
+    expect(emptyBrief).toContain(
+      "# MarketPulse Underwater Recovery & Loss-Asymmetry Plan",
+    );
+    expect(emptyBrief).toContain("**Display Currency:** USD");
+    expect(emptyBrief).toContain("0 — no underwater holdings");
+  });
+});
+
+describe("Cycle 102C: PortfolioRecoveryStrip Halve-Breakeven UI, Copy Plan & Zero .al-glass", () => {
+  it("renders inline recovery-avgdown-math-* per underwater holding, displays amber caution only on unstopped doubling exposure, and updates live when toggling Trim 1/3 Pain", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            // Unstopped HKEX position -> amber 2x exposure caution shown in Halve mode
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320,
+            currency: "HKD",
+          },
+          {
+            // Stopped US position -> calm card surface, no unstopped caution
+            ticker: "NVDA",
+            shares: 20,
+            avgCost: 150,
+            spotPrice: 120,
+            currency: "USD",
+            stopPrice: 112,
+          },
+          {
+            // Unstopped US position -> caution in Halve mode (2x exposure), clears in Trim 1/3 mode (0.5x exposure!)
+            ticker: "AAPL",
+            shares: 100,
+            avgCost: 100,
+            spotPrice: 80,
+            currency: "USD",
+          },
+        ]}
+      />,
+    );
+
+    const tencentMath = screen.getByTestId("recovery-avgdown-math-0700.HK");
+    expect(tencentMath).toHaveTextContent(
+      "Halve rebound (+12.5%): +200 sh (2 lots) · +HK$64,000 → avg HK$360.00",
+    );
+    expect(tencentMath.className).toContain("font-mono");
+    expect(tencentMath.className).toContain("tabular-nums");
+    expect(tencentMath.style.backgroundColor).toBe("var(--al-amber-bg)");
+    expect(
+      screen.getByTestId("recovery-avgdown-caution-0700.HK"),
+    ).toHaveTextContent("2× exposure on unstopped position");
+
+    const nvdaMath = screen.getByTestId("recovery-avgdown-math-NVDA");
+    expect(nvdaMath).toHaveTextContent(
+      "Halve rebound (+12.5%): +20 sh · +$2,400 → avg $135.00",
+    );
+    expect(
+      screen.queryByTestId("recovery-avgdown-caution-NVDA"),
+    ).not.toBeInTheDocument();
+
+    const aaplMath = screen.getByTestId("recovery-avgdown-math-AAPL");
+    expect(aaplMath).toHaveTextContent(
+      "Halve rebound (+12.5%): +100 sh · +$8,000 → avg $90.00",
+    );
+    expect(
+      screen.getByTestId("recovery-avgdown-caution-AAPL"),
+    ).toBeInTheDocument();
+
+    // Switch target to Trim 1/3 Pain -> plays tick, updates math live, and clears 2x caution for AAPL (adds 0.5x)
+    fireEvent.click(screen.getByTestId("recovery-target-trim-third"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("recovery-target-trim-third")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("recovery-avgdown-math-AAPL")).toHaveTextContent(
+      "Trim 1/3 rebound (+16.7%): +50 sh · +$4,000 → avg $93.33",
+    );
+    expect(
+      screen.queryByTestId("recovery-avgdown-caution-AAPL"),
+    ).not.toBeInTheDocument();
+
+    // Arming a live stop alert in level-alerts-store also clears 0700.HK's unstopped caution immediately
+    fireEvent.click(screen.getByTestId("recovery-target-halve"));
+    expect(
+      screen.getByTestId("recovery-avgdown-caution-0700.HK"),
+    ).toBeInTheDocument();
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "stop-0700-test",
+        ticker: "0700.HK",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 300,
+        direction: "below",
+        currencyPrefix: "HK$",
+      });
+    });
+    expect(
+      screen.queryByTestId("recovery-avgdown-caution-0700.HK"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("copies Markdown recovery brief via recovery-copy-plan-btn (print:hidden), plays tick, shows single-check Copied Plan without literal checkmark for 2s, and cleans up timeout on unmount", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    const { unmount } = render(
+      <PortfolioRecoveryStrip
+        displayCurrency="HKD"
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320,
+            currency: "HKD",
+          },
+          {
+            ticker: "NVDA",
+            shares: 20,
+            avgCost: 150,
+            spotPrice: 120,
+            currency: "USD",
+            stopPrice: 112,
+          },
+        ]}
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("recovery-copy-plan-btn");
+    expect(copyBtn).toHaveTextContent("Copy Recovery Plan");
+    expect(copyBtn.className).toContain("print:hidden");
+
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedMarkdown).toContain(
+        "# MarketPulse Underwater Recovery & Loss-Asymmetry Plan",
+      );
+      expect(copiedMarkdown).toContain("0700.HK");
+      expect(copiedMarkdown).toContain("+200 sh (2 lots · 100/lot)");
+      expect(copiedMarkdown).toContain("NVDA");
+      expect(copiedMarkdown).toContain("Armed ($112.00)");
+
+      // Single-check emerald Copied Plan confirmation — ZERO literal "✓"!
+      expect(copyBtn).toHaveTextContent("Copied Plan");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Remains Copied Plan just before 2s
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("Copied Plan");
+
+      // Reverts cleanly after 2s
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Recovery Plan");
+
+      // Re-click and unmount before 2s -> pending timeout cleared safely
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copied Plan");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces zero .al-glass, zero duplicate checkmarks, and mobile-safe wrap guards in PortfolioRecoveryStrip source & DOM", () => {
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/PortfolioRecoveryStrip.tsx",
+    );
+    const source = fs.readFileSync(sourcePath, "utf8");
+
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toContain("backdrop-blur");
+    expect(source).not.toContain("✓");
+
+    const { container } = render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320,
+            currency: "HKD",
+          },
+        ]}
+      />,
+    );
+
+    const strip = screen.getByTestId("portfolio-recovery-strip");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(
+      screen.getByTestId("recovery-avgdown-math-0700.HK").className,
+    ).toContain("min-w-0");
+    expect(
+      screen.getByTestId("recovery-avgdown-math-0700.HK").className,
+    ).toContain("max-w-full");
   });
 });

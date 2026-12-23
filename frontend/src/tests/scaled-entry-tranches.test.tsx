@@ -31,6 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildScaledEntryBrokerSheet,
+  buildScaledTrancheBrokerLadder,
   computeScaledEntryPlan,
   ScaledEntryTrancheCard,
   type ScaledTranchePreset,
@@ -994,5 +995,526 @@ describe("ScaledEntryTrancheCard UI & TradeDisciplinePlanner live mount", () => 
       screen.queryByTestId("scaled-entry-arm-alerts-btn"),
     ).not.toBeInTheDocument();
     hkZeroView.unmount();
+  });
+});
+
+describe("Cycle 102 Track 102A: 1-Click Arm All Tranches & Copy Broker Ladder", () => {
+  const readStoredAlerts = (): LevelAlertRule[] => {
+    const raw = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as LevelAlertRule[]) : [];
+  };
+
+  it("builds compact Futu/IBKR broker ladders for US LONG and US SHORT without HKEX tick suffixes", () => {
+    const usLongPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+
+    const usLongLadder = buildScaledTrancheBrokerLadder(
+      usLongPlan,
+      "nvda",
+      "LONG",
+      190,
+      "IBKR",
+    );
+    const usLongLines = usLongLadder.split("\n");
+    expect(usLongLines).toEqual([
+      "SCALED LIMIT LADDER · BUY NVDA (40 / 35 / 25 Pyramid) · IBKR",
+      "T1 Starter: 10 sh @ $200.00",
+      "T2 Pullback: 12 sh @ $197.00",
+      "T3 Deep Dip: 15 sh @ $194.00",
+      "BLENDED ENTRY: $196.59 · SHARED HARD STOP: $190.00 · MAX LOSS ≤ $244",
+    ]);
+    expect(usLongLadder).not.toContain("HKEX tick");
+    expect(usLongLadder).not.toContain("lot");
+
+    const usShortPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "split_50_50",
+      direction: "SHORT",
+    })!;
+
+    const usShortLadder = buildScaledTrancheBrokerLadder(
+      usShortPlan,
+      "TSLA",
+      "SHORT",
+      210,
+      "Futu / Moomoo",
+    );
+    expect(usShortLadder.split("\n")).toEqual([
+      "SCALED LIMIT LADDER · SHORT TSLA (50 / 50 Split) · Futu / Moomoo",
+      "T1 Starter: 12 sh @ $200.00",
+      "T2 Bounce: 19 sh @ $203.50",
+      "BLENDED ENTRY: $202.15 · SHARED HARD STOP: $210.00 · MAX LOSS ≤ $243.50",
+    ]);
+  });
+
+  it("builds HKEX .HK broker ladders with board lots, official Rule 501 tick-snapped limits/stops, SHORT snapping, and skips 0-share legs", () => {
+    // 1. 0700.HK LONG crossing HK$500 spread band (HK$0.50 -> HK$0.20 ticks)
+    const tencent508Plan = computeScaledEntryPlan({
+      entryPrice: 508,
+      stopPrice: 485,
+      targetPrice: 550,
+      maxRiskDollars: 6_000,
+      maxPositionDollars: 500_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+
+    const tencentLadder = buildScaledTrancheBrokerLadder(
+      tencent508Plan,
+      "0700.HK",
+      "LONG",
+      485,
+      "Futu / Moomoo",
+    );
+    expect(tencentLadder.split("\n")).toEqual([
+      "SCALED LIMIT LADDER · BUY 0700.HK (40 / 35 / 25 Pyramid) · Futu / Moomoo",
+      "T1 Starter: 100 sh (1 lot) @ HK$508.00 (HKEX tick HK$0.50)",
+      "T2 Pullback: 100 sh (1 lot) @ HK$501.00 (HKEX tick HK$0.50)",
+      "T3 Deep Dip: 100 sh (1 lot) @ HK$494.20 (HKEX tick HK$0.20)",
+      "BLENDED ENTRY: HK$501.07 · SHARED HARD STOP: HK$485.00 · MAX LOSS ≤ HK$4,820",
+    ]);
+
+    // 2. 0700.HK dip_25_35_40 where T1 has 0 sh -> strictly omits T1, snaps T2/T3 down to valid HK$0.20 ticks
+    const tencentDipPlan = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "dip_25_35_40",
+      direction: "LONG",
+    })!;
+
+    const tencentDipLadder = buildScaledTrancheBrokerLadder(
+      tencentDipPlan,
+      "0700.HK",
+      "LONG",
+      334.4,
+      "Futu / Moomoo",
+    );
+    expect(tencentDipLadder).not.toContain("T1 Starter");
+    expect(tencentDipLadder).not.toMatch(/\b0 sh\b/);
+    expect(tencentDipLadder.split("\n")).toEqual([
+      "SCALED LIMIT LADDER · BUY 0700.HK (25 / 35 / 40 Dip-Weighted) · Futu / Moomoo",
+      "T2 Pullback: 100 sh (1 lot) @ HK$339.00 (HKEX tick HK$0.20)",
+      "T3 Deep Dip: 300 sh (3 lots) @ HK$337.00 (HKEX tick HK$0.20)",
+      "BLENDED ENTRY: HK$337.50 · SHARED HARD STOP: HK$334.40 · MAX LOSS ≤ HK$1,240",
+    ]);
+
+    // 3. 0700.HK SHORT snaps off-tick bounce limits & stop UP to official Rule 501 ticks
+    const hkShortPlan = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 347.6,
+      targetPrice: 322.8,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "SHORT",
+    })!;
+
+    const hkShortLadder = buildScaledTrancheBrokerLadder(
+      hkShortPlan,
+      "0700.HK",
+      "SHORT",
+      347.63,
+      "IBKR",
+    );
+    expect(hkShortLadder).toContain(
+      "SCALED LIMIT LADDER · SHORT 0700.HK (40 / 35 / 25 Pyramid) · IBKR",
+    );
+    expect(hkShortLadder).toContain(
+      "T2 Bounce: 100 sh (1 lot) @ HK$343.00 (HKEX tick HK$0.20)",
+    );
+    expect(hkShortLadder).toContain(
+      "T3 Deep Bounce: 200 sh (2 lots) @ HK$345.00 (HKEX tick HK$0.20)",
+    );
+    expect(hkShortLadder).toContain("SHARED HARD STOP: HK$347.80");
+  });
+
+  it("arms all remaining active tranche alerts in level-alerts-store via tranche-arm-all-btn and disarms only tranche alerts without removing unrelated alerts", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Seed an unrelated stop alert that must remain untouched when disarming tranches
+    upsertSingleLevelAlert({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 190,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+
+    render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+
+    const armAllBtn = screen.getByTestId("tranche-arm-all-btn");
+    expect(armAllBtn).toHaveClass("print:hidden");
+    expect(armAllBtn).toHaveTextContent("Arm All Tranches (3)");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Pre-arm T2 via pullback button -> uses exact same alert ID (`NVDA:scaled-entry-t2`), so Arm All only adds T1 & T3 with zero duplicates
+    fireEvent.click(screen.getByTestId("scaled-entry-arm-alerts-btn"));
+    expect(readStoredAlerts().map((r) => r.id)).toEqual([
+      "NVDA:scaled-entry-t2",
+      "NVDA:stop",
+    ]);
+
+    playSpy.mockClear();
+    fireEvent.click(armAllBtn);
+
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("arm");
+    expect(armAllBtn).toHaveTextContent("All 3 Armed");
+    expect(armAllBtn).toHaveAttribute("data-armed", "true");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "true");
+
+    const armedAlerts = readStoredAlerts();
+    expect(armedAlerts).toHaveLength(4);
+    expect(armedAlerts.map((r) => r.id).sort()).toEqual([
+      "NVDA:scaled-entry-t1",
+      "NVDA:scaled-entry-t2",
+      "NVDA:scaled-entry-t3",
+      "NVDA:stop",
+    ]);
+    expect(
+      armedAlerts.find((r) => r.id === "NVDA:scaled-entry-t1"),
+    ).toMatchObject({
+      ticker: "NVDA",
+      kind: "entry",
+      price: 200,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    expect(
+      armedAlerts.find((r) => r.id === "NVDA:scaled-entry-t3"),
+    ).toMatchObject({
+      ticker: "NVDA",
+      kind: "entry",
+      price: 194,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+
+    // Click again -> removes all 3 tranche alerts cleanly, preserves NVDA:stop, plays "tick"
+    playSpy.mockClear();
+    fireEvent.click(armAllBtn);
+
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(armAllBtn).toHaveTextContent("Arm All Tranches (3)");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "false");
+    expect(readStoredAlerts().map((r) => r.id)).toEqual(["NVDA:stop"]);
+  });
+
+  it("renders tranche-arm-all-btn with high-contrast brushed-gold active classes, zero .al-chip-btn clash, single BellRing icon, zero literal checkmarks, and zero .al-glass", () => {
+    const { container } = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+
+    const armAllBtn = screen.getByTestId("tranche-arm-all-btn");
+    expect(armAllBtn).not.toHaveClass("al-chip-btn");
+    expect(armAllBtn.textContent).toBe("Arm All Tranches (2)");
+    expect(armAllBtn.textContent).not.toContain("✓");
+
+    fireEvent.click(armAllBtn);
+
+    expect(armAllBtn).not.toHaveClass("al-chip-btn");
+    expect(armAllBtn).toHaveClass(
+      "print:hidden",
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+    expect(armAllBtn.textContent).toBe("All 2 Armed");
+    expect(armAllBtn.textContent).not.toContain("✓");
+    expect(armAllBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(container.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("hides tranche-arm-all-btn on All-In and <2 armable legs, and arms only active HKEX/SHORT legs with correct direction & currency", () => {
+    // 1. Hidden on All-In default, hidden on capital-capped 1-leg 50/50
+    const singleLegView = render(
+      <ScaledEntryTrancheCard
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        targetPrice={180}
+        maxRiskDollars={1_000}
+        maxPositionDollars={201}
+        isHkex={false}
+        direction="SHORT"
+      />,
+    );
+    expect(screen.queryByTestId("tranche-arm-all-btn")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    expect(screen.queryByTestId("tranche-arm-all-btn")).not.toBeInTheDocument();
+    singleLegView.unmount();
+
+    // 2. Hidden on HKEX below-1-lot (0 armable legs)
+    const hkZeroView = render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        targetPrice={570}
+        maxRiskDollars={1_000}
+        maxPositionDollars={100_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    expect(screen.queryByTestId("tranche-arm-all-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tranche-copy-broker-ladder-btn")).toBeDisabled();
+    hkZeroView.unmount();
+
+    // 3. HKEX 0700.HK dip_25_35_40 has T1=0 sh, T2=100 sh, T3=300 sh -> arms strictly 2 active legs with HK$ prefix
+    clearAllLevelAlerts();
+    const hkDipView = render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={341}
+        stopPrice={334.4}
+        targetPrice={359.2}
+        maxRiskDollars={2_500}
+        maxPositionDollars={250_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-dip_25_35_40"));
+    const hkArmAllBtn = screen.getByTestId("tranche-arm-all-btn");
+    expect(hkArmAllBtn).toHaveTextContent("Arm All Tranches (2)");
+
+    fireEvent.click(hkArmAllBtn);
+    expect(hkArmAllBtn).toHaveTextContent("All 2 Armed");
+    expect(readStoredAlerts()).toHaveLength(2);
+    expect(readStoredAlerts().map((r) => r.id)).toEqual([
+      "0700.HK:scaled-entry-t2",
+      "0700.HK:scaled-entry-t3",
+    ]);
+    expect(readStoredAlerts()[0]).toMatchObject({
+      ticker: "0700.HK",
+      kind: "entry",
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    hkDipView.unmount();
+
+    // 4. US SHORT arms bounce legs with direction "above"
+    clearAllLevelAlerts();
+    const shortView = render(
+      <ScaledEntryTrancheCard
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        targetPrice={180}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="SHORT"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-arm-all-btn"));
+    const shortStored = readStoredAlerts();
+    expect(shortStored).toHaveLength(3);
+    expect(shortStored.every((r) => r.direction === "above")).toBe(true);
+    expect(shortStored.map((r) => r.price)).toEqual([200, 203, 206]);
+    shortView.unmount();
+  });
+
+  it("copies broker ladder ticket via tranche-copy-broker-ladder-btn with tick sound, single-icon Ladder Copied 2s revert, unmount clearTimeout cleanup, and zero .al-glass", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    try {
+      const view = render(
+        <ScaledEntryTrancheCard
+          ticker="0700.HK"
+          currencyPrefix="HK$"
+          entryPrice={508}
+          stopPrice={485}
+          targetPrice={550}
+          maxRiskDollars={6_000}
+          maxPositionDollars={500_000}
+          isHkex={true}
+          boardLot={100}
+          direction="LONG"
+          preferredBroker="Futu / Moomoo"
+        />,
+      );
+
+      fireEvent.click(
+        screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+      );
+      playSpy.mockClear();
+
+      const ladderBtn = screen.getByTestId("tranche-copy-broker-ladder-btn");
+      expect(ladderBtn).toHaveClass("print:hidden");
+      expect(ladderBtn.textContent).toBe("Copy Broker Ladder");
+      expect(view.container.querySelector(".al-glass")).toBeNull();
+
+      await act(async () => {
+        fireEvent.click(ladderBtn);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0][0] as string;
+      expect(copied).toContain(
+        "SCALED LIMIT LADDER · BUY 0700.HK (40 / 35 / 25 Pyramid) · Futu / Moomoo",
+      );
+      expect(copied).toContain(
+        "T1 Starter: 100 sh (1 lot) @ HK$508.00 (HKEX tick HK$0.50)",
+      );
+      expect(copied).toContain(
+        "T2 Pullback: 100 sh (1 lot) @ HK$501.00 (HKEX tick HK$0.50)",
+      );
+      expect(copied).toContain(
+        "BLENDED ENTRY: HK$501.07 · SHARED HARD STOP: HK$485.00 · MAX LOSS ≤ HK$4,820",
+      );
+      expect(playSpy).toHaveBeenCalledWith("tick");
+
+      // Single Check icon + exact "Ladder Copied" label (ZERO literal "✓ ")
+      expect(ladderBtn.textContent).toBe("Ladder Copied");
+      expect(ladderBtn.textContent).not.toContain("✓");
+      expect(ladderBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(ladderBtn).toHaveStyle({
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(ladderBtn.textContent).toBe("Ladder Copied");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(ladderBtn.textContent).toBe("Copy Broker Ladder");
+
+      // Trigger again and unmount before 2s elapses -> clearTimeout cleans up timer safely
+      await act(async () => {
+        fireEvent.click(ladderBtn);
+      });
+      expect(ladderBtn.textContent).toBe("Ladder Copied");
+
+      clearTimeoutSpy.mockClear();
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      expect(() => {
+        act(() => {
+          vi.advanceTimersByTime(2500);
+        });
+      }).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays live-synced on tranche-arm-all-btn across preset switches and external level-alerts-store clears", () => {
+    render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    const armAllBtn = screen.getByTestId("tranche-arm-all-btn");
+
+    fireEvent.click(armAllBtn);
+    expect(armAllBtn).toHaveTextContent("All 3 Armed");
+
+    // Switching to 50/50 changes T2 from $197.00 -> $196.50, so button flips back to unarmed
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    expect(armAllBtn).toHaveTextContent("Arm All Tranches (2)");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
+
+    // Clicking updates T2 to $196.50 and flips to All 2 Armed
+    fireEvent.click(armAllBtn);
+    expect(armAllBtn).toHaveTextContent("All 2 Armed");
+    expect(
+      readStoredAlerts().find((r) => r.id === "NVDA:scaled-entry-t2")?.price,
+    ).toBe(196.5);
+
+    // Clearing level-alerts-store externally reflects live immediately
+    act(() => {
+      clearAllLevelAlerts();
+    });
+    expect(armAllBtn).toHaveTextContent("Arm All Tranches (2)");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
   });
 });

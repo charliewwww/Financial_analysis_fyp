@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  Check,
   Copy,
   Layers,
   ShieldCheck,
@@ -22,6 +23,7 @@ import {
   type HkexTickRoundMode,
 } from "@/lib/hkex-ticks";
 import {
+  removeLevelAlert,
   upsertSingleLevelAlert,
   useLevelAlerts,
   type LevelAlertDirection,
@@ -725,6 +727,111 @@ export function buildScaledEntryBrokerSheet(
   return lines.join("\n");
 }
 
+function buildScaledTrancheAlertId(
+  normalizedTicker: string,
+  leg: ScaledTrancheLeg,
+): string {
+  return `${normalizedTicker}:scaled-entry-${leg.label.toLowerCase()}`;
+}
+
+/**
+ * Generates an ultra-compact Futu / IBKR limit-order ladder ticket containing
+ * only active legs (`shares > 0`), HKEX board lots + official Rule 501
+ * tick-snapped limit prices, blended entry, shared hard stop, and max loss cap.
+ */
+export function buildScaledTrancheBrokerLadder(
+  plan: ScaledEntryPlanResult,
+  ticker: string,
+  direction?: ScaledEntryDirection,
+  stopPrice?: number,
+  brokerLabel?: string | null,
+): string {
+  const symbol = ticker.trim().toUpperCase() || "TICKER";
+  const resolvedDirection: ScaledEntryDirection = direction ?? plan.direction;
+  const isHk = plan.isHkex;
+  const prefix = isHk || symbol.endsWith(".HK") ? "HK$" : "$";
+  const verb = resolvedDirection === "SHORT" ? "SHORT" : "BUY";
+  const broker = brokerLabel?.trim() || "Futu / IBKR";
+  const hkexTickMode: HkexTickRoundMode =
+    resolvedDirection === "SHORT" ? "up" : "down";
+
+  const rawStop = isPositiveFinite(stopPrice)
+    ? round2(stopPrice)
+    : plan.stopPrice;
+  const resolvedStop = isHk
+    ? isValidHkexTick(rawStop)
+      ? rawStop
+      : roundToHkexTick(rawStop, hkexTickMode)
+    : rawStop;
+
+  const formatOrderPrice = (value: number) =>
+    isHk ? fmtHkexPrice(value, prefix) : fmtPrice(value, prefix);
+
+  const activeLegs = plan.tranches.filter((leg) => leg.shares > 0);
+  let totalShares = 0;
+  let totalNotional = 0;
+  let totalMaxLoss = 0;
+  let anyPriceSnapped = false;
+
+  const legLines: string[] = [];
+
+  for (const leg of activeLegs) {
+    const legOrderPrice = isHk
+      ? isValidHkexTick(leg.limitPrice)
+        ? leg.limitPrice
+        : roundToHkexTick(leg.limitPrice, hkexTickMode)
+      : round2(leg.limitPrice);
+
+    if (Math.abs(legOrderPrice - leg.limitPrice) > 1e-6) {
+      anyPriceSnapped = true;
+    }
+
+    totalShares += leg.shares;
+    totalNotional += leg.shares * legOrderPrice;
+    const directionalRisk =
+      resolvedDirection === "SHORT"
+        ? resolvedStop - legOrderPrice
+        : legOrderPrice - resolvedStop;
+    totalMaxLoss += leg.shares * Math.max(0, directionalRisk);
+
+    const qtyText =
+      isHk && leg.lots != null
+        ? `${leg.shares.toLocaleString("en-US")} sh (${formatLotsLabel(leg.lots)})`
+        : `${leg.shares.toLocaleString("en-US")} sh`;
+
+    if (isHk) {
+      const legTick = getHkexTickSize(legOrderPrice);
+      legLines.push(
+        `${leg.label} ${leg.role}: ${qtyText} @ ${fmtHkexPrice(legOrderPrice, prefix)} (HKEX tick ${formatHkexTickSize(legTick)})`,
+      );
+    } else {
+      legLines.push(
+        `${leg.label} ${leg.role}: ${qtyText} @ ${fmtPrice(legOrderPrice, prefix)}`,
+      );
+    }
+  }
+
+  const stopChanged = Math.abs(resolvedStop - plan.stopPrice) > 1e-6;
+  const blendedEntry =
+    totalShares > 0
+      ? anyPriceSnapped
+        ? round2(totalNotional / totalShares)
+        : plan.blendedEntryPrice
+      : plan.blendedEntryPrice;
+
+  const maxLossValue =
+    totalShares > 0
+      ? anyPriceSnapped || stopChanged || resolvedDirection !== plan.direction
+        ? round2(totalMaxLoss)
+        : plan.totalMaxLoss
+      : plan.maxRiskDollars;
+
+  const headerLine = `SCALED LIMIT LADDER · ${verb} ${symbol} (${plan.presetLabel}) · ${broker}`;
+  const summaryLine = `BLENDED ENTRY: ${formatOrderPrice(blendedEntry)} · SHARED HARD STOP: ${formatOrderPrice(resolvedStop)} · MAX LOSS ≤ ${fmtCash(maxLossValue, prefix)}`;
+
+  return [headerLine, ...legLines, summaryLine].join("\n");
+}
+
 export function ScaledEntryTrancheCard({
   ticker,
   currencyPrefix,
@@ -747,7 +854,9 @@ export function ScaledEntryTrancheCard({
 
   const [preset, setPreset] = useState<ScaledTranchePreset>("single");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedLadderKey, setCopiedLadderKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyLadderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -757,6 +866,10 @@ export function ScaledEntryTrancheCard({
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (copyLadderTimerRef.current) {
+        clearTimeout(copyLadderTimerRef.current);
+        copyLadderTimerRef.current = null;
       }
     };
   }, []);
@@ -798,6 +911,7 @@ export function ScaledEntryTrancheCard({
     (plan.isHkex || normalizedTicker.endsWith(".HK") ? "HK$" : "$");
   const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}`;
   const isCopied = copiedKey === activeCopyKey;
+  const isLadderCopied = copiedLadderKey === activeCopyKey;
 
   const pullbackTranche =
     plan.totalShares > 0
@@ -810,6 +924,32 @@ export function ScaledEntryTrancheCard({
 
   const pullbackAlertDirection: LevelAlertDirection =
     plan.direction === "SHORT" ? "above" : "below";
+
+  const alertsById = new Map(levelAlerts.map((rule) => [rule.id, rule]));
+
+  const armableLegStates = plan.tranches
+    .filter((leg) => leg.shares > 0)
+    .map((leg) => {
+      const alertId = buildScaledTrancheAlertId(normalizedTicker, leg);
+      const alertPrice = round2(leg.limitPrice);
+      const existingRule = alertsById.get(alertId);
+      const isArmed = Boolean(
+        existingRule &&
+          existingRule.kind === "entry" &&
+          existingRule.direction === pullbackAlertDirection &&
+          Math.abs(existingRule.price - alertPrice) < 0.005,
+      );
+      return {
+        leg,
+        alertId,
+        alertPrice,
+        isArmed,
+      };
+    });
+
+  const canArmAllTranches = armableLegStates.length >= 2;
+  const allTranchesArmed =
+    canArmAllTranches && armableLegStates.every((item) => item.isArmed);
 
   const isPullbackAlertArmed = Boolean(
     pullbackTranche &&
@@ -835,6 +975,7 @@ export function ScaledEntryTrancheCard({
   function handleSelectPreset(nextPreset: ScaledTranchePreset) {
     setPreset(nextPreset);
     setCopiedKey(null);
+    setCopiedLadderKey(null);
     playDeskSound("tick");
   }
 
@@ -843,7 +984,7 @@ export function ScaledEntryTrancheCard({
     if (isPullbackAlertArmed) return;
 
     const created = upsertSingleLevelAlert({
-      id: `${normalizedTicker}:scaled-entry`,
+      id: buildScaledTrancheAlertId(normalizedTicker, pullbackTranche),
       ticker: normalizedTicker,
       kind: "entry",
       label: `Scaled ${pullbackTranche.label} ${pullbackTranche.role}`,
@@ -855,6 +996,63 @@ export function ScaledEntryTrancheCard({
     if (!created) return;
 
     playDeskSound("arm");
+  }
+
+  function handleToggleAllTrancheAlerts() {
+    if (!plan || !canArmAllTranches) return;
+
+    if (allTranchesArmed) {
+      for (const item of armableLegStates) {
+        removeLevelAlert(item.alertId);
+      }
+      playDeskSound("tick");
+      return;
+    }
+
+    let armedAny = false;
+    for (const item of [...armableLegStates].reverse()) {
+      if (item.isArmed) continue;
+      const created = upsertSingleLevelAlert({
+        id: item.alertId,
+        ticker: normalizedTicker,
+        kind: "entry",
+        label: `Scaled ${item.leg.label} ${item.leg.role}`,
+        price: item.alertPrice,
+        direction: pullbackAlertDirection,
+        currencyPrefix: resolvedCurrencyPrefix,
+        armedSpot: plan.entryPrice,
+      });
+      if (created) armedAny = true;
+    }
+
+    if (armedAny) {
+      playDeskSound("arm");
+    }
+  }
+
+  async function handleCopyBrokerLadder() {
+    if (!plan || plan.totalShares <= 0) return;
+    const text = buildScaledTrancheBrokerLadder(
+      plan,
+      normalizedTicker,
+      plan.direction,
+      plan.stopPrice,
+      effectiveBroker,
+    );
+    const ok = await copyTextToClipboard(text);
+    if (!ok || !mountedRef.current) return;
+
+    playDeskSound("tick");
+    setCopiedLadderKey(activeCopyKey);
+    if (copyLadderTimerRef.current) {
+      clearTimeout(copyLadderTimerRef.current);
+    }
+    copyLadderTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedLadderKey(null);
+      }
+      copyLadderTimerRef.current = null;
+    }, 2000);
   }
 
   async function handleCopyLimitSheet() {
@@ -1310,6 +1508,45 @@ export function ScaledEntryTrancheCard({
             </span>
 
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              {canArmAllTranches ? (
+                <button
+                  type="button"
+                  data-testid="tranche-arm-all-btn"
+                  data-armed={allTranchesArmed ? "true" : "false"}
+                  aria-pressed={allTranchesArmed}
+                  onClick={handleToggleAllTrancheAlerts}
+                  title={
+                    allTranchesArmed
+                      ? `Remove all ${armableLegStates.length} armed scaled tranche entry alerts`
+                      : `Arm live ${pullbackAlertDirection === "above" ? "bounce" : "pullback"} entry alerts for all ${armableLegStates.length} active tranches`
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    allTranchesArmed
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                  )}
+                >
+                  {allTranchesArmed ? (
+                    <>
+                      <BellRing
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{`All ${armableLegStates.length} Armed`}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell
+                        className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                        aria-hidden="true"
+                      />
+                      <span>{`Arm All Tranches (${armableLegStates.length})`}</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
               {plan.totalShares > 0 && pullbackTranche ? (
                 <button
                   type="button"
@@ -1358,6 +1595,43 @@ export function ScaledEntryTrancheCard({
                   )}
                 </button>
               ) : null}
+
+              <button
+                type="button"
+                data-testid="tranche-copy-broker-ladder-btn"
+                disabled={plan.totalShares <= 0}
+                onClick={() => void handleCopyBrokerLadder()}
+                title={`Copy compact ${effectiveBroker} limit-order ladder ticket`}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
+                  isLadderCopied
+                    ? "border-emerald-500/40 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                )}
+                style={
+                  isLadderCopied
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {isLadderCopied ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Ladder Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Copy Broker Ladder</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"

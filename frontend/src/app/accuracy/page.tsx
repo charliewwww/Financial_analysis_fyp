@@ -210,6 +210,36 @@ function buildAccuracyAuditMarkdown(params: {
         `| ${sanitizeMdCell(prediction.ticker)} | ${direction} | ${priceStart} -> ${priceEnd} | ${expected} | ${realized} | ${outcome} |`,
       );
     }
+  } else if (!selectedReport && chiefVerdict && chiefVerdict.recent.length > 0) {
+    const filteredHouse = chiefVerdict.recent.filter((rec) => {
+      if (outcomeFilter === "hit") return rec.verdict_correct === true;
+      if (outcomeFilter === "miss") return rec.verdict_correct === false;
+      if (outcomeFilter === "pending") return rec.verdict_correct == null;
+      return true;
+    });
+    if (filteredHouse.length > 0) {
+      lines.push(
+        "| Ticker | Action | Conviction | Realized 1W | Outcome |",
+        "| --- | --- | --- | --- | --- |",
+      );
+      for (const rec of filteredHouse) {
+        const realized =
+          rec.actual_change_1w != null
+            ? `${rec.actual_change_1w >= 0 ? "+" : ""}${rec.actual_change_1w.toFixed(1)}%`
+            : "-";
+        const outcome =
+          rec.verdict_correct == null
+            ? "Pending"
+            : rec.verdict_correct
+              ? "Hit"
+              : "Miss";
+        lines.push(
+          `| ${sanitizeMdCell(rec.ticker)} | ${sanitizeMdCell(rec.action)} | ${rec.conviction}/5 | ${realized} | ${outcome} |`,
+        );
+      }
+    } else {
+      lines.push(`- No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`);
+    }
   } else {
     lines.push(`- No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions visible for the current filter.`);
   }
@@ -822,11 +852,56 @@ function HouseCallRow({
   );
 }
 
+function OutcomeFilterBar({
+  outcomeFilter,
+  counts,
+  onSelect,
+}: {
+  outcomeFilter: OutcomeFilter;
+  counts: Record<OutcomeFilter, number>;
+  onSelect: (filter: OutcomeFilter) => void;
+}) {
+  return (
+    <div
+      data-testid="accuracy-outcome-filter-bar"
+      role="group"
+      aria-label="Filter predictions by outcome"
+      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+    >
+      {OUTCOME_FILTER_META.map((chip) => {
+        const isActive = outcomeFilter === chip.id;
+        const count = counts[chip.id];
+        return (
+          <button
+            key={chip.id}
+            type="button"
+            data-testid={`accuracy-filter-${chip.id}`}
+            data-active={isActive ? "true" : "false"}
+            aria-pressed={isActive}
+            onClick={() => onSelect(chip.id)}
+            className={cn(
+              "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              isActive
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
+            )}
+          >
+            {chip.label} ({count})
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function HouseCallSection({
   data,
   isLoading,
   isError,
   onInspectHouse,
+  showOutcomeFilter,
+  outcomeFilter,
+  onSelectOutcomeFilter,
 }: {
   data: ChiefVerdictAccuracy | undefined;
   isLoading: boolean;
@@ -836,6 +911,9 @@ function HouseCallSection({
     verdictId: number,
     outcomeContext: HouseVerdictOutcomeContext,
   ) => void;
+  showOutcomeFilter: boolean;
+  outcomeFilter: OutcomeFilter;
+  onSelectOutcomeFilter: (filter: OutcomeFilter) => void;
 }) {
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
   if (isError || !data) return null;
@@ -843,6 +921,29 @@ function HouseCallSection({
   const hitRatePct = data.hit_rate != null ? data.hit_rate * 100 : null;
   const hitRate = hitRatePct != null ? `${hitRatePct.toFixed(0)}%` : "-";
   const visual = hitRateVisual(hitRatePct);
+
+  let houseHits = 0;
+  let houseMisses = 0;
+  let housePending = 0;
+  for (const rec of data.recent) {
+    if (rec.verdict_correct === true) houseHits += 1;
+    else if (rec.verdict_correct === false) houseMisses += 1;
+    else housePending += 1;
+  }
+  const houseOutcomeCounts: Record<OutcomeFilter, number> = {
+    all: data.recent.length,
+    hit: houseHits,
+    miss: houseMisses,
+    pending: housePending,
+  };
+  const visibleRecent = showOutcomeFilter
+    ? data.recent.filter((rec) => {
+        if (outcomeFilter === "hit") return rec.verdict_correct === true;
+        if (outcomeFilter === "miss") return rec.verdict_correct === false;
+        if (outcomeFilter === "pending") return rec.verdict_correct == null;
+        return true;
+      })
+    : data.recent;
 
   return (
     <section
@@ -894,14 +995,49 @@ function HouseCallSection({
       ) : null}
 
       {data.recent.length ? (
-        <div className="space-y-2">
-          {data.recent.map((record) => (
-            <HouseCallRow
-              key={record.id}
-              record={record}
-              onInspect={onInspectHouse}
+        <div className="space-y-3">
+          {showOutcomeFilter ? (
+            <OutcomeFilterBar
+              outcomeFilter={outcomeFilter}
+              counts={houseOutcomeCounts}
+              onSelect={onSelectOutcomeFilter}
             />
-          ))}
+          ) : null}
+
+          {visibleRecent.length > 0 ? (
+            <div className="space-y-2">
+              {visibleRecent.map((record) => (
+                <HouseCallRow
+                  key={record.id}
+                  record={record}
+                  onInspect={onInspectHouse}
+                />
+              ))}
+            </div>
+          ) : (
+            <div
+              data-testid="accuracy-outcome-empty"
+              className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-5 sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+                  No {OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls in this view
+                </p>
+                <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                  Switch outcome filters or reset to view all {houseOutcomeCounts.all.toLocaleString("en-US")} recent{" "}
+                  {houseOutcomeCounts.all === 1 ? "verdict" : "verdicts"}.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="accuracy-filter-reset-btn"
+                onClick={() => onSelectOutcomeFilter("all")}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+              >
+                Show All
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -1255,6 +1391,9 @@ export default function AccuracyPage() {
           setInspectedSignal(null);
           setInspectedHouseVerdict({ ticker, verdictId, outcomeContext });
         }}
+        showOutcomeFilter={!selectedReport}
+        outcomeFilter={outcomeFilter}
+        onSelectOutcomeFilter={handleSelectOutcomeFilter}
       />
 
       {loading ? (
@@ -1282,35 +1421,11 @@ export default function AccuracyPage() {
                 </div>
               </div>
 
-              <div
-                data-testid="accuracy-outcome-filter-bar"
-                role="group"
-                aria-label="Filter predictions by outcome"
-                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-              >
-                {OUTCOME_FILTER_META.map((chip) => {
-                  const isActive = outcomeFilter === chip.id;
-                  const count = outcomeCounts[chip.id];
-                  return (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      data-testid={`accuracy-filter-${chip.id}`}
-                      data-active={isActive ? "true" : "false"}
-                      aria-pressed={isActive}
-                      onClick={() => handleSelectOutcomeFilter(chip.id)}
-                      className={cn(
-                        "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                        isActive
-                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
-                      )}
-                    >
-                      {chip.label} ({count})
-                    </button>
-                  );
-                })}
-              </div>
+              <OutcomeFilterBar
+                outcomeFilter={outcomeFilter}
+                counts={outcomeCounts}
+                onSelect={handleSelectOutcomeFilter}
+              />
 
               {filteredPredictions.length > 0 ? (
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">

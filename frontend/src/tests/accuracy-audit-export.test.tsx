@@ -615,4 +615,108 @@ describe("Cycle 101 Track 101B: /accuracy Institutional Audit Export & Outcome F
     expect(filterBar.className).toContain("min-w-0");
     expect(filterBar.className).toContain("max-w-full");
   });
+
+  it("Cycle 101 P1 fix: renders accuracy-outcome-filter-bar inside HouseCallSection and filters Chief Strategist house calls when no sector reports contain predictions", async () => {
+    vi.mocked(api.fetchReports).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue({
+      total: 3,
+      checked: 2,
+      correct: 1,
+      hit_rate: 0.5,
+      buy_calls: 2,
+      sell_calls: 1,
+      hold_calls: 0,
+      recent: [
+        {
+          id: 501,
+          ticker: "NVDA",
+          run_id: "run-501",
+          action: "BUY",
+          conviction: 4,
+          deciding_reason: "Datacenter momentum breakout",
+          summary: "Bullish desk consensus",
+          agreement: "3/4 analysts bullish",
+          dissent: "Valuation multiple elevated",
+          risk_assessment: "Moderate",
+          analyst_count: 4,
+          price_at_verdict: 196.4,
+          price_1w_later: 205.24,
+          actual_change_1w: 4.5,
+          checked_at: "2026-12-25T10:00:00Z",
+          verdict_correct: true,
+          created_at: "2026-12-18T10:00:00Z",
+        },
+        {
+          id: 502,
+          ticker: "MSFT",
+          run_id: "run-502",
+          action: "SELL",
+          conviction: 3,
+          deciding_reason: "Valuation compression risk",
+          summary: "Bearish thesis",
+          agreement: "Mixed desk",
+          dissent: "Cloud margins resilient",
+          risk_assessment: "Low",
+          analyst_count: 4,
+          price_at_verdict: 438.0,
+          price_1w_later: 447.2,
+          actual_change_1w: 2.1,
+          checked_at: "2026-12-24T10:00:00Z",
+          verdict_correct: false,
+          created_at: "2026-12-17T10:00:00Z",
+        },
+        {
+          id: 503,
+          ticker: "LLY",
+          run_id: "run-503",
+          action: "BUY",
+          conviction: 5,
+          deciding_reason: "GLP-1 pipeline catalysts",
+          summary: "Pending verification",
+          agreement: "4/4 analysts bullish",
+          dissent: "None",
+          risk_assessment: "Low",
+          analyst_count: 4,
+          price_at_verdict: 880.0,
+          price_1w_later: null,
+          actual_change_1w: null,
+          checked_at: null,
+          verdict_correct: null,
+          created_at: "2026-12-22T10:00:00Z",
+        },
+      ],
+    });
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    renderAccuracyPage();
+
+    const filterBar = await screen.findByTestId("accuracy-outcome-filter-bar");
+    expect(filterBar).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-filter-all")).toHaveTextContent("All (3)");
+    expect(screen.getByTestId("accuracy-filter-hit")).toHaveTextContent("Hits (1)");
+    expect(screen.getByTestId("accuracy-filter-miss")).toHaveTextContent("Misses (1)");
+    expect(screen.getByTestId("accuracy-filter-pending")).toHaveTextContent("Pending (1)");
+
+    // Filter down to Hits -> only NVDA remains
+    fireEvent.click(screen.getByTestId("accuracy-filter-hit"));
+    expect(screen.getByText("Datacenter momentum breakout")).toBeInTheDocument();
+    expect(screen.queryByText("Valuation compression risk")).not.toBeInTheDocument();
+    expect(screen.queryByText("GLP-1 pipeline catalysts")).not.toBeInTheDocument();
+
+    // Copy Audit includes filtered House Calls table
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("accuracy-copy-audit-btn"));
+      await Promise.resolve();
+    });
+    const md = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(md).toContain("| NVDA | BUY | 4/5 | +4.5% | Hit |");
+    expect(md).not.toContain("| MSFT |");
+
+    // Filter back to All -> all 3 return
+    fireEvent.click(screen.getByTestId("accuracy-filter-all"));
+    expect(screen.getByText("Valuation compression risk")).toBeInTheDocument();
+    expect(screen.getByText("GLP-1 pipeline catalysts")).toBeInTheDocument();
+  });
 });
