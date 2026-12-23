@@ -1,0 +1,567 @@
+/**
+ * Unit + component + integration tests for Cycle 81 Track 81B:
+ * Live "In Portfolio" Hero Context Pill & 1-Click Inline Track Holding Popover
+ * (`QuickPortfolioBadge.tsx`) mounted inside `TickerBoard.tsx` DecisionHero.
+ */
+
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { QuickPortfolioBadge } from "@/components/QuickPortfolioBadge";
+import { OvernightProvider } from "@/components/overnight/OvernightContext";
+import * as deskAudio from "@/lib/desk-audio";
+import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  getPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import type { AgentSummary, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/tickers",
+}));
+
+vi.mock("@/lib/api", () => ({
+  askSignalEvidence: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchLatestSignal: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchRuns: vi.fn(),
+  fetchRun: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchMarkets: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketRegime: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchModelCatalog: vi.fn(),
+  fetchVectorDbStats: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  addToWatchlist: vi.fn(),
+  removeFromWatchlist: vi.fn(),
+  createBatch: vi.fn(),
+  fetchChiefVerdict: vi.fn(),
+  triggerBoardRun: vi.fn(),
+  triggerSectorSynthesis: vi.fn(),
+}));
+
+const CORE_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Momentum lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+function makeHydratedCard(
+  ticker: string,
+  spot: number,
+  currency: "USD" | "HKD",
+): SignalCard {
+  return {
+    id: ticker === "0700.HK" ? 902 : 901,
+    ticker,
+    run_id: `run-${ticker}`,
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Disciplined institutional thesis.",
+    key_catalyst: "Recurring demand visibility.",
+    key_risk: "Support break invalidates setup.",
+    confidence: 0.86,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "9/10",
+    supply_chain_impact: [],
+    sources: [
+      {
+        url: "https://reuters.com/story",
+        title: "Reuters",
+        domain: "reuters.com",
+      },
+    ],
+    numerical_claims: [],
+    price_snapshot: [
+      {
+        ticker,
+        currency,
+        price: spot,
+        change_1d_pct: 1.8,
+      },
+    ],
+    technical_snapshot: [
+      {
+        ticker,
+        sma_20: Math.round(spot * 0.96 * 100) / 100,
+        sma_50: Math.round(spot * 0.9 * 100) / 100,
+        support_level: Math.round(spot * 0.9 * 100) / 100,
+        resistance_level: Math.round(spot * 1.15 * 100) / 100,
+        rsi_14: 58,
+      },
+    ],
+    sector_context: null,
+    created_at: "2026-06-12T10:00:00Z",
+    status: "active",
+  };
+}
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>
+        <OvernightProvider>{ui}</OvernightProvider>
+      </MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+async function setupTickerBoardMocks(
+  ticker: string,
+  spot: number,
+  currency: "USD" | "HKD",
+) {
+  const api = await import("@/lib/api");
+  const card = makeHydratedCard(ticker, spot, currency);
+
+  vi.mocked(api.fetchMe).mockResolvedValue({
+    id: 1,
+    email: "pm@fund.io",
+    username: "PM",
+    saved_sectors: [],
+    preferences: {},
+    role: "user",
+    status: "active",
+    picture: null,
+    last_login_at: null,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  });
+  vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: [card],
+    total: 1,
+    page: 1,
+    page_size: 50,
+  });
+  vi.mocked(api.fetchSignalCard).mockResolvedValue(card);
+  vi.mocked(api.fetchRuns).mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 8,
+  });
+  vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+  vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+  vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+    market: {
+      id: currency === "HKD" ? "hk" : "us",
+      name: currency === "HKD" ? "Hong Kong" : "United States",
+      currency,
+    },
+    sectors: [],
+  });
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-06-12T10:00:00Z",
+    items: [],
+  });
+  vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+    market: {
+      id: currency === "HKD" ? "hk" : "us",
+      name: currency === "HKD" ? "Hong Kong" : "United States",
+      currency,
+    },
+    scanned_at: 1749722400,
+    count: 1,
+    rows: [
+      {
+        ticker,
+        sectors: [],
+        price: spot,
+        change_1d_pct: 1.8,
+        change_1w_pct: null,
+        volume: null,
+        error: null,
+      },
+    ],
+  });
+}
+
+beforeEach(async () => {
+  window.localStorage.clear();
+  clearPortfolioState();
+  const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
+    await import("@/components/TickerBoard");
+  clearTickerHeroCatalystCache();
+  clearTickerHeroQuoteCache();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+});
+
+// ── 1. Unit Tests: QuickPortfolioBadge ────────────────────────────────────────
+
+describe("QuickPortfolioBadge", () => {
+  it("renders unowned + Track Holding trigger, opens a 100% solid opaque popover (zero al-glass), pre-fills US 10 shares & spot, saves with Compounder tag & note, plays complete cue, and flips live to In Book pill", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="NVDA"
+        spotPrice={150}
+        displayName="NVIDIA"
+      />,
+    );
+
+    // State B: unowned trigger button
+    const triggerBtn = screen.getByTestId("hero-track-holding-btn");
+    expect(triggerBtn).toHaveTextContent("+");
+    expect(triggerBtn).toHaveTextContent("Track Holding");
+    expect(triggerBtn).toHaveClass("print:hidden");
+    expect(triggerBtn.className).not.toContain("al-glass");
+    expect(
+      screen.queryByTestId("hero-in-portfolio-pill"),
+    ).not.toBeInTheDocument();
+
+    // Open inline popover
+    fireEvent.click(triggerBtn);
+
+    const popover = screen.getByTestId("quick-portfolio-popover");
+    expect(popover).toBeInTheDocument();
+    expect(popover).toHaveAttribute("role", "dialog");
+    expect(popover).toHaveAttribute(
+      "aria-label",
+      "Track holding in Portfolio Co-Pilot",
+    );
+    expect(popover).toHaveClass("bg-white");
+    expect(popover).toHaveClass("dark:bg-[#161e2e]");
+    expect(popover).toHaveClass("border-slate-200");
+    expect(popover).toHaveClass("dark:border-slate-700");
+    expect(popover).toHaveClass("opacity-100");
+    expect(popover).toHaveClass("shadow-2xl");
+    expect(popover.className).toContain("w-[min(20rem,calc(100vw-2rem))]");
+    expect(popover.style.opacity).toBe("1");
+    expect(popover.style.isolation).toBe("isolate");
+    expect(popover.className).not.toContain("al-glass");
+    expect(popover.innerHTML).not.toContain("al-glass");
+    expect(popover.className).not.toContain("backdrop-blur");
+    expect(popover.innerHTML).not.toContain("backdrop-blur");
+
+    // Pre-filled US defaults: 10 shares & spot formatted to 2 decimals
+    const sharesInput = screen.getByTestId(
+      "quick-portfolio-shares-input",
+    ) as HTMLInputElement;
+    const avgCostInput = screen.getByTestId(
+      "quick-portfolio-avg-cost-input",
+    ) as HTMLInputElement;
+    expect(sharesInput.value).toBe("10");
+    expect(avgCostInput.value).toBe("150.00");
+
+    // Customize cost basis to $120.00 (for +25.0% unrealized vs $150 spot), pick Compounder & note
+    fireEvent.change(avgCostInput, { target: { value: "120.00" } });
+    fireEvent.click(screen.getByTestId("quick-portfolio-thesis-compounder"));
+    expect(
+      screen.getByTestId("quick-portfolio-thesis-compounder"),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    const noteInput = screen.getByTestId(
+      "quick-portfolio-note-input",
+    ) as HTMLInputElement;
+    expect(noteInput.placeholder).toBe("Why I own this...");
+    fireEvent.change(noteInput, {
+      target: { value: "AI datacenter capex moat" },
+    });
+
+    // Save to Portfolio -> persists, plays complete sound, closes popover, flips to State A pill
+    fireEvent.click(screen.getByTestId("quick-portfolio-save-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(
+      screen.queryByTestId("quick-portfolio-popover"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hero-track-holding-btn"),
+    ).not.toBeInTheDocument();
+
+    const inBookPill = screen.getByTestId("hero-in-portfolio-pill");
+    expect(inBookPill).toHaveAttribute("href", "/portfolio");
+    expect(inBookPill).toHaveAttribute(
+      "title",
+      "Open in Personal Portfolio Co-Pilot",
+    );
+    expect(inBookPill).toHaveTextContent("In Book · 10 sh");
+    expect(inBookPill).toHaveTextContent("+25.0%");
+    expect(inBookPill).toHaveTextContent("Compounder");
+    expect(inBookPill.className).not.toContain("al-glass");
+
+    const pnlSpan = screen.getByTestId("hero-in-portfolio-pnl");
+    expect(pnlSpan).toHaveAttribute("data-pnl-polarity", "positive");
+    expect(pnlSpan.className).toContain("text-emerald-700");
+
+    // Store persistence verification
+    const state = getPortfolioState();
+    expect(state.holdings).toHaveLength(1);
+    expect(state.holdings[0]).toMatchObject({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 120,
+      currency: "USD",
+      thesisTag: "Compounder",
+      note: "AI datacenter capex moat",
+    });
+  });
+
+  it("pre-fills 100 shares and HK$ currency for .HK HKEX stocks and persists HKD holding", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="0700.HK"
+        spotPrice={368.2}
+        displayName="Tencent 騰訊"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const sharesInput = screen.getByTestId(
+      "quick-portfolio-shares-input",
+    ) as HTMLInputElement;
+    const avgCostInput = screen.getByTestId(
+      "quick-portfolio-avg-cost-input",
+    ) as HTMLInputElement;
+
+    expect(sharesInput.value).toBe("100");
+    expect(avgCostInput.value).toBe("368.20");
+    expect(screen.getByLabelText("Avg Cost (HK$)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("quick-portfolio-thesis-swing"));
+    fireEvent.click(screen.getByTestId("quick-portfolio-save-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    const inBookPill = screen.getByTestId("hero-in-portfolio-pill");
+    expect(inBookPill).toHaveTextContent("In Book · 100 sh");
+    expect(inBookPill).toHaveTextContent("0.0%");
+    expect(inBookPill).toHaveTextContent("Swing");
+
+    const state = getPortfolioState();
+    expect(state.holdings[0]).toMatchObject({
+      ticker: "0700.HK",
+      shares: 100,
+      avgCost: 368.2,
+      currency: "HKD",
+      thesisTag: "Swing",
+    });
+  });
+
+  it("matches owned holdings case-insensitively, renders crimson negative unrealized % polarity, formats thousands, and omits % when spotPrice is absent", () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 1000,
+      avgCost: 400,
+      thesisTag: "Dividend",
+    });
+
+    const { rerender } = render(
+      <QuickPortfolioBadge ticker=" 0700.hk " spotPrice={360} />,
+    );
+
+    const pill = screen.getByTestId("hero-in-portfolio-pill");
+    expect(pill).toHaveAttribute("href", "/portfolio");
+    expect(pill).toHaveTextContent("In Book · 1,000 sh");
+    expect(pill).toHaveTextContent("-10.0%");
+    expect(pill).toHaveTextContent("Dividend");
+
+    const pnlSpan = screen.getByTestId("hero-in-portfolio-pnl");
+    expect(pnlSpan).toHaveAttribute("data-pnl-polarity", "negative");
+    expect(pnlSpan.className).toContain("text-rose-700");
+
+    // When spotPrice is missing or 0, omit unrealized % cleanly
+    rerender(<QuickPortfolioBadge ticker="0700.HK" spotPrice={null} />);
+    expect(
+      screen.queryByTestId("hero-in-portfolio-pnl"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("hero-in-portfolio-pill")).toHaveTextContent(
+      "In Book · 1,000 sh",
+    );
+  });
+
+  it("dismisses cleanly on Escape key and outside click without closing when clicking inside popover", () => {
+    render(
+      <div>
+        <button type="button" data-testid="outside-target">
+          Outside
+        </button>
+        <QuickPortfolioBadge ticker="AAPL" spotPrice={210.5} />
+      </div>,
+    );
+
+    const triggerBtn = screen.getByTestId("hero-track-holding-btn");
+    fireEvent.click(triggerBtn);
+    expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
+
+    // Clicking inside the popover keeps it open
+    fireEvent.mouseDown(screen.getByTestId("quick-portfolio-note-input"));
+    fireEvent.click(screen.getByTestId("quick-portfolio-note-input"));
+    expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
+
+    // Escape closes and restores focus to trigger button
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByTestId("quick-portfolio-popover"),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(triggerBtn);
+
+    // Reopen and dismiss via outside mousedown
+    fireEvent.click(triggerBtn);
+    expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByTestId("outside-target"));
+    expect(
+      screen.queryByTestId("quick-portfolio-popover"),
+    ).not.toBeInTheDocument();
+
+    // Reopen and dismiss via outside click
+    fireEvent.click(triggerBtn);
+    expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("outside-target"));
+    expect(
+      screen.queryByTestId("quick-portfolio-popover"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows validation alert if invalid numbers are submitted without corrupting store", () => {
+    render(<QuickPortfolioBadge ticker="MSFT" spotPrice={null} />);
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+    fireEvent.click(screen.getByTestId("quick-portfolio-save-btn"));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Enter positive shares and average cost.",
+    );
+    expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
+    expect(getPortfolioState().holdings).toHaveLength(0);
+  });
+});
+
+// ── 2. Live TickerBoard Integration ───────────────────────────────────────────
+
+describe("QuickPortfolioBadge live TickerBoard DecisionHero integration", () => {
+  it("mounts beside Should I Buy Now?, blocks B/P shortcuts while popover dialog is open, and morphs live into In Book pill on save", async () => {
+    await setupTickerBoardMocks("NVDA", 150, "USD");
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderWithProviders(<TickerBoard initialTicker="NVDA" />);
+
+    const buyCheckBtn = await screen.findByTestId("ticker-buy-check-btn");
+    const trackBtn = await screen.findByTestId("hero-track-holding-btn");
+    expect(buyCheckBtn).toBeInTheDocument();
+    expect(trackBtn).toBeInTheDocument();
+    // Both live in the same DecisionHero action cluster
+    expect(trackBtn.closest("section")).toBe(buyCheckBtn.closest("section"));
+
+    // Open Track Holding popover
+    fireEvent.click(trackBtn);
+    const popover = await screen.findByTestId("quick-portfolio-popover");
+    expect(popover).toHaveAttribute("role", "dialog");
+
+    // Pre-filled with hydrated NVDA spot price & US 10 shares
+    await waitFor(() => {
+      expect(
+        (
+          screen.getByTestId(
+            "quick-portfolio-avg-cost-input",
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("150.00");
+    });
+    expect(
+      (screen.getByTestId("quick-portfolio-shares-input") as HTMLInputElement)
+        .value,
+    ).toBe("10");
+
+    // Because popover uses role="dialog", TickerBoard B / P shortcuts must NOT trigger
+    const plannerEl = document.getElementById("trade-discipline-planner");
+    const plannerScrollSpy = vi.fn();
+    if (plannerEl) plannerEl.scrollIntoView = plannerScrollSpy;
+
+    fireEvent.keyDown(window, { key: "b" });
+    fireEvent.keyDown(window, { key: "p" });
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+    expect(plannerScrollSpy).not.toHaveBeenCalled();
+
+    // Update cost basis to 125.00 (+20.0% unrealized vs 150.00), pick Compounder, save
+    fireEvent.change(screen.getByTestId("quick-portfolio-avg-cost-input"), {
+      target: { value: "125.00" },
+    });
+    fireEvent.click(screen.getByTestId("quick-portfolio-thesis-compounder"));
+    fireEvent.change(screen.getByTestId("quick-portfolio-note-input"), {
+      target: { value: "Core AI leader" },
+    });
+    fireEvent.click(screen.getByTestId("quick-portfolio-save-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    const inBookPill = await screen.findByTestId("hero-in-portfolio-pill");
+    expect(inBookPill).toHaveAttribute("href", "/portfolio");
+    expect(inBookPill).toHaveTextContent("In Book · 10 sh");
+    expect(inBookPill).toHaveTextContent("+20.0%");
+    expect(inBookPill).toHaveTextContent("Compounder");
+  });
+
+  it("renders pre-existing HKEX holding immediately as a live In Book pill inside TickerBoard DecisionHero", async () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      thesisTag: "Compounder",
+      note: "Core HKEX compounder",
+    });
+    await setupTickerBoardMocks("0700.HK", 385, "HKD");
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderWithProviders(<TickerBoard initialTicker="0700.HK" />);
+
+    const inBookPill = await screen.findByTestId("hero-in-portfolio-pill");
+    expect(inBookPill).toHaveAttribute("href", "/portfolio");
+    expect(inBookPill).toHaveTextContent("In Book · 200 sh");
+    expect(inBookPill).toHaveTextContent("Compounder");
+
+    await waitFor(() => {
+      expect(inBookPill).toHaveTextContent("+10.0%");
+    });
+    expect(
+      screen.queryByTestId("hero-track-holding-btn"),
+    ).not.toBeInTheDocument();
+  });
+});

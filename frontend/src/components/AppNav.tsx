@@ -42,8 +42,10 @@ import {
   clearAllLevelAlerts,
   evaluateLevelAlerts,
   removeLevelAlert,
+  upsertSingleLevelAlert,
   useLevelAlerts,
   type EvaluatedLevelAlert,
+  type LevelAlertDirection,
   type LevelAlertKind,
   type LevelAlertsEvaluation,
 } from "@/lib/level-alerts-store";
@@ -303,6 +305,83 @@ export function alertKindColor(kind: LevelAlertKind): string {
   return "var(--al-gold)";
 }
 
+export function defaultDirectionForAlertKind(
+  kind: LevelAlertKind,
+): LevelAlertDirection {
+  return kind === "target" ? "above" : "below";
+}
+
+/**
+ * Normalizes a quick-alert ticker symbol across US and HKEX conventions:
+ * - 1–5 digit numeric HKEX codes (`700`, `0700`, `00700`, `700.HK`, `HKEX:700`) -> `0700.HK` (`HK$`)
+ * - Standard US/alpha tickers (`nvda`, `BRK.B`, `NASDAQ:MSFT`) -> `NVDA`, `BRK.B`, `MSFT` (`$`)
+ */
+export function normalizeQuickAlertTicker(
+  raw: string,
+): { ticker: string; currencyPrefix: "$" | "HK$" } | null {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return null;
+
+  let sym = cleaned.replace(/\s+/g, "");
+  let forcedHk = false;
+
+  const hkPrefixMatch = sym.match(/^(?:HKEX|SEHK|HKG|HK)[:.](.+)$/);
+  if (hkPrefixMatch) {
+    sym = hkPrefixMatch[1];
+    forcedHk = true;
+  }
+
+  const usPrefixMatch = sym.match(
+    /^(?:NASDAQ|NYSE|AMEX|ARCA|BATS|US)[:.](.+)$/,
+  );
+  if (usPrefixMatch) {
+    sym = usPrefixMatch[1];
+    forcedHk = false;
+  }
+
+  if (sym.endsWith(".HK") || sym.endsWith(".HKG")) {
+    sym = sym.replace(/\.HKG?$/, "");
+    forcedHk = true;
+  }
+
+  if (
+    /\s/.test(cleaned) &&
+    !hkPrefixMatch &&
+    !usPrefixMatch &&
+    !/^\d{1,5}\s*\.HKG?$/.test(cleaned)
+  ) {
+    return null;
+  }
+
+  if (/^\d{1,5}$/.test(sym)) {
+    const num = Number.parseInt(sym, 10);
+    if (!Number.isFinite(num) || num <= 0 || num > 99999) {
+      return null;
+    }
+    const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+    return {
+      ticker: `${padded}.HK`,
+      currencyPrefix: "HK$",
+    };
+  }
+
+  if (!/^[A-Z][A-Z0-9.-]{0,11}$/.test(sym)) {
+    return null;
+  }
+
+  if (forcedHk) {
+    return {
+      ticker: `${sym}.HK`,
+      currencyPrefix: "HK$",
+    };
+  }
+
+  return {
+    ticker: sym,
+    currencyPrefix: "$",
+  };
+}
+
 export function alertStatusMeta(alert: EvaluatedLevelAlert): {
   label: string;
   style: React.CSSProperties;
@@ -464,6 +543,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   );
   const [quotesBusy, setQuotesBusy] = React.useState(false);
   const [alertsCopied, setAlertsCopied] = React.useState(false);
+  const [quickAddOpen, setQuickAddOpen] = React.useState(false);
+  const [quickTicker, setQuickTicker] = React.useState("");
+  const [quickKind, setQuickKind] = React.useState<LevelAlertKind>("entry");
+  const [quickDirection, setQuickDirection] =
+    React.useState<LevelAlertDirection>("below");
+  const [quickPrice, setQuickPrice] = React.useState("");
+  const [quickError, setQuickError] = React.useState<string | null>(null);
   const [popoverPos, setPopoverPos] = React.useState<{
     top: number;
     left?: number;
@@ -474,6 +560,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const alertsRef = React.useRef<HTMLDivElement>(null);
   const alertsTriggerRef = React.useRef<HTMLButtonElement>(null);
   const popoverRef = React.useRef<HTMLDivElement>(null);
+  const quickTickerInputRef = React.useRef<HTMLInputElement>(null);
   const copyAlertsTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
 
@@ -507,11 +594,23 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     return `${hasUs ? "us" : ""}:${hasHk ? "hk" : ""}`;
   }, [alerts]);
 
-  const handleShortcutsOpened = React.useCallback(() => {
-    setOpenedPath(null);
+  const closeAlertsPopover = React.useCallback(() => {
     setAlertsOpenedPath(null);
     setQuotesBusy(false);
+    setQuickAddOpen(false);
+    setQuickError(null);
   }, []);
+
+  const handleShortcutsOpened = React.useCallback(() => {
+    setOpenedPath(null);
+    closeAlertsPopover();
+  }, [closeAlertsPopover]);
+
+  const quickNormalizedPreview = React.useMemo(
+    () => normalizeQuickAlertTicker(quickTicker),
+    [quickTicker],
+  );
+  const quickCurrencyPrefix = quickNormalizedPreview?.currencyPrefix ?? "$";
 
   const toolsOpen = openedPath === pathname;
   const alertsOpen = alertsOpenedPath === pathname;
@@ -566,14 +665,12 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
         !alertsRef.current?.contains(target) &&
         !popoverRef.current?.contains(target)
       ) {
-        setAlertsOpenedPath(null);
-        setQuotesBusy(false);
+        closeAlertsPopover();
       }
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        setAlertsOpenedPath(null);
-        setQuotesBusy(false);
+        closeAlertsPopover();
         alertsTriggerRef.current?.focus();
       }
     }
@@ -593,7 +690,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [alertsOpen]);
+  }, [alertsOpen, closeAlertsPopover]);
 
   // Lightweight guarded live-quote fetch ONLY when the popover is open AND alerts are armed.
   React.useEffect(() => {
@@ -637,6 +734,12 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     };
   }, [alertsOpen, alerts.length, alertMarketsKey]);
 
+  React.useEffect(() => {
+    if (alertsOpen && quickAddOpen) {
+      quickTickerInputRef.current?.focus();
+    }
+  }, [alertsOpen, quickAddOpen]);
+
   const handleToggleDeskSound = React.useCallback(() => {
     const next = toggleDeskSound();
     if (next) {
@@ -645,16 +748,14 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   }, []);
 
   const handleToggleTools = () => {
-    setAlertsOpenedPath(null);
-    setQuotesBusy(false);
+    closeAlertsPopover();
     setOpenedPath((prev) => (prev === pathname ? null : pathname));
   };
 
   const handleToggleAlerts = () => {
     setOpenedPath(null);
     if (alertsOpen) {
-      setAlertsOpenedPath(null);
-      setQuotesBusy(false);
+      closeAlertsPopover();
     } else {
       setPopoverPos(computeAlertsPopoverPosition(alertsTriggerRef.current));
       setAlertsOpenedPath(pathname);
@@ -664,8 +765,69 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     }
   };
 
+  const handleToggleQuickAdd = React.useCallback(() => {
+    setQuickAddOpen((prev) => !prev);
+    setQuickError(null);
+  }, []);
+
+  const handleQuickAlertSubmit = React.useCallback(
+    (event: React.FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const normalized = normalizeQuickAlertTicker(quickTicker);
+      if (!normalized) {
+        setQuickError("Enter a valid ticker (e.g. NVDA or 0700.HK).");
+        return;
+      }
+
+      const trimmedPrice = quickPrice.trim();
+      const parsedPrice = trimmedPrice ? Number(trimmedPrice) : Number.NaN;
+      const roundedPrice = Number.isFinite(parsedPrice)
+        ? Math.round((parsedPrice + Number.EPSILON) * 100) / 100
+        : Number.NaN;
+      if (
+        !Number.isFinite(parsedPrice) ||
+        parsedPrice <= 0 ||
+        !(roundedPrice > 0)
+      ) {
+        setQuickError("Enter a trigger price greater than 0.");
+        return;
+      }
+
+      const priceCents = Math.round(roundedPrice * 100);
+      const created = upsertSingleLevelAlert({
+        id: `${normalized.ticker}:custom-${quickKind}-${quickDirection}-${priceCents}`,
+        ticker: normalized.ticker,
+        kind: quickKind,
+        label: `Custom ${alertKindLabel(quickKind)}`,
+        price: roundedPrice,
+        direction: quickDirection,
+        currencyPrefix: normalized.currencyPrefix,
+      });
+
+      if (!created) {
+        setQuickError("Unable to arm alert. Check ticker and price.");
+        return;
+      }
+
+      playDeskSound("arm");
+      setQuickTicker("");
+      setQuickKind("entry");
+      setQuickDirection("below");
+      setQuickPrice("");
+      setQuickError(null);
+      setQuickAddOpen(false);
+      setAlertsCopied(false);
+      if (copyAlertsTimerRef.current != null) {
+        window.clearTimeout(copyAlertsTimerRef.current);
+        copyAlertsTimerRef.current = null;
+      }
+    },
+    [quickTicker, quickPrice, quickKind, quickDirection],
+  );
+
   const handleCopyAlerts = React.useCallback(async () => {
     if (alerts.length === 0) return;
+    playDeskSound("tick");
     const markdown = buildLevelAlertsChecklistMarkdown(evaluatedAlerts);
     try {
       await copyTextToClipboard(markdown);
@@ -693,6 +855,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     for (const alert of triggered) {
       removeLevelAlert(alert.id);
     }
+    playDeskSound("tick");
     if (triggered.length >= evaluatedAlerts.items.length) {
       setQuotesBusy(false);
     }
@@ -702,6 +865,17 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       copyAlertsTimerRef.current = null;
     }
   }, [evaluatedAlerts.items]);
+
+  const handleClearAllAlerts = React.useCallback(() => {
+    clearAllLevelAlerts();
+    playDeskSound("tick");
+    setQuotesBusy(false);
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+  }, []);
 
   return (
     <>
@@ -1022,22 +1196,44 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               />
 
               {/* Header */}
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-2 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-[#161e2e]">
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-bold leading-4 text-[var(--al-on-surface)]">
-                    Price Level Alerts
-                  </div>
-                  {evaluatedAlerts.totalCount > 0 ? (
-                    <div className="mt-0.5 truncate font-mono text-[10px] leading-3 text-[var(--al-on-surface-muted)] tabular-nums">
-                      {quotesBusy
-                        ? `Checking live quotes · ${evaluatedAlerts.totalCount} armed`
-                        : evaluatedAlerts.triggeredCount > 0
-                          ? `${evaluatedAlerts.triggeredCount} triggered · ${evaluatedAlerts.totalCount} armed`
-                          : evaluatedAlerts.approachingCount > 0
-                            ? `${evaluatedAlerts.approachingCount} near level · ${evaluatedAlerts.totalCount} armed`
-                            : `${evaluatedAlerts.totalCount} armed`}
+              <div className="space-y-2 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-[#161e2e]">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold leading-4 text-[var(--al-on-surface)]">
+                      Price Level Alerts
                     </div>
-                  ) : null}
+                    {evaluatedAlerts.totalCount > 0 ? (
+                      <div className="mt-0.5 truncate font-mono text-[10px] leading-3 text-[var(--al-on-surface-muted)] tabular-nums">
+                        {quotesBusy
+                          ? `Checking live quotes · ${evaluatedAlerts.totalCount} armed`
+                          : evaluatedAlerts.triggeredCount > 0
+                            ? `${evaluatedAlerts.triggeredCount} triggered · ${evaluatedAlerts.totalCount} armed`
+                            : evaluatedAlerts.approachingCount > 0
+                              ? `${evaluatedAlerts.approachingCount} near level · ${evaluatedAlerts.totalCount} armed`
+                              : `${evaluatedAlerts.totalCount} armed`}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="nav-alerts-quick-add-toggle"
+                    aria-expanded={quickAddOpen}
+                    aria-controls="nav-alerts-quick-add-form"
+                    onClick={handleToggleQuickAdd}
+                    className={`shrink-0 cursor-pointer whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                      quickAddOpen ? "ring-1 ring-[var(--al-gold)]/40" : ""
+                    }`}
+                    style={{
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                      borderColor: quickAddOpen
+                        ? "color-mix(in srgb, var(--al-gold) 55%, transparent)"
+                        : "color-mix(in srgb, var(--al-gold) 32%, transparent)",
+                    }}
+                  >
+                    + Quick Alert
+                  </button>
                 </div>
 
                 {alerts.length > 0 ? (
@@ -1082,15 +1278,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     <button
                       type="button"
                       data-testid="nav-alerts-clear-all"
-                      onClick={() => {
-                        clearAllLevelAlerts();
-                        setQuotesBusy(false);
-                        setAlertsCopied(false);
-                        if (copyAlertsTimerRef.current != null) {
-                          window.clearTimeout(copyAlertsTimerRef.current);
-                          copyAlertsTimerRef.current = null;
-                        }
-                      }}
+                      onClick={handleClearAllAlerts}
                       className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-800"
                     >
                       Clear all
@@ -1098,6 +1286,162 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                   </div>
                 ) : null}
               </div>
+
+              {/* Inline Quick Custom Price Alert Creator (100% solid opaque surface) */}
+              {quickAddOpen && (
+                <form
+                  id="nav-alerts-quick-add-form"
+                  data-testid="nav-alerts-quick-add-form"
+                  noValidate
+                  onSubmit={handleQuickAlertSubmit}
+                  className="space-y-2.5 border-b border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block min-w-0">
+                      <span className="mb-1 flex items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                        <span>Ticker</span>
+                        {quickNormalizedPreview &&
+                        quickNormalizedPreview.ticker !==
+                          quickTicker.trim().toUpperCase() ? (
+                          <span
+                            data-testid="nav-alerts-quick-ticker-preview"
+                            className="truncate font-mono text-[10px] font-bold normal-case tracking-normal text-[var(--al-gold)]"
+                          >
+                            {`→ ${quickNormalizedPreview.ticker}`}
+                          </span>
+                        ) : null}
+                      </span>
+                      <input
+                        ref={quickTickerInputRef}
+                        type="text"
+                        data-testid="nav-alerts-quick-ticker"
+                        value={quickTicker}
+                        onChange={(e) => {
+                          setQuickTicker(e.target.value);
+                          if (quickError) setQuickError(null);
+                        }}
+                        placeholder="NVDA or 0700.HK"
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label="Ticker symbol"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#0f172a]"
+                      />
+                    </label>
+
+                    <label className="block min-w-0">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                        Price
+                      </span>
+                      <div className="flex items-center overflow-hidden rounded-lg border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#0f172a]">
+                        <span
+                          data-testid="nav-alerts-quick-currency"
+                          className="shrink-0 select-none border-r border-slate-200 bg-slate-100 px-2 py-1.5 font-mono text-[11px] font-bold text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#161e2e]"
+                        >
+                          {quickCurrencyPrefix}
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          min="0.01"
+                          data-testid="nav-alerts-quick-price"
+                          value={quickPrice}
+                          onChange={(e) => {
+                            setQuickPrice(e.target.value);
+                            if (quickError) setQuickError(null);
+                          }}
+                          placeholder="0.00"
+                          aria-label="Alert trigger price"
+                          className="w-full min-w-0 bg-white px-2 py-1.5 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none dark:bg-[#0f172a]"
+                        />
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block min-w-0">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                        Kind
+                      </span>
+                      <select
+                        data-testid="nav-alerts-quick-kind"
+                        aria-label="Alert level kind"
+                        value={quickKind}
+                        onChange={(e) => {
+                          const nextKind = e.target.value as LevelAlertKind;
+                          setQuickKind(nextKind);
+                          setQuickDirection(
+                            defaultDirectionForAlertKind(nextKind),
+                          );
+                          if (quickError) setQuickError(null);
+                        }}
+                        className="w-full cursor-pointer rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#0f172a]"
+                      >
+                        <option value="entry">Entry</option>
+                        <option value="stop">Stop</option>
+                        <option value="target">Target</option>
+                      </select>
+                    </label>
+
+                    <label className="block min-w-0">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                        Direction
+                      </span>
+                      <select
+                        data-testid="nav-alerts-quick-direction"
+                        aria-label="Trigger direction"
+                        value={quickDirection}
+                        onChange={(e) => {
+                          setQuickDirection(
+                            e.target.value as LevelAlertDirection,
+                          );
+                          if (quickError) setQuickError(null);
+                        }}
+                        className="w-full cursor-pointer rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#0f172a]"
+                      >
+                        <option value="below">≤ Below</option>
+                        <option value="above">≥ Above</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {quickError ? (
+                    <p
+                      role="alert"
+                      data-testid="nav-alerts-quick-error"
+                      className="text-[11px] font-medium leading-4 text-[var(--al-red-fg)]"
+                    >
+                      {quickError}
+                    </p>
+                  ) : null}
+
+                  <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickAddOpen(false);
+                        setQuickError(null);
+                      }}
+                      className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="nav-alerts-quick-submit"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      style={{
+                        backgroundColor: "var(--al-gold-container)",
+                        color: "var(--al-gold)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                      }}
+                    >
+                      Arm Alert
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {/* Body */}
               {evaluatedAlerts.items.length === 0 ? (
@@ -1107,7 +1451,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                   </p>
                   <Link
                     href="/tickers"
-                    onClick={() => setAlertsOpenedPath(null)}
+                    onClick={closeAlertsPopover}
                     className="inline-flex items-center text-xs font-semibold text-[var(--al-gold)] transition-opacity hover:opacity-85"
                   >
                     Open Decision Desk →
@@ -1132,7 +1476,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Link
                               href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
-                              onClick={() => setAlertsOpenedPath(null)}
+                              onClick={closeAlertsPopover}
                               className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
                             >
                               {alert.ticker}
@@ -1159,10 +1503,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                               data-testid={`nav-alert-plan-link-${alert.id}`}
                               aria-label={`Open ${alert.ticker} Trade Plan`}
                               title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
-                              onClick={() => {
-                                setAlertsOpenedPath(null);
-                                setQuotesBusy(false);
-                              }}
+                              onClick={closeAlertsPopover}
                               className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                             >
                               Plan →
@@ -1182,7 +1523,10 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                             type="button"
                             data-testid={`nav-alert-dismiss-${alert.id}`}
                             aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
-                            onClick={() => removeLevelAlert(alert.id)}
+                            onClick={() => {
+                              removeLevelAlert(alert.id);
+                              playDeskSound("tick");
+                            }}
                             className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
                           >
                             <X className="size-3.5" aria-hidden />

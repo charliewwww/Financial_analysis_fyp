@@ -85,6 +85,7 @@ import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
 import { FactorAngleMatrix, getCuratedEcosystemPeers } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
+import { QuickPortfolioBadge } from "@/components/QuickPortfolioBadge";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
 import {
   TickerDeskJumpBar,
@@ -764,6 +765,7 @@ const TICKER_HERO_GAP_THRESHOLD_PCT = 3.0;
 
 interface TickerHeroQuoteCacheEntry {
   quotesByTicker: Map<string, number | null>;
+  pricesByTicker: Map<string, number>;
   fetchedAt: number;
 }
 
@@ -1979,6 +1981,8 @@ export function DeskQuickJumpBar({ ticker }: { ticker: string }) {
 
 function DecisionHero({
   ticker,
+  displayName,
+  spotPrice,
   mode,
   setMode,
   trust,
@@ -1994,6 +1998,8 @@ function DecisionHero({
   canRefresh = true,
 }: {
   ticker: string;
+  displayName?: string | null;
+  spotPrice?: number | null;
   mode: DecisionMode;
   setMode: (mode: DecisionMode) => void;
   trust: ReturnType<typeof buildTickerTrustSummary>;
@@ -2228,8 +2234,8 @@ function DecisionHero({
                 ? `Suggested posture: ${recommendationLabel(trust.posture)}. The decision remains evidence-led and should be reviewed when new data lands.`
                 : "MarketPulse will keep this in decision-support mode until the board is aligned, fresh, sourced, complete, and claim-checked."}
             </p>
-            {showInlineRefresh || onOpenBuyCheck ? (
-              <div className="al-print-hide mt-3 flex min-w-0 flex-wrap items-center gap-2 print:hidden">
+            {showInlineRefresh || onOpenBuyCheck || normalizeTicker(ticker).length > 0 ? (
+              <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
                 {onOpenBuyCheck ? (
                   <button
                     type="button"
@@ -2250,6 +2256,13 @@ function DecisionHero({
                     />
                     <span className="truncate">Should I Buy Now?</span>
                   </button>
+                ) : null}
+                {normalizeTicker(ticker).length > 0 ? (
+                  <QuickPortfolioBadge
+                    ticker={ticker}
+                    spotPrice={spotPrice}
+                    displayName={displayName}
+                  />
                 ) : null}
                 {showInlineRefresh ? (
                   <button
@@ -3451,6 +3464,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   const [heroQuoteState, setHeroQuoteState] = useState<{
     market: string;
     quotesByTicker: Map<string, number | null>;
+    pricesByTicker: Map<string, number>;
   } | null>(() => {
     const initialMarket = marketForTicker(initialActiveTicker);
     const cached = getFreshTickerHeroQuoteEntry(initialMarket);
@@ -3458,6 +3472,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       ? {
           market: initialMarket,
           quotesByTicker: cached.quotesByTicker,
+          pricesByTicker: cached.pricesByTicker,
         }
       : null;
   });
@@ -3473,11 +3488,13 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         setHeroQuoteState((prev) =>
           prev &&
           prev.market === targetMarket &&
-          prev.quotesByTicker === entry.quotesByTicker
+          prev.quotesByTicker === entry.quotesByTicker &&
+          prev.pricesByTicker === entry.pricesByTicker
             ? prev
             : {
                 market: targetMarket,
                 quotesByTicker: entry.quotesByTicker,
+                pricesByTicker: entry.pricesByTicker,
               },
         );
       });
@@ -3512,6 +3529,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       .then((res) => {
         if (cancelled || !res || !Array.isArray(res.rows)) return;
         const quotesByTicker = new Map<string, number | null>();
+        const pricesByTicker = new Map<string, number>();
         for (const row of res.rows) {
           if (!row || typeof row.ticker !== "string") continue;
           const sym = normalizeTicker(row.ticker);
@@ -3522,14 +3540,23 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               ? row.change_1d_pct
               : null;
           quotesByTicker.set(sym, pct);
+          if (
+            typeof row.price === "number" &&
+            Number.isFinite(row.price) &&
+            row.price > 0
+          ) {
+            pricesByTicker.set(sym, row.price);
+          }
         }
         tickerHeroQuoteCache.set(targetMarket, {
           quotesByTicker,
+          pricesByTicker,
           fetchedAt: Date.now(),
         });
         setHeroQuoteState({
           market: targetMarket,
           quotesByTicker,
+          pricesByTicker,
         });
       })
       .catch(() => {
@@ -3853,6 +3880,33 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       ),
     [enrichedCards, visibleTicker]
   );
+  const heroSpotPrice = useMemo(() => {
+    if (scope !== "ticker" || !activeTickerSymbol) return null;
+    const livePrices =
+      heroQuoteState && heroQuoteState.market === activeTickerMarket
+        ? heroQuoteState.pricesByTicker
+        : null;
+    const livePrice = livePrices?.get(activeTickerSymbol) ?? null;
+    if (livePrice != null && Number.isFinite(livePrice) && livePrice > 0) {
+      return livePrice;
+    }
+    if (
+      priceLevels.spotPrice != null &&
+      Number.isFinite(priceLevels.spotPrice) &&
+      priceLevels.spotPrice > 0
+    ) {
+      return priceLevels.spotPrice;
+    }
+    return null;
+  }, [
+    scope,
+    activeTickerSymbol,
+    activeTickerMarket,
+    heroQuoteState,
+    priceLevels.spotPrice,
+  ]);
+  const activeCompanyName =
+    DESK_COMPANY_NAMES[normalizeTicker(visibleTicker)] ?? null;
   const heroMove1dPill = useMemo(() => {
     if (scope !== "ticker" || !activeTickerSymbol) return null;
     const liveQuotes =
@@ -4592,6 +4646,8 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               >
                 <DecisionHero
                   ticker={visibleTicker}
+                  displayName={activeCompanyName}
+                  spotPrice={heroSpotPrice}
                   mode={decisionMode}
                   setMode={setDecisionMode}
                   trust={trust}
@@ -4610,7 +4666,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   open={buyCheckOpen}
                   onClose={() => setBuyCheckOpen(false)}
                   ticker={visibleTicker}
-                  companyName={DESK_COMPANY_NAMES[normalizeTicker(visibleTicker)] ?? null}
+                  companyName={activeCompanyName}
                   spot={priceLevels.spotPrice}
                   sma20={priceLevels.sma20}
                   sma50={priceLevels.sma50}

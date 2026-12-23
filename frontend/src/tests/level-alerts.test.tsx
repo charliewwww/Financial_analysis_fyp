@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AppNav,
   buildLevelAlertsChecklistMarkdown,
+  normalizeQuickAlertTicker,
 } from "@/components/AppNav";
 import { MobileNav } from "@/components/MobileNav";
 import {
@@ -26,6 +27,7 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import * as api from "@/lib/api";
+import { setDeskSoundEnabled } from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_CHANGE_EVENT,
   LEVEL_ALERTS_STORAGE_KEY,
@@ -80,6 +82,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setDeskSoundEnabled(false);
   window.localStorage.clear();
   clearAllLevelAlerts();
   vi.clearAllMocks();
@@ -1675,5 +1678,429 @@ describe("Cycle 66B: Clear Triggered (N) & #trade-discipline-planner jump links"
     });
     fireEvent.click(mobileHkPlanLink);
     expect(document.getElementById("mobile-nav-drawer")).toBeNull();
+  });
+});
+
+interface MockAudioOscillator {
+  frequency: {
+    setValueAtTime: ReturnType<typeof vi.fn>;
+    exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+    linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+  };
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+  start: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+  onended: (() => void) | null;
+}
+
+function installAlertAudioMock(): {
+  oscillators: MockAudioOscillator[];
+  restore: () => void;
+} {
+  const originalAudioContext = (window as unknown as Record<string, unknown>)
+    .AudioContext;
+  const originalWebkitAudioContext = (
+    window as unknown as Record<string, unknown>
+  ).webkitAudioContext;
+
+  const oscillators: MockAudioOscillator[] = [];
+
+  class MockAudioContext {
+    state: AudioContextState = "running";
+    currentTime = 1.0;
+    destination = {} as AudioDestinationNode;
+    resume = vi.fn().mockResolvedValue(undefined);
+
+    createOscillator(): OscillatorNode {
+      const osc: MockAudioOscillator = {
+        frequency: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      };
+      oscillators.push(osc);
+      return osc as unknown as OscillatorNode;
+    }
+
+    createGain(): GainNode {
+      return {
+        gain: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      } as unknown as GainNode;
+    }
+  }
+
+  (window as unknown as Record<string, unknown>).AudioContext = MockAudioContext;
+  delete (window as unknown as Record<string, unknown>).webkitAudioContext;
+
+  return {
+    oscillators,
+    restore: () => {
+      if (originalAudioContext === undefined) {
+        delete (window as unknown as Record<string, unknown>).AudioContext;
+      } else {
+        (window as unknown as Record<string, unknown>).AudioContext =
+          originalAudioContext;
+      }
+      if (originalWebkitAudioContext === undefined) {
+        delete (window as unknown as Record<string, unknown>).webkitAudioContext;
+      } else {
+        (window as unknown as Record<string, unknown>).webkitAudioContext =
+          originalWebkitAudioContext;
+      }
+    },
+  };
+}
+
+describe("Cycle 81C: AppNav Quick Custom Price Alert Creator & Tactile Alert Audio Polish", () => {
+  it("normalizes HK numeric codes (700 -> 0700.HK with HK$), arms a live Stop alert inside AppNav popover, updates badge & rows immediately, and plays the arm cue when sound is enabled", async () => {
+    const audio = installAlertAudioMock();
+    try {
+      expect(normalizeQuickAlertTicker("700")).toEqual({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+      });
+      expect(normalizeQuickAlertTicker("nvda")).toEqual({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+      });
+
+      setDeskSoundEnabled(true);
+      render(<AppNav />);
+
+      // Open empty Alerts Bell popover -> + Quick Alert toggle is immediately accessible
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+      const quickToggle = within(popover).getByTestId(
+        "nav-alerts-quick-add-toggle",
+      );
+      expect(quickToggle).toHaveTextContent("+ Quick Alert");
+      expect(quickToggle).toHaveAttribute("aria-expanded", "false");
+
+      // Expand solid-opaque inline micro-form
+      fireEvent.click(quickToggle);
+      expect(quickToggle).toHaveAttribute("aria-expanded", "true");
+
+      const form = within(popover).getByTestId("nav-alerts-quick-add-form");
+      expect(form.className).toContain("bg-slate-50");
+      expect(form.className).toContain("dark:bg-[#1e293b]");
+      expect(popover.innerHTML).not.toContain("al-glass");
+      expect(popover.innerHTML).not.toContain("backdrop-blur");
+      expect(popover.innerHTML).not.toContain("al-surface-card");
+
+      // Enter 700 -> live HK$ prefix & 0700.HK normalization preview
+      const tickerInput = within(form).getByTestId("nav-alerts-quick-ticker");
+      expect(tickerInput).toHaveAttribute("placeholder", "NVDA or 0700.HK");
+      fireEvent.change(tickerInput, { target: { value: "700" } });
+      expect(within(form).getByTestId("nav-alerts-quick-currency")).toHaveTextContent(
+        "HK$",
+      );
+      expect(
+        within(form).getByTestId("nav-alerts-quick-ticker-preview"),
+      ).toHaveTextContent("→ 0700.HK");
+
+      // Select Stop -> smart default direction is below (≤ Below)
+      const kindSelect = within(form).getByTestId(
+        "nav-alerts-quick-kind",
+      ) as HTMLSelectElement;
+      const directionSelect = within(form).getByTestId(
+        "nav-alerts-quick-direction",
+      ) as HTMLSelectElement;
+      fireEvent.change(kindSelect, { target: { value: "stop" } });
+      expect(directionSelect.value).toBe("below");
+
+      // Enter price 325 and click Arm Alert
+      fireEvent.change(within(form).getByTestId("nav-alerts-quick-price"), {
+        target: { value: "325" },
+      });
+      fireEvent.click(within(form).getByTestId("nav-alerts-quick-submit"));
+
+      // Form collapses, badge count jumps to 1, store & popover update live
+      expect(
+        within(popover).queryByTestId("nav-alerts-quick-add-form"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("nav-alerts-badge")).toHaveTextContent("1");
+
+      const stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({
+        ticker: "0700.HK",
+        kind: "stop",
+        direction: "below",
+        price: 325,
+        currencyPrefix: "HK$",
+      });
+
+      const armedRow = within(popover).getByTestId(
+        `nav-alert-row-${stored[0].id}`,
+      );
+      expect(armedRow).toHaveTextContent("0700.HK");
+      expect(armedRow).toHaveTextContent("Stop");
+      expect(armedRow).toHaveTextContent("≤ HK$325.00");
+
+      // Desk audio played the 2-note "arm" ping (660Hz -> 990Hz)
+      expect(audio.oscillators).toHaveLength(2);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        660,
+        1.0,
+      );
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        990,
+        expect.closeTo(1.03, 5),
+      );
+
+      // Re-open + Quick Alert when N alerts are already armed: inputs reset cleanly, Target defaults to above, US ticker uses $
+      fireEvent.click(quickToggle);
+      const secondForm = within(popover).getByTestId("nav-alerts-quick-add-form");
+      const resetTicker = within(secondForm).getByTestId(
+        "nav-alerts-quick-ticker",
+      ) as HTMLInputElement;
+      const resetPrice = within(secondForm).getByTestId(
+        "nav-alerts-quick-price",
+      ) as HTMLInputElement;
+      const resetKind = within(secondForm).getByTestId(
+        "nav-alerts-quick-kind",
+      ) as HTMLSelectElement;
+      const resetDir = within(secondForm).getByTestId(
+        "nav-alerts-quick-direction",
+      ) as HTMLSelectElement;
+      expect(resetTicker.value).toBe("");
+      expect(resetPrice.value).toBe("");
+      expect(resetKind.value).toBe("entry");
+      expect(resetDir.value).toBe("below");
+
+      fireEvent.change(resetTicker, { target: { value: "nvda" } });
+      expect(
+        within(secondForm).getByTestId("nav-alerts-quick-currency"),
+      ).toHaveTextContent("$");
+      fireEvent.change(resetKind, { target: { value: "target" } });
+      expect(resetDir.value).toBe("above");
+      fireEvent.change(resetPrice, { target: { value: "250" } });
+      fireEvent.click(within(secondForm).getByTestId("nav-alerts-quick-submit"));
+
+      expect(screen.getByTestId("nav-alerts-badge")).toHaveTextContent("2");
+      expect(within(popover).getByText("NVDA")).toBeInTheDocument();
+      expect(within(popover).getByText("≥ $250.00")).toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(4);
+
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+      });
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("rejects empty/invalid tickers and <= 0 prices cleanly without crashing or mutating alerts, with zero .al-glass inside popover & form", () => {
+    const audio = installAlertAudioMock();
+    try {
+      setDeskSoundEnabled(true);
+      render(<AppNav />);
+
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+      fireEvent.click(within(popover).getByTestId("nav-alerts-quick-add-toggle"));
+
+      const form = within(popover).getByTestId("nav-alerts-quick-add-form");
+      const tickerInput = within(form).getByTestId("nav-alerts-quick-ticker");
+      const priceInput = within(form).getByTestId("nav-alerts-quick-price");
+      const submitBtn = within(form).getByTestId("nav-alerts-quick-submit");
+
+      // Solid opaque surfaces only, ZERO .al-glass or backdrop-blur
+      expect(popover.className).toContain("bg-white");
+      expect(popover.className).toContain("dark:bg-[#161e2e]");
+      expect(popover.style.isolation).toBe("isolate");
+      expect(form.className).toContain("bg-slate-50");
+      expect(form.className).toContain("dark:bg-[#1e293b]");
+      expect(popover.innerHTML).not.toContain("al-glass");
+      expect(popover.innerHTML).not.toContain("backdrop-blur");
+
+      // 1. Empty ticker
+      fireEvent.change(tickerInput, { target: { value: "   " } });
+      fireEvent.change(priceInput, { target: { value: "150" } });
+      fireEvent.click(submitBtn);
+      expect(within(form).getByTestId("nav-alerts-quick-error")).toHaveTextContent(
+        /valid ticker/i,
+      );
+
+      // 2. Zero HK code
+      fireEvent.change(tickerInput, { target: { value: "0000" } });
+      fireEvent.click(submitBtn);
+      expect(within(form).getByTestId("nav-alerts-quick-error")).toHaveTextContent(
+        /valid ticker/i,
+      );
+
+      // 3. Price === 0
+      fireEvent.change(tickerInput, { target: { value: "NVDA" } });
+      fireEvent.change(priceInput, { target: { value: "0" } });
+      fireEvent.click(submitBtn);
+      expect(within(form).getByTestId("nav-alerts-quick-error")).toHaveTextContent(
+        /greater than 0/i,
+      );
+
+      // 4. Negative price
+      fireEvent.change(priceInput, { target: { value: "-25.5" } });
+      fireEvent.click(submitBtn);
+      expect(within(form).getByTestId("nav-alerts-quick-error")).toHaveTextContent(
+        /greater than 0/i,
+      );
+
+      // 5. Sub-cent price rounding to 0
+      fireEvent.change(priceInput, { target: { value: "0.001" } });
+      fireEvent.click(submitBtn);
+      expect(within(form).getByTestId("nav-alerts-quick-error")).toHaveTextContent(
+        /greater than 0/i,
+      );
+
+      // Form stayed open, store untouched, zero sound played
+      expect(
+        within(popover).getByTestId("nav-alerts-quick-add-form"),
+      ).toBeInTheDocument();
+      expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+      expect(screen.queryByTestId("nav-alerts-badge")).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(0);
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("wires opt-in tick audio on Copy Alerts, Clear Triggered, alert row dismiss, and Clear all inside AppNav popover (silent when muted)", async () => {
+    const audio = installAlertAudioMock();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1_700_000_000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 193, // triggers 195 entry; 190 stop & 220 target remain active
+            change_1d_pct: -1.1,
+            change_1w_pct: 0.4,
+            volume: 38_000_000,
+            error: null,
+          },
+        ],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+        ).toHaveTextContent("Clear Triggered (1)");
+      });
+
+      // Muted by default -> Copy Alerts stays 100% silent
+      fireEvent.click(within(popover).getByTestId("nav-alerts-copy-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      expect(audio.oscillators).toHaveLength(0);
+
+      // Enable opt-in desk audio -> Copy Alerts, Clear Triggered, Row Dismiss, and Clear all each fire "tick" (880Hz)
+      setDeskSoundEnabled(true);
+
+      // 1. Copy Alerts -> tick
+      fireEvent.click(within(popover).getByTestId("nav-alerts-copy-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(within(popover).getByTestId("nav-alerts-copy-btn")).toHaveTextContent(
+          "✓ Copied",
+        );
+      });
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+
+      // 2. Clear Triggered -> tick
+      const callsBeforeClear = vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+      fireEvent.click(
+        within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+      );
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(callsBeforeClear + 1);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(audio.oscillators).toHaveLength(2);
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+
+      // 3. Dismiss individual alert row -> tick
+      const callsBeforeDismiss = vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+      fireEvent.click(within(popover).getByTestId("nav-alert-dismiss-NVDA:stop"));
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(callsBeforeDismiss + 1);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(audio.oscillators).toHaveLength(3);
+      expect(audio.oscillators[2].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+
+      // 4. Clear all -> tick
+      fireEvent.click(within(popover).getByTestId("nav-alerts-clear-all"));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(audio.oscillators).toHaveLength(4);
+      expect(audio.oscillators[3].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+    } finally {
+      audio.restore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 });

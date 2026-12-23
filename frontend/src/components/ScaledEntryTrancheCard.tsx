@@ -1,0 +1,1171 @@
+"use client";
+
+import * as React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Copy,
+  Layers,
+  ShieldCheck,
+  TrendingUp,
+} from "lucide-react";
+
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { playDeskSound } from "@/lib/desk-audio";
+import {
+  usePersonalRiskProfile,
+  type PreferredBroker,
+} from "@/lib/risk-profile-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
+
+export type ScaledTranchePreset =
+  | "single"
+  | "split_50_50"
+  | "pyramid_40_35_25"
+  | "dip_25_35_40";
+
+export type ScaledEntryDirection = "LONG" | "SHORT";
+
+export interface ScaledTrancheSpec {
+  label: string;
+  longRole: string;
+  shortRole: string;
+  weight: number;
+  weightPct: number;
+  offsetFraction: number;
+}
+
+export interface ScaledTranchePresetConfig {
+  id: ScaledTranchePreset;
+  label: string;
+  shortLabel: string;
+  description: string;
+  specs: readonly ScaledTrancheSpec[];
+}
+
+export const SCALED_TRANCHE_PRESETS: readonly ScaledTranchePresetConfig[] = [
+  {
+    id: "single",
+    label: "All-In",
+    shortLabel: "All-In (100%)",
+    description: "Single limit order at anchor price",
+    specs: [
+      {
+        label: "T1",
+        longRole: "Full Entry",
+        shortRole: "Full Entry",
+        weight: 1,
+        weightPct: 100,
+        offsetFraction: 0,
+      },
+    ],
+  },
+  {
+    id: "split_50_50",
+    label: "50 / 50",
+    shortLabel: "50 / 50 Split",
+    description: "2 balanced limit rungs across entry-to-stop band",
+    specs: [
+      {
+        label: "T1",
+        longRole: "Starter",
+        shortRole: "Starter",
+        weight: 0.5,
+        weightPct: 50,
+        offsetFraction: 0,
+      },
+      {
+        label: "T2",
+        longRole: "Pullback",
+        shortRole: "Bounce",
+        weight: 0.5,
+        weightPct: 50,
+        offsetFraction: 0.35,
+      },
+    ],
+  },
+  {
+    id: "pyramid_40_35_25",
+    label: "40 / 35 / 25",
+    shortLabel: "40 / 35 / 25 Pyramid",
+    description: "Front-loaded starter with 2 deeper risk-capped adds",
+    specs: [
+      {
+        label: "T1",
+        longRole: "Starter",
+        shortRole: "Starter",
+        weight: 0.4,
+        weightPct: 40,
+        offsetFraction: 0,
+      },
+      {
+        label: "T2",
+        longRole: "Pullback",
+        shortRole: "Bounce",
+        weight: 0.35,
+        weightPct: 35,
+        offsetFraction: 0.3,
+      },
+      {
+        label: "T3",
+        longRole: "Deep Dip",
+        shortRole: "Deep Bounce",
+        weight: 0.25,
+        weightPct: 25,
+        offsetFraction: 0.6,
+      },
+    ],
+  },
+  {
+    id: "dip_25_35_40",
+    label: "25 / 35 / 40",
+    shortLabel: "25 / 35 / 40 Dip-Weighted",
+    description: "Back-loaded dip accumulation maximizing blended R:R",
+    specs: [
+      {
+        label: "T1",
+        longRole: "Starter",
+        shortRole: "Starter",
+        weight: 0.25,
+        weightPct: 25,
+        offsetFraction: 0,
+      },
+      {
+        label: "T2",
+        longRole: "Pullback",
+        shortRole: "Bounce",
+        weight: 0.35,
+        weightPct: 35,
+        offsetFraction: 0.3,
+      },
+      {
+        label: "T3",
+        longRole: "Deep Dip",
+        shortRole: "Deep Bounce",
+        weight: 0.4,
+        weightPct: 40,
+        offsetFraction: 0.6,
+      },
+    ],
+  },
+] as const;
+
+export interface ScaledTrancheLeg {
+  index: number;
+  label: string;
+  role: string;
+  weight: number;
+  weightPct: number;
+  offsetFraction: number;
+  limitPrice: number;
+  riskPerShare: number;
+  allocatedRiskBudget: number;
+  shares: number;
+  lots: number | null;
+  capital: number;
+  maxLoss: number;
+  distanceFromEntryPct: number;
+}
+
+export interface ScaledEntryPlanInput {
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number;
+  maxRiskDollars: number;
+  maxPositionDollars: number;
+  isHkex: boolean;
+  boardLot?: number | null;
+  preset: ScaledTranchePreset;
+  direction?: ScaledEntryDirection;
+}
+
+export interface ScaledEntryPlanResult {
+  preset: ScaledTranchePreset;
+  presetLabel: string;
+  direction: ScaledEntryDirection;
+  isHkex: boolean;
+  boardLot: number | null;
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number;
+  maxRiskDollars: number;
+  maxPositionDollars: number;
+  tranches: ScaledTrancheLeg[];
+  totalShares: number;
+  totalLots: number | null;
+  totalCapital: number;
+  totalMaxLoss: number;
+  blendedEntryPrice: number;
+  singleRewardRisk: number;
+  blendedRewardRisk: number;
+  rrBoostVsSingle: number;
+  totalTargetReward: number;
+  isCapitalCapped: boolean;
+  isBelowOneLot: boolean;
+}
+
+export interface ScaledEntryBrokerSheetInput {
+  ticker: string;
+  currencyPrefix: string;
+  brokerLabel?: string | null;
+  plan: ScaledEntryPlanResult;
+  stopPrice?: number;
+  targetPrice?: number;
+}
+
+export interface ScaledEntryTrancheCardProps {
+  ticker: string;
+  currencyPrefix: string;
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number;
+  maxRiskDollars: number;
+  maxPositionDollars: number;
+  isHkex: boolean;
+  boardLot?: number | null;
+  direction?: ScaledEntryDirection;
+  preferredBroker?: PreferredBroker | string;
+}
+
+const DEFAULT_HKEX_BOARD_LOT = 100;
+
+function isPositiveFinite(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function normalizeZero(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.abs(value) < 1e-12 || Object.is(value, -0) ? 0 : value;
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded =
+    Math.sign(value) *
+    (Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100);
+  return normalizeZero(rounded);
+}
+
+function fmtPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const abs = round2(Math.abs(value));
+  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
+  return `${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatAnimatedCash(
+  target: number,
+  value: number,
+  prefix: string,
+): string {
+  const isWholeTarget = Math.abs(target - Math.round(target)) < 0.005;
+  return fmtCash(isWholeTarget ? Math.round(value) : value, prefix);
+}
+
+function formatLotsLabel(lots: number): string {
+  return `${lots.toLocaleString("en-US")} ${lots === 1 ? "lot" : "lots"}`;
+}
+
+function formatSignedPct(value: number): string {
+  if (!Number.isFinite(value) || Math.abs(value) < 0.05) return "0.0%";
+  return `${value > 0 ? "+" : "-"}${Math.abs(value).toFixed(1)}%`;
+}
+
+function resolvePresetConfig(
+  preset: ScaledTranchePreset,
+): ScaledTranchePresetConfig {
+  return (
+    SCALED_TRANCHE_PRESETS.find((item) => item.id === preset) ??
+    SCALED_TRANCHE_PRESETS[0]
+  );
+}
+
+/**
+ * Computes a risk-capped 1-, 2-, or 3-tranche scaled limit entry plan supporting
+ * US LONG, US SHORT, and HKEX `.HK` board-lot snapping.
+ *
+ * Mathematical Guarantees:
+ * - Total worst-case loss across ALL filled tranches <= `maxRiskDollars` (ALWAYS)
+ * - Total deployed notional across ALL filled tranches <= `maxPositionDollars` (ALWAYS)
+ * - Every HKEX tranche snaps strictly down to a whole multiple of `boardLot`
+ */
+export function computeScaledEntryPlan(
+  input: ScaledEntryPlanInput,
+): ScaledEntryPlanResult | null {
+  const {
+    entryPrice,
+    stopPrice,
+    targetPrice,
+    maxRiskDollars,
+    maxPositionDollars,
+    isHkex,
+    boardLot,
+    preset,
+  } = input;
+
+  if (
+    !isPositiveFinite(entryPrice) ||
+    !isPositiveFinite(stopPrice) ||
+    !isPositiveFinite(targetPrice) ||
+    !isPositiveFinite(maxRiskDollars) ||
+    !isPositiveFinite(maxPositionDollars)
+  ) {
+    return null;
+  }
+
+  const safeEntry = round2(entryPrice);
+  const safeStop = round2(stopPrice);
+  const safeTarget = round2(targetPrice);
+  const safeMaxRisk = round2(maxRiskDollars);
+  const safeMaxPosition = round2(maxPositionDollars);
+
+  if (safeEntry === safeStop) return null;
+
+  const direction: ScaledEntryDirection =
+    input.direction ?? (safeStop > safeEntry ? "SHORT" : "LONG");
+
+  if (direction === "LONG" && !(safeStop < safeEntry)) return null;
+  if (direction === "SHORT" && !(safeStop > safeEntry)) return null;
+
+  const resolvedBoardLot = isHkex
+    ? isPositiveFinite(boardLot) && Math.floor(boardLot) >= 1
+      ? Math.floor(boardLot)
+      : DEFAULT_HKEX_BOARD_LOT
+    : null;
+  const lotUnit = resolvedBoardLot ?? 1;
+
+  const presetConfig = resolvePresetConfig(preset);
+  const bandSpan = safeEntry - safeStop; // positive for LONG, negative for SHORT
+
+  // 1. Compute risk-capped raw shares per tranche (snapped to boardLot for HKEX)
+  interface WorkingTranche {
+    index: number;
+    label: string;
+    role: string;
+    weight: number;
+    weightPct: number;
+    offsetFraction: number;
+    limitPrice: number;
+    riskPerShare: number;
+    allocatedRiskBudget: number;
+    rawShares: number;
+    shares: number;
+  }
+
+  const working: WorkingTranche[] = presetConfig.specs.map((spec, idx) => {
+    const rawLimit = safeEntry - spec.offsetFraction * bandSpan;
+    const limitPrice = round2(Math.max(0.01, rawLimit));
+    const riskPerShare = round2(Math.abs(limitPrice - safeStop));
+    const allocatedRiskBudget = round2(safeMaxRisk * spec.weight);
+
+    let shares = 0;
+    if (riskPerShare > 0 && allocatedRiskBudget > 0) {
+      const exactRiskBudget = safeMaxRisk * spec.weight;
+      const rawUnitShares = Math.floor(exactRiskBudget / riskPerShare + 1e-9);
+      const lots = Math.floor(rawUnitShares / lotUnit);
+      shares = Math.max(0, lots * lotUnit);
+
+      // Guard against tiny floating-point edge rounding pushing tranche loss above its budget
+      while (
+        shares >= lotUnit &&
+        round2(shares * riskPerShare) > exactRiskBudget + 1e-9
+      ) {
+        shares -= lotUnit;
+      }
+    }
+
+    return {
+      index: idx + 1,
+      label: spec.label,
+      role: direction === "SHORT" ? spec.shortRole : spec.longRole,
+      weight: spec.weight,
+      weightPct: spec.weightPct,
+      offsetFraction: spec.offsetFraction,
+      limitPrice,
+      riskPerShare,
+      allocatedRiskBudget,
+      rawShares: shares,
+      shares,
+    };
+  });
+
+  // 2. Enforce total notional <= maxPositionDollars using proportional scaling + largest-remainder top-up
+  const rawTotalCapital = round2(
+    working.reduce((sum, item) => sum + item.shares * item.limitPrice, 0),
+  );
+  let isCapitalCapped = false;
+
+  if (rawTotalCapital > safeMaxPosition + 1e-9) {
+    isCapitalCapped = true;
+    const scale = safeMaxPosition / rawTotalCapital;
+
+    const remainders = working.map((item, idx) => {
+      const exactUnits = (item.rawShares * scale) / lotUnit;
+      const flooredUnits = Math.floor(exactUnits);
+      item.shares = Math.max(0, flooredUnits * lotUnit);
+      return {
+        idx,
+        remainder: exactUnits - flooredUnits,
+      };
+    });
+
+    // Hamilton / largest-remainder pass: refill leftover capital without exceeding rawShares, cap, or max risk
+    remainders.sort((a, b) => b.remainder - a.remainder);
+    let currentCapital = working.reduce(
+      (sum, item) => sum + item.shares * item.limitPrice,
+      0,
+    );
+    let currentMaxLoss = working.reduce(
+      (sum, item) => sum + item.shares * item.riskPerShare,
+      0,
+    );
+
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const entry of remainders) {
+        const item = working[entry.idx];
+        if (item.shares + lotUnit > item.rawShares) continue;
+        const addedCapital = lotUnit * item.limitPrice;
+        const addedLoss = lotUnit * item.riskPerShare;
+        if (
+          round2(currentCapital + addedCapital) <= safeMaxPosition &&
+          round2(currentMaxLoss + addedLoss) <= safeMaxRisk
+        ) {
+          item.shares += lotUnit;
+          currentCapital += addedCapital;
+          currentMaxLoss += addedLoss;
+          progressed = true;
+        }
+      }
+    }
+  }
+
+  // 3. Ironclad invariant guard: guarantee BOTH totalCapital <= maxPositionDollars AND totalMaxLoss <= maxRiskDollars
+  const calcCapital = () =>
+    round2(
+      working.reduce((sum, item) => sum + item.shares * item.limitPrice, 0),
+    );
+  const calcMaxLoss = () =>
+    round2(
+      working.reduce((sum, item) => sum + item.shares * item.riskPerShare, 0),
+    );
+
+  while (calcCapital() > safeMaxPosition) {
+    const candidate = [...working]
+      .filter((item) => item.shares >= lotUnit)
+      .sort((a, b) => b.limitPrice - a.limitPrice)[0];
+    if (!candidate) break;
+    candidate.shares -= lotUnit;
+    isCapitalCapped = true;
+  }
+
+  while (calcMaxLoss() > safeMaxRisk) {
+    const candidate = [...working]
+      .filter((item) => item.shares >= lotUnit)
+      .sort((a, b) => b.riskPerShare - a.riskPerShare)[0];
+    if (!candidate) break;
+    candidate.shares -= lotUnit;
+  }
+
+  // 4. Assemble final tranche metrics & blended portfolio statistics
+  const tranches: ScaledTrancheLeg[] = working.map((item) => ({
+    index: item.index,
+    label: item.label,
+    role: item.role,
+    weight: item.weight,
+    weightPct: item.weightPct,
+    offsetFraction: item.offsetFraction,
+    limitPrice: item.limitPrice,
+    riskPerShare: item.riskPerShare,
+    allocatedRiskBudget: item.allocatedRiskBudget,
+    shares: item.shares,
+    lots: resolvedBoardLot != null ? Math.floor(item.shares / resolvedBoardLot) : null,
+    capital: round2(item.shares * item.limitPrice),
+    maxLoss: round2(item.shares * item.riskPerShare),
+    distanceFromEntryPct: normalizeZero(
+      ((item.limitPrice - safeEntry) / safeEntry) * 100,
+    ),
+  }));
+
+  const totalShares = tranches.reduce((sum, item) => sum + item.shares, 0);
+  const totalLots =
+    resolvedBoardLot != null
+      ? tranches.reduce((sum, item) => sum + (item.lots ?? 0), 0)
+      : null;
+  const rawFinalCapital = tranches.reduce(
+    (sum, item) => sum + item.shares * item.limitPrice,
+    0,
+  );
+  const totalCapital = round2(rawFinalCapital);
+  const totalMaxLoss = round2(
+    tranches.reduce((sum, item) => sum + item.shares * item.riskPerShare, 0),
+  );
+
+  const rawBlendedEntry =
+    totalShares > 0 ? rawFinalCapital / totalShares : safeEntry;
+  const blendedEntryPrice = round2(rawBlendedEntry);
+
+  const singleRisk = Math.abs(safeEntry - safeStop);
+  const singleReward =
+    direction === "SHORT"
+      ? Math.max(0, safeEntry - safeTarget)
+      : Math.max(0, safeTarget - safeEntry);
+  const rawSingleRR = singleRisk > 0 ? singleReward / singleRisk : 0;
+
+  let rawBlendedRR = rawSingleRR;
+  let totalTargetReward = 0;
+  if (totalShares > 0) {
+    const blendedRisk =
+      direction === "SHORT"
+        ? safeStop - rawBlendedEntry
+        : rawBlendedEntry - safeStop;
+    const blendedReward =
+      direction === "SHORT"
+        ? Math.max(0, rawBlendedEntry - safeTarget)
+        : Math.max(0, safeTarget - rawBlendedEntry);
+    rawBlendedRR = blendedRisk > 0 ? blendedReward / blendedRisk : 0;
+    totalTargetReward = round2(totalShares * blendedReward);
+  }
+
+  const singleRewardRisk = round2(rawSingleRR);
+  const blendedRewardRisk = round2(rawBlendedRR);
+  const rrBoostVsSingle =
+    preset === "single" || totalShares === 0
+      ? 0
+      : round2(rawBlendedRR - rawSingleRR);
+
+  return {
+    preset: presetConfig.id,
+    presetLabel: presetConfig.shortLabel,
+    direction,
+    isHkex,
+    boardLot: resolvedBoardLot,
+    entryPrice: safeEntry,
+    stopPrice: safeStop,
+    targetPrice: safeTarget,
+    maxRiskDollars: safeMaxRisk,
+    maxPositionDollars: safeMaxPosition,
+    tranches,
+    totalShares,
+    totalLots,
+    totalCapital,
+    totalMaxLoss,
+    blendedEntryPrice,
+    singleRewardRisk,
+    blendedRewardRisk,
+    rrBoostVsSingle,
+    totalTargetReward,
+    isCapitalCapped,
+    isBelowOneLot: isHkex && totalShares === 0,
+  };
+}
+
+/**
+ * Generates a clean broker-ready multi-tranche GTC limit order checklist personalized
+ * for the user's preferred broker (Futu / Moomoo, IBKR, SoFi / Saxo, or Generic).
+ */
+export function buildScaledEntryBrokerSheet(
+  input: ScaledEntryBrokerSheetInput,
+): string {
+  const { ticker, currencyPrefix, brokerLabel, plan } = input;
+  const symbol = ticker.trim().toUpperCase() || "TICKER";
+  const prefix = currencyPrefix || (plan.isHkex ? "HK$" : "$");
+  const broker = brokerLabel?.trim() || "Futu / IBKR";
+  const resolvedStop = isPositiveFinite(input.stopPrice)
+    ? round2(input.stopPrice)
+    : plan.stopPrice;
+  const resolvedTarget = isPositiveFinite(input.targetPrice)
+    ? round2(input.targetPrice)
+    : plan.targetPrice;
+
+  const entryVerb = plan.direction === "SHORT" ? "LIMIT SELL" : "LIMIT BUY";
+  const stopVerb = plan.direction === "SHORT" ? "BUY STOP" : "SELL STOP";
+  const targetVerb = plan.direction === "SHORT" ? "LIMIT COVER" : "LIMIT SELL";
+
+  const combinedSizeLabel =
+    plan.isHkex && plan.totalLots != null
+      ? `${plan.totalShares.toLocaleString("en-US")} sh (${formatLotsLabel(plan.totalLots)})`
+      : `${plan.totalShares.toLocaleString("en-US")} sh`;
+
+  const rrBoostSign = plan.rrBoostVsSingle >= 0 ? "+" : "";
+  const lines: string[] = [
+    `MARKETPULSE SCALED ENTRY ORDER SHEET — ${symbol} (${plan.direction} · ${broker})`,
+    `Preset: ${plan.presetLabel} | Max Risk Cap: ${fmtCash(plan.maxRiskDollars, prefix)} | Planned Max Loss: -${fmtCash(plan.totalMaxLoss, prefix)} (≤ Cap)`,
+  ];
+
+  if (plan.isHkex && plan.boardLot != null) {
+    lines.push(
+      `HKEX Board Lot: ${plan.boardLot.toLocaleString("en-US")} sh/lot | Combined: ${combinedSizeLabel}`,
+    );
+  }
+
+  lines.push("------------------------------------------------------------");
+
+  for (const leg of plan.tranches) {
+    const tag = `${leg.label} (${leg.weightPct}% · ${leg.role})`.padEnd(20, " ");
+    if (leg.shares <= 0) {
+      lines.push(
+        `[ ] ${tag} SKIPPED @ ${fmtPrice(leg.limitPrice, prefix)} (below 1-lot / risk min)`,
+      );
+    } else {
+      const qtyText =
+        plan.isHkex && leg.lots != null
+          ? `${leg.shares.toLocaleString("en-US")} sh (${formatLotsLabel(leg.lots)})`
+          : `${leg.shares.toLocaleString("en-US")} sh`;
+      lines.push(
+        `[ ] ${tag} ${entryVerb} ${qtyText} @ ${fmtPrice(leg.limitPrice, prefix)} (GTC) | Capital: ${fmtCash(leg.capital, prefix)} | Risk: -${fmtCash(leg.maxLoss, prefix)}`,
+      );
+    }
+  }
+
+  lines.push(
+    "------------------------------------------------------------",
+    `[ ] HARD STOP (GTC)      ${stopVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedStop, prefix)} | 100% Exit | Worst-Case Loss: -${fmtCash(plan.totalMaxLoss, prefix)}`,
+    `[ ] TARGET 1 (GTC)       ${targetVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedTarget, prefix)} | Blended Entry: ${fmtPrice(plan.blendedEntryPrice, prefix)} | R:R ${plan.blendedRewardRisk.toFixed(2)}:1 (${rrBoostSign}${plan.rrBoostVsSingle.toFixed(2)}R vs All-In)`,
+    "------------------------------------------------------------",
+    `Combined Size: ${combinedSizeLabel} | Total Capital: ${fmtCash(plan.totalCapital, prefix)} | Broker: ${broker}`,
+    "Disclaimer: Math-only risk-capped scaling checklist — not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
+export function ScaledEntryTrancheCard({
+  ticker,
+  currencyPrefix,
+  entryPrice,
+  stopPrice,
+  targetPrice,
+  maxRiskDollars,
+  maxPositionDollars,
+  isHkex,
+  boardLot,
+  direction,
+  preferredBroker,
+}: ScaledEntryTrancheCardProps) {
+  const riskProfile = usePersonalRiskProfile();
+  const effectiveBroker =
+    (typeof preferredBroker === "string" && preferredBroker.trim()) ||
+    riskProfile.preferredBroker;
+
+  const [preset, setPreset] = useState<ScaledTranchePreset>("single");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const plan = useMemo(
+    () =>
+      computeScaledEntryPlan({
+        entryPrice,
+        stopPrice,
+        targetPrice,
+        maxRiskDollars,
+        maxPositionDollars,
+        isHkex,
+        boardLot,
+        preset,
+        direction,
+      }),
+    [
+      entryPrice,
+      stopPrice,
+      targetPrice,
+      maxRiskDollars,
+      maxPositionDollars,
+      isHkex,
+      boardLot,
+      preset,
+      direction,
+    ],
+  );
+
+  if (!plan) return null;
+
+  const isExpanded = preset !== "single";
+  const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
+  const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}`;
+  const isCopied = copiedKey === activeCopyKey;
+
+  const entryDeltaPct =
+    plan.entryPrice > 0
+      ? ((plan.blendedEntryPrice - plan.entryPrice) / plan.entryPrice) * 100
+      : 0;
+  const hasEntryImprovement =
+    plan.totalShares > 0 &&
+    (plan.direction === "SHORT"
+      ? plan.blendedEntryPrice > plan.entryPrice + 0.004
+      : plan.blendedEntryPrice < plan.entryPrice - 0.004);
+
+  function handleSelectPreset(nextPreset: ScaledTranchePreset) {
+    setPreset(nextPreset);
+    setCopiedKey(null);
+    playDeskSound("tick");
+  }
+
+  async function handleCopyLimitSheet() {
+    if (!plan || plan.totalShares <= 0) return;
+    const text = buildScaledEntryBrokerSheet({
+      ticker: normalizedTicker,
+      currencyPrefix,
+      brokerLabel: effectiveBroker,
+      plan,
+      stopPrice: plan.stopPrice,
+      targetPrice: plan.targetPrice,
+    });
+    const ok = await copyTextToClipboard(text);
+    if (!ok || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    setCopiedKey(activeCopyKey);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedKey(null);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
+  return (
+    <div
+      data-testid="scaled-entry-tranche-card"
+      data-preset={preset}
+      data-expanded={isExpanded ? "true" : "false"}
+      data-direction={plan.direction}
+      aria-label={`Scaled Entry Planner for ${normalizedTicker}`}
+      className="al-print-hide print:hidden min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3 sm:p-3.5"
+    >
+      {/* Compact 1-Line Header & Preset Bar */}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="al-eyebrow inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Layers
+              className="size-3 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Scaled Entry Planner</span>
+          </span>
+          <span
+            className="min-w-0 truncate text-[11px] font-medium"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {isExpanded
+              ? `${plan.presetLabel} · Risk-capped ≤ ${fmtCash(plan.maxRiskDollars, currencyPrefix)}`
+              : "Split into 2–3 limit tranches without exceeding max risk"}
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Scaled entry tranche presets"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {SCALED_TRANCHE_PRESETS.map((item) => {
+            const active = preset === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`scaled-entry-preset-${item.id}`}
+                aria-pressed={active}
+                data-active={active ? "true" : "false"}
+                title={item.description}
+                onClick={() => handleSelectPreset(item.id)}
+                className="al-chip-btn shrink-0 px-2.5 py-1 font-mono text-[11px] tabular-nums"
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Expanded Risk-Capped Multi-Tranche Breakdown */}
+      {isExpanded ? (
+        <div
+          data-testid="scaled-entry-expanded-panel"
+          className="mt-3 min-w-0 max-w-full space-y-3 border-t border-[var(--al-outline)] pt-3"
+        >
+          {/* 4-Tile AnimatedNumber Summary Strip */}
+          <div className="grid min-w-0 max-w-full grid-cols-2 gap-2 sm:grid-cols-4">
+            {/* 1. Blended Entry */}
+            <div className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-2 sm:px-3">
+              <div
+                className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Blended Entry
+              </div>
+              <div
+                data-testid="scaled-entry-blended-price"
+                className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-foreground sm:text-sm"
+              >
+                <AnimatedNumber
+                  value={plan.blendedEntryPrice}
+                  format={(v) => fmtPrice(v, currencyPrefix)}
+                />
+              </div>
+              <div
+                className="mt-0.5 truncate font-mono text-[10px] font-semibold tabular-nums"
+                style={{
+                  color: hasEntryImprovement
+                    ? "var(--al-green-fg)"
+                    : "var(--al-on-surface-muted)",
+                }}
+              >
+                {hasEntryImprovement
+                  ? `${formatSignedPct(entryDeltaPct)} vs All-In`
+                  : "Same as anchor"}
+              </div>
+            </div>
+
+            {/* 2. R:R Boost */}
+            <div className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-2 sm:px-3">
+              <div
+                className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                R:R Boost
+              </div>
+              <div
+                data-testid="scaled-entry-rr-boost"
+                className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
+                style={{
+                  color:
+                    plan.rrBoostVsSingle > 0
+                      ? "var(--al-green-fg)"
+                      : "var(--al-on-surface)",
+                }}
+              >
+                <AnimatedNumber
+                  value={plan.blendedRewardRisk}
+                  format={(v) => `${v.toFixed(2)}:1`}
+                />
+              </div>
+              <div
+                className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] font-semibold tabular-nums"
+                style={{
+                  color:
+                    plan.rrBoostVsSingle > 0
+                      ? "var(--al-green-fg)"
+                      : "var(--al-on-surface-muted)",
+                }}
+              >
+                {plan.rrBoostVsSingle > 0 ? (
+                  <TrendingUp className="size-2.5 shrink-0" aria-hidden="true" />
+                ) : null}
+                <span className="truncate">
+                  <AnimatedNumber
+                    value={plan.rrBoostVsSingle}
+                    format={(v) =>
+                      `${v >= 0 ? "+" : ""}${v.toFixed(2)}R vs All-In`
+                    }
+                  />
+                </span>
+              </div>
+            </div>
+
+            {/* 3. Combined Shares / Lots */}
+            <div className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-2 sm:px-3">
+              <div
+                className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {plan.isHkex ? "Combined Lots" : "Combined Size"}
+              </div>
+              <div
+                data-testid="scaled-entry-total-size"
+                className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-foreground sm:text-sm"
+              >
+                {plan.isHkex && plan.totalLots != null ? (
+                  <>
+                    <AnimatedNumber
+                      value={plan.totalShares}
+                      format={(v) =>
+                        `${Math.round(v).toLocaleString("en-US")} sh`
+                      }
+                    />{" "}
+                    (
+                    <AnimatedNumber
+                      value={plan.totalLots}
+                      format={(v) => formatLotsLabel(Math.round(v))}
+                    />
+                    )
+                  </>
+                ) : (
+                  <AnimatedNumber
+                    value={plan.totalShares}
+                    format={(v) =>
+                      `${Math.round(v).toLocaleString("en-US")} sh`
+                    }
+                  />
+                )}
+              </div>
+              <div
+                data-testid="scaled-entry-total-capital"
+                className="mt-0.5 truncate font-mono text-[10px] font-medium tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Capital{" "}
+                <AnimatedNumber
+                  value={plan.totalCapital}
+                  format={(v) =>
+                    formatAnimatedCash(plan.totalCapital, v, currencyPrefix)
+                  }
+                />
+                {plan.isCapitalCapped ? " · Capped" : ""}
+              </div>
+            </div>
+
+            {/* 4. Guaranteed Max Loss <= Cap */}
+            <div
+              className="min-w-0 rounded-lg border px-2.5 py-2 sm:px-3"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
+                backgroundColor: "var(--al-surface-card)",
+              }}
+            >
+              <div
+                className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Guaranteed Max Loss
+              </div>
+              <div
+                data-testid="scaled-entry-max-loss"
+                className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
+                style={{ color: "var(--al-red-fg)" }}
+              >
+                -
+                <AnimatedNumber
+                  value={plan.totalMaxLoss}
+                  format={(v) =>
+                    formatAnimatedCash(plan.totalMaxLoss, v, currencyPrefix)
+                  }
+                />
+              </div>
+              <div
+                className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] font-semibold tabular-nums"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                <ShieldCheck className="size-2.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {`≤ ${fmtCash(plan.maxRiskDollars, currencyPrefix)} cap`}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* HKEX 0-Lot Warning if every tranche falls under 1 board lot */}
+          {plan.isBelowOneLot && plan.boardLot != null ? (
+            <div
+              role="status"
+              data-testid="scaled-entry-hkex-lot-note"
+              className="flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium leading-4"
+              style={{
+                backgroundColor: "var(--al-amber-bg)",
+                color: "var(--al-amber-fg)",
+                borderColor:
+                  "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+              }}
+            >
+              <AlertTriangle
+                className="mt-0.5 size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="min-w-0">
+                {`Per-tranche risk budgets fall below 1 HKEX board lot (${plan.boardLot.toLocaleString("en-US")} sh) on this account — try 50 / 50, All-In, or a larger account tier.`}
+              </span>
+            </div>
+          ) : null}
+
+          {/* Responsive Tranche Breakdown (0px overflow at 390px, crisp 5-column table at >= sm) */}
+          <div
+            data-testid="scaled-entry-tranche-list"
+            className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+          >
+            {/* Desktop Column Headers */}
+            <div
+              className="hidden border-b border-[var(--al-outline)] px-3 py-2 text-[10px] font-semibold uppercase tracking-wider sm:grid sm:grid-cols-[1.2fr_1fr_1fr_0.95fr_1fr] sm:items-center sm:gap-2"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              <span>Tranche</span>
+              <span>Limit Price</span>
+              <span>Size</span>
+              <span>Capital</span>
+              <span className="text-right">Max Risk</span>
+            </div>
+
+            <div className="divide-y divide-[var(--al-outline)]">
+              {plan.tranches.map((leg) => {
+                const isSkipped = leg.shares <= 0;
+                const sizeText =
+                  plan.isHkex && leg.lots != null
+                    ? `${leg.shares.toLocaleString("en-US")} sh (${formatLotsLabel(leg.lots)})`
+                    : `${leg.shares.toLocaleString("en-US")} sh`;
+                const offsetLabel =
+                  leg.offsetFraction === 0
+                    ? "Anchor"
+                    : formatSignedPct(leg.distanceFromEntryPct);
+
+                return (
+                  <div
+                    key={leg.label}
+                    data-testid={`scaled-entry-tranche-${leg.index}`}
+                    className={cn(
+                      "min-w-0 px-3 py-2.5 text-xs sm:grid sm:grid-cols-[1.2fr_1fr_1fr_0.95fr_1fr] sm:items-center sm:gap-2",
+                      isSkipped && "opacity-65",
+                    )}
+                  >
+                    {/* Mobile top line / Desktop Col 1: Tranche badge + role */}
+                    <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-start">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold"
+                          style={{
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+                            backgroundColor: "var(--al-gold-container)",
+                            color: "var(--al-gold)",
+                          }}
+                        >
+                          {leg.label}
+                        </span>
+                        <span className="truncate font-semibold text-foreground">
+                          {leg.role}
+                        </span>
+                        <span
+                          className="shrink-0 font-mono text-[10px] font-semibold tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {leg.weightPct}%
+                        </span>
+                      </div>
+                      {/* Mobile-only Limit Price right-aligned on first line */}
+                      <span className="shrink-0 font-mono font-bold tabular-nums text-foreground sm:hidden">
+                        {fmtPrice(leg.limitPrice, currencyPrefix)}{" "}
+                        <span
+                          className="text-[10px] font-medium"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          ({offsetLabel})
+                        </span>
+                      </span>
+                    </div>
+
+                    {/* Desktop Col 2: Limit Price */}
+                    <div className="hidden min-w-0 font-mono font-bold tabular-nums text-foreground sm:block">
+                      <span>{fmtPrice(leg.limitPrice, currencyPrefix)}</span>
+                      <span
+                        className="ml-1.5 text-[10px] font-medium"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {offsetLabel}
+                      </span>
+                    </div>
+
+                    {/* Mobile bottom metrics row / Desktop Cols 3-5 */}
+                    <div className="mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums sm:contents sm:text-xs">
+                      <div className="min-w-0 font-semibold text-foreground">
+                        {isSkipped && plan.isHkex ? "0 sh · <1 lot" : sizeText}
+                      </div>
+                      <div
+                        className="min-w-0 font-medium"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        <span className="sm:hidden">Cap </span>
+                        {fmtCash(leg.capital, currencyPrefix)}
+                      </div>
+                      <div
+                        className="min-w-0 font-bold sm:text-right"
+                        style={{ color: "var(--al-red-fg)" }}
+                      >
+                        -{fmtCash(leg.maxLoss, currencyPrefix)}
+                        <span
+                          className="ml-1 text-[10px] font-normal"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          /{fmtCash(leg.allocatedRiskBudget, currencyPrefix)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Broker Copy Action Footer */}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <span
+              data-testid="scaled-entry-broker-caption"
+              className="min-w-0 break-words font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {`GTC Sheet · ${effectiveBroker} · Stop ${fmtPrice(plan.stopPrice, currencyPrefix)} · Target ${fmtPrice(plan.targetPrice, currencyPrefix)}`}
+            </span>
+
+            <button
+              type="button"
+              data-testid="scaled-entry-copy-btn"
+              disabled={plan.totalShares <= 0}
+              onClick={() => void handleCopyLimitSheet()}
+              title={`Copy ${effectiveBroker} multi-tranche GTC limit order sheet`}
+              className={cn(
+                "al-chip-btn shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
+              )}
+              style={
+                isCopied
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {isCopied ? (
+                <span>✓ Copied Tranches</span>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Limit Sheet</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

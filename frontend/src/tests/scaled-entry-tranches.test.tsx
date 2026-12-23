@@ -1,0 +1,758 @@
+/**
+ * Unit & integration tests for Cycle 81 Track 81A:
+ * Risk-Capped 3-Tranche Scaled Entry Planner (`ScaledEntryTrancheCard.tsx`)
+ * mounted inside `TradeDisciplinePlanner`.
+ *
+ * Covers:
+ * - Pure mathematical engine `computeScaledEntryPlan` across US LONG, US SHORT,
+ *   HKEX `.HK` board-lot snapping (100 sh/lot & 400 sh/lot), tight notional caps,
+ *   below-1-lot HKEX guard, and invalid input rejection.
+ * - Ironclad risk-cap invariant (`totalMaxLoss <= maxRiskDollars`), capital cap
+ *   (`totalCapital <= maxPositionDollars`), blended entry improvement, and positive
+ *   R:R boost (`rrBoostVsSingle > 0`) vs All-In.
+ * - Broker checklist generator `buildScaledEntryBrokerSheet` for LONG/SHORT/HKEX.
+ * - Calm-luxury collapsible UI: default 1-line bar, 4 preset pills (`All-In`,
+ *   `50 / 50`, `40 / 35 / 25`, `25 / 35 / 40`), `Copy Limit Sheet` personalized with
+ *   `preferredBroker`, `playDeskSound("complete")`, emerald `✓ Copied Tranches` 2s
+ *   flash with unmount-safe cleanup, zero `.al-glass`, `print:hidden`, and live mount
+ *   inside `TradeDisciplinePlanner`.
+ */
+
+import React from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  buildScaledEntryBrokerSheet,
+  computeScaledEntryPlan,
+  ScaledEntryTrancheCard,
+  type ScaledTranchePreset,
+} from "@/components/ScaledEntryTrancheCard";
+import {
+  clearPlannerCatalystCache,
+  clearPlannerRegimeCache,
+  clearTradePlannerFxCache,
+  TradeDisciplinePlanner,
+  type TradeDisciplinePlannerProps,
+} from "@/components/TradeDisciplinePlanner";
+import * as deskAudio from "@/lib/desk-audio";
+import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/tickers",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchMarketCatalysts: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketRegime: vi.fn(),
+}));
+
+function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
+  const props: TradeDisciplinePlannerProps = {
+    ticker: "NVDA",
+    currencyPrefix: "$",
+    spot: 200,
+    sma20: 195,
+    sma50: 192,
+    support: 190,
+    resistance: 220,
+    rsi14: 54.2,
+    consensusSignal: "BULLISH",
+    evidenceScorePct: 88,
+    ...overrides,
+  };
+  return render(<TradeDisciplinePlanner {...props} />);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetPersonalRiskProfile();
+  clearAllLevelAlerts();
+  clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
+});
+
+afterEach(() => {
+  cleanup();
+  resetPersonalRiskProfile();
+  clearAllLevelAlerts();
+  clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("computeScaledEntryPlan pure mathematical engine", () => {
+  it("computes exact US LONG risk-capped tranches across all 4 presets with improved blended entry and positive R:R boost", () => {
+    const baseInput = {
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      direction: "LONG" as const,
+    };
+
+    const single = computeScaledEntryPlan({ ...baseInput, preset: "single" })!;
+    const split = computeScaledEntryPlan({ ...baseInput, preset: "split_50_50" })!;
+    const pyramid = computeScaledEntryPlan({
+      ...baseInput,
+      preset: "pyramid_40_35_25",
+    })!;
+    const dip = computeScaledEntryPlan({ ...baseInput, preset: "dip_25_35_40" })!;
+
+    // Single (All-In): 25 sh @ $200, risk $250, R:R 2.00
+    expect(single.tranches).toHaveLength(1);
+    expect(single.totalShares).toBe(25);
+    expect(single.totalLots).toBeNull();
+    expect(single.totalCapital).toBe(5_000);
+    expect(single.totalMaxLoss).toBe(250);
+    expect(single.blendedEntryPrice).toBe(200);
+    expect(single.singleRewardRisk).toBe(2);
+    expect(single.blendedRewardRisk).toBe(2);
+    expect(single.rrBoostVsSingle).toBe(0);
+
+    // 50 / 50: T1 $200 (12 sh, $120 risk), T2 $196.50 (19 sh, $123.50 risk) -> 31 sh, maxLoss $243.50 <= $250
+    expect(split.tranches.map((t) => t.limitPrice)).toEqual([200, 196.5]);
+    expect(split.tranches.map((t) => t.shares)).toEqual([12, 19]);
+    expect(split.totalShares).toBe(31);
+    expect(split.totalCapital).toBe(6_133.5);
+    expect(split.totalMaxLoss).toBe(243.5);
+    expect(split.totalMaxLoss).toBeLessThanOrEqual(baseInput.maxRiskDollars);
+    expect(split.blendedEntryPrice).toBe(197.85);
+    expect(split.blendedEntryPrice).toBeLessThan(baseInput.entryPrice);
+    expect(split.blendedRewardRisk).toBe(2.82);
+    expect(split.rrBoostVsSingle).toBe(0.82);
+
+    // 40 / 35 / 25: T1 $200 (10 sh), T2 $197 (12 sh), T3 $194 (15 sh) -> 37 sh, maxLoss $244 <= $250
+    expect(pyramid.tranches.map((t) => t.limitPrice)).toEqual([200, 197, 194]);
+    expect(pyramid.tranches.map((t) => t.shares)).toEqual([10, 12, 15]);
+    expect(pyramid.totalShares).toBe(37);
+    expect(pyramid.totalCapital).toBe(7_274);
+    expect(pyramid.totalMaxLoss).toBe(244);
+    expect(pyramid.totalMaxLoss).toBeLessThanOrEqual(baseInput.maxRiskDollars);
+    expect(pyramid.blendedEntryPrice).toBe(196.59);
+    expect(pyramid.blendedRewardRisk).toBe(3.55);
+    expect(pyramid.rrBoostVsSingle).toBe(1.55);
+
+    // 25 / 35 / 40: T1 $200 (6 sh), T2 $197 (12 sh), T3 $194 (25 sh) -> 43 sh, maxLoss $244 <= $250
+    expect(dip.tranches.map((t) => t.limitPrice)).toEqual([200, 197, 194]);
+    expect(dip.tranches.map((t) => t.shares)).toEqual([6, 12, 25]);
+    expect(dip.totalShares).toBe(43);
+    expect(dip.totalCapital).toBe(8_414);
+    expect(dip.totalMaxLoss).toBe(244);
+    expect(dip.totalMaxLoss).toBeLessThanOrEqual(baseInput.maxRiskDollars);
+    expect(dip.blendedEntryPrice).toBe(195.67);
+    expect(dip.blendedRewardRisk).toBe(4.29);
+    expect(dip.rrBoostVsSingle).toBe(2.29);
+
+    // Monotonic R:R boost as deeper dips receive more weight
+    expect(dip.rrBoostVsSingle).toBeGreaterThan(pyramid.rrBoostVsSingle);
+    expect(pyramid.rrBoostVsSingle).toBeGreaterThan(split.rrBoostVsSingle);
+    expect(split.rrBoostVsSingle).toBeGreaterThan(0);
+  });
+
+  it("computes US SHORT scaled bounce tranches (stopPrice > entryPrice) with higher blended short entry, positive R:R boost, and guaranteed risk cap", () => {
+    const baseShort = {
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      direction: "SHORT" as const,
+    };
+
+    const split = computeScaledEntryPlan({ ...baseShort, preset: "split_50_50" })!;
+    const pyramid = computeScaledEntryPlan({
+      ...baseShort,
+      preset: "pyramid_40_35_25",
+    })!;
+    const dip = computeScaledEntryPlan({ ...baseShort, preset: "dip_25_35_40" })!;
+
+    // Bounce rungs step UP toward $210 stop
+    expect(split.tranches.map((t) => t.limitPrice)).toEqual([200, 203.5]);
+    expect(pyramid.tranches.map((t) => t.limitPrice)).toEqual([200, 203, 206]);
+    expect(dip.tranches.map((t) => t.limitPrice)).toEqual([200, 203, 206]);
+
+    // Blended short fill is strictly HIGHER than $200 entry, boosting R:R while keeping max loss <= $250
+    for (const plan of [split, pyramid, dip]) {
+      expect(plan.direction).toBe("SHORT");
+      expect(plan.blendedEntryPrice).toBeGreaterThan(baseShort.entryPrice);
+      expect(plan.totalMaxLoss).toBeLessThanOrEqual(baseShort.maxRiskDollars);
+      expect(plan.totalCapital).toBeLessThanOrEqual(baseShort.maxPositionDollars);
+      expect(plan.blendedRewardRisk).toBeGreaterThan(plan.singleRewardRisk);
+      expect(plan.rrBoostVsSingle).toBeGreaterThan(0);
+    }
+
+    expect(pyramid.blendedEntryPrice).toBe(203.41);
+    expect(pyramid.totalMaxLoss).toBe(244);
+    expect(pyramid.blendedRewardRisk).toBe(3.55);
+    expect(pyramid.rrBoostVsSingle).toBe(1.55);
+
+    // Direction auto-infers SHORT when stopPrice > entryPrice and direction is omitted
+    const inferred = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+    })!;
+    expect(inferred.direction).toBe("SHORT");
+    expect(inferred.blendedEntryPrice).toBe(203.41);
+  });
+
+  it("snaps HKEX .HK tranches strictly down to board-lot multiples (100 sh & 400 sh), enforces maxPositionDollars cap, and preserves totalMaxLoss <= maxRiskDollars", () => {
+    // 1. 0700.HK (100 sh/lot): entry HK$341, stop HK$334.40, target HK$359.20, HK$2,500 risk cap, HK$250k max position
+    const presets: ScaledTranchePreset[] = [
+      "single",
+      "split_50_50",
+      "pyramid_40_35_25",
+      "dip_25_35_40",
+    ];
+    for (const preset of presets) {
+      const plan = computeScaledEntryPlan({
+        entryPrice: 341,
+        stopPrice: 334.4,
+        targetPrice: 359.2,
+        maxRiskDollars: 2_500,
+        maxPositionDollars: 250_000,
+        isHkex: true,
+        boardLot: 100,
+        preset,
+        direction: "LONG",
+      })!;
+
+      expect(plan.isHkex).toBe(true);
+      expect(plan.boardLot).toBe(100);
+      expect(plan.totalShares % 100).toBe(0);
+      expect(plan.totalLots).toBe(plan.totalShares / 100);
+      expect(plan.totalMaxLoss).toBeLessThanOrEqual(2_500);
+      expect(plan.totalCapital).toBeLessThanOrEqual(250_000);
+      for (const leg of plan.tranches) {
+        expect(leg.shares % 100).toBe(0);
+        expect(leg.lots).toBe(leg.shares / 100);
+      }
+      if (preset !== "single") {
+        expect(plan.blendedEntryPrice).toBeLessThan(341);
+        expect(plan.rrBoostVsSingle).toBeGreaterThan(0);
+      }
+    }
+
+    const tencentPyramid = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+    expect(tencentPyramid.tranches.map((t) => t.shares)).toEqual([100, 100, 200]);
+    expect(tencentPyramid.totalShares).toBe(400);
+    expect(tencentPyramid.totalLots).toBe(4);
+    expect(tencentPyramid.totalMaxLoss).toBe(1_650);
+    expect(tencentPyramid.blendedEntryPrice).toBe(338.53);
+    expect(tencentPyramid.rrBoostVsSingle).toBeGreaterThan(2);
+
+    // 2. 0005.HK (400 sh/lot): exact 400-share snapping
+    const hsbcPlan = computeScaledEntryPlan({
+      entryPrice: 75,
+      stopPrice: 70,
+      targetPrice: 85,
+      maxRiskDollars: 5_000,
+      maxPositionDollars: 500_000,
+      isHkex: true,
+      boardLot: 400,
+      preset: "split_50_50",
+      direction: "LONG",
+    })!;
+    expect(hsbcPlan.tranches.map((t) => t.shares)).toEqual([400, 400]);
+    expect(hsbcPlan.totalLots).toBe(2);
+    expect(hsbcPlan.totalMaxLoss).toBeLessThanOrEqual(5_000);
+    expect(hsbcPlan.blendedEntryPrice).toBeLessThan(75);
+    expect(hsbcPlan.rrBoostVsSingle).toBeGreaterThan(0);
+
+    // 3. Tight maxPositionDollars cap on US tight-stop setup ($100 entry / $99.50 stop / $25k cap)
+    const usCapped = computeScaledEntryPlan({
+      entryPrice: 100,
+      stopPrice: 99.5,
+      targetPrice: 103,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+    expect(usCapped.isCapitalCapped).toBe(true);
+    expect(usCapped.totalCapital).toBeLessThanOrEqual(25_000);
+    expect(usCapped.totalMaxLoss).toBeLessThanOrEqual(250);
+    expect(usCapped.totalShares).toBeGreaterThan(0);
+
+    // 4. Tight maxPositionDollars cap on HKEX preserves board-lot multiples AND <= cap
+    const hkCapped = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 70_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "split_50_50",
+      direction: "LONG",
+    })!;
+    expect(hkCapped.isCapitalCapped).toBe(true);
+    expect(hkCapped.totalShares % 100).toBe(0);
+    expect(hkCapped.totalCapital).toBeLessThanOrEqual(70_000);
+    expect(hkCapped.totalMaxLoss).toBeLessThanOrEqual(2_500);
+    expect(hkCapped.totalLots).toBe(2);
+
+    // 5. HKEX below-1-lot per-tranche guard returns 0 shares without NaN/Infinity
+    const hkZeroLots = computeScaledEntryPlan({
+      entryPrice: 520,
+      stopPrice: 495,
+      targetPrice: 570,
+      maxRiskDollars: 1_000,
+      maxPositionDollars: 100_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+    expect(hkZeroLots.totalShares).toBe(0);
+    expect(hkZeroLots.totalLots).toBe(0);
+    expect(hkZeroLots.totalMaxLoss).toBe(0);
+    expect(hkZeroLots.isBelowOneLot).toBe(true);
+    expect(Number.isFinite(hkZeroLots.blendedEntryPrice)).toBe(true);
+    expect(Number.isFinite(hkZeroLots.blendedRewardRisk)).toBe(true);
+
+    // 6. Invalid / incoherent inputs return null
+    expect(
+      computeScaledEntryPlan({
+        entryPrice: 200,
+        stopPrice: 200,
+        targetPrice: 220,
+        maxRiskDollars: 250,
+        maxPositionDollars: 25_000,
+        isHkex: false,
+        preset: "pyramid_40_35_25",
+      }),
+    ).toBeNull();
+    expect(
+      computeScaledEntryPlan({
+        entryPrice: 200,
+        stopPrice: 210,
+        targetPrice: 220,
+        maxRiskDollars: 250,
+        maxPositionDollars: 25_000,
+        isHkex: false,
+        preset: "pyramid_40_35_25",
+        direction: "LONG",
+      }),
+    ).toBeNull();
+    expect(
+      computeScaledEntryPlan({
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 180,
+        maxRiskDollars: 250,
+        maxPositionDollars: 25_000,
+        isHkex: false,
+        preset: "pyramid_40_35_25",
+        direction: "SHORT",
+      }),
+    ).toBeNull();
+    expect(
+      computeScaledEntryPlan({
+        entryPrice: Number.NaN,
+        stopPrice: 190,
+        targetPrice: 220,
+        maxRiskDollars: 250,
+        maxPositionDollars: 25_000,
+        isHkex: false,
+        preset: "split_50_50",
+      }),
+    ).toBeNull();
+  });
+
+  it("builds broker-ready multi-tranche GTC limit checklists for US LONG, US SHORT, and HKEX .HK", () => {
+    const usPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+    const usSheet = buildScaledEntryBrokerSheet({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      brokerLabel: "IBKR",
+      plan: usPlan,
+      stopPrice: 190,
+      targetPrice: 220,
+    });
+    expect(usSheet).toContain("MARKETPULSE SCALED ENTRY ORDER SHEET — NVDA (LONG · IBKR)");
+    expect(usSheet).toContain("LIMIT BUY 10 sh @ $200.00 (GTC)");
+    expect(usSheet).toContain("LIMIT BUY 12 sh @ $197.00 (GTC)");
+    expect(usSheet).toContain("LIMIT BUY 15 sh @ $194.00 (GTC)");
+    expect(usSheet).toContain("SELL STOP 37 sh @ $190.00");
+    expect(usSheet).toContain("Blended Entry: $196.59 | R:R 3.55:1 (+1.55R vs All-In)");
+
+    const shortPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "split_50_50",
+      direction: "SHORT",
+    })!;
+    const shortSheet = buildScaledEntryBrokerSheet({
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      brokerLabel: "SoFi / Saxo",
+      plan: shortPlan,
+      stopPrice: 210,
+      targetPrice: 180,
+    });
+    expect(shortSheet).toContain("TSLA (SHORT · SoFi / Saxo)");
+    expect(shortSheet).toContain("LIMIT SELL");
+    expect(shortSheet).toContain("BUY STOP");
+
+    const hkPlan = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "dip_25_35_40",
+      direction: "LONG",
+    })!;
+    const hkSheet = buildScaledEntryBrokerSheet({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      brokerLabel: "Futu / Moomoo",
+      plan: hkPlan,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+    });
+    expect(hkSheet).toContain("0700.HK (LONG · Futu / Moomoo)");
+    expect(hkSheet).toContain("HKEX Board Lot: 100 sh/lot");
+    // T1 (25% = HK$625 < 1 lot risk HK$660) is cleanly marked SKIPPED rather than LIMIT BUY 0 sh
+    expect(hkSheet).toContain("SKIPPED @ HK$341.00");
+    expect(hkSheet).not.toContain("LIMIT BUY 0 sh");
+    expect(hkSheet).toContain("LIMIT BUY 100 sh (1 lot) @ HK$339.02 (GTC)");
+    expect(hkSheet).toContain("LIMIT BUY 300 sh (3 lots) @ HK$337.04 (GTC)");
+  });
+});
+
+describe("ScaledEntryTrancheCard UI & TradeDisciplinePlanner live mount", () => {
+  it("mounts inside TradeDisciplinePlanner right below WhatIfPriceSimulator and above planner-gap-stress-strip with print:hidden and zero .al-glass", () => {
+    const { container } = renderPlanner();
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const scaledCard = screen.getByTestId("scaled-entry-tranche-card");
+    const gapStrip = screen.getByTestId("planner-gap-stress-strip");
+
+    // Exact document order: what-if-price-simulator -> scaled-entry-tranche-card -> planner-gap-stress-strip
+    expect(
+      Boolean(
+        simulator.compareDocumentPosition(scaledCard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        scaledCard.compareDocumentPosition(gapStrip) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Solid museum-editorial surface, print:hidden, mobile-safe, ZERO .al-glass anywhere
+    expect(scaledCard).toHaveClass(
+      "al-print-hide",
+      "print:hidden",
+      "min-w-0",
+      "max-w-full",
+      "bg-white",
+      "dark:bg-[#161e2e]",
+    );
+    expect(scaledCard).not.toHaveClass("al-glass");
+    expect(scaledCard.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Starts collapsed on All-In by default so TradeDisciplinePlanner stays airy
+    expect(scaledCard).toHaveAttribute("data-expanded", "false");
+    expect(scaledCard).toHaveAttribute("data-preset", "single");
+    expect(
+      within(scaledCard).getByTestId("scaled-entry-preset-single"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(scaledCard).queryByTestId("scaled-entry-expanded-panel"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("switches cleanly across 40/35/25, 25/35/40, 50/50, and All-In, copies personalized preferredBroker Limit Sheet with complete sound + 2s emerald ✓ Copied Tranches, and cleans up safely on unmount", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    savePersonalRiskProfile({
+      usAccountUsd: 25_000,
+      defaultRiskPct: 1.0,
+      preferredBroker: "IBKR",
+    });
+
+    const view = renderPlanner();
+    const card = screen.getByTestId("scaled-entry-tranche-card");
+
+    // 1. Click 40 / 35 / 25 -> expands 3 tranches + summary strip
+    fireEvent.click(
+      within(card).getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+    );
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(card).toHaveAttribute("data-expanded", "true");
+    expect(card).toHaveAttribute("data-preset", "pyramid_40_35_25");
+    expect(
+      within(card).getByTestId("scaled-entry-blended-price"),
+    ).toHaveTextContent("$196.59");
+    expect(within(card).getByTestId("scaled-entry-rr-boost")).toHaveTextContent(
+      "3.55:1",
+    );
+    expect(card).toHaveTextContent("+1.55R vs All-In");
+    expect(
+      within(card).getByTestId("scaled-entry-total-size"),
+    ).toHaveTextContent("37 sh");
+    expect(within(card).getByTestId("scaled-entry-max-loss")).toHaveTextContent(
+      "-$244",
+    );
+    expect(within(card).getByTestId("scaled-entry-tranche-1")).toHaveTextContent(
+      "$200.00",
+    );
+    expect(within(card).getByTestId("scaled-entry-tranche-2")).toHaveTextContent(
+      "$197.00",
+    );
+    expect(within(card).getByTestId("scaled-entry-tranche-3")).toHaveTextContent(
+      "$194.00",
+    );
+    expect(
+      within(card).getByTestId("scaled-entry-broker-caption"),
+    ).toHaveTextContent("IBKR");
+
+    // 2. Click 25 / 35 / 40 -> updates summary strip to deeper dip weights
+    fireEvent.click(
+      within(card).getByTestId("scaled-entry-preset-dip_25_35_40"),
+    );
+    expect(
+      within(card).getByTestId("scaled-entry-blended-price"),
+    ).toHaveTextContent("$195.67");
+    expect(within(card).getByTestId("scaled-entry-rr-boost")).toHaveTextContent(
+      "4.29:1",
+    );
+    expect(
+      within(card).getByTestId("scaled-entry-total-size"),
+    ).toHaveTextContent("43 sh");
+
+    // 3. Click 50 / 50 -> updates to 2 tranches ($200 & $196.50)
+    fireEvent.click(within(card).getByTestId("scaled-entry-preset-split_50_50"));
+    expect(
+      within(card).getByTestId("scaled-entry-blended-price"),
+    ).toHaveTextContent("$197.85");
+    expect(within(card).getByTestId("scaled-entry-tranche-1")).toBeInTheDocument();
+    expect(within(card).getByTestId("scaled-entry-tranche-2")).toBeInTheDocument();
+    expect(
+      within(card).queryByTestId("scaled-entry-tranche-3"),
+    ).not.toBeInTheDocument();
+
+    // 4. Copy Limit Sheet -> copies IBKR-personalized sheet, plays complete, shows ✓ Copied Tranches for 2s
+    vi.useFakeTimers();
+    const copyBtn = within(card).getByTestId("scaled-entry-copy-btn");
+    expect(copyBtn).toHaveTextContent("Copy Limit Sheet");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedText = writeText.mock.calls[0][0] as string;
+    expect(copiedText).toContain("NVDA (LONG · IBKR)");
+    expect(copiedText).toContain("50 / 50 Split");
+    expect(copiedText).toContain("LIMIT BUY 12 sh @ $200.00 (GTC)");
+    expect(copiedText).toContain("LIMIT BUY 19 sh @ $196.50 (GTC)");
+    expect(playSpy).toHaveBeenCalledWith("complete");
+
+    expect(copyBtn).toHaveTextContent("✓ Copied Tranches");
+    expect(copyBtn).toHaveStyle({
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(copyBtn).toHaveTextContent("✓ Copied Tranches");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Limit Sheet");
+
+    // 5. Clicking All-In collapses back cleanly to the 1-line bar
+    fireEvent.click(within(card).getByTestId("scaled-entry-preset-single"));
+    expect(card).toHaveAttribute("data-expanded", "false");
+    expect(
+      within(card).queryByTestId("scaled-entry-expanded-panel"),
+    ).not.toBeInTheDocument();
+
+    // 6. Unmount-safe timer cleanup while confirmation is active
+    fireEvent.click(
+      within(card).getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+    );
+    await act(async () => {
+      fireEvent.click(within(card).getByTestId("scaled-entry-copy-btn"));
+    });
+    view.unmount();
+    expect(() => {
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    }).not.toThrow();
+  });
+
+  it("stays live-synced inside TradeDisciplinePlanner for Risk % changes, HKEX board lots (0700.HK), US SHORT (TSLA), and hides on invalid entry <= stop", () => {
+    // 1. Live sync with TradeDisciplinePlanner Risk % (1.0% -> 2.0%)
+    const usView = renderPlanner();
+    const usCard = screen.getByTestId("scaled-entry-tranche-card");
+    fireEvent.click(
+      within(usCard).getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+    );
+    expect(
+      within(usCard).getByTestId("scaled-entry-total-size"),
+    ).toHaveTextContent("37 sh");
+
+    const riskGroup = screen.getByRole("group", { name: /max risk per trade/i });
+    fireEvent.click(within(riskGroup).getByRole("button", { name: /2\.0%/i }));
+    // At 2.0% ($500 risk cap): T1 $200/10=20 sh, T2 $175/7=25 sh, T3 $125/4=31 sh -> 76 sh, maxLoss $499 <= $500
+    expect(
+      within(usCard).getByTestId("scaled-entry-total-size"),
+    ).toHaveTextContent("76 sh");
+    expect(within(usCard).getByTestId("scaled-entry-max-loss")).toHaveTextContent(
+      "-$499",
+    );
+    usView.unmount();
+
+    // 2. HKEX 0700.HK board-lot rendering inside TradeDisciplinePlanner
+    window.localStorage.clear();
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 341,
+      sma20: 338,
+      sma50: 336,
+      support: 334.4,
+      resistance: 359.2,
+      rsi14: 48,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+    });
+    const hkCard = screen.getByTestId("scaled-entry-tranche-card");
+    fireEvent.click(
+      within(hkCard).getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+    );
+    expect(
+      within(hkCard).getByTestId("scaled-entry-total-size"),
+    ).toHaveTextContent("400 sh (4 lots)");
+    expect(
+      within(hkCard).getByTestId("scaled-entry-blended-price"),
+    ).toHaveTextContent("HK$338.53");
+    expect(
+      within(hkCard).getByTestId("scaled-entry-max-loss"),
+    ).toHaveTextContent("-HK$1,650");
+    hkView.unmount();
+
+    // 3. US SHORT (TSLA) inside TradeDisciplinePlanner
+    window.localStorage.clear();
+    const shortView = renderPlanner({
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      consensusSignal: "BEARISH",
+      direction: "SHORT",
+    });
+    const shortCard = screen.getByTestId("scaled-entry-tranche-card");
+    expect(shortCard).toHaveAttribute("data-direction", "SHORT");
+    fireEvent.click(
+      within(shortCard).getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+    );
+    expect(
+      within(shortCard).getByTestId("scaled-entry-blended-price"),
+    ).toHaveTextContent("$203.41");
+    expect(
+      within(shortCard).getByTestId("scaled-entry-rr-boost"),
+    ).toHaveTextContent("3.55:1");
+    shortView.unmount();
+
+    // 4. Hides cleanly when entry <= stop (invalid entry) and standalone invalid props return null
+    window.localStorage.clear();
+    renderPlanner({
+      spot: 200,
+      sma20: 195,
+      sma50: 185,
+      support: 190,
+      resistance: 220,
+    });
+    const anchorGroup = screen.getByRole("group", { name: /entry anchor/i });
+    fireEvent.click(within(anchorGroup).getByRole("button", { name: "50d SMA" }));
+    expect(
+      screen.queryByTestId("scaled-entry-tranche-card"),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+    const { container } = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+});

@@ -22,6 +22,7 @@ import {
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill } from "@/components/primitives";
+import { ScaledEntryTrancheCard } from "@/components/ScaledEntryTrancheCard";
 import { WhatIfPriceSimulator } from "@/components/WhatIfPriceSimulator";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem, MarketRegimeLabel } from "@/lib/api";
@@ -3514,6 +3515,41 @@ export function TradeDisciplinePlanner({
               accountSize={plan.accountSize}
               boardLotSize={plan.boardLotSize}
               boardLots={plan.boardLots}
+            />
+          ) : null}
+
+          {/* Risk-Capped 3-Tranche Scaled Entry Planner */}
+          {!plan.isEntryInvalid &&
+          isPositiveFinite(plan.entryPrice) &&
+          isPositiveFinite(plan.stopPrice) &&
+          isPositiveFinite(plan.baseTarget) &&
+          plan.maxRiskDollars > 0 &&
+          plan.accountSize > 0 ? (
+            <ScaledEntryTrancheCard
+              ticker={ticker}
+              currencyPrefix={plan.currencyPrefix}
+              entryPrice={plan.entryPrice}
+              stopPrice={
+                effectiveDirection === "SHORT"
+                  ? round2(plan.entryPrice + plan.riskPerShare)
+                  : plan.stopPrice
+              }
+              targetPrice={
+                effectiveDirection === "SHORT"
+                  ? round2(
+                      Math.max(
+                        0.01,
+                        plan.entryPrice - (plan.baseTarget - plan.entryPrice),
+                      ),
+                    )
+                  : plan.baseTarget
+              }
+              maxRiskDollars={plan.maxRiskDollars}
+              maxPositionDollars={plan.accountSize}
+              isHkex={plan.isHk}
+              boardLot={plan.boardLotSize}
+              direction={effectiveDirection}
+              preferredBroker={riskProfile.preferredBroker}
             />
           ) : null}
 
