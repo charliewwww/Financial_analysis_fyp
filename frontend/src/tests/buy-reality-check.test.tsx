@@ -537,10 +537,10 @@ describe("BuyRealityCheckModal", () => {
     );
 
     const armBtn = screen.getByTestId("buy-check-arm-trap-btn");
-    expect(armBtn).toHaveTextContent("Set Pullback Trap Alert");
+    expect(armBtn).toHaveTextContent("Set Pullback Alert");
     expect(armBtn).toHaveAttribute("data-armed", "false");
 
-    // Click Set Pullback Trap Alert -> arms 3 rules in level-alerts-store
+    // Click Set Pullback Alert -> arms 3 rules in level-alerts-store
     fireEvent.click(armBtn);
     expect(armBtn).toHaveTextContent("✓ Trap Armed (3)");
     expect(armBtn).toHaveAttribute("data-armed", "true");
@@ -559,9 +559,9 @@ describe("BuyRealityCheckModal", () => {
     expect(storedAlerts.find((a) => a.kind === "stop")?.price).toBe(320);
     expect(storedAlerts.find((a) => a.kind === "target")?.price).toBe(390);
 
-    // Click Log Disciplined Plan -> persists HKEX board-lot planned entry into trade-journal-store
+    // Click Log Plan -> persists HKEX board-lot planned entry into trade-journal-store
     const logBtn = screen.getByTestId("buy-check-log-plan-btn");
-    expect(logBtn).toHaveTextContent("Log Disciplined Plan");
+    expect(logBtn).toHaveTextContent("Log Plan");
     fireEvent.click(logBtn);
     expect(logBtn).toHaveTextContent("✓ Logged");
     expect(logBtn).toHaveAttribute("data-logged", "true");
@@ -611,6 +611,70 @@ describe("BuyRealityCheckModal", () => {
     const deskRow = screen.getByTestId("buy-check-row-desk");
     expect(deskRow).toHaveAttribute("data-status", "caution");
     expect(deskRow).toHaveTextContent("Already 70% of holdings");
+  });
+
+  it("uses sm:max-w-2xl desktop modal, mobile-safe width, responsive stacked criteria grid with zero label truncation, and non-truncating footer buttons", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={35}
+      />,
+    );
+
+    const modal = screen.getByTestId("buy-reality-check-modal");
+    expect(modal.className).toContain("sm:max-w-2xl");
+    expect(modal.className).not.toContain("sm:max-w-xl");
+    expect(modal.className).toContain("w-[calc(100vw-24px)]");
+    expect(modal.className).toContain("max-w-[calc(100vw-24px)]");
+
+    const criteria = screen.getByTestId("buy-check-criteria");
+    expect(criteria.querySelector("table")).toBeNull();
+    const list = within(criteria).getByRole("list");
+    expect(list.className).toContain("divide-y");
+    expect(list.className).toContain("divide-[var(--al-outline)]/75");
+
+    const criterionIds = ["chase", "rr", "event", "lot", "desk"] as const;
+    for (const id of criterionIds) {
+      const row = within(criteria).getByTestId(`buy-check-row-${id}`);
+      expect(row.className).toContain("grid-cols-1");
+      expect(row.className).toContain("sm:grid-cols-[175px_minmax(0,1fr)_auto]");
+
+      const label = within(row).getByTestId(`buy-check-label-${id}`);
+      expect(label.className).not.toContain("truncate");
+      expect(label.parentElement?.className ?? "").not.toContain("truncate");
+    }
+
+    // 4th check label renders full HKEX Board-Lot Sizing without truncation
+    const lotLabel = within(criteria).getByTestId("buy-check-label-lot");
+    expect(lotLabel).toHaveTextContent("HKEX Board-Lot Sizing");
+    expect(lotLabel.className).not.toContain("truncate");
+
+    // Non-truncating footer actions across mobile & desktop
+    const footerActions = screen.getByTestId("buy-check-footer-actions");
+    expect(footerActions.className).toContain("flex-wrap");
+    expect(footerActions.className).toContain("min-w-0");
+    expect(footerActions.className).toContain("max-w-full");
+
+    const armBtn = screen.getByTestId("buy-check-arm-trap-btn");
+    const logBtn = screen.getByTestId("buy-check-log-plan-btn");
+    expect(armBtn).toHaveTextContent("Set Pullback Alert");
+    expect(logBtn).toHaveTextContent("Log Plan");
+    expect(armBtn.className).toContain("min-w-0");
+    expect(armBtn.className).toContain("max-w-full");
+    expect(logBtn.className).toContain("min-w-0");
+    expect(logBtn.className).toContain("max-w-full");
+    expect(armBtn.innerHTML).not.toContain("truncate");
+    expect(logBtn.innerHTML).not.toContain("truncate");
   });
 });
 

@@ -36,6 +36,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { CommuteBriefPanel } from "@/components/CommuteBriefPanel";
+import { DailyActionQueuePanel } from "@/components/DailyActionQueuePanel";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 
 const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
@@ -996,6 +997,13 @@ export default function HomePage() {
           />
         ) : null}
       </section>
+
+      {/* Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist */}
+      <DailyActionQueuePanel
+        cards={signalsQuery.data?.items ?? []}
+        activeMarket={market}
+        onQuickBrief={handleOpenQuickBrief}
+      />
 
       {/* 60-Second Commute Brief & HK/US Action Triage */}
       <CommuteBriefPanel

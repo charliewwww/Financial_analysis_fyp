@@ -67,6 +67,22 @@ export interface JournalRCurveSummary {
   maxDrawdownR: number;
 }
 
+export type EdgeAutopsyKind = "strength" | "leak" | "rule";
+
+export interface EdgeAutopsyInsight {
+  id: string;
+  kind: EdgeAutopsyKind;
+  title: string;
+  metric: string;
+  prescription: string;
+}
+
+export interface JournalEdgeAutopsySummary {
+  closedCount: number;
+  insights: EdgeAutopsyInsight[];
+  edgeGrade: "A" | "B" | "C" | "D";
+}
+
 export interface TradeJournalBriefOptions {
   /** All entries in the active currency scope (used for discipline KPIs; defaults to `entries`). */
   currencyScopedEntries?: readonly TradeJournalEntry[];
@@ -342,6 +358,427 @@ export function buildJournalCumulativeRSeries(
     netR: runningR,
     peakR,
     maxDrawdownR,
+  };
+}
+
+interface ClosedBucketStats {
+  count: number;
+  wins: number;
+  winRatePct: number;
+  avgR: number;
+  netR: number;
+}
+
+function summarizeClosedBucket(
+  bucket: ReadonlyArray<{ entry: TradeJournalEntry; realizedR: number }>,
+): ClosedBucketStats {
+  const count = bucket.length;
+  if (count === 0) {
+    return { count: 0, wins: 0, winRatePct: 0, avgR: 0, netR: 0 };
+  }
+  let wins = 0;
+  let rSum = 0;
+  for (const item of bucket) {
+    if (item.entry.status === "hit_target") wins += 1;
+    rSum += item.realizedR;
+  }
+  const winRatePct =
+    Math.round(((wins / count) * 100 + Number.EPSILON) * 10) / 10;
+  return {
+    count,
+    wins,
+    winRatePct,
+    avgR: round2(rSum / count),
+    netR: round2(rSum),
+  };
+}
+
+const EDGE_AUTOPSY_TAG_LABELS: Record<EdgeAutopsyKind, string> = {
+  strength: "EDGE",
+  leak: "LEAK",
+  rule: "RULE",
+};
+
+/**
+ * Pure personal coaching engine that diagnoses where the trader builds edge vs
+ * leaks R across closed journal trades (`hit_target` / `stopped`) and returns
+ * up to 3 high-signal Weekly Edge Prescriptions plus a Discipline Grade (A-D).
+ * Returns `null` when fewer than 2 closed trades have realized R.
+ */
+export function computeJournalEdgeAutopsy(
+  entries: readonly TradeJournalEntry[],
+): JournalEdgeAutopsySummary | null {
+  const closed: Array<{ entry: TradeJournalEntry; realizedR: number }> = [];
+  for (const entry of entries) {
+    if (entry.status !== "hit_target" && entry.status !== "stopped") continue;
+    const realizedR = computeEntryRealizedR(entry);
+    if (realizedR == null || !Number.isFinite(realizedR)) continue;
+    closed.push({ entry, realizedR: round2(realizedR) });
+  }
+
+  if (closed.length < 2) return null;
+
+  const stats = computeJournalDisciplineStats(entries);
+  const expectancyR = stats.expectancyR ?? 0;
+  const withDefinedStopPct = stats.withDefinedStopPct ?? 0;
+  const avgPlannedRr = stats.avgPlannedRr;
+
+  let edgeGrade: "A" | "B" | "C" | "D";
+  if (expectancyR >= 0.8 && withDefinedStopPct === 100) {
+    edgeGrade = "A";
+  } else if (expectancyR >= 0.25) {
+    edgeGrade = "B";
+  } else if (expectancyR >= 0) {
+    edgeGrade = "C";
+  } else {
+    edgeGrade = "D";
+  }
+
+  const candidates: Array<{ priority: number; insight: EdgeAutopsyInsight }> = [];
+
+  // 1. Market Edge (HKEX vs US)
+  const hkClosed = closed.filter((item) => isHkdEntry(item.entry));
+  const usClosed = closed.filter((item) => !isHkdEntry(item.entry));
+  if (hkClosed.length > 0 && usClosed.length > 0) {
+    const hk = summarizeClosedBucket(hkClosed);
+    const us = summarizeClosedBucket(usClosed);
+
+    if (hk.avgR > 0 && us.avgR < 0) {
+      candidates.push({
+        priority: 95,
+        insight: {
+          id: "market-edge",
+          kind: "leak",
+          title: "US Market Leak",
+          metric: `HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%) vs US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%)`,
+          prescription: "Cut US size by 50% and focus on HKEX A-setups.",
+        },
+      });
+    } else if (us.avgR > 0 && hk.avgR < 0) {
+      candidates.push({
+        priority: 95,
+        insight: {
+          id: "market-edge",
+          kind: "leak",
+          title: "HKEX Market Leak",
+          metric: `US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%) vs HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%)`,
+          prescription: "Cut HKEX size by 50% and lean into your US edge.",
+        },
+      });
+    } else if (hk.avgR < 0 && us.avgR === 0) {
+      candidates.push({
+        priority: 95,
+        insight: {
+          id: "market-edge",
+          kind: "leak",
+          title: "HKEX Market Leak",
+          metric: `HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%) vs US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%)`,
+          prescription: "Cut HKEX size by 50% until stops stabilize.",
+        },
+      });
+    } else if (us.avgR < 0 && hk.avgR === 0) {
+      candidates.push({
+        priority: 95,
+        insight: {
+          id: "market-edge",
+          kind: "leak",
+          title: "US Market Leak",
+          metric: `US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%) vs HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%)`,
+          prescription: "Cut US size by 50% until stops stabilize.",
+        },
+      });
+    } else if (hk.avgR < 0 && us.avgR < 0) {
+      candidates.push({
+        priority: 95,
+        insight: {
+          id: "market-edge",
+          kind: "leak",
+          title: "Dual-Market Drawdown",
+          metric: `US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%) · HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%)`,
+          prescription:
+            "Halve risk to 0.5% across US and HKEX until expectancy recovers.",
+        },
+      });
+    } else if (
+      hk.avgR > us.avgR ||
+      (hk.avgR === us.avgR && hk.winRatePct > us.winRatePct)
+    ) {
+      if (hk.avgR > 0) {
+        candidates.push({
+          priority: 55,
+          insight: {
+            id: "market-edge",
+            kind: "strength",
+            title: "HKEX Edge",
+            metric: `HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%) vs US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%)`,
+            prescription:
+              "Press HKEX setups as primary edge while refining US entries.",
+          },
+        });
+      }
+    } else if (
+      us.avgR > hk.avgR ||
+      (us.avgR === hk.avgR && us.winRatePct > hk.winRatePct)
+    ) {
+      if (us.avgR > 0) {
+        candidates.push({
+          priority: 55,
+          insight: {
+            id: "market-edge",
+            kind: "strength",
+            title: "US Edge",
+            metric: `US ${fmtSignedR(us.avgR)} (${fmtPct(us.winRatePct)}%) vs HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(hk.winRatePct)}%)`,
+            prescription:
+              "Prioritize US A-setups and stay selective on HKEX board lots.",
+          },
+        });
+      }
+    } else if (us.avgR > 0) {
+      candidates.push({
+        priority: 55,
+        insight: {
+          id: "market-edge",
+          kind: "strength",
+          title: "Dual-Market Edge",
+          metric: `US ${fmtSignedR(us.avgR)} · HKEX ${fmtSignedR(hk.avgR)} (${fmtPct(us.winRatePct)}% win)`,
+          prescription:
+            "Keep steady risk sizing across both US and HKEX playbooks.",
+        },
+      });
+    }
+  }
+
+  // 2. Direction Edge (LONG vs SHORT)
+  const longClosed = closed.filter((item) => item.entry.direction === "LONG");
+  const shortClosed = closed.filter((item) => item.entry.direction === "SHORT");
+  if (longClosed.length > 0 && shortClosed.length > 0) {
+    const lng = summarizeClosedBucket(longClosed);
+    const sht = summarizeClosedBucket(shortClosed);
+
+    if (lng.avgR > 0 && sht.avgR < 0) {
+      candidates.push({
+        priority: 85,
+        insight: {
+          id: "direction-edge",
+          kind: "leak",
+          title: "Short-Side Leak",
+          metric: `LONG ${fmtSignedR(lng.avgR)} (${fmtPct(lng.winRatePct)}%) vs SHORT ${fmtSignedR(sht.avgR)} (${fmtPct(sht.winRatePct)}%)`,
+          prescription:
+            "Halve SHORT risk or require ≥2.5:1 R:R on bearish setups.",
+        },
+      });
+    } else if (sht.avgR > 0 && lng.avgR < 0) {
+      candidates.push({
+        priority: 85,
+        insight: {
+          id: "direction-edge",
+          kind: "leak",
+          title: "Long-Side Leak",
+          metric: `SHORT ${fmtSignedR(sht.avgR)} (${fmtPct(sht.winRatePct)}%) vs LONG ${fmtSignedR(lng.avgR)} (${fmtPct(lng.winRatePct)}%)`,
+          prescription:
+            "Halve LONG risk until uptrend entries stop getting stopped out.",
+        },
+      });
+    } else if (sht.avgR < 0 && lng.avgR === 0) {
+      candidates.push({
+        priority: 85,
+        insight: {
+          id: "direction-edge",
+          kind: "leak",
+          title: "Short-Side Leak",
+          metric: `LONG ${fmtSignedR(lng.avgR)} (${fmtPct(lng.winRatePct)}%) vs SHORT ${fmtSignedR(sht.avgR)} (${fmtPct(sht.winRatePct)}%)`,
+          prescription:
+            "Cut SHORT sizing in half until bearish edge turns positive.",
+        },
+      });
+    } else if (lng.avgR < 0 && sht.avgR === 0) {
+      candidates.push({
+        priority: 85,
+        insight: {
+          id: "direction-edge",
+          kind: "leak",
+          title: "Long-Side Leak",
+          metric: `SHORT ${fmtSignedR(sht.avgR)} (${fmtPct(sht.winRatePct)}%) vs LONG ${fmtSignedR(lng.avgR)} (${fmtPct(lng.winRatePct)}%)`,
+          prescription:
+            "Cut LONG sizing in half until bullish edge turns positive.",
+        },
+      });
+    } else if (lng.avgR < 0 && sht.avgR < 0) {
+      candidates.push({
+        priority: 85,
+        insight: {
+          id: "direction-edge",
+          kind: "leak",
+          title: "Two-Way Chop Leak",
+          metric: `LONG ${fmtSignedR(lng.avgR)} · SHORT ${fmtSignedR(sht.avgR)}`,
+          prescription:
+            "Pause counter-trend setups and trade one primary trend direction.",
+        },
+      });
+    } else {
+      const rGap = Math.abs(round2(lng.avgR - sht.avgR));
+      const winGap = Math.abs(lng.winRatePct - sht.winRatePct);
+      if (rGap >= 0.25 || winGap >= 15) {
+        if (
+          lng.avgR > sht.avgR ||
+          (lng.avgR === sht.avgR && lng.winRatePct > sht.winRatePct)
+        ) {
+          if (lng.avgR > 0) {
+            candidates.push({
+              priority: 45,
+              insight: {
+                id: "direction-edge",
+                kind: "strength",
+                title: "Long-Side Edge",
+                metric: `LONG ${fmtSignedR(lng.avgR)} (${fmtPct(lng.winRatePct)}%) vs SHORT ${fmtSignedR(sht.avgR)} (${fmtPct(sht.winRatePct)}%)`,
+                prescription:
+                  "Favor LONG continuation setups and keep SHORT entries selective.",
+              },
+            });
+          }
+        } else if (sht.avgR > 0) {
+          candidates.push({
+            priority: 45,
+            insight: {
+              id: "direction-edge",
+              kind: "strength",
+              title: "Short-Side Edge",
+              metric: `SHORT ${fmtSignedR(sht.avgR)} (${fmtPct(sht.winRatePct)}%) vs LONG ${fmtSignedR(lng.avgR)} (${fmtPct(lng.winRatePct)}%)`,
+              prescription:
+                "Favor SHORT breakdown setups and raise the bar on LONG entries.",
+            },
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Risk Sizing Discipline (<= 1.0% vs > 1.5% risk)
+  const disciplined = closed.filter(
+    (item) => item.entry.riskPct > 0 && item.entry.riskPct <= 1.0,
+  );
+  const oversized = closed.filter((item) => item.entry.riskPct > 1.5);
+  if (oversized.length > 0) {
+    const overStats = summarizeClosedBucket(oversized);
+    const discStats =
+      disciplined.length > 0 ? summarizeClosedBucket(disciplined) : null;
+    if (
+      overStats.avgR < 0 ||
+      (discStats != null && overStats.avgR < discStats.avgR)
+    ) {
+      candidates.push({
+        priority: 100,
+        insight: {
+          id: "risk-sizing",
+          kind: "leak",
+          title: "Oversized Risk Leak",
+          metric:
+            discStats != null
+              ? `>1.5% risk ${fmtSignedR(overStats.avgR)} vs ≤1.0% ${fmtSignedR(discStats.avgR)}`
+              : `${overStats.count} ${overStats.count === 1 ? "trade" : "trades"} >1.5% risk · avg ${fmtSignedR(overStats.avgR)}`,
+          prescription: `Trades risking >1.5% avg ${fmtSignedR(overStats.avgR)} — cap per-trade risk at 1.0%.`,
+        },
+      });
+    } else {
+      candidates.push({
+        priority: 65,
+        insight: {
+          id: "risk-sizing",
+          kind: "rule",
+          title: "Cap Oversized Risk",
+          metric: `${overStats.count} ${overStats.count === 1 ? "trade" : "trades"} >1.5% risk · avg ${fmtSignedR(overStats.avgR)}`,
+          prescription:
+            "Trim position risk back to ≤1.0% before a losing streak compounds.",
+        },
+      });
+    }
+  } else if (disciplined.length === closed.length) {
+    const discStats = summarizeClosedBucket(disciplined);
+    if (discStats.avgR > 0) {
+      candidates.push({
+        priority: 40,
+        insight: {
+          id: "risk-sizing",
+          kind: "strength",
+          title: "Sleep-Well Sizing",
+          metric: `100% closed ≤1.0% risk · avg ${fmtSignedR(discStats.avgR)}`,
+          prescription:
+            "Keep per-trade risk capped at ≤1.0% to protect smooth compounding.",
+        },
+      });
+    }
+  }
+
+  // 4. Asymmetry & Stop Discipline (Rule / Strength)
+  if (withDefinedStopPct < 100) {
+    candidates.push({
+      priority: 75,
+      insight: {
+        id: "asymmetry-discipline",
+        kind: "rule",
+        title: "Enforce Hard Stops",
+        metric: `${fmtPct(withDefinedStopPct)}% stops defined · Exp ${fmtSignedR(expectancyR)}`,
+        prescription:
+          "Set a directional hard stop on 100% of plans before taking entry.",
+      },
+    });
+  } else if (avgPlannedRr == null) {
+    candidates.push({
+      priority: 75,
+      insight: {
+        id: "asymmetry-discipline",
+        kind: "rule",
+        title: "Set Explicit Targets",
+        metric: `No planned R:R · Exp ${fmtSignedR(expectancyR)}`,
+        prescription:
+          "Define a target price (≥2.0:1 R:R) on every plan before entry.",
+      },
+    });
+  } else if (avgPlannedRr < 2.0) {
+    candidates.push({
+      priority: 75,
+      insight: {
+        id: "asymmetry-discipline",
+        kind: "rule",
+        title: "Raise Minimum R:R Floor",
+        metric: `Avg planned R:R ${avgPlannedRr.toFixed(1)}:1 · Exp ${fmtSignedR(expectancyR)}`,
+        prescription: `Avg planned R:R ${avgPlannedRr.toFixed(1)}:1 — require ≥2.0:1 setups before entry.`,
+      },
+    });
+  } else if (expectancyR > 0) {
+    candidates.push({
+      priority: 50,
+      insight: {
+        id: "asymmetry-discipline",
+        kind: "strength",
+        title: "Strong Asymmetric Edge",
+        metric: `Exp ${fmtSignedR(expectancyR)} · 100% stops defined`,
+        prescription: `Avg ${avgPlannedRr.toFixed(1)}:1 R:R is compounding — stay selective for ≥2.0:1 setups.`,
+      },
+    });
+  } else {
+    candidates.push({
+      priority: 75,
+      insight: {
+        id: "asymmetry-discipline",
+        kind: "rule",
+        title: "Tighten Entry Trigger",
+        metric: `Exp ${fmtSignedR(expectancyR)} · ${fmtPct(stats.winRatePct ?? 0)}% win · ${avgPlannedRr.toFixed(1)}:1 R:R`,
+        prescription:
+          "Stops & R:R are disciplined — wait for support pullback confirmation.",
+      },
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return compareAscii(a.insight.id, b.insight.id);
+  });
+
+  return {
+    closedCount: closed.length,
+    insights: candidates.slice(0, 3).map((item) => item.insight),
+    edgeGrade,
   };
 }
 
@@ -683,6 +1120,22 @@ export function buildTradeJournalBriefMarkdown(
     lines.push(
       `| Realized Expectancy | ${escapeMarkdownTableCell(`${fmtSignedR(stats.expectancyR)} avg (${fmtSignedR(stats.totalRealizedR)} net)`)} |`,
     );
+  }
+
+  const edgeAutopsy = computeJournalEdgeAutopsy(kpiEntries);
+  if (edgeAutopsy) {
+    lines.push(
+      "",
+      "### Personal Edge & Mistake Autopsy",
+      "",
+      `- **Discipline Grade ${edgeAutopsy.edgeGrade}** (${edgeAutopsy.closedCount} closed trades)`,
+    );
+    for (const insight of edgeAutopsy.insights) {
+      const tag = EDGE_AUTOPSY_TAG_LABELS[insight.kind];
+      lines.push(
+        `- **[${tag}] ${insight.title}** (${insight.metric}) — ${insight.prescription}`,
+      );
+    }
   }
 
   lines.push("", "## Trade Entries", "");
@@ -1185,6 +1638,122 @@ function JournalRCurveStrip({ summary }: { summary: JournalRCurveSummary }) {
   );
 }
 
+function edgeAutopsyTagStyle(kind: EdgeAutopsyKind): React.CSSProperties {
+  if (kind === "strength") {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+    };
+  }
+  if (kind === "leak") {
+    return {
+      backgroundColor: "var(--al-red-bg)",
+      color: "var(--al-red-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-amber-bg)",
+    color: "var(--al-amber-fg)",
+    borderColor: "color-mix(in srgb, var(--al-gold) 38%, transparent)",
+  };
+}
+
+function edgeGradeBadgeStyle(
+  grade: JournalEdgeAutopsySummary["edgeGrade"],
+): React.CSSProperties {
+  if (grade === "A") {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+    };
+  }
+  if (grade === "B") {
+    return {
+      backgroundColor: "var(--al-amber-bg)",
+      color: "var(--al-amber-fg)",
+      borderColor: "color-mix(in srgb, var(--al-gold) 38%, transparent)",
+    };
+  }
+  if (grade === "D") {
+    return {
+      backgroundColor: "var(--al-red-bg)",
+      color: "var(--al-red-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-surface-card)",
+    color: "var(--al-on-surface-muted)",
+    borderColor: "var(--al-outline)",
+  };
+}
+
+function JournalEdgeAutopsyCard({
+  summary,
+}: {
+  summary: JournalEdgeAutopsySummary;
+}) {
+  return (
+    <div
+      data-testid="journal-edge-autopsy"
+      className="al-print-block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+    >
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="al-eyebrow">
+            Personal Edge &amp; Mistake Autopsy
+          </span>
+          <span
+            data-testid="journal-edge-grade"
+            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+            style={edgeGradeBadgeStyle(summary.edgeGrade)}
+          >
+            Discipline Grade {summary.edgeGrade}
+          </span>
+        </div>
+        <span className="min-w-0 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          {summary.closedCount} closed analyzed
+        </span>
+      </div>
+
+      <div className="mt-2.5 grid min-w-0 max-w-full grid-cols-1 gap-2 md:grid-cols-3">
+        {summary.insights.map((insight) => (
+          <div
+            key={insight.id}
+            data-testid={`journal-autopsy-insight-${insight.id}`}
+            className="flex min-w-0 max-w-full flex-col gap-1 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)]/75 px-3 py-2.5"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <span
+                data-testid={`journal-autopsy-tag-${insight.id}`}
+                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-px font-mono text-[9px] font-extrabold uppercase tracking-wider leading-tight"
+                style={edgeAutopsyTagStyle(insight.kind)}
+              >
+                {EDGE_AUTOPSY_TAG_LABELS[insight.kind]}
+              </span>
+              <span className="min-w-0 break-words text-xs font-bold leading-snug text-[var(--al-on-surface)]">
+                {insight.title}
+              </span>
+            </div>
+            <div className="min-w-0 break-words font-mono text-[11px] font-semibold leading-snug tabular-nums text-[var(--al-on-surface)]">
+              {insight.metric}
+            </div>
+            <p
+              className="min-w-0 break-words text-[11px] leading-snug"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {insight.prescription}
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
@@ -1309,6 +1878,11 @@ export function TradeJournalPanel() {
 
   const rCurve = useMemo(
     () => buildJournalCumulativeRSeries(currencyScopedEntries),
+    [currencyScopedEntries],
+  );
+
+  const edgeAutopsy = useMemo(
+    () => computeJournalEdgeAutopsy(currencyScopedEntries),
     [currencyScopedEntries],
   );
 
@@ -1991,6 +2565,9 @@ export function TradeJournalPanel() {
 
       {/* Institutional Inline SVG Cumulative Realized R-Multiple Equity Curve */}
       {rCurve.closedCount >= 2 ? <JournalRCurveStrip summary={rCurve} /> : null}
+
+      {/* Personal Edge & Mistake Autopsy Coach */}
+      {edgeAutopsy ? <JournalEdgeAutopsyCard summary={edgeAutopsy} /> : null}
 
       {/* Filter Toolbar: Status Tabs + Currency Scope Segmented Toggle */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">

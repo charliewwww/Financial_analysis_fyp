@@ -2384,3 +2384,164 @@ describe("InstantThesisPulseModal live 1D % / Gap ±3.0% pre-trade pill", () => 
     }
   });
 });
+
+// ── 9. InstantThesisPulseModal 1-Click Buy Check Integration (Cycle 69C) ──────
+
+describe("InstantThesisPulseModal 1-click Buy Check modal integration", () => {
+  it("opens buy-reality-check-modal hydrated with coherent drawer levels + earnings catalyst, and Escape closes ONLY buy-reality-check-modal first while keeping instant-brief-drawer open", async () => {
+    const extendedNvdaCard: SignalCard = {
+      ...NVDA_CARD,
+      id: 6901,
+      ticker: "NVDA",
+      signal: "BULLISH",
+      confidence: 0.86,
+      price_snapshot: [{ ticker: "NVDA", price: 150.0, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          current_price: 150.0,
+          sma_20: 139.31,
+          sma_50: 130.0,
+          support_level: 130.0,
+          resistance_level: 178.0,
+        },
+      ],
+    };
+
+    mockFetchMarketCatalysts.mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 0.89,
+          eps_estimate_low: 0.84,
+          eps_estimate_high: 0.94,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    const onClose = vi.fn();
+    const onNavigateTicker = vi.fn();
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[extendedNvdaCard]}
+        tickerQueue={["NVDA", "0700.HK"]}
+        onNavigateTicker={onNavigateTicker}
+        onClose={onClose}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    // Wait for live earnings catalyst to hydrate before launching Buy Check
+    await within(drawer).findByTestId("pulse-catalyst-pill");
+
+    const buyCheckBtn = within(drawer).getByTestId("pulse-buy-check-btn");
+    const armBtn = within(drawer).getByTestId("pulse-arm-alerts-btn");
+    const logBtn = within(drawer).getByTestId("pulse-log-journal-btn");
+
+    expect(buyCheckBtn.parentElement).toBe(armBtn.parentElement);
+    expect(buyCheckBtn.parentElement).toBe(logBtn.parentElement);
+    expect(buyCheckBtn).toHaveTextContent("Buy Check");
+    expect(buyCheckBtn.className).toContain("al-chip-btn");
+    expect(buyCheckBtn.className).toContain("min-w-0");
+    expect(buyCheckBtn.className).toContain("max-w-full");
+    expect(buyCheckBtn.className).toContain("shrink-0");
+    expect(buyCheckBtn.className).toContain("whitespace-nowrap");
+
+    // Click Buy Check -> opens BuyRealityCheckModal hydrated with coherent drawer levels + catalyst
+    fireEvent.click(buyCheckBtn);
+
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(modal).toBeInTheDocument();
+    expect(within(modal).getByTestId("buy-check-verdict")).toHaveAttribute(
+      "data-verdict",
+      "DO_NOT_CHASE",
+    );
+    expect(within(modal).getByTestId("buy-check-pullback-strip")).toHaveTextContent(
+      "Spot $150.00",
+    );
+    expect(within(modal).getByTestId("buy-check-pullback-strip")).toHaveTextContent(
+      "Limit $139.31",
+    );
+    expect(within(modal).getByTestId("buy-check-pullback-strip")).toHaveTextContent(
+      "Stop $130.00 · Target $178.00",
+    );
+    expect(within(modal).getByTestId("buy-check-row-chase")).toHaveAttribute(
+      "data-status",
+      "fail",
+    );
+    expect(within(modal).getByTestId("buy-check-row-rr")).toHaveAttribute(
+      "data-status",
+      "fail",
+    );
+    expect(within(modal).getByTestId("buy-check-row-event")).toHaveAttribute(
+      "data-status",
+      "fail",
+    );
+    expect(within(modal).getByTestId("buy-check-row-event")).toHaveTextContent(
+      "Earnings in 4d — binary gap trap",
+    );
+    expect(within(modal).getByTestId("buy-check-row-desk")).toHaveTextContent(
+      "BULLISH · 86% ev",
+    );
+
+    // ArrowRight while BuyRealityCheckModal is on top must NOT step the underlying drawer
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(onNavigateTicker).not.toHaveBeenCalled();
+
+    // First Escape closes ONLY buy-reality-check-modal while keeping instant-brief-drawer open
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("instant-brief-drawer")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Second Escape closes the underlying instant-brief-drawer cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+
+    // Omits pulse-buy-check-btn cleanly when priceLevels?.spot is absent
+    const bareCard: SignalCard = {
+      ...HK_CARD,
+      id: 6902,
+      ticker: "0700.HK",
+      key_risk: "Macro slowdown.",
+      numerical_claims: [],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(null);
+
+    const bareView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[bareCard]}
+        onClose={vi.fn()}
+      />,
+    );
+    const bareDrawer = await screen.findByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(mockFetchSignalCard).toHaveBeenCalledWith(6902);
+    });
+    expect(
+      within(bareDrawer).queryByTestId("pulse-buy-check-btn"),
+    ).not.toBeInTheDocument();
+    bareView.unmount();
+  });
+});

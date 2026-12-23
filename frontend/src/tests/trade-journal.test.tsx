@@ -39,6 +39,7 @@ import {
   buildJournalCumulativeRSeries,
   buildTradeJournalBriefMarkdown,
   clearTradeJournalFxCache,
+  computeJournalEdgeAutopsy,
   TradeJournalPanel,
 } from "@/components/TradeJournalPanel";
 import * as api from "@/lib/api";
@@ -3983,5 +3984,598 @@ describe("Cumulative Realized R-Curve (buildJournalCumulativeRSeries & journal-r
     expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
       "2 closed · Peak 0.0R · Max DD -2.0R",
     );
+  });
+});
+
+// ── 6. Personal Edge & Mistake Autopsy Coach (Cycle 69B) ─────────────────────
+
+describe("Personal Edge & Mistake Autopsy Coach (computeJournalEdgeAutopsy & journal-edge-autopsy)", () => {
+  function makeAutopsyEntry(
+    overrides: Partial<TradeJournalEntry> &
+      Pick<TradeJournalEntry, "id" | "ticker" | "status">,
+  ): TradeJournalEntry {
+    return {
+      createdAt: "2026-12-20T08:00:00Z",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "Disciplined setup",
+      lesson: null,
+      ...overrides,
+    };
+  }
+
+  it("gates cleanly on < 2 closed trades and computes accurate Discipline Grades A through D without mutating input", () => {
+    expect(computeJournalEdgeAutopsy([])).toBeNull();
+    expect(
+      computeJournalEdgeAutopsy([
+        makeAutopsyEntry({ id: "g-planned", ticker: "NVDA", status: "planned" }),
+        makeAutopsyEntry({ id: "g-open", ticker: "AAPL", status: "open" }),
+        makeAutopsyEntry({ id: "g-skipped", ticker: "META", status: "skipped" }),
+        makeAutopsyEntry({ id: "g-one-win", ticker: "MSFT", status: "hit_target" }),
+      ]),
+    ).toBeNull();
+
+    // Grade A: expectancyR >= 0.8 AND withDefinedStopPct === 100
+    const gradeAEntries: TradeJournalEntry[] = [
+      makeAutopsyEntry({
+        id: "a-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 2.4,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "a-2",
+        ticker: "AAPL",
+        status: "hit_target",
+        plannedRr: 2.0,
+        riskPct: 0.8,
+      }),
+    ];
+    const orderBefore = gradeAEntries.map((e) => e.id);
+    const gradeA = computeJournalEdgeAutopsy(gradeAEntries);
+    expect(gradeAEntries.map((e) => e.id)).toEqual(orderBefore);
+    expect(gradeA).not.toBeNull();
+    expect(gradeA?.closedCount).toBe(2);
+    expect(gradeA?.edgeGrade).toBe("A");
+    expect(gradeA?.insights.some((i) => i.title === "Strong Asymmetric Edge" && i.kind === "strength")).toBe(
+      true,
+    );
+    expect(gradeA?.insights.some((i) => i.title === "Sleep-Well Sizing" && i.kind === "strength")).toBe(
+      true,
+    );
+
+    // Grade B via missing stop even when expectancyR >= 0.8
+    const gradeBMissingStop = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "b-stop-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 2.5,
+        entryPrice: 200,
+        stopPrice: 190,
+      }),
+      makeAutopsyEntry({
+        id: "b-stop-2",
+        ticker: "MSFT",
+        status: "hit_target",
+        plannedRr: 2.5,
+        entryPrice: 400,
+        stopPrice: 400, // invalid / undefined stop -> 50% stops defined
+      }),
+    ]);
+    expect(gradeBMissingStop?.edgeGrade).toBe("B");
+    expect(gradeBMissingStop?.insights[0]).toMatchObject({
+      kind: "rule",
+      title: "Enforce Hard Stops",
+    });
+
+    // Grade B via moderate expectancy (0.25 <= expectancyR < 0.8)
+    const gradeBModerate = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "b-mod-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 2.0,
+      }),
+      makeAutopsyEntry({
+        id: "b-mod-2",
+        ticker: "META",
+        status: "stopped",
+        plannedRr: 2.0,
+      }),
+    ]);
+    // (+2.0 - 1.0) / 2 = +0.5R -> Grade B
+    expect(gradeBModerate?.edgeGrade).toBe("B");
+
+    // Grade C: 0 <= expectancyR < 0.25 + low planned R:R rule (< 2.0:1)
+    const gradeC = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "c-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 1.2,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "c-2",
+        ticker: "AAPL",
+        status: "stopped",
+        plannedRr: 1.2,
+        riskPct: 1.0,
+      }),
+    ]);
+    // (+1.2 - 1.0) / 2 = +0.1R -> Grade C
+    expect(gradeC?.edgeGrade).toBe("C");
+    expect(gradeC?.insights[0]).toMatchObject({
+      kind: "rule",
+      title: "Raise Minimum R:R Floor",
+    });
+    expect(gradeC?.insights[0]?.prescription).toContain("1.2:1");
+    expect(gradeC?.insights[0]?.prescription).toContain("≥2.0:1");
+
+    // Grade D: expectancyR < 0
+    const gradeD = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({ id: "d-1", ticker: "NVDA", status: "stopped" }),
+      makeAutopsyEntry({ id: "d-2", ticker: "META", status: "stopped" }),
+    ]);
+    expect(gradeD?.edgeGrade).toBe("D");
+  });
+
+  it("diagnoses HKEX vs US market edge/leaks, LONG vs SHORT asymmetry, oversized >1.5% risk leaks, and caps output to top 3 signals", () => {
+    // 1. Positive HKEX Edge vs US (both positive, HKEX outperforms)
+    const hkexStrength = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "hk-s1",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        status: "hit_target",
+        plannedRr: 3.0,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "us-s1",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        status: "hit_target",
+        plannedRr: 1.5,
+        riskPct: 1.0,
+      }),
+    ]);
+    expect(hkexStrength?.insights[0]).toMatchObject({
+      id: "market-edge",
+      kind: "strength",
+      title: "HKEX Edge",
+    });
+    expect(hkexStrength?.insights[0]?.metric).toContain("HKEX +3.0R");
+    expect(hkexStrength?.insights[0]?.metric).toContain("US +1.5R");
+
+    // 2. Positive US Edge vs HKEX
+    const usStrength = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "us-s2",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        status: "hit_target",
+        plannedRr: 2.8,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "hk-s2",
+        ticker: "9988.HK",
+        currencyPrefix: "HK$",
+        status: "hit_target",
+        plannedRr: 1.4,
+        riskPct: 1.0,
+      }),
+    ]);
+    expect(usStrength?.insights[0]).toMatchObject({
+      id: "market-edge",
+      kind: "strength",
+      title: "US Edge",
+    });
+
+    // 3. One market negative + other positive -> Market Leak + Oversized Risk Leak
+    const marketAndRiskLeak = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "ml-hk-win",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        status: "hit_target",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "ml-us-stop",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        status: "stopped",
+        plannedRr: 2.5,
+        riskPct: 2.0, // oversized > 1.5%
+      }),
+    ]);
+    expect(marketAndRiskLeak?.insights[0]).toMatchObject({
+      id: "risk-sizing",
+      kind: "leak",
+      title: "Oversized Risk Leak",
+    });
+    expect(marketAndRiskLeak?.insights[0]?.prescription).toContain(
+      "cap per-trade risk at 1.0%",
+    );
+    expect(marketAndRiskLeak?.insights[1]).toMatchObject({
+      id: "market-edge",
+      kind: "leak",
+      title: "US Market Leak",
+    });
+    expect(marketAndRiskLeak?.insights[1]?.prescription).toContain("US");
+
+    // 4. LONG vs SHORT asymmetry leak
+    const directionLeak = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "dir-long",
+        ticker: "NVDA",
+        direction: "LONG",
+        status: "hit_target",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "dir-short",
+        ticker: "TSLA",
+        direction: "SHORT",
+        entryPrice: 200,
+        stopPrice: 210,
+        targetPrice: 175,
+        status: "stopped",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+    ]);
+    expect(directionLeak?.insights[0]).toMatchObject({
+      id: "direction-edge",
+      kind: "leak",
+      title: "Short-Side Leak",
+    });
+
+    // 5. All 4 dimensions active -> capped at strictly top 3 highest-signal insights (leaks prioritized)
+    const fourSignals = computeJournalEdgeAutopsy([
+      makeAutopsyEntry({
+        id: "cap-hk-long-win",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        status: "hit_target",
+        plannedRr: 1.5,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "cap-us-short-stop",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        direction: "SHORT",
+        entryPrice: 200,
+        stopPrice: 210,
+        targetPrice: 185,
+        status: "stopped",
+        plannedRr: 1.5,
+        riskPct: 2.0,
+      }),
+    ]);
+    expect(fourSignals?.insights).toHaveLength(3);
+    expect(fourSignals?.insights.map((i) => i.kind)).toEqual([
+      "leak",
+      "leak",
+      "leak",
+    ]);
+    expect(fourSignals?.insights.map((i) => i.id)).toEqual([
+      "risk-sizing",
+      "market-edge",
+      "direction-edge",
+    ]);
+  });
+
+  it("renders journal-edge-autopsy cleanly below journal-r-curve, updates dynamically on currency scope switches and Hit/Stopped/Undo", async () => {
+    // 1 closed trade -> autopsy card stays hidden
+    addTradeJournalEntry({
+      id: "au-us-win-1",
+      createdAt: "2026-12-18T08:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1.0,
+      note: "Disciplined US win",
+      status: "hit_target",
+    });
+
+    render(<TradeJournalPanel />);
+    expect(screen.queryByTestId("journal-edge-autopsy")).not.toBeInTheDocument();
+
+    // Add 2nd closed US stop (oversized >1.5% risk), open US trade, closed HKEX win, and open HKEX trade
+    act(() => {
+      addTradeJournalEntry({
+        id: "au-us-stop-2",
+        createdAt: "2026-12-19T08:00:00Z",
+        ticker: "META",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 500,
+        stopPrice: 490,
+        targetPrice: 525,
+        plannedRr: 2.5,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 10000,
+        riskAmount: 500,
+        riskPct: 2.0, // oversized leak
+        note: "Oversized US stop",
+        status: "stopped",
+      });
+      addTradeJournalEntry({
+        id: "au-us-open-3",
+        createdAt: "2026-12-20T08:00:00Z",
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 220,
+        stopPrice: 210,
+        targetPrice: 245,
+        plannedRr: 2.5,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 4400,
+        riskAmount: 200,
+        riskPct: 1.0,
+        note: "Open US breakout",
+        status: "open",
+      });
+      addTradeJournalEntry({
+        id: "au-hk-win-1",
+        createdAt: "2026-12-19T10:00:00Z",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 500,
+        stopPrice: 490,
+        targetPrice: 525,
+        plannedRr: 2.5,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 50000,
+        riskAmount: 1000,
+        riskPct: 1.0,
+        note: "Disciplined HKEX win",
+        status: "hit_target",
+      });
+      addTradeJournalEntry({
+        id: "au-hk-open-2",
+        createdAt: "2026-12-20T10:00:00Z",
+        ticker: "9988.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 100,
+        stopPrice: 95,
+        targetPrice: 112.5,
+        plannedRr: 2.5,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 10000,
+        riskAmount: 500,
+        riskPct: 1.0,
+        note: "Open HKEX setup",
+        status: "open",
+      });
+    });
+
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+    });
+
+    // 1. All scope: 3 closed (+2.5R US, -1.0R US, +2.5R HKEX -> Exp +1.33R, 100% stops -> Grade A)
+    const autopsy = screen.getByTestId("journal-edge-autopsy");
+    expect(autopsy).toBeInTheDocument();
+    expect(autopsy.className).toContain("al-print-block");
+    expect(autopsy.className).toContain("min-w-0");
+    expect(autopsy.className).toContain("max-w-full");
+    expect(autopsy.className).not.toContain("al-glass");
+    expect(autopsy).toHaveTextContent("Personal Edge & Mistake Autopsy");
+
+    // Verify DOM placement: strictly below journal-r-curve and above filter bar
+    const rCurve = screen.getByTestId("journal-r-curve");
+    const filterBar = screen.getByTestId("journal-currency-filter");
+    expect(
+      Boolean(
+        rCurve.compareDocumentPosition(autopsy) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        autopsy.compareDocumentPosition(filterBar) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Responsive 1-to-3 column grid
+    const grid = autopsy.querySelector(".md\\:grid-cols-3");
+    expect(grid).not.toBeNull();
+    expect(grid?.className).toContain("grid-cols-1");
+    expect(grid?.className).toContain("gap-2");
+
+    // Grade A + Oversized Risk Leak + HKEX Edge surfaced cleanly
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade A",
+    );
+    expect(
+      screen.getByTestId("journal-autopsy-insight-risk-sizing"),
+    ).toHaveTextContent("Oversized Risk Leak");
+    expect(
+      screen.getByTestId("journal-autopsy-tag-risk-sizing"),
+    ).toHaveTextContent("LEAK");
+    expect(
+      screen.getByTestId("journal-autopsy-insight-market-edge"),
+    ).toHaveTextContent("HKEX Edge");
+    expect(
+      screen.getByTestId("journal-autopsy-tag-market-edge"),
+    ).toHaveTextContent("EDGE");
+
+    // 2. Switch to USD ($): 2 closed (+2.5R, -1.0R -> Exp +0.75R -> Grade B), market comparison removed
+    fireEvent.click(screen.getByTestId("journal-currency-usd"));
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade B",
+    );
+    expect(
+      screen.queryByTestId("journal-autopsy-insight-market-edge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("journal-autopsy-insight-risk-sizing"),
+    ).toHaveTextContent("Oversized Risk Leak");
+
+    // 3. Click 1-click Hit +2.5R on AAPL -> USD expectancy jumps to +1.33R -> Grade A live!
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-quick-hit-au-us-open-3"));
+    });
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade A",
+    );
+
+    // 4. Click Undo -> reverts live back to Grade B
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-undo-btn"));
+    });
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade B",
+    );
+
+    // 5. Switch to HKD (HK$): only 1 closed HKEX trade -> autopsy hides cleanly
+    fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+    expect(screen.queryByTestId("journal-edge-autopsy")).not.toBeInTheDocument();
+
+    // 6. Click Stopped -1R on 9988.HK -> 2 HKD closed (+2.5R, -1.0R -> Exp +0.75R -> Grade B)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-quick-stop-au-hk-open-2"));
+    });
+    expect(screen.getByTestId("journal-edge-autopsy")).toBeInTheDocument();
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade B",
+    );
+
+    // 7. Click Undo -> back to 1 HKD closed -> autopsy hides cleanly again
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-undo-btn"));
+    });
+    expect(screen.queryByTestId("journal-edge-autopsy")).not.toBeInTheDocument();
+  });
+
+  it("exports Personal Edge & Mistake Autopsy bullets in buildTradeJournalBriefMarkdown and Copy Brief when >= 2 closed trades exist", async () => {
+    const entries: TradeJournalEntry[] = [
+      makeAutopsyEntry({
+        id: "md-au-hk",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        status: "hit_target",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+      makeAutopsyEntry({
+        id: "md-au-us",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        status: "stopped",
+        plannedRr: 2.5,
+        riskPct: 2.0,
+      }),
+    ];
+
+    // Pure helper includes compact autopsy block when >= 2 closed trades
+    const brief = buildTradeJournalBriefMarkdown(entries, {
+      currencyFilter: "all",
+      statusFilter: "all",
+      now: new Date("2026-12-23T10:00:00Z"),
+    });
+    expect(brief).toContain("### Personal Edge & Mistake Autopsy");
+    expect(brief).toContain("- **Discipline Grade B** (2 closed trades)");
+    expect(brief).toContain("**[LEAK] Oversized Risk Leak**");
+    expect(brief).toContain("**[LEAK] US Market Leak**");
+    expect(brief).toContain("**[EDGE] Strong Asymmetric Edge**");
+
+    // Pure helper omits autopsy block when < 2 closed trades
+    const singleClosedBrief = buildTradeJournalBriefMarkdown([entries[0]], {
+      currencyFilter: "hkd",
+      statusFilter: "all",
+      now: new Date("2026-12-23T10:00:00Z"),
+    });
+    expect(singleClosedBrief).not.toContain(
+      "### Personal Edge & Mistake Autopsy",
+    );
+
+    // Component Copy Brief integration across currency scopes
+    const originalClipboard = navigator.clipboard;
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      for (const entry of entries) {
+        addTradeJournalEntry(entry);
+      }
+
+      render(<TradeJournalPanel />);
+      const copyBtn = screen.getByTestId("journal-copy-brief-btn");
+
+      // Under All scope (2 closed) -> exported brief includes autopsy section
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const allCopied = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(allCopied).toContain("### Personal Edge & Mistake Autopsy");
+      expect(allCopied).toContain("**[LEAK] Oversized Risk Leak**");
+      expect(allCopied).toContain("**[LEAK] US Market Leak**");
+
+      // Switch to USD scope (only 1 closed) -> exported brief cleanly omits autopsy section
+      fireEvent.click(screen.getByTestId("journal-currency-usd"));
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(2);
+      const usdCopied = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(usdCopied).not.toContain("### Personal Edge & Mistake Autopsy");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
   });
 });

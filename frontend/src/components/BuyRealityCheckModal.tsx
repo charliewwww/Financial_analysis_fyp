@@ -1144,7 +1144,7 @@ export function BuyRealityCheckModal({
   const canExecutePlan = trapEntryPrice != null && trapEntryPrice > 0;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
       {/* Solid translucent scrim — ZERO backdrop-blur */}
       <button
         type="button"
@@ -1160,7 +1160,7 @@ export function BuyRealityCheckModal({
         aria-modal="true"
         aria-labelledby="buy-reality-check-title"
         data-testid="buy-reality-check-modal"
-        className="relative z-10 flex max-h-[90vh] w-full min-w-0 max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-xl"
+        className="relative z-10 flex max-h-[90vh] w-[calc(100vw-24px)] min-w-0 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-full sm:max-w-2xl"
         style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Warm-gold top hairline */}
@@ -1368,68 +1368,74 @@ export function BuyRealityCheckModal({
             </div>
           </div>
 
-          {/* 5-Row Compact Institutional Checklist Table */}
+          {/* 5-Row Responsive Institutional Checklist Grid */}
           <div
             data-testid="buy-check-criteria"
             className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#161e2e]"
           >
-            <table className="w-full table-fixed border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]">
-                  <th className="w-[58%] px-3 py-2 sm:w-[33%]">Check</th>
-                  <th className="w-[42%] px-3 py-2 text-right sm:w-[27%] sm:text-left">
-                    Reading
-                  </th>
-                  <th className="hidden px-3 py-2 sm:table-cell sm:w-[40%]">
-                    Gate Signal
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
-                {result.criteria.map((criterion) => (
-                  <tr
-                    key={criterion.id}
-                    data-testid={`buy-check-row-${criterion.id}`}
-                    data-status={criterion.status}
-                    className="bg-white align-top dark:bg-[#161e2e]"
-                  >
-                    <td className="px-3 py-2.5">
-                      <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--al-on-surface)]">
-                        <StatusIcon status={criterion.status} />
-                        <span className="truncate">{criterion.label}</span>
-                      </div>
-                      <p className="mt-1 break-words text-[11px] leading-4 text-[var(--al-on-surface-muted)] sm:hidden">
-                        {criterion.detail}
-                      </p>
-                    </td>
-                    <td className="px-3 py-2.5 text-right sm:text-left">
-                      <div className="flex flex-col items-end gap-1 sm:items-start">
-                        <span className="font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
-                          {criterion.metric}
-                        </span>
-                        <span
-                          className={cn(
-                            "inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-extrabold leading-none tracking-wider",
-                            statusBadgeClasses(criterion.status),
-                          )}
-                        >
-                          {statusBadgeLabel(criterion.status)}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="hidden break-words px-3 py-2.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)] sm:table-cell">
+            <div
+              aria-hidden="true"
+              className="hidden border-b border-[var(--al-outline)]/75 bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:bg-[#0f172a] sm:grid sm:grid-cols-[175px_minmax(0,1fr)_auto] sm:items-center sm:gap-3"
+            >
+              <span>Check</span>
+              <span>Reading &amp; Gate Signal</span>
+              <span className="text-right">Status</span>
+            </div>
+            <div
+              role="list"
+              aria-label="Anti-FOMO decision criteria"
+              className="divide-y divide-[var(--al-outline)]/75"
+            >
+              {result.criteria.map((criterion) => (
+                <div
+                  key={criterion.id}
+                  role="listitem"
+                  data-testid={`buy-check-row-${criterion.id}`}
+                  data-status={criterion.status}
+                  className="grid min-w-0 grid-cols-1 gap-1 bg-white px-3 py-2.5 text-xs dark:bg-[#161e2e] sm:grid-cols-[175px_minmax(0,1fr)_auto] sm:items-center sm:gap-3"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-2 sm:contents">
+                    <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--al-on-surface)] sm:order-1">
+                      <StatusIcon status={criterion.status} />
+                      <span
+                        data-testid={`buy-check-label-${criterion.id}`}
+                        className="leading-snug"
+                      >
+                        {criterion.label}
+                      </span>
+                    </div>
+                    <div className="shrink-0 sm:order-3 sm:flex sm:justify-end">
+                      <span
+                        data-testid={`buy-check-status-${criterion.id}`}
+                        className={cn(
+                          "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-extrabold leading-none tracking-wider",
+                          statusBadgeClasses(criterion.status),
+                        )}
+                      >
+                        {statusBadgeLabel(criterion.status)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:order-2">
+                    <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
+                      {criterion.metric}
+                    </span>
+                    <span className="min-w-0 break-words text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
                       {criterion.detail}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
         {/* Action Footer */}
         <div className="shrink-0 space-y-2 border-t border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-[#0f172a] sm:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div
+            data-testid="buy-check-footer-actions"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+          >
             <button
               type="button"
               data-testid="buy-check-arm-trap-btn"
@@ -1438,7 +1444,7 @@ export function BuyRealityCheckModal({
               disabled={!canExecutePlan && !isTrapArmed}
               onClick={handleArmPullbackTrap}
               className={cn(
-                "inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50",
+                "inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1",
                 isTrapArmed
                   ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                   : "border-[var(--al-gold)] bg-white text-[var(--al-on-surface)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
@@ -1447,7 +1453,7 @@ export function BuyRealityCheckModal({
               {isTrapArmed ? (
                 <>
                   <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{`✓ Trap Armed (${tickerAlerts.length})`}</span>
+                  <span>{`✓ Trap Armed (${tickerAlerts.length})`}</span>
                 </>
               ) : (
                 <>
@@ -1456,7 +1462,7 @@ export function BuyRealityCheckModal({
                     style={{ color: "var(--al-gold)" }}
                     aria-hidden="true"
                   />
-                  <span className="truncate">Set Pullback Trap Alert</span>
+                  <span>Set Pullback Alert</span>
                 </>
               )}
             </button>
@@ -1468,7 +1474,7 @@ export function BuyRealityCheckModal({
               disabled={!canExecutePlan}
               onClick={handleLogDisciplinedPlan}
               className={cn(
-                "inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:opacity-50",
+                "inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-1",
                 isLogged
                   ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
                   : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-emerald-300",
@@ -1477,12 +1483,12 @@ export function BuyRealityCheckModal({
               {isLogged ? (
                 <>
                   <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">✓ Logged</span>
+                  <span>✓ Logged</span>
                 </>
               ) : (
                 <>
                   <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">Log Disciplined Plan</span>
+                  <span>Log Plan</span>
                 </>
               )}
             </button>

@@ -52,6 +52,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard, WatchlistItem } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { buttonVariants } from "@/components/ui/button";
 
@@ -622,6 +623,7 @@ export interface BriefPriceLevelsView {
   spot: number;
   spotLabel: string;
   sma20?: number | null;
+  sma50?: number | null;
   stop: number | null;
   stopPriceLabel: string | null;
   stopDeltaLabel: string | null;
@@ -1021,6 +1023,7 @@ function buildBriefPriceLevels(
     spot,
     spotLabel: formatBriefPrice(spot, merged.currency),
     sma20: merged.sma20,
+    sma50: merged.sma50,
     stop,
     stopPriceLabel:
       stop != null ? formatBriefPrice(stop, merged.currency) : null,
@@ -1510,16 +1513,27 @@ export function InstantThesisPulseModal({
   const copyTimerRef = React.useRef<number | null>(null);
   const [loggedTicker, setLoggedTicker] = React.useState<string | null>(null);
   const logTimerRef = React.useRef<number | null>(null);
+  const [buyCheckTicker, setBuyCheckTicker] = React.useState<string | null>(
+    null,
+  );
   const [optimisticWatchlist, setOptimisticWatchlist] = React.useState<
     Record<string, boolean>
   >({});
   const [prevOpen, setPrevOpen] = React.useState(open);
   if (prevOpen !== open) {
     setPrevOpen(open);
-    if (!open && Object.keys(optimisticWatchlist).length > 0) {
-      setOptimisticWatchlist({});
+    if (!open) {
+      if (Object.keys(optimisticWatchlist).length > 0) {
+        setOptimisticWatchlist({});
+      }
+      if (buyCheckTicker !== null) {
+        setBuyCheckTicker(null);
+      }
     }
   }
+  const buyCheckOpen = Boolean(
+    open && normalizedTicker && buyCheckTicker === normalizedTicker,
+  );
   const watchlistReqSeqRef = React.useRef<Record<string, number>>({});
   const isMountedRef = React.useRef(true);
   const bodyScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -1610,6 +1624,7 @@ export function InstantThesisPulseModal({
     }
     setCopiedTicker(null);
     setLoggedTicker(null);
+    setBuyCheckTicker(null);
     setOptimisticWatchlist({});
     onClose();
   }, [onClose]);
@@ -1629,6 +1644,7 @@ export function InstantThesisPulseModal({
       }
       setCopiedTicker(null);
       setLoggedTicker(null);
+      setBuyCheckTicker(null);
       if (bodyScrollRef.current) {
         bodyScrollRef.current.scrollTop = 0;
       }
@@ -1681,11 +1697,19 @@ export function InstantThesisPulseModal({
     handleJumpToTicker,
   ]);
 
-  // Lock body scroll and wire Escape + ArrowLeft/ArrowRight + R shortcuts while open.
+  // Lock body scroll independently of nested modals so closing BuyRealityCheckModal never leaks scroll lock.
   React.useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
+
+  // Wire Escape + ArrowLeft/ArrowRight + R shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
+  React.useEffect(() => {
+    if (!open || buyCheckOpen) return;
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -1731,10 +1755,10 @@ export function InstantThesisPulseModal({
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = prevOverflow;
     };
   }, [
     open,
+    buyCheckOpen,
     handleClose,
     canStep,
     handleStep,
@@ -2208,6 +2232,14 @@ export function InstantThesisPulseModal({
     };
   }, [open, normalizedTicker]);
 
+  const catalystItem =
+    open &&
+    normalizedTicker &&
+    catalystState &&
+    catalystState.ticker === normalizedTicker
+      ? catalystState.item
+      : null;
+
   const pulseCatalystPill = React.useMemo(() => {
     if (!open || !normalizedTicker) return null;
     if (!catalystState || catalystState.ticker !== normalizedTicker) {
@@ -2218,6 +2250,21 @@ export function InstantThesisPulseModal({
       catalystState.asOf ?? undefined,
     );
   }, [open, normalizedTicker, catalystState]);
+
+  const buyCheckDaysToEarnings = React.useMemo(() => {
+    if (
+      catalystItem != null &&
+      typeof catalystItem.days_to_earnings === "number" &&
+      Number.isFinite(catalystItem.days_to_earnings) &&
+      catalystItem.days_to_earnings >= 0
+    ) {
+      return Math.round(catalystItem.days_to_earnings);
+    }
+    if (pulseCatalystPill?.kind === "earnings") {
+      return pulseCatalystPill.days;
+    }
+    return null;
+  }, [catalystItem, pulseCatalystPill]);
 
   const tickerMarket = normalizedTicker
     ? marketForTicker(normalizedTicker)
@@ -2623,8 +2670,10 @@ export function InstantThesisPulseModal({
           : `Log ${pulseTradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
       : undefined;
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex justify-end">
+  return (
+    <>
+      {createPortal(
+        <div className="fixed inset-0 z-50 flex justify-end">
       {/* Separate backdrop button with blur so the solid drawer aside never gets backdrop-filter */}
       <button
         type="button"
@@ -3318,6 +3367,24 @@ export function InstantThesisPulseModal({
               <span>Ask Chat</span>
             </button>
 
+            {priceLevels?.spot != null ? (
+              <button
+                type="button"
+                data-testid="pulse-buy-check-btn"
+                onClick={() => setBuyCheckTicker(normalizedTicker)}
+                title={`Run 5-check Anti-FOMO Buy Check for ${normalizedTicker}`}
+                aria-label={`Run Buy Check for ${normalizedTicker}`}
+                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Buy Check</span>
+              </button>
+            ) : null}
+
             {hasAlertableLevels || isAlertsArmed ? (
               <button
                 type="button"
@@ -3482,6 +3549,22 @@ export function InstantThesisPulseModal({
         </div>
       </aside>
     </div>,
-    document.body,
+        document.body,
+      )}
+      <BuyRealityCheckModal
+        open={buyCheckOpen}
+        onClose={() => setBuyCheckTicker(null)}
+        ticker={normalizedTicker}
+        companyName={resolvedCompanyName}
+        spot={priceLevels?.spot ?? null}
+        sma20={priceLevels?.sma20 ?? null}
+        sma50={priceLevels?.sma50 ?? null}
+        stop={priceLevels?.stop ?? null}
+        target={priceLevels?.resistance ?? null}
+        consensusSignal={brief.consensusSignal}
+        evidencePct={brief.avgEvidencePct}
+        daysToEarnings={buyCheckDaysToEarnings}
+      />
+    </>
   );
 }
