@@ -4,6 +4,8 @@ import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Check,
+  Clock,
   Download,
   HardDrive,
   Lock,
@@ -25,6 +27,8 @@ import {
   downloadWorkspaceBackupJson,
   formatWorkspaceBackupCounts,
   restoreWorkspaceBackupSnapshot,
+  useLastBackupTimestamp,
+  useStoredDeskWeights,
   validateAndParseWorkspaceBackup,
   type WorkspaceBackupCounts,
 } from "@/lib/workspace-backup";
@@ -56,7 +60,10 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const levelAlerts = useLevelAlerts();
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
+  const storedDeskWeights = useStoredDeskWeights();
+  const lastBackupAt = useLastBackupTimestamp();
   const tickerNotesCount = Object.keys(tickerNotes).length;
+  const hasCustomDeskWeights = storedDeskWeights !== null;
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   const [savedBackup, setSavedBackup] = useState(false);
@@ -87,6 +94,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       pinnedTickers: pinnedTickers.length,
       tickerNotes: tickerNotesCount,
       riskCustomized: Boolean(riskProfile.customized),
+      hasCustomDeskWeights,
     }),
     [
       portfolioState.holdings.length,
@@ -96,6 +104,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       pinnedTickers.length,
       tickerNotesCount,
       riskProfile.customized,
+      hasCustomDeskWeights,
     ],
   );
 
@@ -103,6 +112,27 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
     () => formatWorkspaceBackupCounts(liveCounts),
     [liveCounts],
   );
+
+  const hasPersonalDataToProtect =
+    liveCounts.holdings > 0 ||
+    liveCounts.trades > 0 ||
+    liveCounts.tickerNotes > 0;
+  const lastBackupDateLabel = lastBackupAt ? lastBackupAt.slice(0, 10) : null;
+  const backupBadgeState = lastBackupDateLabel
+    ? "backed-up"
+    : hasPersonalDataToProtect
+      ? "unbacked-data"
+      : "empty";
+  const backupBadgeClasses = lastBackupDateLabel
+    ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+    : hasPersonalDataToProtect
+      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]";
+  const backupBadgeTitle = lastBackupDateLabel
+    ? `Last exported ${lastBackupDateLabel} (${lastBackupAt})`
+    : hasPersonalDataToProtect
+      ? "Export a local .json backup to protect your holdings, journal, and thesis notes against browser clears"
+      : "No workspace backup exported yet on this browser";
 
   const handleExportBackup = useCallback(() => {
     downloadWorkspaceBackupJson(now);
@@ -218,20 +248,43 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             >
               Export your portfolio holdings, trade journal, discipline streak,
               risk defaults, price alerts, pinned ideas, private ticker notes,
-              and commute routine to a single local{" "}
+              specialist desk weights, and commute routine to a single local{" "}
               <code className="font-mono font-semibold">.json</code> file — or
               restore instantaneously on any browser with zero server upload.
             </p>
           </div>
 
-          <span className="inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]">
-            <Lock
-              className="size-3 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden="true"
-            />
-            <span className="truncate">100% Local · API Keys Excluded</span>
-          </span>
+          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end">
+            <span className="inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]">
+              <Lock
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="truncate">100% Local · API Keys Excluded</span>
+            </span>
+
+            <span
+              data-testid="workspace-last-backup-badge"
+              data-backup-state={backupBadgeState}
+              title={backupBadgeTitle}
+              className={`inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums ${backupBadgeClasses}`}
+            >
+              {lastBackupDateLabel ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    Last backed up · {lastBackupDateLabel}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Clock className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Not backed up yet</span>
+                </>
+              )}
+            </span>
+          </div>
         </div>
 
         {/* Live Item-Count Summary Pill Strip */}
@@ -250,7 +303,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   liveCounts.streakDays > 0 ||
                   liveCounts.alerts > 0 ||
                   liveCounts.pinnedTickers > 0 ||
-                  liveCounts.tickerNotes > 0
+                  liveCounts.tickerNotes > 0 ||
+                  liveCounts.hasCustomDeskWeights
                     ? "var(--al-gold)"
                     : "var(--al-on-surface-muted)",
               }}
@@ -271,7 +325,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
         </div>
 
         {/* Action Controls: Export (.json) & Restore (.json) */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 print:hidden">
           <button
             type="button"
             data-testid="workspace-backup-export-btn"

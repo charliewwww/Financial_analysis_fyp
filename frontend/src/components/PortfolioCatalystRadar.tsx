@@ -9,6 +9,8 @@ import {
   CalendarCheck2,
   CalendarClock,
   CalendarPlus,
+  Check,
+  Copy,
   ShieldCheck,
 } from "lucide-react";
 
@@ -20,6 +22,7 @@ import {
   normalizePortfolioTicker,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_CATALYST_HORIZON_DAYS = 45;
@@ -40,6 +43,7 @@ export interface PortfolioCatalystHoldingInput {
 
 export type HoldingCatalystEventType = "earnings" | "dividend";
 export type HoldingDividendKind = "ex_dividend" | "dividend";
+export type CatalystRadarFilter = "all" | "earnings" | "dividend" | "urgent";
 
 export interface HoldingCatalystEvent {
   ticker: string;
@@ -577,6 +581,80 @@ function fmtWholeMoney(value: number, prefix: "$" | "HK$"): string {
   return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
 }
 
+function escapeMarkdownTableCell(value: string): string {
+  return value.replaceAll("|", "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+function formatMarkdownCountdown(daysAway: number): string {
+  if (!Number.isFinite(daysAway) || daysAway <= 0) return "Today";
+  return `In ${Math.round(daysAway)}d`;
+}
+
+function formatMarkdownEventType(event: HoldingCatalystEvent): string {
+  if (event.type === "earnings") {
+    if (event.isAmbushRisk && event.isEstimate) {
+      return "Earnings (Est. · ≤14d)";
+    }
+    if (event.isAmbushRisk) {
+      return "Earnings (≤14d)";
+    }
+    if (event.isEstimate) {
+      return "Earnings (Est.)";
+    }
+    return "Earnings";
+  }
+  return event.eventLabel === "Dividend" || event.dividendKind === "dividend"
+    ? "Dividend"
+    : "Ex-Div";
+}
+
+/**
+ * Pure Markdown catalyst brief builder for personal holdings catalysts.
+ * Emits a `# MarketPulse Holdings Catalyst Calendar (YYYY-MM-DD)` heading
+ * followed by a scannable Markdown table with countdown, position value,
+ * illustrative ±8% earnings stakes (`—` for dividends), and stop status.
+ */
+export function buildPortfolioCatalystMarkdown(
+  events: readonly HoldingCatalystEvent[],
+  now?: Date,
+): string {
+  const effectiveNow = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const isoDate = formatHktDateStamp(effectiveNow);
+  const lines: string[] = [
+    `# MarketPulse Holdings Catalyst Calendar (${isoDate})`,
+    "",
+  ];
+
+  if (events.length === 0) {
+    lines.push("_No upcoming holdings catalysts within window._");
+    return lines.join("\n");
+  }
+
+  lines.push(
+    "| Date | Countdown | Ticker | Event | Position | Est. ±8% Stakes | Stop Status |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+  );
+
+  for (const event of events) {
+    const dateCell = escapeMarkdownTableCell(event.date);
+    const countdownCell = formatMarkdownCountdown(event.daysAway);
+    const tickerCell = escapeMarkdownTableCell(event.ticker);
+    const eventCell = escapeMarkdownTableCell(formatMarkdownEventType(event));
+    const positionCell = `${event.shares.toLocaleString("en-US")} sh (${fmtWholeMoney(event.positionValueLocal, event.currencyPrefix)})`;
+    const stakesCell =
+      event.type === "earnings" && event.estimatedMove8PctLocal != null
+        ? `±${fmtWholeMoney(event.estimatedMove8PctLocal, event.currencyPrefix)}`
+        : "—";
+    const stopCell = event.hasStopArmed ? "Stop Armed" : "Unprotected";
+
+    lines.push(
+      `| ${dateCell} | ${countdownCell} | ${tickerCell} | ${eventCell} | ${positionCell} | ${stakesCell} | ${stopCell} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
 export function PortfolioCatalystRadar({
   holdings,
   liveQuotesByTicker,
@@ -588,9 +666,12 @@ export function PortfolioCatalystRadar({
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, PortfolioCatalystCacheEntry>
   >(() => readFreshPortfolioCatalystsSnapshot());
+  const [activeFilter, setActiveFilter] = useState<CatalystRadarFilter>("all");
   const [savedIcs, setSavedIcs] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
 
   const icsTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -600,6 +681,10 @@ export function PortfolioCatalystRadar({
       if (icsTimerRef.current !== null) {
         window.clearTimeout(icsTimerRef.current);
         icsTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -859,7 +944,85 @@ export function PortfolioCatalystRadar({
     );
   }
 
+  const earningsCount = events.filter((event) => event.type === "earnings").length;
+  const dividendCount = events.filter((event) => event.type === "dividend").length;
   const ambushCount = events.filter((event) => event.isAmbushRisk).length;
+
+  const filterChips: Array<{
+    id: CatalystRadarFilter;
+    label: string;
+    count: number;
+  }> = [
+    { id: "all", label: "All", count: events.length },
+    ...(earningsCount > 0
+      ? [{ id: "earnings" as const, label: "Earnings", count: earningsCount }]
+      : []),
+    ...(dividendCount > 0
+      ? [{ id: "dividend" as const, label: "Dividends", count: dividendCount }]
+      : []),
+    ...(ambushCount > 0
+      ? [{ id: "urgent" as const, label: "≤14d Urgent", count: ambushCount }]
+      : []),
+  ];
+
+  // Show filter bar when >= 2 events and at least 2 distinct secondary buckets have items
+  const showFilterBar = events.length >= 2 && filterChips.length - 1 >= 2;
+
+  // Derived active filter: auto-resets to "all" if active bucket empties (zero useEffect setState)
+  const effectiveFilter: CatalystRadarFilter = !showFilterBar
+    ? "all"
+    : activeFilter === "earnings" && earningsCount === 0
+      ? "all"
+      : activeFilter === "dividend" && dividendCount === 0
+        ? "all"
+        : activeFilter === "urgent" && ambushCount === 0
+          ? "all"
+          : activeFilter;
+
+  const visibleEvents =
+    effectiveFilter === "earnings"
+      ? events.filter((event) => event.type === "earnings")
+      : effectiveFilter === "dividend"
+        ? events.filter((event) => event.type === "dividend")
+        : effectiveFilter === "urgent"
+          ? events.filter((event) => event.isAmbushRisk)
+          : events;
+
+  function handleSelectFilter(nextFilter: CatalystRadarFilter) {
+    if (nextFilter === effectiveFilter) {
+      if (activeFilter !== nextFilter) {
+        setActiveFilter(nextFilter);
+      }
+      return;
+    }
+    setActiveFilter(nextFilter);
+    playDeskSound("tick");
+  }
+
+  async function handleCopyBrief() {
+    if (visibleEvents.length === 0) return;
+    const markdown = buildPortfolioCatalystMarkdown(visibleEvents, now);
+    playDeskSound("tick");
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!mountedRef.current || !copied) return;
+    setCopiedBrief(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedBrief(false);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }
 
   function handleExportIcs() {
     if (events.length === 0) return;
@@ -940,14 +1103,48 @@ export function PortfolioCatalystRadar({
           </div>
         </div>
 
-        {/* 1-Click RFC-5545 .ics Export */}
-        <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 items-center">
+        {/* 1-Click Copy Brief (.md) & RFC-5545 .ics Export */}
+        <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="catalyst-radar-copy-btn"
+            onClick={() => void handleCopyBrief()}
+            title="Copy visible holdings catalyst calendar as Markdown table"
+            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              copiedBrief
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedBrief ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied brief</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Brief</span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             data-testid="portfolio-catalyst-ics-btn"
             onClick={handleExportIcs}
             title="Download RFC-5545 Calendar (.ics) with 08:30 HKT morning reminders for your holdings catalysts"
-            className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             style={
               savedIcs
                 ? {
@@ -975,9 +1172,41 @@ export function PortfolioCatalystRadar({
         </div>
       </div>
 
+      {/* Compact Catalyst Filter Chips */}
+      {showFilterBar && (
+        <div
+          data-testid="catalyst-radar-filter-bar"
+          role="group"
+          aria-label="Filter holdings catalysts"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {filterChips.map((chip) => {
+            const isActive = effectiveFilter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                data-testid={`catalyst-filter-${chip.id}`}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                onClick={() => handleSelectFilter(chip.id)}
+                className={cn(
+                  "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                )}
+              >
+                {chip.label} ({chip.count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Per-Event Crisp Rows */}
       <div className="space-y-2">
-        {events.map((event) => {
+        {visibleEvents.map((event) => {
           const isEarnings = event.type === "earnings";
           const showArmStop = !event.hasStopArmed && typeof onArmStop === "function";
           const isFirstArmForTicker =

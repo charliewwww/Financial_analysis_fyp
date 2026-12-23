@@ -1,7 +1,16 @@
-import type { PortfolioCurrency } from "@/lib/portfolio-store";
+import type {
+  HoldingThesisTag,
+  PortfolioCurrency,
+} from "@/lib/portfolio-store";
 
 export const PORTFOLIO_CSV_HEADER =
   "ticker,market,currency,shares,avg_cost,stop_price,notes";
+
+export const PORTFOLIO_CSV_HEADER_WITH_THESIS =
+  "ticker,market,currency,shares,avg_cost,stop_price,notes,thesis_tag";
+
+export const PORTFOLIO_CSV_TEMPLATE_FILENAME =
+  "marketpulse-portfolio-template.csv";
 
 export type PortfolioCsvMarket = "hk" | "us";
 
@@ -12,9 +21,12 @@ export interface PortfolioCsvHoldingInput {
   currency?: PortfolioCurrency;
   market?: PortfolioCsvMarket;
   stopPrice?: number | null;
+  thesisTag?: HoldingThesisTag | string | null;
+  thesisNote?: string;
   note?: string;
   notes?: string;
   holding?: {
+    thesisTag?: HoldingThesisTag | string | null;
     note?: string;
   };
 }
@@ -26,6 +38,7 @@ export interface ParsedCsvHolding {
   shares: number;
   avgCost: number;
   stopPrice?: number;
+  thesisTag?: HoldingThesisTag;
   notes?: string;
 }
 
@@ -44,6 +57,27 @@ export interface NormalizedCsvTicker {
 }
 
 const UTF8_BOM = "\uFEFF";
+
+const THESIS_TAG_BY_LOWER: Readonly<Record<string, HoldingThesisTag>> = {
+  compounder: "Compounder",
+  swing: "Swing",
+  dividend: "Dividend",
+  turnaround: "Turnaround",
+  hedge: "Hedge",
+};
+
+/**
+ * Case-insensitively normalizes a Buy-Thesis Tag cell into one of the 5
+ * supported canonical tags. Unknown or blank values are ignored cleanly.
+ */
+export function normalizeCsvThesisTag(
+  raw: unknown,
+): HoldingThesisTag | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return undefined;
+  return THESIS_TAG_BY_LOWER[cleaned];
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -207,13 +241,20 @@ export function normalizeCsvTicker(
 /**
  * Builds an RFC-4180 compliant, UTF-8 BOM-safe CSV export of portfolio holdings
  * (plus optional idle cash rows when balances are non-zero).
+ *
+ * Preserves the exact 7-column `PORTFOLIO_CSV_HEADER` when no holdings carry a
+ * buy-thesis tag, and appends the optional 8th `thesis_tag` column cleanly
+ * whenever any exported holding has a valid buy-thesis tag.
  */
 export function buildPortfolioHoldingsCsv(
   holdings: readonly PortfolioCsvHoldingInput[],
   idleCashHkd = 0,
   idleCashUsd = 0,
 ): string {
-  const lines: string[] = [PORTFOLIO_CSV_HEADER];
+  const validHoldings: Array<{
+    item: PortfolioCsvHoldingInput;
+    thesisTag?: HoldingThesisTag;
+  }> = [];
 
   for (const item of holdings) {
     if (
@@ -227,6 +268,23 @@ export function buildPortfolioHoldingsCsv(
       continue;
     }
 
+    const thesisTag = normalizeCsvThesisTag(
+      item.thesisTag ?? item.holding?.thesisTag,
+    );
+    validHoldings.push({ item, thesisTag });
+  }
+
+  const includeThesisTagColumn = validHoldings.some(
+    (entry) => entry.thesisTag !== undefined,
+  );
+
+  const lines: string[] = [
+    includeThesisTagColumn
+      ? PORTFOLIO_CSV_HEADER_WITH_THESIS
+      : PORTFOLIO_CSV_HEADER,
+  ];
+
+  for (const { item, thesisTag } of validHoldings) {
     const normalized = normalizeCsvTicker(
       item.ticker,
       item.market,
@@ -251,6 +309,7 @@ export function buildPortfolioHoldingsCsv(
 
     const noteText = (
       item.notes ??
+      item.thesisNote ??
       item.note ??
       item.holding?.note ??
       ""
@@ -258,7 +317,7 @@ export function buildPortfolioHoldingsCsv(
       .replace(/\s+/g, " ")
       .trim();
 
-    const row = [
+    const rowCells = [
       escapeCsvField(ticker),
       escapeCsvField(market),
       escapeCsvField(currency),
@@ -266,9 +325,10 @@ export function buildPortfolioHoldingsCsv(
       escapeCsvField(formatPriceCell(item.avgCost)),
       escapeCsvField(stopPriceCell),
       escapeCsvField(noteText),
-    ].join(",");
+      ...(includeThesisTagColumn ? [escapeCsvField(thesisTag ?? "")] : []),
+    ];
 
-    lines.push(row);
+    lines.push(rowCells.join(","));
   }
 
   if (Number.isFinite(idleCashHkd) && idleCashHkd > 0) {
@@ -281,6 +341,7 @@ export function buildPortfolioHoldingsCsv(
         "1.00",
         "",
         "Idle HKD cash",
+        ...(includeThesisTagColumn ? [""] : []),
       ].join(","),
     );
   }
@@ -295,11 +356,102 @@ export function buildPortfolioHoldingsCsv(
         "1.00",
         "",
         "Idle USD cash",
+        ...(includeThesisTagColumn ? [""] : []),
       ].join(","),
     );
   }
 
   return `${UTF8_BOM}${lines.join("\r\n")}`;
+}
+
+export const buildPortfolioCsv = buildPortfolioHoldingsCsv;
+
+const SAMPLE_PORTFOLIO_CSV_TEMPLATE_ROWS: readonly PortfolioCsvHoldingInput[] = [
+  {
+    ticker: "0700.HK",
+    market: "hk",
+    currency: "HKD",
+    shares: 200,
+    avgCost: 352.0,
+    stopPrice: 318.0,
+    thesisTag: "Compounder",
+    notes: "Core HKEX cash-flow & gaming moat (2 board lots)",
+  },
+  {
+    ticker: "1299.HK",
+    market: "hk",
+    currency: "HKD",
+    shares: 1000,
+    avgCost: 68.5,
+    stopPrice: 62.0,
+    thesisTag: "Dividend",
+    notes: "Defensive HK/Asia insurance anchor (5 board lots)",
+  },
+  {
+    ticker: "NVDA",
+    market: "us",
+    currency: "USD",
+    shares: 15,
+    avgCost: 136.5,
+    stopPrice: 124.0,
+    thesisTag: "Swing",
+    notes: "AI compute leader & datacenter capex momentum",
+  },
+  {
+    ticker: "MSFT",
+    market: "us",
+    currency: "USD",
+    shares: 10,
+    avgCost: 438.0,
+    stopPrice: 410.0,
+    thesisTag: "Compounder",
+    notes: "Enterprise cloud & Copilot margin compounder",
+  },
+];
+
+/**
+ * Builds a ready-to-fill RFC-4180 UTF-8 BOM CSV template featuring authentic
+ * HKEX board lots (`0700.HK`, `1299.HK`) and US holdings (`NVDA`, `MSFT`) with
+ * stops, buy-thesis tags, and anti-panic notes.
+ */
+export function buildSamplePortfolioCsvTemplate(): string {
+  return buildPortfolioHoldingsCsv(SAMPLE_PORTFOLIO_CSV_TEMPLATE_ROWS);
+}
+
+/**
+ * Triggers a 1-click browser download of the ready-to-fill HKEX + US CSV
+ * template (`marketpulse-portfolio-template.csv`). Returns `true` when the
+ * browser download was initiated cleanly, or `false` in non-browser/SSR contexts.
+ */
+export function downloadSamplePortfolioCsvTemplate(): boolean {
+  const csv = buildSamplePortfolioCsvTemplate();
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return false;
+  }
+
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", PORTFOLIO_CSV_TEMPLATE_FILENAME);
+  link.style.display = "none";
+  document.body.appendChild(link);
+  try {
+    link.click();
+    return true;
+  } finally {
+    if (link.parentNode) {
+      link.parentNode.removeChild(link);
+    }
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }
 }
 
 /**
@@ -489,11 +641,24 @@ const STOP_HEADER_PRIORITY: readonly string[] = [
 const NOTES_HEADER_PRIORITY: readonly string[] = [
   "notes",
   "note",
+  "thesis note",
   "memo",
   "remark",
   "remarks",
   "備註",
   "备注",
+];
+
+const THESIS_TAG_HEADER_PRIORITY: readonly string[] = [
+  "thesis tag",
+  "thesis",
+  "tag",
+  "strategy",
+  "buy thesis",
+  "投資邏輯",
+  "投资逻辑",
+  "標籤",
+  "标签",
 ];
 
 const MARKET_HEADER_PRIORITY: readonly string[] = [
@@ -527,6 +692,7 @@ interface ColumnMap {
   avgCost: number;
   stop: number;
   notes: number;
+  thesisTag: number;
   market: number;
   currency: number;
   hasHeader: boolean;
@@ -539,6 +705,7 @@ function resolveColumns(firstRow: readonly string[]): ColumnMap {
   const avgCost = findHeaderColumn(normalized, AVG_COST_HEADER_PRIORITY);
   const stop = findHeaderColumn(normalized, STOP_HEADER_PRIORITY);
   const notes = findHeaderColumn(normalized, NOTES_HEADER_PRIORITY);
+  const thesisTag = findHeaderColumn(normalized, THESIS_TAG_HEADER_PRIORITY);
   const market = findHeaderColumn(normalized, MARKET_HEADER_PRIORITY);
   const currency = findHeaderColumn(normalized, CURRENCY_HEADER_PRIORITY);
 
@@ -552,6 +719,7 @@ function resolveColumns(firstRow: readonly string[]): ColumnMap {
       avgCost,
       stop,
       notes,
+      thesisTag,
       market,
       currency,
       hasHeader: true,
@@ -559,7 +727,7 @@ function resolveColumns(firstRow: readonly string[]): ColumnMap {
   }
 
   // Headerless quick-paste support:
-  // 1) MarketPulse 7-col layout: ticker, market, currency, shares, avg_cost, stop_price, notes
+  // 1) MarketPulse 7/8-col layout: ticker, market, currency, shares, avg_cost, stop_price, notes[, thesis_tag]
   const col1 = (firstRow[1] ?? "").trim().toLowerCase();
   const col2 = (firstRow[2] ?? "").trim().toUpperCase();
   if (
@@ -575,17 +743,19 @@ function resolveColumns(firstRow: readonly string[]): ColumnMap {
       avgCost: 4,
       stop: 5,
       notes: 6,
+      thesisTag: 7,
       hasHeader: false,
     };
   }
 
-  // 2) Compact quick-paste layout: ticker, shares, avg_cost[, stop_price[, notes]]
+  // 2) Compact quick-paste layout: ticker, shares, avg_cost[, stop_price[, notes[, thesis_tag]]]
   return {
     ticker: 0,
     shares: 1,
     avgCost: 2,
     stop: 3,
     notes: 4,
+    thesisTag: 5,
     market: -1,
     currency: -1,
     hasHeader: false,
@@ -673,6 +843,8 @@ export function parsePortfolioHoldingsCsv(
     const rawAvgCost = cells[columns.avgCost];
     const rawStop = columns.stop >= 0 ? cells[columns.stop] : undefined;
     const rawNotes = columns.notes >= 0 ? cells[columns.notes] : undefined;
+    const rawThesisTag =
+      columns.thesisTag >= 0 ? cells[columns.thesisTag] : undefined;
     const rawMarket = columns.market >= 0 ? cells[columns.market] : undefined;
     const rawCurrency =
       columns.currency >= 0 ? cells[columns.currency] : undefined;
@@ -723,6 +895,8 @@ export function parsePortfolioHoldingsCsv(
     const stopPrice =
       parsedStop != null && parsedStop > 0 ? round2(parsedStop) : undefined;
 
+    const thesisTag = normalizeCsvThesisTag(rawThesisTag);
+
     const cleanedNotes =
       typeof rawNotes === "string"
         ? rawNotes.replace(/\s+/g, " ").trim().slice(0, 160)
@@ -735,6 +909,7 @@ export function parsePortfolioHoldingsCsv(
       shares: round2(shares),
       avgCost: round2(avgCost),
       ...(stopPrice != null ? { stopPrice } : {}),
+      ...(thesisTag ? { thesisTag } : {}),
       ...(cleanedNotes ? { notes: cleanedNotes } : {}),
     };
 
@@ -750,3 +925,5 @@ export function parsePortfolioHoldingsCsv(
     ...(idleCashUsd !== undefined ? { idleCashUsd } : {}),
   };
 }
+
+export const parsePortfolioCsv = parsePortfolioHoldingsCsv;

@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceBackupCard } from "@/components/WorkspaceBackupCard";
 import * as api from "@/lib/api";
 import {
+  GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY,
   resetGuidedDemoWorkspace,
   seedGuidedHkUsDemoWorkspace,
 } from "@/lib/demo-workspace-seed";
@@ -80,10 +81,19 @@ import {
   COMMUTE_ROUTINE_CHANGE_EVENT,
   COMMUTE_ROUTINE_STORAGE_KEY,
   createWorkspaceBackupSnapshot,
+  DESK_WEIGHTS_CHANGE_EVENT,
+  DESK_WEIGHTS_STORAGE_KEY,
   downloadWorkspaceBackupJson,
+  readLastBackupTimestamp,
+  readStoredDeskWeights,
+  recordLastBackupTimestamp,
   restoreWorkspaceBackupSnapshot,
+  useLastBackupTimestamp,
+  useStoredDeskWeights,
   validateAndParseWorkspaceBackup,
   WORKSPACE_BACKUP_SCHEMA_VERSION,
+  WORKSPACE_LAST_BACKUP_EVENT,
+  WORKSPACE_LAST_BACKUP_KEY,
   workspaceBackupFilename,
 } from "@/lib/workspace-backup";
 
@@ -206,6 +216,7 @@ describe("workspace-backup engine (create, filename, download, validate)", () =>
       pinnedTickers: 2,
       tickerNotes: 3,
       riskCustomized: true,
+      hasCustomDeskWeights: false,
     });
 
     expect(snapshot.stores.portfolio.holdings).toHaveLength(4);
@@ -281,6 +292,7 @@ describe("workspace-backup engine (create, filename, download, validate)", () =>
         pinnedTickers: 2,
         tickerNotes: 3,
         riskCustomized: true,
+        hasCustomDeskWeights: false,
       });
     }
 
@@ -477,6 +489,7 @@ describe("full round-trip backup -> wipe -> atomic restore across all 8 stores &
           pinnedTickers: 2,
           tickerNotes: 3,
           riskCustomized: true,
+          hasCustomDeskWeights: false,
         });
       });
 
@@ -594,6 +607,7 @@ describe("full round-trip backup -> wipe -> atomic restore across all 8 stores &
       pinnedTickers: 0,
       tickerNotes: 0,
       riskCustomized: true,
+      hasCustomDeskWeights: false,
     });
 
     const restoredLegacyCounts = restoreWorkspaceBackupSnapshot(
@@ -973,5 +987,419 @@ describe("ProfilePage integration & Next.js 16 export compliance", () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
+  });
+});
+
+// ── 5. Cycle 97 Track 97A: 9th Store (deskWeights), Freshness Telemetry & Demo Snapshot ──
+
+function DeskWeightsAndTelemetryProbe() {
+  const weights = useStoredDeskWeights();
+  const lastBackup = useLastBackupTimestamp();
+
+  return (
+    <div data-testid="cycle97-hook-probe">
+      <span data-testid="probe-desk-weights">
+        {weights ? JSON.stringify(weights) : "null"}
+      </span>
+      <span data-testid="probe-last-backup">{lastBackup ?? "never"}</span>
+    </div>
+  );
+}
+
+describe("Cycle 97 Track 97A: 9-store backup (deskWeights), freshness telemetry pill & demo protection", () => {
+  it("exports, validates, restores atomically with DESK_WEIGHTS_CHANGE_EVENT, rolls back on quota failure, and reflects Custom Weights live in WorkspaceBackupCard", () => {
+    const fixedNow = new Date("2026-12-23T11:30:00.000Z");
+
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const customWeights = {
+      supply_chain: 1.5,
+      momentum: 0.75,
+      value: 1.25,
+      risk: 2.0,
+      preset: "custom" as const,
+    };
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(customWeights),
+    );
+    window.localStorage.setItem(
+      LLM_CREDS_STORAGE_KEY,
+      JSON.stringify({ apiKey: "sk-never-include-in-9-store-backup" }),
+    );
+
+    const { snapshot, counts } = createWorkspaceBackupSnapshot(fixedNow);
+    expect(snapshot.stores.deskWeights).toEqual(customWeights);
+    expect(counts.hasCustomDeskWeights).toBe(true);
+    expect(JSON.stringify(snapshot)).not.toContain(
+      "sk-never-include-in-9-store-backup",
+    );
+
+    // Schema validation accepts valid 9-store payload + rejects invalid deskWeights shapes
+    const validRes = validateAndParseWorkspaceBackup(JSON.stringify(snapshot));
+    expect(validRes.ok).toBe(true);
+    if (validRes.ok) {
+      expect(validRes.snapshot.stores.deskWeights).toEqual(customWeights);
+      expect(validRes.summary.hasCustomDeskWeights).toBe(true);
+    }
+
+    const badDeskWeightsArray = validateAndParseWorkspaceBackup(
+      JSON.stringify({
+        ...snapshot,
+        stores: { ...snapshot.stores, deskWeights: [1, 1, 1, 2] },
+      }),
+    );
+    expect(badDeskWeightsArray.ok).toBe(false);
+    if (!badDeskWeightsArray.ok) {
+      expect(badDeskWeightsArray.error).toMatch(/deskWeights/);
+    }
+
+    const badDeskWeightsFields = validateAndParseWorkspaceBackup(
+      JSON.stringify({
+        ...snapshot,
+        stores: {
+          ...snapshot.stores,
+          deskWeights: { supply_chain: "high", momentum: 1, value: 1, risk: 1 },
+        },
+      }),
+    );
+    expect(badDeskWeightsFields.ok).toBe(false);
+    if (!badDeskWeightsFields.ok) {
+      expect(badDeskWeightsFields.error).toMatch(/deskWeights/);
+    }
+
+    // Mount WorkspaceBackupCard + live hook probe, verify live "Custom Weights" summary
+    const { unmount } = render(
+      <>
+        <WorkspaceBackupCard now={fixedNow} />
+        <DeskWeightsAndTelemetryProbe />
+      </>,
+    );
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes · Custom Weights",
+    );
+    expect(screen.getByTestId("probe-desk-weights")).toHaveTextContent(
+      JSON.stringify(customWeights),
+    );
+
+    // Wipe everything & restore 9-store backup -> DESK_WEIGHTS_CHANGE_EVENT fires & live hooks sync
+    act(() => {
+      resetAllPersonalStores();
+      window.dispatchEvent(new Event(DESK_WEIGHTS_CHANGE_EVENT));
+    });
+    expect(screen.getByTestId("probe-desk-weights")).toHaveTextContent("null");
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "0 holdings · 0 trades · 0 streak days · 0 alerts",
+    );
+
+    const deskWeightEvents: Event[] = [];
+    const onDeskWeightsChange = (e: Event) => deskWeightEvents.push(e);
+    window.addEventListener(DESK_WEIGHTS_CHANGE_EVENT, onDeskWeightsChange);
+
+    try {
+      act(() => {
+        const restored = restoreWorkspaceBackupSnapshot(snapshot);
+        expect(restored.hasCustomDeskWeights).toBe(true);
+      });
+
+      expect(deskWeightEvents.length).toBeGreaterThanOrEqual(1);
+      expect(readStoredDeskWeights()).toEqual(customWeights);
+      expect(screen.getByTestId("probe-desk-weights")).toHaveTextContent(
+        JSON.stringify(customWeights),
+      );
+      expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+        "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes · Custom Weights",
+      );
+    } finally {
+      window.removeEventListener(
+        DESK_WEIGHTS_CHANGE_EVENT,
+        onDeskWeightsChange,
+      );
+      unmount();
+    }
+
+    // Atomic rollback if writing marketpulse-desk-weights-v1 fails (e.g. QuotaExceededError)
+    const preRollbackWeights = {
+      supply_chain: 1.0,
+      momentum: 1.0,
+      value: 1.0,
+      risk: 2.0,
+      preset: "risk_first" as const,
+    };
+    resetAllPersonalStores();
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(preRollbackWeights),
+    );
+
+    const origSetItem = Storage.prototype.setItem;
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key === DESK_WEIGHTS_STORAGE_KEY) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        return origSetItem.call(this, key, value);
+      });
+
+    try {
+      expect(() => restoreWorkspaceBackupSnapshot(snapshot)).toThrow(
+        /Quota exceeded/i,
+      );
+      // Portfolio and deskWeights rolled back atomically to pre-restore state
+      expect(getPortfolioState().holdings).toHaveLength(0);
+      expect(readStoredDeskWeights()).toEqual(preRollbackWeights);
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it("maintains 100% backward compatibility with legacy 8-store backups omitting deskWeights while restoring explicit null deskWeights cleanly", () => {
+    const fixedNow = new Date("2026-12-23T12:00:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const { snapshot: snapshotWithoutWeights } =
+      createWorkspaceBackupSnapshot(fixedNow);
+    expect(snapshotWithoutWeights.stores.deskWeights).toBeNull();
+
+    // Emulate an older 8-store backup JSON (has pinnedTickers + tickerNotes, omits deskWeights)
+    const { deskWeights: _omittedDeskWeights, ...legacy8Stores } =
+      snapshotWithoutWeights.stores;
+    void _omittedDeskWeights;
+    const legacy8Json = JSON.stringify({
+      schemaVersion: 1,
+      exportedAt: snapshotWithoutWeights.exportedAt,
+      app: "MarketPulse",
+      stores: legacy8Stores,
+    });
+
+    // Clear workspace, then set pre-existing local custom desk weights
+    resetAllPersonalStores();
+    const localWeights = {
+      supply_chain: 1.75,
+      momentum: 1.0,
+      value: 0.75,
+      risk: 1.5,
+      preset: "custom" as const,
+    };
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(localWeights),
+    );
+
+    const parsedLegacy8 = validateAndParseWorkspaceBackup(legacy8Json);
+    expect(parsedLegacy8.ok).toBe(true);
+    if (!parsedLegacy8.ok) return;
+    expect(parsedLegacy8.snapshot.stores.deskWeights).toBeUndefined();
+    expect(parsedLegacy8.summary.hasCustomDeskWeights).toBe(false);
+
+    // Restoring legacy 8-store backup restores all 8 stores and leaves local deskWeights untouched
+    restoreWorkspaceBackupSnapshot(parsedLegacy8.snapshot);
+    expect(getPortfolioState().holdings).toHaveLength(4);
+    expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(readTickerNotes()).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
+    expect(readStoredDeskWeights()).toEqual(localWeights);
+
+    // Restoring a 9-store backup with explicit deskWeights: null clears local deskWeights back to default
+    restoreWorkspaceBackupSnapshot(snapshotWithoutWeights);
+    expect(readStoredDeskWeights()).toBeNull();
+    expect(window.localStorage.getItem(DESK_WEIGHTS_STORAGE_KEY)).toBeNull();
+  });
+
+  it("tracks last-backup freshness telemetry and flips workspace-last-backup-badge live from Not backed up yet -> Last backed up on Export JSON click with zero .al-glass", () => {
+    const fixedNow = new Date("2026-12-23T09:45:00.000Z");
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-telemetry-export");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const backupEvents: Event[] = [];
+    const onLastBackupChange = (e: Event) => backupEvents.push(e);
+    window.addEventListener(WORKSPACE_LAST_BACKUP_EVENT, onLastBackupChange);
+
+    try {
+      expect(readLastBackupTimestamp()).toBeNull();
+
+      render(
+        <>
+          <WorkspaceBackupCard now={fixedNow} />
+          <DeskWeightsAndTelemetryProbe />
+        </>,
+      );
+
+      // 1. Fresh empty workspace: calm muted "Not backed up yet" badge
+      const badge = screen.getByTestId("workspace-last-backup-badge");
+      expect(badge).toHaveAttribute("data-backup-state", "empty");
+      expect(badge).toHaveTextContent("Not backed up yet");
+      expect(badge.className).not.toContain("bg-[#fef9eb]");
+      expect(screen.getByTestId("probe-last-backup")).toHaveTextContent(
+        "never",
+      );
+
+      // 2. Adding holdings/trades/notes upgrades "Not backed up yet" to high-contrast brushed-gold/amber hint
+      act(() => {
+        upsertPortfolioHolding({
+          ticker: "0700.HK",
+          shares: 100,
+          avgCost: 380,
+          currency: "HKD",
+        });
+      });
+
+      expect(badge).toHaveAttribute("data-backup-state", "unbacked-data");
+      expect(badge).toHaveTextContent("Not backed up yet");
+      expect(badge.className).toContain("bg-[#fef9eb]");
+      expect(badge.className).toContain("text-[#7c5a00]");
+      expect(badge.className).toContain("dark:bg-[#241d0c]");
+      expect(badge.className).toContain("dark:text-[#f5d57a]");
+      expect(badge.className).toContain("border-[var(--al-gold)]");
+
+      // 3. Clicking Export JSON records timestamp & live-flips badge to emerald "Last backed up · 2026-12-23"
+      act(() => {
+        fireEvent.click(screen.getByTestId("workspace-backup-export-btn"));
+      });
+
+      expect(backupEvents.length).toBeGreaterThanOrEqual(1);
+      expect(window.localStorage.getItem(WORKSPACE_LAST_BACKUP_KEY)).toBe(
+        "2026-12-23T09:45:00.000Z",
+      );
+      expect(readLastBackupTimestamp()).toBe("2026-12-23T09:45:00.000Z");
+      expect(screen.getByTestId("probe-last-backup")).toHaveTextContent(
+        "2026-12-23T09:45:00.000Z",
+      );
+
+      expect(badge).toHaveAttribute("data-backup-state", "backed-up");
+      expect(badge).toHaveTextContent("Last backed up · 2026-12-23");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Last exported 2026-12-23 (2026-12-23T09:45:00.000Z)",
+      );
+      // Zero duplicate literal "✓" beside Lucide <Check /> icon
+      expect(badge.textContent).not.toContain("✓");
+      expect(badge.className).toContain("bg-emerald-50");
+      expect(badge.className).toContain("dark:bg-[#0f2922]");
+
+      // Zero .al-glass / backdrop-blur anywhere on the card
+      const card = screen.getByTestId("workspace-backup-card");
+      expect(card.className).not.toContain("al-glass");
+      expect(card.innerHTML).not.toContain("al-glass");
+      expect(card.innerHTML).not.toContain("backdrop-blur");
+
+      // Direct helper updates timestamp live as well
+      act(() => {
+        const laterIso = recordLastBackupTimestamp(
+          new Date("2026-12-25T14:00:00.000Z"),
+        );
+        expect(laterIso).toBe("2026-12-25T14:00:00.000Z");
+      });
+      expect(badge).toHaveTextContent("Last backed up · 2026-12-25");
+
+      // Corrupt storage value degrades gracefully to null / Not backed up yet
+      act(() => {
+        window.localStorage.setItem(
+          WORKSPACE_LAST_BACKUP_KEY,
+          "not-a-valid-date",
+        );
+        window.dispatchEvent(new Event(WORKSPACE_LAST_BACKUP_EVENT));
+      });
+      expect(readLastBackupTimestamp()).toBeNull();
+      expect(badge).toHaveTextContent("Not backed up yet");
+    } finally {
+      window.removeEventListener(
+        WORKSPACE_LAST_BACKUP_EVENT,
+        onLastBackupChange,
+      );
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("snapshots pre-existing marketpulse-desk-weights-v1 across Guided Demo activation & idempotent re-seeding and restores it cleanly on Reset Demo", () => {
+    const fixedNow = new Date("2026-12-23T13:00:00.000Z");
+    const preDemoWeights = {
+      supply_chain: 1.75,
+      momentum: 0.75,
+      value: 1.25,
+      risk: 2.0,
+      preset: "custom" as const,
+    };
+
+    // 1. User has pre-existing custom desk weights before activating Guided Demo
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(preDemoWeights),
+    );
+    expect(readStoredDeskWeights()).toEqual(preDemoWeights);
+
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    // Demo clears active desk weights to defaults while preserving snapshot
+    expect(readStoredDeskWeights()).toBeNull();
+    expect(
+      window.localStorage.getItem(GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY),
+    ).not.toBeNull();
+
+    // User tweaks weights during demo & triggers idempotent re-seed -> must NOT clobber pre-demo snapshot
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify({
+        supply_chain: 0.5,
+        momentum: 2.0,
+        value: 0.5,
+        risk: 0.5,
+        preset: "custom",
+      }),
+    );
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    expect(readStoredDeskWeights()).toBeNull();
+
+    // Reset Demo restores exact pre-demo weights and removes temporary backup key
+    const restoredEvents: Event[] = [];
+    const onRestored = (e: Event) => restoredEvents.push(e);
+    window.addEventListener(DESK_WEIGHTS_CHANGE_EVENT, onRestored);
+    try {
+      resetGuidedDemoWorkspace();
+      expect(restoredEvents.length).toBeGreaterThanOrEqual(1);
+      expect(readStoredDeskWeights()).toEqual(preDemoWeights);
+      expect(
+        window.localStorage.getItem(GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY),
+      ).toBeNull();
+    } finally {
+      window.removeEventListener(DESK_WEIGHTS_CHANGE_EVENT, onRestored);
+    }
+
+    // 2. Starting from empty weights: mid-demo tweaks are cleanly wiped on Reset Demo
+    window.localStorage.removeItem(DESK_WEIGHTS_STORAGE_KEY);
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify({
+        supply_chain: 1.0,
+        momentum: 1.0,
+        value: 1.0,
+        risk: 2.0,
+        preset: "risk_first",
+      }),
+    );
+    expect(readStoredDeskWeights()?.preset).toBe("risk_first");
+
+    resetGuidedDemoWorkspace();
+    expect(readStoredDeskWeights()).toBeNull();
+    expect(window.localStorage.getItem(DESK_WEIGHTS_STORAGE_KEY)).toBeNull();
+    expect(
+      window.localStorage.getItem(GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY),
+    ).toBeNull();
   });
 });

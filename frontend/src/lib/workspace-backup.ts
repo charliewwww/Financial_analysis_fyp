@@ -1,5 +1,7 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
+
 import {
   DISCIPLINE_STREAK_EVENT,
   DISCIPLINE_STREAK_STORAGE_KEY,
@@ -65,6 +67,26 @@ export const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
 export const COMMUTE_ROUTINE_CHANGE_EVENT =
   "marketpulse-commute-routine-change";
 
+export const DESK_WEIGHTS_STORAGE_KEY = "marketpulse-desk-weights-v1";
+export const DESK_WEIGHTS_CHANGE_EVENT = "marketpulse-desk-weights-change";
+
+export const WORKSPACE_LAST_BACKUP_KEY = "marketpulse-last-backup-at-v1";
+export const WORKSPACE_LAST_BACKUP_EVENT = "marketpulse-last-backup-change";
+
+export type WorkspaceDeskWeightPreset =
+  | "equal"
+  | "risk_first"
+  | "accuracy"
+  | "custom";
+
+export interface WorkspaceDeskWeights {
+  supply_chain: number;
+  momentum: number;
+  value: number;
+  risk: number;
+  preset: WorkspaceDeskWeightPreset;
+}
+
 export interface WorkspaceCommuteRoutine {
   post_us_close: boolean;
   hkex_lunch: boolean;
@@ -87,6 +109,7 @@ export interface WorkspaceBackupStores {
   commuteRoutine?: WorkspaceCommuteRoutine;
   pinnedTickers?: string[];
   tickerNotes?: Record<string, TickerNoteEntry>;
+  deskWeights?: WorkspaceDeskWeights | null;
 }
 
 export interface WorkspaceBackupSnapshot {
@@ -96,6 +119,8 @@ export interface WorkspaceBackupSnapshot {
   stores: WorkspaceBackupStores;
 }
 
+export type WorkspaceBackupPayload = WorkspaceBackupSnapshot;
+
 export interface WorkspaceBackupCounts {
   holdings: number;
   trades: number;
@@ -104,6 +129,7 @@ export interface WorkspaceBackupCounts {
   pinnedTickers: number;
   tickerNotes: number;
   riskCustomized: boolean;
+  hasCustomDeskWeights: boolean;
 }
 
 export interface CreatedWorkspaceBackup {
@@ -599,6 +625,250 @@ function sanitizePinnedTickers(raw: unknown): string[] {
   return out;
 }
 
+function clampDeskWeight(value: number): number {
+  const clamped = Math.max(0.5, Math.min(2.0, value));
+  return Math.round(clamped * 4) / 4;
+}
+
+function deskWeightsEqual(
+  a: Pick<WorkspaceDeskWeights, "supply_chain" | "momentum" | "value" | "risk">,
+  b: Pick<WorkspaceDeskWeights, "supply_chain" | "momentum" | "value" | "risk">,
+): boolean {
+  return (
+    Math.abs(a.supply_chain - b.supply_chain) < 1e-6 &&
+    Math.abs(a.momentum - b.momentum) < 1e-6 &&
+    Math.abs(a.value - b.value) < 1e-6 &&
+    Math.abs(a.risk - b.risk) < 1e-6
+  );
+}
+
+const EQUAL_DESK_WEIGHTS = Object.freeze({
+  supply_chain: 1.0,
+  momentum: 1.0,
+  value: 1.0,
+  risk: 1.0,
+});
+
+const RISK_FIRST_DESK_WEIGHTS = Object.freeze({
+  supply_chain: 1.0,
+  momentum: 1.0,
+  value: 1.0,
+  risk: 2.0,
+});
+
+/**
+ * Validates and normalizes persisted `/agents` specialist desk weights
+ * (`marketpulse-desk-weights-v1`), supporting both flat `{ supply_chain, momentum, value, risk, preset }`
+ * and nested `{ weights: { ... }, preset }` payloads. Returns `null` when missing or invalid.
+ */
+export function sanitizeDeskWeights(raw: unknown): WorkspaceDeskWeights | null {
+  if (!isPlainObject(raw)) return null;
+
+  const candidate = isPlainObject(raw.weights) ? raw.weights : raw;
+  const sc = candidate.supply_chain;
+  const mom = candidate.momentum;
+  const val = candidate.value;
+  const risk = candidate.risk;
+
+  if (
+    !isFiniteNumber(sc) ||
+    !isFiniteNumber(mom) ||
+    !isFiniteNumber(val) ||
+    !isFiniteNumber(risk)
+  ) {
+    return null;
+  }
+
+  const weights = {
+    supply_chain: clampDeskWeight(sc),
+    momentum: clampDeskWeight(mom),
+    value: clampDeskWeight(val),
+    risk: clampDeskWeight(risk),
+  };
+
+  const rawPreset = raw.preset;
+  let preset: WorkspaceDeskWeightPreset = "custom";
+  if (rawPreset === "equal" && deskWeightsEqual(weights, EQUAL_DESK_WEIGHTS)) {
+    preset = "equal";
+  } else if (
+    rawPreset === "risk_first" &&
+    deskWeightsEqual(weights, RISK_FIRST_DESK_WEIGHTS)
+  ) {
+    preset = "risk_first";
+  } else if (rawPreset === "accuracy") {
+    preset = "accuracy";
+  } else if (deskWeightsEqual(weights, EQUAL_DESK_WEIGHTS)) {
+    preset = "equal";
+  } else if (deskWeightsEqual(weights, RISK_FIRST_DESK_WEIGHTS)) {
+    preset = "risk_first";
+  }
+
+  return {
+    ...weights,
+    preset,
+  };
+}
+
+let cachedDeskWeightsRaw: string | null | undefined = undefined;
+let cachedDeskWeights: Readonly<WorkspaceDeskWeights> | null = null;
+
+function getDeskWeightsSnapshot(): Readonly<WorkspaceDeskWeights> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DESK_WEIGHTS_STORAGE_KEY);
+    if (raw === cachedDeskWeightsRaw) return cachedDeskWeights;
+    cachedDeskWeightsRaw = raw;
+    if (!raw) {
+      cachedDeskWeights = null;
+      return null;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    const sanitized = sanitizeDeskWeights(parsed);
+    cachedDeskWeights = sanitized ? Object.freeze({ ...sanitized }) : null;
+    return cachedDeskWeights;
+  } catch {
+    cachedDeskWeightsRaw = undefined;
+    cachedDeskWeights = null;
+    return null;
+  }
+}
+
+function getServerDeskWeightsSnapshot(): Readonly<WorkspaceDeskWeights> | null {
+  return null;
+}
+
+function subscribeDeskWeights(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === DESK_WEIGHTS_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(DESK_WEIGHTS_CHANGE_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(DESK_WEIGHTS_CHANGE_EVENT, handleCustom);
+  };
+}
+
+/**
+ * Reads saved `/agents` custom specialist desk weights from local storage, or `null` if unset.
+ */
+export function readStoredDeskWeights(): WorkspaceDeskWeights | null {
+  const snapshot = getDeskWeightsSnapshot();
+  return snapshot ? { ...snapshot } : null;
+}
+
+/**
+ * SSR-safe reactive hook tracking saved `/agents` specialist desk weights.
+ */
+export function useStoredDeskWeights(): Readonly<WorkspaceDeskWeights> | null {
+  return useSyncExternalStore(
+    subscribeDeskWeights,
+    getDeskWeightsSnapshot,
+    getServerDeskWeightsSnapshot,
+  );
+}
+
+let cachedLastBackupRaw: string | null | undefined = undefined;
+let cachedLastBackupIso: string | null = null;
+
+function parseLastBackupTimestamp(raw: string | null): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function getLastBackupTimestampSnapshot(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_LAST_BACKUP_KEY);
+    if (raw === cachedLastBackupRaw) return cachedLastBackupIso;
+    cachedLastBackupRaw = raw;
+    cachedLastBackupIso = parseLastBackupTimestamp(raw);
+    return cachedLastBackupIso;
+  } catch {
+    cachedLastBackupRaw = undefined;
+    cachedLastBackupIso = null;
+    return null;
+  }
+}
+
+function getServerLastBackupTimestampSnapshot(): string | null {
+  return null;
+}
+
+function subscribeLastBackupTimestamp(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === WORKSPACE_LAST_BACKUP_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(WORKSPACE_LAST_BACKUP_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(WORKSPACE_LAST_BACKUP_EVENT, handleCustom);
+  };
+}
+
+/**
+ * Persists the latest workspace backup export timestamp (ISO 8601) locally
+ * and notifies reactive subscribers without leaving the browser.
+ */
+export function recordLastBackupTimestamp(now?: Date): string {
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const iso = safeDate.toISOString();
+
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(WORKSPACE_LAST_BACKUP_KEY, iso);
+      cachedLastBackupRaw = iso;
+      cachedLastBackupIso = iso;
+    } catch {
+      /* ignore storage quota / private browsing errors */
+    }
+    try {
+      window.dispatchEvent(new Event(WORKSPACE_LAST_BACKUP_EVENT));
+    } catch {
+      /* ignore restricted environment dispatch failures */
+    }
+  }
+
+  return iso;
+}
+
+/**
+ * Reads the last workspace backup export ISO timestamp, or `null` if never exported.
+ */
+export function readLastBackupTimestamp(): string | null {
+  return getLastBackupTimestampSnapshot();
+}
+
+/**
+ * SSR-safe, cached-snapshot reactive hook returning the last workspace backup
+ * export ISO timestamp, or `null` when never backed up.
+ */
+export function useLastBackupTimestamp(): string | null {
+  return useSyncExternalStore(
+    subscribeLastBackupTimestamp,
+    getLastBackupTimestampSnapshot,
+    getServerLastBackupTimestampSnapshot,
+  );
+}
+
 function readStoredLevelAlerts(): LevelAlertRule[] {
   if (typeof window === "undefined") return [];
   try {
@@ -654,6 +924,7 @@ export function computeWorkspaceBackupCounts(
     | "levelAlerts"
     | "pinnedTickers"
     | "tickerNotes"
+    | "deskWeights"
   >,
 ): WorkspaceBackupCounts {
   return {
@@ -668,12 +939,13 @@ export function computeWorkspaceBackupCounts(
       ? Object.keys(stores.tickerNotes).length
       : 0,
     riskCustomized: Boolean(stores.riskProfile.customized),
+    hasCustomDeskWeights: sanitizeDeskWeights(stores.deskWeights) !== null,
   };
 }
 
 /**
  * Formats a concise, human-readable item-count summary string
- * (e.g. "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes").
+ * (e.g. "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes · Custom Weights").
  */
 export function formatWorkspaceBackupCounts(
   counts: WorkspaceBackupCounts,
@@ -690,6 +962,9 @@ export function formatWorkspaceBackupCounts(
     parts.push(
       `${counts.tickerNotes} ${counts.tickerNotes === 1 ? "note" : "notes"}`,
     );
+  }
+  if (counts.hasCustomDeskWeights) {
+    parts.push("Custom Weights");
   }
   return parts.join(" · ");
 }
@@ -743,6 +1018,7 @@ export function createWorkspaceBackupSnapshot(
   for (const [key, entry] of Object.entries(liveTickerNotes)) {
     tickerNotes[key] = { ...entry };
   }
+  const deskWeights: WorkspaceDeskWeights | null = readStoredDeskWeights();
 
   const stores: WorkspaceBackupStores = {
     portfolio,
@@ -753,6 +1029,7 @@ export function createWorkspaceBackupSnapshot(
     commuteRoutine,
     pinnedTickers,
     tickerNotes,
+    deskWeights,
   };
 
   const snapshot: WorkspaceBackupSnapshot = {
@@ -769,13 +1046,15 @@ export function createWorkspaceBackupSnapshot(
 
 /**
  * Triggers a clean client-side `.json` file download for the current private
- * workspace backup and revokes the Blob URL safely.
+ * workspace backup, records the local freshness timestamp, and revokes the Blob URL safely.
  */
 export function downloadWorkspaceBackupJson(
   now?: Date,
 ): DownloadedWorkspaceBackup {
-  const created = createWorkspaceBackupSnapshot(now);
-  const filename = workspaceBackupFilename(now);
+  const safeNow =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const created = createWorkspaceBackupSnapshot(safeNow);
+  const filename = workspaceBackupFilename(safeNow);
   const json = JSON.stringify(created.snapshot, null, 2);
 
   if (
@@ -802,6 +1081,8 @@ export function downloadWorkspaceBackupJson(
       }
     }
   }
+
+  recordLastBackupTimestamp(safeNow);
 
   return {
     ...created,
@@ -935,6 +1216,28 @@ function validateParsedBackupObject(
     };
   }
 
+  let sanitizedDeskWeights: WorkspaceDeskWeights | null | undefined = undefined;
+  if (rawStores.deskWeights === null) {
+    sanitizedDeskWeights = null;
+  } else if (rawStores.deskWeights !== undefined) {
+    if (!isPlainObject(rawStores.deskWeights)) {
+      return {
+        ok: false,
+        error:
+          'Invalid backup payload: "stores.deskWeights" must be an object or null.',
+      };
+    }
+    const parsedDeskWeights = sanitizeDeskWeights(rawStores.deskWeights);
+    if (!parsedDeskWeights) {
+      return {
+        ok: false,
+        error:
+          'Invalid backup payload: "stores.deskWeights" must contain finite numeric weights for supply_chain, momentum, value, and risk.',
+      };
+    }
+    sanitizedDeskWeights = parsedDeskWeights;
+  }
+
   const exportedAt =
     typeof parsed.exportedAt === "string" && parsed.exportedAt.trim()
       ? parsed.exportedAt.trim()
@@ -954,6 +1257,9 @@ function validateParsedBackupObject(
       : {}),
     ...(rawStores.tickerNotes !== undefined
       ? { tickerNotes: sanitizeTickerNotesMap(rawStores.tickerNotes) }
+      : {}),
+    ...(sanitizedDeskWeights !== undefined
+      ? { deskWeights: sanitizedDeskWeights }
       : {}),
   };
 
@@ -1088,6 +1394,16 @@ export function restoreWorkspaceBackupSnapshot(
     });
   }
 
+  if (stores.deskWeights !== undefined) {
+    operations.push({
+      key: DESK_WEIGHTS_STORAGE_KEY,
+      value:
+        stores.deskWeights === null
+          ? null
+          : JSON.stringify(stores.deskWeights),
+    });
+  }
+
   const previousValues = new Map<string, string | null>();
   for (const op of operations) {
     previousValues.set(op.key, window.localStorage.getItem(op.key));
@@ -1132,6 +1448,9 @@ export function restoreWorkspaceBackupSnapshot(
   }
   if (stores.tickerNotes !== undefined) {
     eventsToDispatch.push(TICKER_NOTES_CHANGE_EVENT);
+  }
+  if (stores.deskWeights !== undefined) {
+    eventsToDispatch.push(DESK_WEIGHTS_CHANGE_EVENT);
   }
 
   for (const eventName of eventsToDispatch) {

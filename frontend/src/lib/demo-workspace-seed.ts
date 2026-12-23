@@ -42,10 +42,18 @@ import {
   type AddTradeJournalEntryInput,
   type TradeJournalEntry,
 } from "@/lib/trade-journal-store";
+import {
+  DESK_WEIGHTS_CHANGE_EVENT,
+  DESK_WEIGHTS_STORAGE_KEY,
+  readStoredDeskWeights,
+  sanitizeDeskWeights,
+} from "@/lib/workspace-backup";
 
 export const GUIDED_DEMO_STORAGE_KEY = "marketpulse-guided-demo-active-v1";
 export const GUIDED_DEMO_PRE_NOTES_BACKUP_KEY =
   "marketpulse-guided-demo-pre-notes-v1";
+export const GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY =
+  "marketpulse-guided-demo-pre-desk-weights-v1";
 export const GUIDED_DEMO_CHANGE_EVENT = "mp-guided-demo-change";
 export const GUIDED_DEMO_STREAK_DAYS = 5;
 
@@ -336,13 +344,85 @@ function restoreOrClearPreDemoTickerNotes(): void {
   clearTickerNotes();
 }
 
+function dispatchDeskWeightsChange(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new Event(DESK_WEIGHTS_CHANGE_EVENT));
+  } catch {
+    /* ignore dispatch failures in restricted environments */
+  }
+}
+
+function clearStoredDeskWeights(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(DESK_WEIGHTS_STORAGE_KEY);
+  } catch {
+    /* ignore storage quota / private browsing errors */
+  }
+  dispatchDeskWeightsChange();
+}
+
+function snapshotPreDemoDeskWeights(): void {
+  if (typeof window === "undefined") return;
+  // Never overwrite the saved pre-demo snapshot if Guided Demo is already active.
+  if (isGuidedDemoActive()) return;
+
+  try {
+    const existing = readStoredDeskWeights();
+    if (existing) {
+      window.localStorage.setItem(
+        GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY,
+        JSON.stringify(existing),
+      );
+    } else {
+      window.localStorage.removeItem(GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY);
+    }
+  } catch {
+    /* ignore storage quota / private browsing errors */
+  }
+}
+
+function restoreOrClearPreDemoDeskWeights(): void {
+  if (typeof window === "undefined") return;
+
+  let savedRaw: string | null = null;
+  try {
+    savedRaw = window.localStorage.getItem(
+      GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY,
+    );
+    window.localStorage.removeItem(GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY);
+  } catch {
+    savedRaw = null;
+  }
+
+  if (savedRaw) {
+    try {
+      const parsed: unknown = JSON.parse(savedRaw);
+      const sanitized = sanitizeDeskWeights(parsed);
+      if (sanitized) {
+        window.localStorage.setItem(
+          DESK_WEIGHTS_STORAGE_KEY,
+          JSON.stringify(sanitized),
+        );
+        dispatchDeskWeightsChange();
+        return;
+      }
+    } catch {
+      /* fall through to clean clear on corrupt backup */
+    }
+  }
+
+  clearStoredDeskWeights();
+}
+
 /**
  * Atomically populates all 7 personal local stores (Portfolio, Trade Journal,
  * 5-Day Discipline Streak, Personal Risk Profile, 2 Armed Protective Stop Alerts,
  * 2 Stalking Pinned Stock Ideas, and 3 Private Per-Ticker Thesis Notes) via their
  * official store helpers so every `useSyncExternalStore` subscriber updates live.
- * Any pre-existing user ticker notes are snapshotted before seeding and cleanly
- * restored on `resetGuidedDemoWorkspace()`.
+ * Any pre-existing user ticker notes and custom `/agents` desk weights are
+ * snapshotted before seeding and cleanly restored on `resetGuidedDemoWorkspace()`.
  *
  * Only invoked on explicit user click — never called on mount.
  */
@@ -350,8 +430,10 @@ export function seedGuidedHkUsDemoWorkspace(now?: Date): GuidedDemoSeedSummary {
   const safeNow =
     now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
 
-  // Preserve any pre-existing user private ticker notes before overwriting with demo data.
+  // Preserve any pre-existing user private ticker notes & custom desk weights before overwriting with demo data.
   snapshotPreDemoTickerNotes();
+  snapshotPreDemoDeskWeights();
+  clearStoredDeskWeights();
 
   // 1. Personal Portfolio (4 realistic HK/US holdings + idle HKD/USD cash)
   const portfolio = loadSampleHkUsPortfolio();
@@ -450,5 +532,6 @@ export function resetGuidedDemoWorkspace(): void {
   resetPersonalRiskProfile();
   clearPinnedTickers();
   restoreOrClearPreDemoTickerNotes();
+  restoreOrClearPreDemoDeskWeights();
   setGuidedDemoActiveFlag(false);
 }

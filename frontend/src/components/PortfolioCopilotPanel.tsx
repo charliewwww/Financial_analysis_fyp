@@ -10,6 +10,7 @@ import {
   BellRing,
   BookOpen,
   Briefcase,
+  Check,
   Copy,
   Download,
   FileSpreadsheet,
@@ -59,6 +60,7 @@ import {
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   downloadPortfolioHoldingsCsv,
+  downloadSamplePortfolioCsvTemplate,
   parsePortfolioHoldingsCsv,
 } from "@/lib/portfolio-csv";
 import {
@@ -285,15 +287,17 @@ export function PortfolioCopilotPanel() {
   const [avgCostInput, setAvgCostInput] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Copy Plan, Export CSV & Arm All Missing Stops feedback state
+  // Copy Plan, Export CSV, Template CSV & Arm All Missing Stops feedback state
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [savedCsv, setSavedCsv] = useState(false);
+  const [savedTemplate, setSavedTemplate] = useState(false);
   const [justArmedAllStops, setJustArmedAllStops] = useState(false);
   const [justLoggedTickers, setJustLoggedTickers] = useState<
     Record<string, boolean>
   >({});
   const copyTimerRef = useRef<number | null>(null);
   const csvTimerRef = useRef<number | null>(null);
+  const templateTimerRef = useRef<number | null>(null);
   const armAllTimerRef = useRef<number | null>(null);
   const logJournalTimersRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
@@ -338,6 +342,10 @@ export function PortfolioCopilotPanel() {
       if (csvTimerRef.current !== null) {
         window.clearTimeout(csvTimerRef.current);
         csvTimerRef.current = null;
+      }
+      if (templateTimerRef.current !== null) {
+        window.clearTimeout(templateTimerRef.current);
+        templateTimerRef.current = null;
       }
       if (armAllTimerRef.current !== null) {
         window.clearTimeout(armAllTimerRef.current);
@@ -1235,6 +1243,8 @@ export function PortfolioCopilotPanel() {
       avgCost: row.avgCost,
       currency: row.currency,
       stopPrice: armedStopByTicker.get(row.ticker) ?? row.stopPrice,
+      thesisTag: row.holding.thesisTag,
+      thesisNote: row.holding.note,
       notes: row.holding.note,
     }));
     downloadPortfolioHoldingsCsv(
@@ -1254,6 +1264,23 @@ export function PortfolioCopilotPanel() {
         setSavedCsv(false);
       }
       csvTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleDownloadCsvTemplate() {
+    downloadSamplePortfolioCsvTemplate();
+    playDeskSound("tick");
+
+    if (!mountedRef.current) return;
+    setSavedTemplate(true);
+    if (templateTimerRef.current !== null) {
+      window.clearTimeout(templateTimerRef.current);
+    }
+    templateTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedTemplate(false);
+      }
+      templateTimerRef.current = null;
     }, 2000);
   }
 
@@ -1308,7 +1335,8 @@ export function PortfolioCopilotPanel() {
         shares: holding.shares,
         avgCost: holding.avgCost,
         currency: holding.currency,
-        note: holding.notes,
+        ...(holding.thesisTag ? { thesisTag: holding.thesisTag } : {}),
+        ...(holding.notes ? { note: holding.notes } : {}),
       });
 
       if (holding.stopPrice != null && holding.stopPrice > 0) {
@@ -2768,7 +2796,7 @@ export function PortfolioCopilotPanel() {
               </button>
             </div>
 
-            {/* File Upload Zone */}
+            {/* File Upload Zone & Template Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5">
               <div className="min-w-0 text-xs">
                 <span className="font-semibold text-[var(--al-on-surface)]">
@@ -2789,14 +2817,48 @@ export function PortfolioCopilotPanel() {
                 onChange={handleImportFileChange}
                 className="sr-only"
               />
-              <button
-                type="button"
-                onClick={() => importFileInputRef.current?.click()}
-                className="al-chip-btn whitespace-nowrap px-3 py-1 text-xs font-semibold"
-              >
-                <Upload className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>Choose File</span>
-              </button>
+              <div className="flex max-w-full flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="portfolio-csv-template-btn"
+                  onClick={handleDownloadCsvTemplate}
+                  title="Download a ready-to-fill HKEX & US starter CSV template with board lots, stops, and thesis tags"
+                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap bg-white dark:bg-[#161e2e] px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  style={
+                    savedTemplate
+                      ? {
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                        }
+                      : undefined
+                  }
+                >
+                  {savedTemplate ? (
+                    <>
+                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Template saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Download Template (.csv)</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => importFileInputRef.current?.click()}
+                  className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1 text-xs font-semibold"
+                >
+                  <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Choose File</span>
+                </button>
+              </div>
             </div>
 
             {/* Direct Paste Textarea */}
@@ -2864,6 +2926,11 @@ export function PortfolioCopilotPanel() {
                           <span style={{ color: "var(--al-amber-fg)" }}>
                             · stop {prefix}
                             {h.stopPrice.toFixed(2)}
+                          </span>
+                        )}
+                        {h.thesisTag && (
+                          <span style={{ color: "var(--al-gold)" }}>
+                            · {h.thesisTag}
                           </span>
                         )}
                       </span>

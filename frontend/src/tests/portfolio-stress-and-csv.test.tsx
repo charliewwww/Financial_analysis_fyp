@@ -33,11 +33,17 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  buildPortfolioCsv,
   buildPortfolioHoldingsCsv,
+  buildSamplePortfolioCsvTemplate,
   downloadPortfolioHoldingsCsv,
+  downloadSamplePortfolioCsvTemplate,
   normalizeCsvTicker,
+  parsePortfolioCsv,
   parsePortfolioHoldingsCsv,
   PORTFOLIO_CSV_HEADER,
+  PORTFOLIO_CSV_HEADER_WITH_THESIS,
+  PORTFOLIO_CSV_TEMPLATE_FILENAME,
 } from "@/lib/portfolio-csv";
 import {
   clearPortfolioState,
@@ -1183,5 +1189,397 @@ describe("Cycle 93C: Macro Crash Scenarios & Copy Stress Report (.md)", () => {
     await act(async () => {
       vi.advanceTimersByTime(3000);
     });
+  });
+});
+
+// ── 5. Cycle 97C: Buy-Thesis Tag Round-Trip & 1-Click CSV Template ───────────
+
+describe("Cycle 97C: Portfolio CSV thesis_tag round-trip & 1-click CSV template", () => {
+  it("round-trips thesis_tag (Compounder/Dividend/Swing), gracefully ignores invalid tags, supports alias headers, and stays 100% backward-compatible with legacy 7-column CSVs", () => {
+    const taggedCsv = buildPortfolioCsv(
+      [
+        {
+          ticker: "0700.HK",
+          shares: 200,
+          avgCost: 352,
+          currency: "HKD",
+          stopPrice: 318,
+          thesisTag: "Compounder",
+          thesisNote: "Core HKEX gaming & cash-flow moat",
+        },
+        {
+          ticker: "1299.HK",
+          shares: 1000,
+          avgCost: 68.5,
+          currency: "HKD",
+          stopPrice: 62,
+          thesisTag: "Dividend",
+          notes: "Defensive Asia insurance anchor",
+        },
+        {
+          ticker: "NVDA",
+          shares: 15,
+          avgCost: 136.5,
+          currency: "USD",
+          stopPrice: 124,
+          thesisTag: "Swing",
+          notes: "Blackwell rack ramp",
+        },
+        {
+          ticker: "MSFT",
+          shares: 10,
+          avgCost: 438,
+          currency: "USD",
+          thesisTag: "InvalidMoonshotTag",
+          notes: "Enterprise cloud",
+        },
+      ],
+      100000,
+      8000,
+    );
+
+    expect(taggedCsv.startsWith("\uFEFF")).toBe(true);
+    const lines = taggedCsv.slice(1).split("\r\n");
+    expect(lines[0]).toBe(PORTFOLIO_CSV_HEADER_WITH_THESIS);
+    expect(lines[1]).toContain(",Compounder");
+    expect(lines[2]).toContain(",Dividend");
+    expect(lines[3]).toContain(",Swing");
+    // Invalid tag is omitted cleanly without corrupting the 8-column row
+    expect(lines[4]).toBe("MSFT,us,USD,10,438.00,,Enterprise cloud,");
+
+    const roundTripped = parsePortfolioCsv(taggedCsv);
+    expect(roundTripped.skippedCount).toBe(0);
+    expect(roundTripped.errors).toHaveLength(0);
+    expect(roundTripped.holdings).toHaveLength(4);
+    expect(roundTripped.idleCashHkd).toBe(100000);
+    expect(roundTripped.idleCashUsd).toBe(8000);
+
+    expect(roundTripped.holdings[0]).toMatchObject({
+      ticker: "0700.HK",
+      thesisTag: "Compounder",
+      notes: "Core HKEX gaming & cash-flow moat",
+    });
+    expect(roundTripped.holdings[1]).toMatchObject({
+      ticker: "1299.HK",
+      thesisTag: "Dividend",
+      notes: "Defensive Asia insurance anchor",
+    });
+    expect(roundTripped.holdings[2]).toMatchObject({
+      ticker: "NVDA",
+      thesisTag: "Swing",
+      notes: "Blackwell rack ramp",
+    });
+    expect(roundTripped.holdings[3].thesisTag).toBeUndefined();
+    expect(roundTripped.holdings[3].notes).toBe("Enterprise cloud");
+
+    // Supports case-insensitive aliases (thesis / tag / strategy) and ignores invalid tags with zero errors
+    const aliasCsv = [
+      "Symbol,Qty,Cost Basis,Strategy,Memo",
+      "HK.00700,200,HK$350.00,compounder,Core HKEX anchor",
+      "NVDA,15,$136.50,SWING,AI swing trade",
+      "1299,1000,HK$68.50,Dividend,Asia dividend",
+      "AAPL,20,$215.00,NOT_A_VALID_TAG,Gracefully ignored tag",
+    ].join("\n");
+
+    const parsedAlias = parsePortfolioCsv(aliasCsv);
+    expect(parsedAlias.skippedCount).toBe(0);
+    expect(parsedAlias.errors).toHaveLength(0);
+    expect(parsedAlias.holdings).toHaveLength(4);
+    expect(parsedAlias.holdings.find((h) => h.ticker === "0700.HK")?.thesisTag).toBe("Compounder");
+    expect(parsedAlias.holdings.find((h) => h.ticker === "NVDA")?.thesisTag).toBe("Swing");
+    expect(parsedAlias.holdings.find((h) => h.ticker === "1299.HK")?.thesisTag).toBe("Dividend");
+    expect(parsedAlias.holdings.find((h) => h.ticker === "AAPL")?.thesisTag).toBeUndefined();
+
+    // Legacy 7-column CSV without thesis_tag parses identically with zero errors
+    const legacy7ColCsv = [
+      PORTFOLIO_CSV_HEADER,
+      "0700.HK,hk,HKD,200,352.00,318.00,Legacy HKEX note",
+      "NVDA,us,USD,15,136.50,124.00,Legacy US note",
+    ].join("\r\n");
+
+    const parsedLegacy = parsePortfolioCsv(legacy7ColCsv);
+    expect(parsedLegacy.skippedCount).toBe(0);
+    expect(parsedLegacy.errors).toHaveLength(0);
+    expect(parsedLegacy.holdings).toEqual([
+      {
+        ticker: "0700.HK",
+        market: "hk",
+        currency: "HKD",
+        shares: 200,
+        avgCost: 352,
+        stopPrice: 318,
+        notes: "Legacy HKEX note",
+      },
+      {
+        ticker: "NVDA",
+        market: "us",
+        currency: "USD",
+        shares: 15,
+        avgCost: 136.5,
+        stopPrice: 124,
+        notes: "Legacy US note",
+      },
+    ]);
+  });
+
+  it("buildSamplePortfolioCsvTemplate() returns valid RFC-4180 UTF-8 BOM CSV with 4 US+HKEX rows, board lots, stops, thesis tags, and zero parse errors", () => {
+    const templateCsv = buildSamplePortfolioCsvTemplate();
+
+    expect(templateCsv.startsWith("\uFEFF")).toBe(true);
+    const lines = templateCsv.slice(1).split("\r\n");
+    expect(lines[0]).toBe(PORTFOLIO_CSV_HEADER_WITH_THESIS);
+    expect(lines).toHaveLength(5);
+
+    const parsed = parsePortfolioCsv(templateCsv);
+    expect(parsed.skippedCount).toBe(0);
+    expect(parsed.errors).toHaveLength(0);
+    expect(parsed.holdings).toHaveLength(4);
+    expect(parsed.holdings.map((h) => h.ticker)).toEqual([
+      "0700.HK",
+      "1299.HK",
+      "NVDA",
+      "MSFT",
+    ]);
+
+    const tencent = parsed.holdings.find((h) => h.ticker === "0700.HK")!;
+    expect(tencent.market).toBe("hk");
+    expect(tencent.currency).toBe("HKD");
+    expect(tencent.shares % 100).toBe(0);
+    expect(tencent.stopPrice).toBeGreaterThan(0);
+    expect(tencent.thesisTag).toBe("Compounder");
+    expect(tencent.notes).toBeTruthy();
+
+    const aia = parsed.holdings.find((h) => h.ticker === "1299.HK")!;
+    expect(aia.market).toBe("hk");
+    expect(aia.currency).toBe("HKD");
+    expect(aia.shares % 200).toBe(0);
+    expect(aia.stopPrice).toBeGreaterThan(0);
+    expect(aia.thesisTag).toBe("Dividend");
+    expect(aia.notes).toBeTruthy();
+
+    const nvda = parsed.holdings.find((h) => h.ticker === "NVDA")!;
+    expect(nvda.market).toBe("us");
+    expect(nvda.currency).toBe("USD");
+    expect(nvda.stopPrice).toBeGreaterThan(0);
+    expect(nvda.thesisTag).toBe("Swing");
+
+    const msft = parsed.holdings.find((h) => h.ticker === "MSFT")!;
+    expect(msft.market).toBe("us");
+    expect(msft.currency).toBe("USD");
+    expect(msft.stopPrice).toBeGreaterThan(0);
+    expect(msft.thesisTag).toBe("Compounder");
+
+    // Verify downloadSamplePortfolioCsvTemplate() triggers browser download cleanly
+    const createObjectURL = vi.fn(() => "blob:mock-template-csv");
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    let capturedDownloadAttr: string | null = null;
+    const origAppend = document.body.appendChild.bind(document.body);
+    const appendSpy = vi
+      .spyOn(document.body, "appendChild")
+      .mockImplementation((node: Node) => {
+        if (node instanceof HTMLAnchorElement) {
+          capturedDownloadAttr = node.getAttribute("download");
+        }
+        return origAppend(node);
+      });
+
+    try {
+      const ok = downloadSamplePortfolioCsvTemplate();
+      expect(ok).toBe(true);
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-template-csv");
+      expect(capturedDownloadAttr).toBe(PORTFOLIO_CSV_TEMPLATE_FILENAME);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      appendSpy.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
+  it("clicks Download Template (.csv) in Import CSV modal -> triggers download, plays tick, flips to emerald Template saved (zero duplicate checkmark), cleans up timer on unmount, and has zero al-glass", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const createObjectURL = vi.fn(() => "blob:mock-modal-template");
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    try {
+      const { container, unmount } = render(<PortfolioCopilotPanel />);
+
+      // Open Import CSV modal
+      fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+      soundSpy.mockClear();
+
+      const modal = screen.getByTestId("portfolio-import-csv-modal");
+      expect(modal.querySelector(".al-glass")).toBeNull();
+      expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+
+      const templateBtn = screen.getByTestId("portfolio-csv-template-btn");
+      expect(templateBtn).toBeInTheDocument();
+      expect(templateBtn).toHaveTextContent("Download Template (.csv)");
+      expect(templateBtn.className).toContain("print:hidden");
+      expect(templateBtn.className).toContain("shrink-0");
+      expect(templateBtn.className).not.toContain("al-glass");
+
+      vi.useFakeTimers();
+      fireEvent.click(templateBtn);
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-modal-template");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      expect(templateBtn).toHaveTextContent("Template saved");
+      // Strictly ZERO duplicate literal checkmark beside SVG <Check /> icon
+      expect(templateBtn.textContent).not.toContain("✓");
+      expect(templateBtn.querySelector("svg")).not.toBeNull();
+      expect(templateBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      // After 2s, reverts cleanly back to Download Template (.csv)
+      await act(async () => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(templateBtn).toHaveTextContent("Download Template (.csv)");
+      expect(templateBtn.style.backgroundColor).toBe("");
+
+      // Trigger again and unmount mid-timer to confirm unmount-safe timer cleanup
+      fireEvent.click(templateBtn);
+      expect(templateBtn).toHaveTextContent("Template saved");
+      unmount();
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+    } finally {
+      vi.useRealTimers();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      clickSpy.mockRestore();
+    }
+  });
+
+  it("end-to-end CSV export & import inside PortfolioCopilotPanel preserves and restores thesisTag & thesisNote cleanly into portfolio-store", async () => {
+    let capturedBlobContent = "";
+    const OrigBlob = globalThis.Blob;
+    const BlobSpy = vi.fn(function (
+      parts?: BlobPart[],
+      options?: BlobPropertyBag,
+    ) {
+      if (Array.isArray(parts)) {
+        capturedBlobContent = parts.map((p) => String(p)).join("");
+      }
+      return new OrigBlob(parts, options);
+    }) as unknown as typeof Blob;
+    globalThis.Blob = BlobSpy;
+
+    const createObjectURL = vi.fn(() => "blob:mock-roundtrip");
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    try {
+      loadSampleHkUsPortfolio();
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+      });
+
+      // 1. Export live portfolio -> verify exported CSV preserves thesisTag & thesisNote
+      fireEvent.click(screen.getByTestId("portfolio-export-csv-btn"));
+      expect(capturedBlobContent).toContain(PORTFOLIO_CSV_HEADER_WITH_THESIS);
+      expect(capturedBlobContent).toContain("Compounder");
+      expect(capturedBlobContent).toContain("Dividend");
+      expect(capturedBlobContent).toContain("Core HKEX cash-flow & gaming moat");
+      expect(capturedBlobContent).toContain(
+        "Defensive HK/Asia insurance anchor",
+      );
+
+      // 2. Clear portfolio completely, then re-import the exported CSV via Import CSV modal
+      fireEvent.click(screen.getByTestId("portfolio-clear-btn"));
+      expect(getPortfolioState().holdings).toHaveLength(0);
+
+      fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+      fireEvent.change(screen.getByTestId("portfolio-import-textarea"), {
+        target: { value: capturedBlobContent },
+      });
+
+      expect(
+        screen.getByTestId("portfolio-import-preview-count"),
+      ).toHaveTextContent("Ready to import 4 holdings");
+
+      fireEvent.click(screen.getByTestId("portfolio-import-submit-btn"));
+
+      // 3. Verify portfolio-store & UI rows restored BOTH thesisTag and note verbatim!
+      const restored = getPortfolioState();
+      expect(restored.holdings).toHaveLength(4);
+      expect(
+        restored.holdings.find((h) => h.ticker === "0700.HK"),
+      ).toMatchObject({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 352,
+        thesisTag: "Compounder",
+        note: "Core HKEX cash-flow & gaming moat",
+      });
+      expect(
+        restored.holdings.find((h) => h.ticker === "1299.HK"),
+      ).toMatchObject({
+        ticker: "1299.HK",
+        shares: 1000,
+        avgCost: 68.5,
+        thesisTag: "Dividend",
+        note: "Defensive HK/Asia insurance anchor",
+      });
+      expect(restored.holdings.find((h) => h.ticker === "NVDA")).toMatchObject({
+        ticker: "NVDA",
+        thesisTag: "Compounder",
+        note: "AI infrastructure capex leader",
+      });
+      expect(restored.holdings.find((h) => h.ticker === "MSFT")).toMatchObject({
+        ticker: "MSFT",
+        thesisTag: "Compounder",
+        note: "Enterprise cloud & Copilot margin compounder",
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("portfolio-thesis-badge-0700.HK"),
+        ).toHaveTextContent("Compounder");
+        expect(
+          screen.getByTestId("portfolio-thesis-note-0700.HK"),
+        ).toHaveTextContent("Core HKEX cash-flow & gaming moat");
+        expect(
+          screen.getByTestId("portfolio-thesis-badge-1299.HK"),
+        ).toHaveTextContent("Dividend");
+        expect(
+          screen.getByTestId("portfolio-thesis-note-1299.HK"),
+        ).toHaveTextContent("Defensive HK/Asia insurance anchor");
+      });
+    } finally {
+      globalThis.Blob = OrigBlob;
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      clickSpy.mockRestore();
+    }
   });
 });

@@ -30,10 +30,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildHoldingsCatalystEvents,
   buildHoldingsCatalystIcs,
+  buildPortfolioCatalystMarkdown,
   clearPortfolioCatalystCache,
   holdingsCatalystIcsFilename,
   PORTFOLIO_CATALYST_CACHE_TTL_MS,
   PortfolioCatalystRadar,
+  type CatalystRadarFilter,
   type PortfolioCatalystHoldingInput,
 } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
@@ -49,6 +51,7 @@ import {
   clearPortfolioState,
   loadSampleHkUsPortfolio,
 } from "@/lib/portfolio-store";
+import * as tearSheet from "@/lib/tear-sheet";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -1052,5 +1055,516 @@ describe("PortfolioCatalystRadar integration inside PortfolioCopilotPanel", () =
     expect(
       screen.getByTestId("portfolio-copilot-panel").querySelector(".al-glass"),
     ).toBeNull();
+  });
+});
+
+// ── 4. Cycle 97B: Catalyst Filter Chips & 1-Click Copy Brief (.md) ───────────
+
+describe("Cycle 97B: Catalyst Filter Chips & 1-Click Copy Brief (.md)", () => {
+  it("buildPortfolioCatalystMarkdown formats clean Markdown table with ±8% earnings stakes vs — for dividends, armed vs unprotected stops, and empty state", () => {
+    const fixedNow = new Date("2026-12-23T01:00:00Z"); // 09:00 HKT on 2026-12-23
+    const holdings: PortfolioCatalystHoldingInput[] = [
+      {
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 136,
+        currency: "USD",
+        hasStopArmed: false,
+      },
+      {
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 438,
+        currency: "USD",
+        hasStopArmed: true,
+      },
+      {
+        ticker: "1299.HK",
+        shares: 1000,
+        avgCost: 68,
+        currency: "HKD",
+        hasStopArmed: false,
+      },
+      {
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 350,
+        currency: "HKD",
+        hasStopArmed: true,
+      },
+    ];
+
+    const events = buildHoldingsCatalystEvents(
+      holdings,
+      { NVDA: 150, MSFT: 445, "1299.HK": 72, "0700.HK": 395 },
+      [
+        makeCatalyst({
+          ticker: "MSFT",
+          ex_dividend_date: "2026-12-01",
+          dividend_date: "2026-12-23",
+          days_to_dividend: 0,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: "2026-12-30",
+          days_to_earnings: 7,
+          event_risk_level: "imminent",
+        }),
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2027-01-05",
+          days_to_dividend: 13,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "0700.HK",
+          earnings_date: "2027-01-20",
+          days_to_earnings: 28,
+          is_earnings_estimate: true,
+          event_risk_level: "approaching",
+        }),
+      ],
+      45,
+      fixedNow,
+    );
+
+    const markdown = buildPortfolioCatalystMarkdown(events, fixedNow);
+    const lines = markdown.split("\n");
+
+    expect(lines[0]).toBe(
+      "# MarketPulse Holdings Catalyst Calendar (2026-12-23)",
+    );
+    expect(markdown).toContain(
+      "| Date | Countdown | Ticker | Event | Position | Est. ±8% Stakes | Stop Status |",
+    );
+    expect(markdown).toContain(
+      "| 2026-12-23 | Today | MSFT | Dividend | 10 sh ($4,450) | — | Stop Armed |",
+    );
+    expect(markdown).toContain(
+      "| 2026-12-30 | In 7d | NVDA | Earnings (≤14d) | 15 sh ($2,250) | ±$180 | Unprotected |",
+    );
+    expect(markdown).toContain(
+      "| 2027-01-05 | In 13d | 1299.HK | Ex-Div | 1,000 sh (HK$72,000) | — | Unprotected |",
+    );
+    expect(markdown).toContain(
+      "| 2027-01-20 | In 28d | 0700.HK | Earnings (Est.) | 200 sh (HK$79,000) | ±HK$6,320 | Stop Armed |",
+    );
+
+    const emptyMd = buildPortfolioCatalystMarkdown([], fixedNow);
+    expect(emptyMd).toContain(
+      "# MarketPulse Holdings Catalyst Calendar (2026-12-23)",
+    );
+    expect(emptyMd).not.toContain("| Date |");
+  });
+
+  it("renders catalyst-radar-filter-bar with high-contrast Light & Dark Mode brushed-gold active chips, filters across All / Earnings / Dividends / ≤14d Urgent, plays tick, and omits 0-count secondary buckets", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const allowedFilters: readonly CatalystRadarFilter[] = [
+      "all",
+      "earnings",
+      "dividend",
+      "urgent",
+    ];
+    expect(allowedFilters).toHaveLength(4);
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: "2026-12-30",
+          days_to_earnings: 7,
+          event_risk_level: "imminent",
+        }),
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2027-01-05",
+          days_to_dividend: 13,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "0700.HK",
+          earnings_date: "2027-01-20",
+          days_to_earnings: 28,
+          event_risk_level: "approaching",
+        }),
+      ],
+    });
+
+    const fullHoldings: PortfolioCatalystHoldingInput[] = [
+      { ticker: "NVDA", shares: 15, avgCost: 136, currency: "USD" },
+      { ticker: "1299.HK", shares: 1000, avgCost: 68, currency: "HKD" },
+      { ticker: "0700.HK", shares: 200, avgCost: 350, currency: "HKD" },
+    ];
+
+    const { rerender } = render(
+      <PortfolioCatalystRadar
+        holdings={fullHoldings}
+        liveQuotesByTicker={{ NVDA: 150, "1299.HK": 72, "0700.HK": 395 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+
+    const filterBar = await screen.findByTestId("catalyst-radar-filter-bar");
+    expect(filterBar.className).toContain("print:hidden");
+    expect(filterBar.className).toContain("flex-wrap");
+    expect(filterBar.className).toContain("gap-1.5");
+
+    const allChip = screen.getByTestId("catalyst-filter-all");
+    const earningsChip = screen.getByTestId("catalyst-filter-earnings");
+    const dividendChip = screen.getByTestId("catalyst-filter-dividend");
+    const urgentChip = screen.getByTestId("catalyst-filter-urgent");
+
+    expect(allChip).toHaveTextContent("All (3)");
+    expect(earningsChip).toHaveTextContent("Earnings (2)");
+    expect(dividendChip).toHaveTextContent("Dividends (1)");
+    expect(urgentChip).toHaveTextContent("≤14d Urgent (1)");
+
+    // Active chip uses explicit high-contrast Light & Dark Mode brushed-gold classes
+    const expectedActiveClasses = [
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    ];
+    expect(allChip).toHaveAttribute("aria-pressed", "true");
+    for (const cls of expectedActiveClasses) {
+      expect(allChip.className).toContain(cls);
+    }
+
+    // 1. Filter by Earnings -> hides 1299.HK dividend, keeps NVDA & 0700.HK
+    fireEvent.click(earningsChip);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(earningsChip).toHaveAttribute("aria-pressed", "true");
+    for (const cls of expectedActiveClasses) {
+      expect(earningsChip.className).toContain(cls);
+    }
+    expect(
+      screen.getByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("catalyst-radar-row-0700.HK-earnings"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-row-1299.HK-dividend"),
+    ).not.toBeInTheDocument();
+
+    // 2. Filter by Dividends -> shows only 1299.HK
+    fireEvent.click(dividendChip);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(dividendChip).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("catalyst-radar-row-1299.HK-dividend"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-row-0700.HK-earnings"),
+    ).not.toBeInTheDocument();
+
+    // 3. Filter by ≤14d Urgent -> shows only NVDA (7d earnings)
+    fireEvent.click(urgentChip);
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+    expect(urgentChip).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-row-0700.HK-earnings"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-row-1299.HK-dividend"),
+    ).not.toBeInTheDocument();
+
+    // 4. Filter back to All -> restores all 3 rows
+    fireEvent.click(allChip);
+    expect(soundSpy).toHaveBeenCalledTimes(4);
+    expect(allChip).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("catalyst-radar-row-1299.HK-dividend"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("catalyst-radar-row-0700.HK-earnings"),
+    ).toBeInTheDocument();
+
+    // 5. Remove dividend holding -> 0-count Dividends chip is omitted cleanly while Earnings + Urgent stay
+    rerender(
+      <PortfolioCatalystRadar
+        holdings={[fullHoldings[0], fullHoldings[2]]}
+        liveQuotesByTicker={{ NVDA: 150, "0700.HK": 395 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+    expect(screen.getByTestId("catalyst-radar-filter-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("catalyst-filter-all")).toHaveTextContent(
+      "All (2)",
+    );
+    expect(screen.getByTestId("catalyst-filter-earnings")).toHaveTextContent(
+      "Earnings (2)",
+    );
+    expect(screen.getByTestId("catalyst-filter-urgent")).toHaveTextContent(
+      "≤14d Urgent (1)",
+    );
+    expect(
+      screen.queryByTestId("catalyst-filter-dividend"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("auto-resets derived effectiveFilter to All when active bucket empties and hides filter bar when < 2 events or single category", async () => {
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: "2026-12-30",
+          days_to_earnings: 7,
+          event_risk_level: "imminent",
+        }),
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2027-01-05",
+          days_to_dividend: 13,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "0700.HK",
+          earnings_date: "2027-01-20",
+          days_to_earnings: 28,
+          event_risk_level: "approaching",
+        }),
+      ],
+    });
+
+    const holdings: PortfolioCatalystHoldingInput[] = [
+      { ticker: "NVDA", shares: 15, avgCost: 136, currency: "USD" },
+      { ticker: "1299.HK", shares: 1000, avgCost: 68, currency: "HKD" },
+      { ticker: "0700.HK", shares: 200, avgCost: 350, currency: "HKD" },
+    ];
+
+    const { rerender, unmount } = render(
+      <PortfolioCatalystRadar
+        holdings={holdings}
+        liveQuotesByTicker={{ NVDA: 150, "1299.HK": 72, "0700.HK": 395 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+
+    await screen.findByTestId("catalyst-radar-filter-bar");
+
+    // Select Dividends (1) so only 1299.HK is visible
+    fireEvent.click(screen.getByTestId("catalyst-filter-dividend"));
+    expect(
+      screen.getByTestId("catalyst-radar-row-1299.HK-dividend"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).not.toBeInTheDocument();
+
+    // Remove 1299.HK -> active dividend bucket empties -> derived effectiveFilter auto-resets to All!
+    rerender(
+      <PortfolioCatalystRadar
+        holdings={[holdings[0], holdings[2]]}
+        liveQuotesByTicker={{ NVDA: 150, "0700.HK": 395 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+    expect(screen.getByTestId("catalyst-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("catalyst-radar-row-0700.HK-earnings"),
+    ).toBeInTheDocument();
+
+    // Shrink down to < 2 events (only NVDA) -> entire filter bar hides cleanly
+    rerender(
+      <PortfolioCatalystRadar
+        holdings={[holdings[0]]}
+        liveQuotesByTicker={{ NVDA: 150 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+    expect(
+      screen.queryByTestId("catalyst-radar-filter-bar"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("catalyst-radar-row-NVDA-earnings"),
+    ).toBeInTheDocument();
+    unmount();
+
+    // 2 dividend-only events (only 1 distinct secondary category) -> filter bar stays hidden
+    clearPortfolioCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValueOnce({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2027-01-05",
+          days_to_dividend: 13,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "0700.HK",
+          ex_dividend_date: "2027-01-12",
+          days_to_dividend: 20,
+          event_risk_level: "dividend_soon",
+        }),
+      ],
+    });
+
+    render(
+      <PortfolioCatalystRadar
+        holdings={[holdings[1], holdings[2]]}
+        liveQuotesByTicker={{ "1299.HK": 72, "0700.HK": 395 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+
+    await screen.findByTestId("catalyst-radar-row-1299.HK-dividend");
+    expect(
+      screen.getByTestId("catalyst-radar-row-0700.HK-dividend"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("catalyst-radar-filter-bar"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("catalyst-radar-copy-btn copies currently filtered Markdown, flips to 2s emerald <Check /> Copied brief with zero duplicate checkmark, cleans up timer on unmount, is print:hidden, and preserves zero .al-glass", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: "2026-12-30",
+          days_to_earnings: 7,
+          event_risk_level: "imminent",
+        }),
+        makeCatalyst({
+          ticker: "1299.HK",
+          ex_dividend_date: "2027-01-05",
+          days_to_dividend: 13,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "0700.HK",
+          earnings_date: "2027-01-20",
+          days_to_earnings: 28,
+          is_earnings_estimate: true,
+          event_risk_level: "approaching",
+        }),
+      ],
+    });
+
+    const { unmount } = render(
+      <PortfolioCatalystRadar
+        holdings={[
+          {
+            ticker: "NVDA",
+            shares: 15,
+            avgCost: 136,
+            currency: "USD",
+            hasStopArmed: false,
+          },
+          {
+            ticker: "1299.HK",
+            shares: 1000,
+            avgCost: 68,
+            currency: "HKD",
+            hasStopArmed: false,
+          },
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 350,
+            currency: "HKD",
+            hasStopArmed: true,
+          },
+        ]}
+        liveQuotesByTicker={{ NVDA: 150, "1299.HK": 72, "0700.HK": 395 }}
+        now={new Date("2026-12-23T01:00:00Z")}
+      />,
+    );
+
+    const radar = await screen.findByTestId("portfolio-catalyst-radar");
+    const copyBtn = screen.getByTestId("catalyst-radar-copy-btn");
+    const icsBtn = screen.getByTestId("portfolio-catalyst-ics-btn");
+
+    // Positioned right beside Export .ics, print:hidden, mobile-safe shrink-0, zero .al-glass
+    expect(copyBtn.parentElement).toBe(icsBtn.parentElement);
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(copyBtn.className).toContain("shrink-0");
+    expect(copyBtn).toHaveTextContent("Copy Brief");
+    expect(radar.querySelector(".al-glass")).toBeNull();
+    expect(radar.innerHTML).not.toContain("al-glass");
+
+    // Narrow to ≤14d Urgent so only NVDA is visible, then copy filtered brief
+    fireEvent.click(screen.getByTestId("catalyst-filter-urgent"));
+    soundSpy.mockClear();
+
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copiedMarkdown).toContain(
+      "# MarketPulse Holdings Catalyst Calendar (2026-12-23)",
+    );
+    expect(copiedMarkdown).toContain(
+      "| 2026-12-30 | In 7d | NVDA | Earnings (≤14d) | 15 sh ($2,250) | ±$180 | Unprotected |",
+    );
+    // Filtered out rows must NOT appear in copied Markdown
+    expect(copiedMarkdown).not.toContain("0700.HK");
+    expect(copiedMarkdown).not.toContain("1299.HK");
+
+    // Emerald <Check /> Copied brief feedback with ZERO duplicate literal "✓"
+    expect(copyBtn).toHaveTextContent("Copied brief");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelector("svg")).not.toBeNull();
+    expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(copyBtn).toHaveTextContent("Copied brief");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Brief");
+
+    // Re-trigger copy and unmount before 2s timer finishes -> timer cleaned up safely
+    clearTimeoutSpy.mockClear();
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copyBtn).toHaveTextContent("Copied brief");
+
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
   });
 });
