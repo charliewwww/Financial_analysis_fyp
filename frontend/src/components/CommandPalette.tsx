@@ -9,6 +9,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   BookOpen,
+  Briefcase,
   Calculator,
   CalendarClock,
   ClipboardCheck,
@@ -24,6 +25,7 @@ import {
   PieChart,
   Search,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
@@ -466,6 +468,51 @@ export interface WorkflowShortcutDef {
 }
 
 const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
+  {
+    id: "workflow-portfolio-copilot",
+    label: "Portfolio Co-Pilot · 持倉行動處方",
+    subtitle:
+      "Personal holdings prescriptions: hold, trim, add & cash deployment · 持倉體檢、減倉止蝕與現金部署",
+    badge: "PORTFOLIO",
+    href: "/portfolio",
+    keywords: [
+      "portfolio",
+      "holdings",
+      "positions",
+      "cash",
+      "trim",
+      "rebalance",
+      "hold",
+      "持倉",
+      "投資組合",
+      "現金",
+      "部署",
+      "減倉",
+      "止蝕",
+    ],
+    icon: Briefcase,
+  },
+  {
+    id: "workflow-anti-fomo-buy-check",
+    label: "Should I Buy Now? · 防追高體檢",
+    subtitle:
+      "1-click Anti-FOMO buy reality check, pullback entry zones & chase guard · 買唔買體檢、防追高與回調買點",
+    badge: "Buy Check",
+    href: "/tickers",
+    keywords: [
+      "should i buy",
+      "should i buy now",
+      "fomo",
+      "anti-fomo",
+      "chase",
+      "pullback",
+      "買唔買",
+      "應唔應該買",
+      "追高",
+      "回調",
+    ],
+    icon: ShieldAlert,
+  },
   {
     id: "workflow-trade-journal",
     label: "Trade Journal · 交易日記",
@@ -1816,7 +1863,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         <span
                                           className={cn(
                                             "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                                            item.badge === "HKEX" || item.badge === "Compare"
+                                            item.badge === "HKEX" ||
+                                              item.badge === "Compare" ||
+                                              item.badge === "PORTFOLIO"
                                               ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                               : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                                           )}

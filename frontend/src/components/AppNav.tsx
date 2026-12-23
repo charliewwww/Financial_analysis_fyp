@@ -10,6 +10,7 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Briefcase,
   ChevronDown,
   Coins,
   Compass,
@@ -40,12 +41,109 @@ import {
 } from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 
+export const PORTFOLIO_HOLDINGS_STORAGE_KEY = "marketpulse-portfolio-holdings-v1";
+export const PORTFOLIO_HOLDINGS_CHANGE_EVENT = "mp-portfolio-change";
+
+let cachedPortfolioRaw: string | null | undefined = undefined;
+let cachedPortfolioCount = 0;
+
+function parsePortfolioHoldingsCount(raw: string): number {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { holdings?: unknown }).holdings)
+        ? (parsed as { holdings: unknown[] }).holdings
+        : null;
+    if (!list) return 0;
+    let count = 0;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const ticker =
+        typeof rec.ticker === "string"
+          ? rec.ticker.trim()
+          : typeof rec.symbol === "string"
+            ? rec.symbol.trim()
+            : "";
+      if (!ticker) continue;
+      if (
+        typeof rec.shares === "number" &&
+        (!Number.isFinite(rec.shares) || rec.shares <= 0)
+      ) {
+        continue;
+      }
+      if (
+        typeof rec.quantity === "number" &&
+        (!Number.isFinite(rec.quantity) || rec.quantity <= 0)
+      ) {
+        continue;
+      }
+      count += 1;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+function getPortfolioHoldingsCountSnapshot(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = window.localStorage.getItem(PORTFOLIO_HOLDINGS_STORAGE_KEY);
+    if (raw === cachedPortfolioRaw) return cachedPortfolioCount;
+    cachedPortfolioRaw = raw;
+    cachedPortfolioCount = raw ? parsePortfolioHoldingsCount(raw) : 0;
+    return cachedPortfolioCount;
+  } catch {
+    return 0;
+  }
+}
+
+function getServerPortfolioHoldingsCountSnapshot(): number {
+  return 0;
+}
+
+function subscribePortfolioHoldingsCount(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === PORTFOLIO_HOLDINGS_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(PORTFOLIO_HOLDINGS_CHANGE_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(PORTFOLIO_HOLDINGS_CHANGE_EVENT, handleCustom);
+  };
+}
+
+/**
+ * Lightweight decoupled reader for Personal Portfolio Co-Pilot holdings count.
+ * Reads localStorage key "marketpulse-portfolio-holdings-v1" and reacts to
+ * "mp-portfolio-change" and cross-tab "storage" events with SSR snapshot 0.
+ */
+export function usePortfolioHoldingsCount(): number {
+  return React.useSyncExternalStore(
+    subscribePortfolioHoldingsCount,
+    getPortfolioHoldingsCountSnapshot,
+    getServerPortfolioHoldingsCountSnapshot,
+  );
+}
+
 export interface HubNavItem {
   href: string;
   label: string;
   description: string;
   icon: typeof Compass;
   matchPrefixes: string[];
+  desktopTestId?: string;
+  mobileTestId?: string;
 }
 
 export interface ToolNavItem {
@@ -57,11 +155,12 @@ export interface ToolNavItem {
 }
 
 /**
- * Unmistakable 4-step primary navigation:
+ * Unmistakable 5-step primary navigation:
  * 1. Insight (/) — Start here: one click to obtain market insight
  * 2. Analyze (/tickers) — Single-stock Decision Desk & Full Research Dossier
- * 3. Library (/signals) — Past signal cards & archived sector reports
- * 4. Track Record (/performance) — Verified 5-day accuracy & benchmark proof
+ * 3. Portfolio (/portfolio) — Personal Portfolio Co-Pilot: hold, trim, add & cash deployment
+ * 4. Library (/signals) — Past signal cards & archived sector reports
+ * 5. Track Record (/performance) — Verified 5-day accuracy & benchmark proof
  */
 export const HUB_NAV_LINKS: HubNavItem[] = [
   {
@@ -77,6 +176,15 @@ export const HUB_NAV_LINKS: HubNavItem[] = [
     description: "Single-stock Decision Desk & Full Research Dossier",
     icon: Compass,
     matchPrefixes: ["/tickers", "/list", "/sectors"],
+  },
+  {
+    href: "/portfolio",
+    label: "Portfolio",
+    description: "Personal Portfolio Co-Pilot: hold, trim, add & cash deployment",
+    icon: Briefcase,
+    matchPrefixes: ["/portfolio"],
+    desktopTestId: "nav-portfolio-link",
+    mobileTestId: "mobile-nav-portfolio-link",
   },
   {
     href: "/signals",
@@ -161,7 +269,7 @@ export function isToolsRouteActive(pathname: string): boolean {
 function linkClass(active: boolean, mobile = false): string {
   const base = mobile
     ? "inline-flex items-center gap-1.5 text-xs whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition-all duration-150 cursor-pointer"
-    : "inline-flex items-center gap-1.5 text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]";
+    : "inline-flex items-center gap-1.5 text-sm whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]";
   return active
     ? `${base} bg-muted/90 text-foreground font-semibold shadow-2xs ring-1 ring-border`
     : `${base} text-muted-foreground hover:bg-muted/55 hover:text-foreground`;
@@ -373,6 +481,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   }, []);
 
   const alerts = useLevelAlerts();
+  const portfolioHoldingsCount = usePortfolioHoldingsCount();
+  const portfolioBadgeLabel =
+    portfolioHoldingsCount > 99 ? "99+" : String(portfolioHoldingsCount);
   const evaluatedAlerts = React.useMemo(
     () => evaluateLevelAlerts(alerts, spotByTicker),
     [alerts, spotByTicker],
@@ -581,11 +692,18 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       {HUB_NAV_LINKS.map((item) => {
         const active = isHubActive(pathname, item);
         const Icon = item.icon;
+        const showPortfolioCount =
+          item.href === "/portfolio" && portfolioHoldingsCount > 0;
         return (
           <Link
             key={item.href}
             href={item.href}
-            title={item.description}
+            data-testid={item.desktopTestId}
+            title={
+              showPortfolioCount
+                ? `${item.description} (${portfolioHoldingsCount} holding${portfolioHoldingsCount === 1 ? "" : "s"})`
+                : item.description
+            }
             aria-current={active ? "page" : undefined}
             className={linkClass(active, mobile)}
           >
@@ -594,7 +712,21 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               style={active ? { color: "var(--al-gold)" } : undefined}
               aria-hidden
             />
-            {item.label}
+            <span>{item.label}</span>
+            {showPortfolioCount && (
+              <span
+                data-testid="nav-portfolio-count"
+                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
+                style={{
+                  backgroundColor: "var(--al-gold-container)",
+                  color: "var(--al-gold)",
+                  border:
+                    "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
+                }}
+              >
+                {portfolioBadgeLabel}
+              </span>
+            )}
           </Link>
         );
       })}

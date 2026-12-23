@@ -1,0 +1,1498 @@
+"use client";
+
+import * as React from "react";
+import { createPortal } from "react-dom";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  BellRing,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
+import {
+  armTickerPlanAlerts,
+  removeTickerAlerts,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
+import { addTradeJournalEntry } from "@/lib/trade-journal-store";
+import { cn } from "@/lib/utils";
+
+export const PORTFOLIO_HOLDINGS_STORAGE_KEY =
+  "marketpulse-portfolio-holdings-v1";
+
+export type BuyCheckConsensusSignal =
+  | "BULLISH"
+  | "BEARISH"
+  | "NEUTRAL"
+  | "MIXED";
+
+export type BuyCheckMacroPosture = "risk_on" | "cautious" | "risk_off";
+export type BuyCheckStatus = "pass" | "caution" | "fail";
+export type BuyCheckCriterionId = "chase" | "rr" | "event" | "lot" | "desk";
+export type BuyCheckVerdict = "GO" | "WAIT_PULLBACK" | "DO_NOT_CHASE" | "PASS";
+
+export interface BuyRealityCheckInput {
+  ticker: string;
+  budget: number;
+  spot: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  stop: number | null;
+  target: number | null;
+  consensusSignal: BuyCheckConsensusSignal;
+  evidencePct: number | null;
+  daysToEarnings: number | null;
+  macroPosture?: BuyCheckMacroPosture | null;
+  existingWeightPct?: number | null;
+}
+
+export interface BuyCheckCriterion {
+  id: BuyCheckCriterionId;
+  label: string;
+  status: BuyCheckStatus;
+  metric: string;
+  detail: string;
+}
+
+export interface BuyRealityCheckResult {
+  ticker: string;
+  isHk: boolean;
+  currencyPrefix: "HK$" | "$";
+  verdict: BuyCheckVerdict;
+  verdictLabel: string;
+  summary: string;
+  criteria: BuyCheckCriterion[];
+  passedCount: number;
+  cautionCount: number;
+  failCount: number;
+  spot: number | null;
+  stop: number | null;
+  target: number | null;
+  extensionPct: number | null;
+  spotRr: number | null;
+  recommendedLimitPrice: number | null;
+  recommendedLimitBasis: string | null;
+  pullbackRr: number | null;
+  lotSize: number | null;
+  minLotCost: number | null;
+  affordableShares: number;
+  affordableLots: number | null;
+  deployedCapital: number;
+  remainingBuffer: number;
+  pullbackShares: number;
+  pullbackLots: number | null;
+  pullbackDeployedCapital: number;
+}
+
+export interface BuyRealityCheckModalProps {
+  open: boolean;
+  onClose: () => void;
+  ticker: string;
+  companyName?: string | null;
+  spot: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  stop: number | null;
+  target: number | null;
+  consensusSignal: BuyCheckConsensusSignal;
+  evidencePct: number | null;
+  daysToEarnings: number | null;
+  macroPosture?: BuyCheckMacroPosture | null;
+  existingHoldingWeightPct?: number | null;
+  initialBudget?: number;
+}
+
+const US_BUDGET_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "$2k", value: 2_000 },
+  { label: "$5k", value: 5_000 },
+  { label: "$10k", value: 10_000 },
+  { label: "$25k", value: 25_000 },
+];
+
+const HK_BUDGET_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "HK$20k", value: 20_000 },
+  { label: "HK$50k", value: 50_000 },
+  { label: "HK$100k", value: 100_000 },
+  { label: "HK$250k", value: 250_000 },
+];
+
+const DEFAULT_US_BUDGET = 5_000;
+const DEFAULT_HK_BUDGET = 50_000;
+const USD_HKD_WEIGHT_APPROX = 7.8;
+const FLOAT_EPSILON = 1e-9;
+
+const emptySubscribe = () => () => {};
+
+function useIsClient(): boolean {
+  return React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function normalizeTickerSymbol(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function fmtPrice(value: number, prefix: "HK$" | "$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtCash(value: number, prefix: "HK$" | "$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const abs = round2(Math.abs(value));
+  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
+  return `${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatVerdictLabel(verdict: BuyCheckVerdict): string {
+  if (verdict === "GO") return "GO";
+  if (verdict === "WAIT_PULLBACK") return "WAIT FOR PULLBACK";
+  if (verdict === "DO_NOT_CHASE") return "DO NOT CHASE";
+  return "PASS";
+}
+
+function buildVerdictSummary(params: {
+  verdict: BuyCheckVerdict;
+  ticker: string;
+  currencyPrefix: "HK$" | "$";
+  consensusSignal: BuyCheckConsensusSignal;
+  lotCheck: BuyCheckCriterion;
+  chaseCheck: BuyCheckCriterion;
+  rrCheck: BuyCheckCriterion;
+  eventCheck: BuyCheckCriterion;
+  recommendedLimitPrice: number | null;
+  macroPosture?: BuyCheckMacroPosture | null;
+}): string {
+  const {
+    verdict,
+    ticker,
+    currencyPrefix,
+    consensusSignal,
+    lotCheck,
+    chaseCheck,
+    rrCheck,
+    eventCheck,
+    recommendedLimitPrice,
+    macroPosture,
+  } = params;
+
+  if (verdict === "PASS") {
+    if (consensusSignal === "BEARISH") {
+      return `Desk consensus on ${ticker} is BEARISH — stand aside instead of fighting institutional flow.`;
+    }
+    if (lotCheck.status === "fail") {
+      return `${lotCheck.detail} — raise budget or skip until ticket fits your board-lot floor.`;
+    }
+    return `Setup fails baseline discipline checks on ${ticker} — pass for now.`;
+  }
+
+  if (verdict === "DO_NOT_CHASE") {
+    if (chaseCheck.status === "fail" && recommendedLimitPrice != null) {
+      return `${chaseCheck.detail} — stage a patient limit near ${fmtPrice(recommendedLimitPrice, currencyPrefix)} instead of chasing spot.`;
+    }
+    if (rrCheck.status === "fail" && eventCheck.status === "fail") {
+      return `Compressed R:R into an imminent earnings window — do not chase binary event risk.`;
+    }
+    return `Overextended entry profile on ${ticker} — let price cool off before committing capital.`;
+  }
+
+  if (verdict === "WAIT_PULLBACK") {
+    if (eventCheck.status === "fail") {
+      return `${eventCheck.detail} — wait for post-earnings clarity or scale in on a pullback.`;
+    }
+    if (rrCheck.status === "fail" && recommendedLimitPrice != null) {
+      return `${rrCheck.detail} — wait for a pullback near ${fmtPrice(recommendedLimitPrice, currencyPrefix)} to restore asymmetry.`;
+    }
+    if (chaseCheck.status === "caution" && recommendedLimitPrice != null) {
+      return `Slightly stretched above the 20d SMA — bid patiently near ${fmtPrice(recommendedLimitPrice, currencyPrefix)}.`;
+    }
+    if (macroPosture === "risk_off") {
+      return `Macro posture is Risk-Off — demand a pullback discount before deploying fresh capital.`;
+    }
+    return `Edge improves meaningfully on a disciplined pullback — avoid market orders at spot.`;
+  }
+
+  return `Price extension, asymmetry, event window, and ticket sizing are aligned on ${ticker} for a disciplined limit order.`;
+}
+
+/**
+ * Pure Anti-FOMO decision engine evaluating 5 institutional checks
+ * (20d SMA chase extension, spot R:R, earnings trap, board-lot sizing, desk alignment)
+ * and computing a disciplined pullback limit price + R:R upgrade.
+ */
+export function evaluateBuyRealityCheck(
+  input: BuyRealityCheckInput,
+): BuyRealityCheckResult {
+  const ticker = normalizeTickerSymbol(input.ticker) || "TICKER";
+  const lotSize = getHkexBoardLotSize(ticker);
+  const isHk = lotSize != null;
+  const currencyPrefix: "HK$" | "$" = isHk ? "HK$" : "$";
+
+  const spot = isPositiveFinite(input.spot) ? round2(input.spot) : null;
+  const sma20 = isPositiveFinite(input.sma20) ? round2(input.sma20) : null;
+  const stop = isPositiveFinite(input.stop) ? round2(input.stop) : null;
+  const target = isPositiveFinite(input.target) ? round2(input.target) : null;
+  const safeBudget =
+    typeof input.budget === "number" &&
+    Number.isFinite(input.budget) &&
+    input.budget > 0
+      ? input.budget
+      : 0;
+
+  // 1. 20d SMA Extension (chase)
+  let extensionPct: number | null = null;
+  let chaseCheck: BuyCheckCriterion;
+  if (spot != null && sma20 != null) {
+    const rawExt = ((spot - sma20) / sma20) * 100;
+    extensionPct = Math.round(rawExt * 100) / 100;
+    const sign = rawExt > 0 ? "+" : "";
+    const metric = `${sign}${rawExt.toFixed(1)}%`;
+    if (rawExt > 6.0) {
+      chaseCheck = {
+        id: "chase",
+        label: "20d SMA Extension",
+        status: "fail",
+        metric,
+        detail: `Extended +${rawExt.toFixed(1)}% above 20d SMA (${fmtPrice(sma20, currencyPrefix)})`,
+      };
+    } else if (rawExt > 3.0) {
+      chaseCheck = {
+        id: "chase",
+        label: "20d SMA Extension",
+        status: "caution",
+        metric,
+        detail: `Stretched +${rawExt.toFixed(1)}% above 20d SMA (${fmtPrice(sma20, currencyPrefix)})`,
+      };
+    } else {
+      chaseCheck = {
+        id: "chase",
+        label: "20d SMA Extension",
+        status: "pass",
+        metric,
+        detail:
+          rawExt >= 0
+            ? `Within +3.0% discipline zone of 20d SMA (${fmtPrice(sma20, currencyPrefix)})`
+            : `Trading ${rawExt.toFixed(1)}% below 20d SMA (${fmtPrice(sma20, currencyPrefix)})`,
+      };
+    }
+  } else {
+    chaseCheck = {
+      id: "chase",
+      label: "20d SMA Extension",
+      status: "pass",
+      metric: "—",
+      detail: "20d SMA unavailable in snapshot — no extension breach",
+    };
+  }
+
+  // 2. Spot Reward-to-Risk (rr)
+  let spotRr: number | null = null;
+  let rrCheck: BuyCheckCriterion;
+  if (spot != null && stop != null && target != null) {
+    const riskPerShare = spot - stop;
+    if (riskPerShare <= 0) {
+      spotRr = 0;
+      rrCheck = {
+        id: "rr",
+        label: "Spot Reward-to-Risk",
+        status: "fail",
+        metric: "0.0:1",
+        detail: "Asymmetry 0.0:1 below 1.5:1 floor (spot at or below stop)",
+      };
+    } else {
+      const rawRr = (target - spot) / riskPerShare;
+      const clampedRr = Math.max(0, rawRr);
+      spotRr = round2(clampedRr);
+      const metric = `${clampedRr.toFixed(1)}:1`;
+      if (rawRr < 1.5) {
+        rrCheck = {
+          id: "rr",
+          label: "Spot Reward-to-Risk",
+          status: "fail",
+          metric,
+          detail: `Asymmetry ${clampedRr.toFixed(1)}:1 below 1.5:1 floor`,
+        };
+      } else if (rawRr < 2.0) {
+        rrCheck = {
+          id: "rr",
+          label: "Spot Reward-to-Risk",
+          status: "caution",
+          metric,
+          detail: `Asymmetry ${clampedRr.toFixed(1)}:1 — workable, under 2.0:1 ideal`,
+        };
+      } else {
+        rrCheck = {
+          id: "rr",
+          label: "Spot Reward-to-Risk",
+          status: "pass",
+          metric,
+          detail: `Favorable ${clampedRr.toFixed(1)}:1 asymmetry above 2.0:1 bar`,
+        };
+      }
+    }
+  } else {
+    rrCheck = {
+      id: "rr",
+      label: "Spot Reward-to-Risk",
+      status: "caution",
+      metric: "—",
+      detail: "Stop or target missing — verify R:R before placing order",
+    };
+  }
+
+  // 3. Earnings Trap Guard (event)
+  let eventCheck: BuyCheckCriterion;
+  if (
+    typeof input.daysToEarnings === "number" &&
+    Number.isFinite(input.daysToEarnings)
+  ) {
+    const days = Math.round(input.daysToEarnings);
+    if (days >= 0 && days <= 14) {
+      eventCheck = {
+        id: "event",
+        label: "Earnings Trap Guard",
+        status: "fail",
+        metric: days === 0 ? "Today" : `${days}d`,
+        detail:
+          days === 0
+            ? "Earnings in 0d — binary gap trap"
+            : `Earnings in ${days}d — binary gap trap`,
+      };
+    } else if (days >= 15 && days <= 21) {
+      eventCheck = {
+        id: "event",
+        label: "Earnings Trap Guard",
+        status: "caution",
+        metric: `${days}d`,
+        detail: `Earnings in ${days}d — approaching event window`,
+      };
+    } else {
+      eventCheck = {
+        id: "event",
+        label: "Earnings Trap Guard",
+        status: "pass",
+        metric: days > 21 ? `${days}d` : "Clear",
+        detail:
+          days > 21
+            ? `Earnings in ${days}d — outside 14d binary trap`
+            : "No imminent earnings within 14d",
+      };
+    }
+  } else {
+    eventCheck = {
+      id: "event",
+      label: "Earnings Trap Guard",
+      status: "pass",
+      metric: "Clear",
+      detail: "No imminent earnings within 14d",
+    };
+  }
+
+  // 4. Budget & HKEX Board-Lot Sizing (lot)
+  let minLotCost: number | null = null;
+  let affordableShares = 0;
+  let affordableLots: number | null = isHk ? 0 : null;
+  let deployedCapital = 0;
+  let remainingBuffer = round2(safeBudget);
+  let lotCheck: BuyCheckCriterion;
+
+  if (spot == null) {
+    lotCheck = {
+      id: "lot",
+      label: isHk ? "HKEX Board-Lot Sizing" : "Budget & Share Sizing",
+      status: "fail",
+      metric: "No spot",
+      detail: "Spot price unavailable to verify ticket affordability",
+    };
+  } else if (isHk && lotSize != null) {
+    minLotCost = round2(spot * lotSize);
+    if (safeBudget + FLOAT_EPSILON < minLotCost) {
+      affordableLots = 0;
+      affordableShares = 0;
+      deployedCapital = 0;
+      remainingBuffer = round2(safeBudget);
+      lotCheck = {
+        id: "lot",
+        label: "HKEX Board-Lot Sizing",
+        status: "fail",
+        metric: "0 lots",
+        detail: `Need ${fmtCash(minLotCost, "HK$")} for 1 min lot (${lotSize.toLocaleString("en-US")} sh)`,
+      };
+    } else {
+      affordableLots = Math.floor((safeBudget + FLOAT_EPSILON) / minLotCost);
+      affordableShares = affordableLots * lotSize;
+      deployedCapital = round2(affordableShares * spot);
+      remainingBuffer = round2(Math.max(0, safeBudget - deployedCapital));
+      const lotWord = affordableLots === 1 ? "lot" : "lots";
+      lotCheck = {
+        id: "lot",
+        label: "HKEX Board-Lot Sizing",
+        status: "pass",
+        metric: `${affordableShares.toLocaleString("en-US")} sh (${affordableLots} ${lotWord})`,
+        detail: `Deploys ${fmtCash(deployedCapital, "HK$")} · ${fmtCash(remainingBuffer, "HK$")} buffer`,
+      };
+    }
+  } else {
+    minLotCost = spot;
+    if (safeBudget + FLOAT_EPSILON < spot) {
+      affordableShares = 0;
+      affordableLots = null;
+      deployedCapital = 0;
+      remainingBuffer = round2(safeBudget);
+      lotCheck = {
+        id: "lot",
+        label: "Budget & Share Sizing",
+        status: "fail",
+        metric: "0 sh",
+        detail: `Need ${fmtCash(spot, "$")} for 1 whole share`,
+      };
+    } else {
+      affordableShares = Math.floor((safeBudget + FLOAT_EPSILON) / spot);
+      affordableLots = null;
+      deployedCapital = round2(affordableShares * spot);
+      remainingBuffer = round2(Math.max(0, safeBudget - deployedCapital));
+      lotCheck = {
+        id: "lot",
+        label: "Budget & Share Sizing",
+        status: "pass",
+        metric: `${affordableShares.toLocaleString("en-US")} sh`,
+        detail: `Deploys ${fmtCash(deployedCapital, "$")} · ${fmtCash(remainingBuffer, "$")} buffer`,
+      };
+    }
+  }
+
+  // 5. Desk Verdict & Concentration (desk)
+  const existingWeight =
+    typeof input.existingWeightPct === "number" &&
+    Number.isFinite(input.existingWeightPct) &&
+    input.existingWeightPct > 0
+      ? Math.round(input.existingWeightPct * 10) / 10
+      : null;
+  const evSuffix =
+    typeof input.evidencePct === "number" && Number.isFinite(input.evidencePct)
+      ? ` · ${Math.round(input.evidencePct)}% ev`
+      : "";
+
+  let deskCheck: BuyCheckCriterion;
+  if (input.consensusSignal === "BEARISH") {
+    deskCheck = {
+      id: "desk",
+      label: "Desk & Concentration",
+      status: "fail",
+      metric: `BEARISH${evSuffix}`,
+      detail: "Desk consensus is BEARISH — avoid long FOMO",
+    };
+  } else if (existingWeight != null && existingWeight > 20) {
+    deskCheck = {
+      id: "desk",
+      label: "Desk & Concentration",
+      status: "caution",
+      metric: `${input.consensusSignal} · ${existingWeight}%`,
+      detail: `Already ${existingWeight}% of holdings`,
+    };
+  } else if (input.consensusSignal === "BULLISH") {
+    deskCheck = {
+      id: "desk",
+      label: "Desk & Concentration",
+      status: "pass",
+      metric: `BULLISH${evSuffix}`,
+      detail:
+        existingWeight != null
+          ? `Bullish consensus · Current weight ${existingWeight}%`
+          : "Bullish desk alignment · Concentration clear",
+    };
+  } else {
+    deskCheck = {
+      id: "desk",
+      label: "Desk & Concentration",
+      status: "caution",
+      metric: `${input.consensusSignal}${evSuffix}`,
+      detail:
+        input.consensusSignal === "MIXED"
+          ? "Mixed analyst desks — demand higher margin of safety"
+          : "Neutral desk consensus — limited directional edge",
+    };
+  }
+
+  const criteria: BuyCheckCriterion[] = [
+    chaseCheck,
+    rrCheck,
+    eventCheck,
+    lotCheck,
+    deskCheck,
+  ];
+
+  // Verdict Synthesis
+  let verdict: BuyCheckVerdict;
+  if (input.consensusSignal === "BEARISH" || lotCheck.status === "fail") {
+    verdict = "PASS";
+  } else if (
+    chaseCheck.status === "fail" ||
+    (rrCheck.status === "fail" && eventCheck.status === "fail")
+  ) {
+    verdict = "DO_NOT_CHASE";
+  } else if (
+    rrCheck.status === "fail" ||
+    eventCheck.status === "fail" ||
+    chaseCheck.status === "caution" ||
+    input.macroPosture === "risk_off"
+  ) {
+    verdict = "WAIT_PULLBACK";
+  } else {
+    verdict = "GO";
+  }
+
+  // Disciplined Pullback Limit Price & R:R Upgrade
+  let recommendedLimitPrice: number | null = null;
+  let recommendedLimitBasis: string | null = null;
+  if (spot != null) {
+    if (sma20 != null && sma20 < spot && (stop == null || sma20 > stop)) {
+      recommendedLimitPrice = sma20;
+      recommendedLimitBasis = "20d SMA pullback";
+    } else {
+      let fallback = Math.round(spot * 0.975 * 100) / 100;
+      let clamped = false;
+      if (stop != null && stop < spot && fallback <= stop) {
+        const midpoint = round2((spot + stop) / 2);
+        fallback = midpoint > stop ? midpoint : round2(stop + 0.01);
+        clamped = true;
+      }
+      recommendedLimitPrice = fallback;
+      recommendedLimitBasis = clamped
+        ? "Pullback above stop"
+        : "-2.5% limit pullback";
+    }
+  }
+
+  let pullbackRr: number | null = null;
+  if (
+    recommendedLimitPrice != null &&
+    stop != null &&
+    target != null &&
+    recommendedLimitPrice > stop
+  ) {
+    const rawPullbackRr =
+      (target - recommendedLimitPrice) / (recommendedLimitPrice - stop);
+    pullbackRr = round2(Math.max(0, rawPullbackRr));
+  }
+
+  // Affordability at the disciplined pullback limit price
+  let pullbackShares = 0;
+  let pullbackLots: number | null = isHk ? 0 : null;
+  let pullbackDeployedCapital = 0;
+  if (recommendedLimitPrice != null && safeBudget > 0) {
+    if (isHk && lotSize != null) {
+      const pullbackLotCost = round2(recommendedLimitPrice * lotSize);
+      pullbackLots =
+        pullbackLotCost > 0
+          ? Math.floor((safeBudget + FLOAT_EPSILON) / pullbackLotCost)
+          : 0;
+      pullbackShares = pullbackLots * lotSize;
+      pullbackDeployedCapital = round2(pullbackShares * recommendedLimitPrice);
+    } else {
+      pullbackShares = Math.floor(
+        (safeBudget + FLOAT_EPSILON) / recommendedLimitPrice,
+      );
+      pullbackLots = null;
+      pullbackDeployedCapital = round2(pullbackShares * recommendedLimitPrice);
+    }
+  }
+
+  const passedCount = criteria.filter((c) => c.status === "pass").length;
+  const cautionCount = criteria.filter((c) => c.status === "caution").length;
+  const failCount = criteria.filter((c) => c.status === "fail").length;
+
+  const verdictLabel = formatVerdictLabel(verdict);
+  const summary = buildVerdictSummary({
+    verdict,
+    ticker,
+    currencyPrefix,
+    consensusSignal: input.consensusSignal,
+    lotCheck,
+    chaseCheck,
+    rrCheck,
+    eventCheck,
+    recommendedLimitPrice,
+    macroPosture: input.macroPosture,
+  });
+
+  return {
+    ticker,
+    isHk,
+    currencyPrefix,
+    verdict,
+    verdictLabel,
+    summary,
+    criteria,
+    passedCount,
+    cautionCount,
+    failCount,
+    spot,
+    stop,
+    target,
+    extensionPct,
+    spotRr,
+    recommendedLimitPrice,
+    recommendedLimitBasis,
+    pullbackRr,
+    lotSize,
+    minLotCost,
+    affordableShares,
+    affordableLots,
+    deployedCapital,
+    remainingBuffer,
+    pullbackShares,
+    pullbackLots,
+    pullbackDeployedCapital,
+  };
+}
+
+/**
+ * Safely reads optional portfolio holdings from localStorage (without importing
+ * portfolio-store.ts) to compute existing position weight for concentration checks.
+ */
+function readExistingWeightFromStorage(
+  ticker: string,
+  fallbackSpot: number | null,
+): number | null {
+  if (typeof window === "undefined") return null;
+  const target = normalizeTickerSymbol(ticker);
+  if (!target) return null;
+
+  try {
+    const raw = window.localStorage.getItem(PORTFOLIO_HOLDINGS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    const list: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { holdings?: unknown[] }).holdings)
+        ? ((parsed as { holdings: unknown[] }).holdings)
+        : parsed &&
+            typeof parsed === "object" &&
+            Array.isArray((parsed as { items?: unknown[] }).items)
+          ? ((parsed as { items: unknown[] }).items)
+          : [];
+
+    if (list.length === 0) return null;
+
+    let totalUsdValue = 0;
+    let targetUsdValue = 0;
+    let explicitWeightPct: number | null = null;
+
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const sym =
+        typeof rec.ticker === "string"
+          ? normalizeTickerSymbol(rec.ticker)
+          : "";
+      if (!sym) continue;
+
+      const directWeight =
+        typeof rec.weightPct === "number" && Number.isFinite(rec.weightPct)
+          ? rec.weightPct
+          : typeof rec.weight_pct === "number" &&
+              Number.isFinite(rec.weight_pct)
+            ? rec.weight_pct
+            : null;
+      if (sym === target && directWeight != null && directWeight > 0) {
+        explicitWeightPct = Math.round(directWeight * 10) / 10;
+      }
+
+      const shares = isPositiveFinite(rec.shares)
+        ? rec.shares
+        : isPositiveFinite(rec.quantity)
+          ? rec.quantity
+          : 0;
+      const unitPrice = isPositiveFinite(rec.currentPrice)
+        ? rec.currentPrice
+        : isPositiveFinite(rec.spot)
+          ? rec.spot
+          : isPositiveFinite(rec.avgCost)
+            ? rec.avgCost
+            : isPositiveFinite(rec.avg_cost)
+              ? rec.avg_cost
+              : sym === target && isPositiveFinite(fallbackSpot)
+                ? fallbackSpot
+                : 0;
+      const rawValue = isPositiveFinite(rec.marketValue)
+        ? rec.marketValue
+        : isPositiveFinite(rec.notional)
+          ? rec.notional
+          : shares * unitPrice;
+
+      if (!(rawValue > 0)) continue;
+      const itemIsHk =
+        sym.endsWith(".HK") ||
+        rec.currencyPrefix === "HK$" ||
+        rec.currency === "HKD";
+      const usdNormalized = itemIsHk
+        ? rawValue / USD_HKD_WEIGHT_APPROX
+        : rawValue;
+
+      totalUsdValue += usdNormalized;
+      if (sym === target) {
+        targetUsdValue += usdNormalized;
+      }
+    }
+
+    if (explicitWeightPct != null) return explicitWeightPct;
+    if (totalUsdValue > 0 && targetUsdValue > 0) {
+      return Math.round((targetUsdValue / totalUsdValue) * 1000) / 10;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function StatusIcon({ status }: { status: BuyCheckStatus }) {
+  if (status === "pass") {
+    return (
+      <CheckCircle2
+        className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (status === "caution") {
+    return (
+      <AlertTriangle
+        className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <ShieldAlert
+      className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+      aria-hidden="true"
+    />
+  );
+}
+
+function statusBadgeClasses(status: BuyCheckStatus): string {
+  if (status === "pass") {
+    return "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/60 dark:text-emerald-300";
+  }
+  if (status === "caution") {
+    return "border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300";
+  }
+  return "border-rose-500/35 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-300";
+}
+
+function statusBadgeLabel(status: BuyCheckStatus): string {
+  if (status === "pass") return "PASS";
+  if (status === "caution") return "CAUTION";
+  return "FAIL";
+}
+
+function verdictBannerClasses(verdict: BuyCheckVerdict): {
+  container: string;
+  badge: string;
+  accentText: string;
+} {
+  if (verdict === "GO") {
+    return {
+      container:
+        "border-emerald-500/35 bg-emerald-50 dark:border-emerald-500/30 dark:bg-[#0d241c]",
+      badge:
+        "border-emerald-600/35 bg-emerald-600 text-white dark:border-emerald-400/30 dark:bg-emerald-500 dark:text-slate-950",
+      accentText: "text-emerald-800 dark:text-emerald-200",
+    };
+  }
+  if (verdict === "WAIT_PULLBACK") {
+    return {
+      container:
+        "border-amber-500/40 bg-amber-50 dark:border-amber-500/35 dark:bg-[#241c0d]",
+      badge:
+        "border-amber-600/35 bg-amber-600 text-white dark:border-amber-400/35 dark:bg-amber-400 dark:text-slate-950",
+      accentText: "text-amber-900 dark:text-amber-200",
+    };
+  }
+  return {
+    container:
+      "border-rose-500/40 bg-rose-50 dark:border-rose-500/35 dark:bg-[#261116]",
+    badge:
+      "border-rose-600/35 bg-rose-600 text-white dark:border-rose-400/35 dark:bg-rose-500 dark:text-white",
+    accentText: "text-rose-900 dark:text-rose-200",
+  };
+}
+
+/**
+ * 1-Click "Should I Buy Right Now?" Anti-FOMO Decision Gate Modal.
+ * Solid opaque institutional surface (ZERO al-glass, ZERO backdrop-blur).
+ */
+export function BuyRealityCheckModal({
+  open,
+  onClose,
+  ticker,
+  companyName,
+  spot,
+  sma20,
+  sma50,
+  stop,
+  target,
+  consensusSignal,
+  evidencePct,
+  daysToEarnings,
+  macroPosture = null,
+  existingHoldingWeightPct,
+  initialBudget,
+}: BuyRealityCheckModalProps) {
+  const isClient = useIsClient();
+  const normalizedTicker = normalizeTickerSymbol(ticker) || "TICKER";
+  const isHk = getHkexBoardLotSize(normalizedTicker) != null;
+  const presets = isHk ? HK_BUDGET_PRESETS : US_BUDGET_PRESETS;
+  const currencyPrefix: "HK$" | "$" = isHk ? "HK$" : "$";
+
+  const [budgetsByMarket, setBudgetsByMarket] = React.useState<{
+    us: number;
+    hk: number;
+  }>(() => ({
+    us:
+      !isHk && isPositiveFinite(initialBudget)
+        ? initialBudget
+        : DEFAULT_US_BUDGET,
+    hk:
+      isHk && isPositiveFinite(initialBudget)
+        ? initialBudget
+        : DEFAULT_HK_BUDGET,
+  }));
+  const [budgetDraft, setBudgetDraft] = React.useState<{
+    key: string;
+    value: string;
+  } | null>(null);
+  const [loggedKey, setLoggedKey] = React.useState<string | null>(null);
+  const [prevOpen, setPrevOpen] = React.useState(open);
+
+  const closeBtnRef = React.useRef<HTMLButtonElement>(null);
+  const previousFocusRef = React.useRef<HTMLElement | null>(null);
+
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (open) {
+      setBudgetDraft(null);
+      setLoggedKey(null);
+      if (isPositiveFinite(initialBudget)) {
+        setBudgetsByMarket((prev) =>
+          isHk
+            ? { ...prev, hk: initialBudget }
+            : { ...prev, us: initialBudget },
+        );
+      }
+    }
+  }
+
+  const activeBudget = isHk ? budgetsByMarket.hk : budgetsByMarket.us;
+  const marketKey = isHk ? "HK" : "US";
+  const currentLogKey = `${normalizedTicker}:${activeBudget}`;
+  const isLogged = loggedKey === currentLogKey;
+
+  const allAlerts = useLevelAlerts();
+  const tickerAlerts = React.useMemo(
+    () =>
+      allAlerts.filter(
+        (rule) => normalizeTickerSymbol(rule.ticker) === normalizedTicker,
+      ),
+    [allAlerts, normalizedTicker],
+  );
+
+  // Save and restore focus on open/close
+  const prevFocusOpenRef = React.useRef(false);
+  React.useEffect(() => {
+    if (open && !prevFocusOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    } else if (!open && prevFocusOpenRef.current) {
+      const prevEl = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prevEl && typeof prevEl.focus === "function" && prevEl.isConnected) {
+        requestAnimationFrame(() => prevEl.focus());
+      }
+    }
+    prevFocusOpenRef.current = open;
+  }, [open]);
+
+  // Escape key close + body scroll lock while modal is open
+  React.useEffect(() => {
+    if (!open) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const raf = requestAnimationFrame(() => {
+      closeBtnRef.current?.focus();
+    });
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [open, onClose]);
+
+  const resolvedExistingWeightPct = React.useMemo(() => {
+    if (
+      typeof existingHoldingWeightPct === "number" &&
+      Number.isFinite(existingHoldingWeightPct)
+    ) {
+      return existingHoldingWeightPct;
+    }
+    if (!open || !isClient) return null;
+    return readExistingWeightFromStorage(normalizedTicker, spot);
+  }, [existingHoldingWeightPct, open, isClient, normalizedTicker, spot]);
+
+  const result = React.useMemo(
+    () =>
+      evaluateBuyRealityCheck({
+        ticker: normalizedTicker,
+        budget: activeBudget,
+        spot,
+        sma20,
+        sma50,
+        stop,
+        target,
+        consensusSignal,
+        evidencePct,
+        daysToEarnings,
+        macroPosture,
+        existingWeightPct: resolvedExistingWeightPct,
+      }),
+    [
+      normalizedTicker,
+      activeBudget,
+      spot,
+      sma20,
+      sma50,
+      stop,
+      target,
+      consensusSignal,
+      evidencePct,
+      daysToEarnings,
+      macroPosture,
+      resolvedExistingWeightPct,
+    ],
+  );
+
+  const existingEntryAlert = React.useMemo(
+    () => tickerAlerts.find((rule) => rule.kind === "entry") ?? null,
+    [tickerAlerts],
+  );
+
+  const trapEntryPrice = result.recommendedLimitPrice ?? result.spot;
+  const isTrapArmed = Boolean(
+    tickerAlerts.length > 0 &&
+      (trapEntryPrice == null ||
+        (existingEntryAlert != null &&
+          Math.abs(existingEntryAlert.price - round2(trapEntryPrice)) < 0.005)),
+  );
+
+  function setBudgetValue(nextAmount: number) {
+    const clean =
+      Number.isFinite(nextAmount) && nextAmount >= 0
+        ? Math.round(nextAmount)
+        : 0;
+    setBudgetsByMarket((prev) =>
+      isHk ? { ...prev, hk: clean } : { ...prev, us: clean },
+    );
+  }
+
+  function handlePresetClick(amount: number) {
+    setBudgetDraft(null);
+    setBudgetValue(amount);
+  }
+
+  function handleBudgetInputChange(raw: string) {
+    setBudgetDraft({ key: marketKey, value: raw });
+    const cleaned = raw.replaceAll(",", "").trim();
+    if (!cleaned) {
+      setBudgetValue(0);
+      return;
+    }
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      setBudgetValue(parsed);
+    }
+  }
+
+  function handleArmPullbackTrap() {
+    if (isTrapArmed) {
+      removeTickerAlerts(normalizedTicker);
+      return;
+    }
+    if (trapEntryPrice == null || !(trapEntryPrice > 0)) return;
+    armTickerPlanAlerts({
+      ticker: normalizedTicker,
+      currencyPrefix: result.currencyPrefix,
+      entryPrice: trapEntryPrice,
+      entryLabel: result.recommendedLimitBasis
+        ? `Pullback (${result.recommendedLimitBasis})`
+        : "Pullback Limit",
+      stopPrice: result.stop ?? 0,
+      targetPrice: result.target ?? 0,
+      armedSpot: result.spot,
+    });
+  }
+
+  function handleLogDisciplinedPlan() {
+    const entryPrice = result.recommendedLimitPrice ?? result.spot;
+    if (entryPrice == null || !(entryPrice > 0)) return;
+    const stopPrice =
+      result.stop != null && result.stop > 0
+        ? result.stop
+        : round2(entryPrice * 0.94);
+    const shares =
+      result.pullbackShares > 0
+        ? result.pullbackShares
+        : result.affordableShares;
+    const lots = result.isHk
+      ? result.pullbackShares > 0
+        ? result.pullbackLots
+        : result.affordableLots
+      : null;
+    const notional =
+      result.pullbackShares > 0
+        ? result.pullbackDeployedCapital
+        : result.deployedCapital;
+    const riskPerShare = entryPrice > stopPrice ? entryPrice - stopPrice : 0;
+    const riskAmount = round2(shares * riskPerShare);
+    const riskPct =
+      activeBudget > 0 && riskAmount > 0
+        ? round2((riskAmount / activeBudget) * 100)
+        : 0;
+
+    addTradeJournalEntry({
+      ticker: normalizedTicker,
+      currencyPrefix: result.currencyPrefix,
+      direction: "LONG",
+      stance: consensusSignal,
+      entryPrice,
+      stopPrice,
+      targetPrice: result.target,
+      plannedRr: result.pullbackRr ?? result.spotRr,
+      shares,
+      lots,
+      lotSize: result.lotSize,
+      notional,
+      riskAmount,
+      riskPct,
+      note: `Anti-FOMO Gate (${result.verdictLabel}) · ${result.recommendedLimitBasis ?? "Disciplined limit"} @ ${fmtPrice(entryPrice, result.currencyPrefix)}`,
+      status: "planned",
+    });
+
+    setLoggedKey(currentLogKey);
+  }
+
+  if (!isClient || !open) return null;
+
+  const bannerTone = verdictBannerClasses(result.verdict);
+  const inputDisplayValue =
+    budgetDraft && budgetDraft.key === marketKey
+      ? budgetDraft.value
+      : String(activeBudget);
+
+  const rrUpgradeText =
+    result.recommendedLimitPrice != null &&
+    result.spotRr != null &&
+    result.pullbackRr != null &&
+    result.pullbackRr > result.spotRr
+      ? `Waiting for ${fmtPrice(result.recommendedLimitPrice, currencyPrefix)} upgrades R:R from ${result.spotRr.toFixed(1)}:1 → ${result.pullbackRr.toFixed(1)}:1`
+      : result.recommendedLimitPrice != null && result.pullbackRr != null
+        ? `Pullback limit ${fmtPrice(result.recommendedLimitPrice, currencyPrefix)} holds ${result.pullbackRr.toFixed(1)}:1 R:R`
+        : result.recommendedLimitPrice != null
+          ? `Disciplined limit anchor: ${fmtPrice(result.recommendedLimitPrice, currencyPrefix)} (${result.recommendedLimitBasis ?? "pullback"})`
+          : null;
+
+  const canExecutePlan = trapEntryPrice != null && trapEntryPrice > 0;
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
+      {/* Solid translucent scrim — ZERO backdrop-blur */}
+      <button
+        type="button"
+        aria-label="Close buy reality check backdrop"
+        data-testid="buy-reality-check-backdrop"
+        onClick={onClose}
+        className="fixed inset-0 cursor-default bg-black/55 dark:bg-black/70"
+      />
+
+      {/* 100% solid opaque institutional modal dialog */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="buy-reality-check-title"
+        data-testid="buy-reality-check-modal"
+        className="relative z-10 flex max-h-[90vh] w-full min-w-0 max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-xl"
+        style={{ opacity: 1, isolation: "isolate" }}
+      >
+        {/* Warm-gold top hairline */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        {/* Header */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 pb-3 pt-4 dark:border-slate-700 dark:bg-[#161e2e] sm:px-5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="al-eyebrow">Anti-FOMO Decision Gate</span>
+            </div>
+            <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <h2
+                id="buy-reality-check-title"
+                className="font-mono text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl"
+              >
+                {normalizedTicker}
+              </h2>
+              {companyName ? (
+                <span className="min-w-0 truncate text-xs font-medium text-[var(--al-on-surface-muted)] sm:text-sm">
+                  {companyName}
+                </span>
+              ) : null}
+              <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]">
+                {isHk ? "HKEX · HKD" : "US · USD"}
+              </span>
+              {result.spot != null ? (
+                <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
+                  Spot {fmtPrice(result.spot, currencyPrefix)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <button
+            ref={closeBtnRef}
+            type="button"
+            onClick={onClose}
+            aria-label="Close buy reality check"
+            data-testid="buy-reality-check-close-btn"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="min-w-0 flex-1 space-y-3.5 overflow-y-auto overflow-x-hidden bg-white px-4 py-3.5 dark:bg-[#161e2e] sm:px-5 sm:py-4">
+          {/* Verdict Banner */}
+          <div
+            data-testid="buy-check-verdict"
+            data-verdict={result.verdict}
+            className={cn(
+              "min-w-0 space-y-2.5 rounded-xl border p-3.5",
+              bannerTone.container,
+            )}
+          >
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-full border px-3 py-1 font-mono text-xs font-extrabold tracking-wide",
+                  bannerTone.badge,
+                )}
+              >
+                {result.verdictLabel}
+              </span>
+              <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                {`${result.passedCount}/5 pass`}
+                {result.cautionCount > 0
+                  ? ` · ${result.cautionCount} caution`
+                  : ""}
+                {result.failCount > 0 ? ` · ${result.failCount} fail` : ""}
+              </span>
+            </div>
+
+            <p
+              className={cn(
+                "break-words text-xs font-semibold leading-5 sm:text-[13px]",
+                bannerTone.accentText,
+              )}
+            >
+              {result.summary}
+            </p>
+
+            {/* Spot vs Disciplined Pullback Limit Comparison Strip */}
+            {result.spot != null && result.recommendedLimitPrice != null ? (
+              <div
+                data-testid="buy-check-pullback-strip"
+                className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-[#0f172a]"
+              >
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="text-[var(--al-on-surface-muted)]">
+                      Spot {fmtPrice(result.spot, currencyPrefix)}
+                    </span>
+                    <ArrowRight
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className="font-bold"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      Limit{" "}
+                      {fmtPrice(result.recommendedLimitPrice, currencyPrefix)}
+                    </span>
+                  </div>
+                  {result.stop != null && result.target != null ? (
+                    <span className="text-[11px] text-[var(--al-on-surface-muted)]">
+                      {`Stop ${fmtPrice(result.stop, currencyPrefix)} · Target ${fmtPrice(result.target, currencyPrefix)}`}
+                    </span>
+                  ) : null}
+                </div>
+                {rrUpgradeText ? (
+                  <div className="break-words text-[11px] font-semibold leading-snug text-[var(--al-on-surface)]">
+                    {rrUpgradeText}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Interactive Budget Controls */}
+          <div className="min-w-0 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-[#0f172a]">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="buy-check-budget-input"
+                className="al-eyebrow text-[10px]"
+              >
+                Intended Ticket Budget ({isHk ? "HKD" : "USD"})
+              </label>
+              {result.lotSize != null ? (
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                  {`1 lot = ${result.lotSize.toLocaleString("en-US")} sh`}
+                  {result.minLotCost != null
+                    ? ` (${fmtCash(result.minLotCost, "HK$")})`
+                    : ""}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+              <div
+                role="group"
+                aria-label="Budget presets"
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                {presets.map((preset) => {
+                  const selected = activeBudget === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      data-testid={`buy-check-preset-${preset.value}`}
+                      aria-pressed={selected}
+                      onClick={() => handlePresetClick(preset.value)}
+                      className={cn(
+                        "cursor-pointer rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        selected
+                          ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                          : "border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#161e2e]",
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[165px] sm:ml-auto">
+                <span className="pointer-events-none absolute left-2.5 font-mono text-xs font-bold text-[var(--al-on-surface-muted)]">
+                  {currencyPrefix}
+                </span>
+                <input
+                  id="buy-check-budget-input"
+                  data-testid="buy-check-budget-input"
+                  type="number"
+                  min={0}
+                  step={isHk ? 1000 : 100}
+                  value={inputDisplayValue}
+                  onChange={(event) =>
+                    handleBudgetInputChange(event.target.value)
+                  }
+                  onBlur={() => setBudgetDraft(null)}
+                  aria-label="Custom ticket budget"
+                  className={cn(
+                    "h-8 w-full min-w-0 rounded-lg border border-slate-200 bg-white pr-2.5 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] outline-none focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:border-slate-700 dark:bg-[#161e2e]",
+                    isHk ? "pl-10" : "pl-6",
+                  )}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 5-Row Compact Institutional Checklist Table */}
+          <div
+            data-testid="buy-check-criteria"
+            className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#161e2e]"
+          >
+            <table className="w-full table-fixed border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]">
+                  <th className="w-[58%] px-3 py-2 sm:w-[33%]">Check</th>
+                  <th className="w-[42%] px-3 py-2 text-right sm:w-[27%] sm:text-left">
+                    Reading
+                  </th>
+                  <th className="hidden px-3 py-2 sm:table-cell sm:w-[40%]">
+                    Gate Signal
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                {result.criteria.map((criterion) => (
+                  <tr
+                    key={criterion.id}
+                    data-testid={`buy-check-row-${criterion.id}`}
+                    data-status={criterion.status}
+                    className="bg-white align-top dark:bg-[#161e2e]"
+                  >
+                    <td className="px-3 py-2.5">
+                      <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--al-on-surface)]">
+                        <StatusIcon status={criterion.status} />
+                        <span className="truncate">{criterion.label}</span>
+                      </div>
+                      <p className="mt-1 break-words text-[11px] leading-4 text-[var(--al-on-surface-muted)] sm:hidden">
+                        {criterion.detail}
+                      </p>
+                    </td>
+                    <td className="px-3 py-2.5 text-right sm:text-left">
+                      <div className="flex flex-col items-end gap-1 sm:items-start">
+                        <span className="font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
+                          {criterion.metric}
+                        </span>
+                        <span
+                          className={cn(
+                            "inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-extrabold leading-none tracking-wider",
+                            statusBadgeClasses(criterion.status),
+                          )}
+                        >
+                          {statusBadgeLabel(criterion.status)}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="hidden break-words px-3 py-2.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)] sm:table-cell">
+                      {criterion.detail}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Action Footer */}
+        <div className="shrink-0 space-y-2 border-t border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-[#0f172a] sm:px-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="buy-check-arm-trap-btn"
+              data-armed={isTrapArmed ? "true" : "false"}
+              aria-pressed={isTrapArmed}
+              disabled={!canExecutePlan && !isTrapArmed}
+              onClick={handleArmPullbackTrap}
+              className={cn(
+                "inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50",
+                isTrapArmed
+                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                  : "border-[var(--al-gold)] bg-white text-[var(--al-on-surface)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
+              )}
+            >
+              {isTrapArmed ? (
+                <>
+                  <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{`✓ Trap Armed (${tickerAlerts.length})`}</span>
+                </>
+              ) : (
+                <>
+                  <Bell
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">Set Pullback Trap Alert</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="buy-check-log-plan-btn"
+              data-logged={isLogged ? "true" : "false"}
+              disabled={!canExecutePlan}
+              onClick={handleLogDisciplinedPlan}
+              className={cn(
+                "inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:cursor-not-allowed disabled:opacity-50",
+                isLogged
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-emerald-500/50 hover:text-emerald-700 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-emerald-300",
+              )}
+            >
+              {isLogged ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">✓ Logged</span>
+                </>
+              ) : (
+                <>
+                  <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Log Disciplined Plan</span>
+                </>
+              )}
+            </button>
+          </div>
+          <p className="text-center text-[10px] leading-4 text-[var(--al-on-surface-muted)]">
+            Math-only anti-FOMO discipline gate — not financial advice.
+          </p>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

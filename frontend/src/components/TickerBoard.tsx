@@ -83,6 +83,7 @@ import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/Horizon
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
 import { FactorAngleMatrix, getCuratedEcosystemPeers } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
+import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
 import { TradeDisciplinePlanner } from "@/components/TradeDisciplinePlanner";
 import {
@@ -1979,6 +1980,7 @@ function DecisionHero({
   catalystPill,
   move1dPill,
   exportInput,
+  onOpenBuyCheck,
   onRefreshNow,
   isLaunching = false,
   canRefresh = true,
@@ -1993,6 +1995,7 @@ function DecisionHero({
   catalystPill?: TickerHeroCatalystPill | null;
   move1dPill?: TickerHeroMove1dPill | null;
   exportInput?: DeskTearSheetInput | null;
+  onOpenBuyCheck?: () => void;
   onRefreshNow?: () => void;
   isLaunching?: boolean;
   canRefresh?: boolean;
@@ -2217,29 +2220,52 @@ function DecisionHero({
                 ? `Suggested posture: ${recommendationLabel(trust.posture)}. The decision remains evidence-led and should be reviewed when new data lands.`
                 : "MarketPulse will keep this in decision-support mode until the board is aligned, fresh, sourced, complete, and claim-checked."}
             </p>
-            {showInlineRefresh ? (
-              <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="decision-hero-inline-refresh"
-                  onClick={onRefreshNow}
-                  disabled={isLaunching || !canRefresh}
-                  className="al-chip-btn al-print-hide max-w-full px-3 py-1.5 text-xs font-semibold print:hidden disabled:cursor-not-allowed disabled:opacity-55"
-                  style={{
-                    borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                    backgroundColor: "var(--al-surface-card)",
-                    color: "var(--al-on-surface)",
-                  }}
-                >
-                  <RefreshCw
-                    className={cn("size-3.5 shrink-0", isLaunching && "animate-spin")}
-                    style={{ color: "var(--al-gold)" }}
-                    aria-hidden
-                  />
-                  <span className="truncate">
-                    {isLaunching ? `Refreshing ${ticker}…` : `Refresh ${ticker} Now →`}
-                  </span>
-                </button>
+            {showInlineRefresh || onOpenBuyCheck ? (
+              <div className="al-print-hide mt-3 flex min-w-0 flex-wrap items-center gap-2 print:hidden">
+                {onOpenBuyCheck ? (
+                  <button
+                    type="button"
+                    data-testid="ticker-buy-check-btn"
+                    onClick={onOpenBuyCheck}
+                    title={`Run 5-point anti-FOMO buy reality check on ${ticker}`}
+                    className="al-chip-btn al-print-hide max-w-full px-3 py-1.5 text-xs font-semibold print:hidden"
+                    style={{
+                      borderColor: "var(--al-gold)",
+                      backgroundColor: "var(--al-surface-card)",
+                      color: "var(--al-on-surface)",
+                    }}
+                  >
+                    <ShieldCheck
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden
+                    />
+                    <span className="truncate">Should I Buy Now?</span>
+                  </button>
+                ) : null}
+                {showInlineRefresh ? (
+                  <button
+                    type="button"
+                    data-testid="decision-hero-inline-refresh"
+                    onClick={onRefreshNow}
+                    disabled={isLaunching || !canRefresh}
+                    className="al-chip-btn al-print-hide max-w-full px-3 py-1.5 text-xs font-semibold print:hidden disabled:cursor-not-allowed disabled:opacity-55"
+                    style={{
+                      borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                      backgroundColor: "var(--al-surface-card)",
+                      color: "var(--al-on-surface)",
+                    }}
+                  >
+                    <RefreshCw
+                      className={cn("size-3.5 shrink-0", isLaunching && "animate-spin")}
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden
+                    />
+                    <span className="truncate">
+                      {isLaunching ? `Refreshing ${ticker}…` : `Refresh ${ticker} Now →`}
+                    </span>
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -3081,6 +3107,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   const [comparePeer, setComparePeer] = useState<string | undefined>(
     initialCompareActive ? normalizedInitialCompare : undefined,
   );
+  const [buyCheckOpen, setBuyCheckOpen] = useState(false);
   const [prevNavProps, setPrevNavProps] = useState({
     ticker: normalizedInitialTicker,
     compare: normalizedInitialCompare,
@@ -3379,6 +3406,14 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     };
   }, [scope, activeTickerSymbol]);
 
+  const heroCatalystItem =
+    scope === "ticker" &&
+    activeTickerSymbol.length > 0 &&
+    heroCatalystState &&
+    heroCatalystState.ticker === activeTickerSymbol
+      ? heroCatalystState.item
+      : null;
+
   const heroCatalystPill = useMemo(() => {
     if (scope !== "ticker" || !activeTickerSymbol) return null;
     if (!heroCatalystState || heroCatalystState.ticker !== activeTickerSymbol) {
@@ -3389,6 +3424,21 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       heroCatalystState.asOf ?? undefined,
     );
   }, [scope, activeTickerSymbol, heroCatalystState]);
+
+  const buyCheckDaysToEarnings = useMemo(() => {
+    if (
+      heroCatalystItem != null &&
+      typeof heroCatalystItem.days_to_earnings === "number" &&
+      Number.isFinite(heroCatalystItem.days_to_earnings) &&
+      heroCatalystItem.days_to_earnings >= 0
+    ) {
+      return Math.round(heroCatalystItem.days_to_earnings);
+    }
+    if (heroCatalystPill?.kind === "earnings") {
+      return heroCatalystPill.days;
+    }
+    return null;
+  }, [heroCatalystItem, heroCatalystPill]);
 
   const [heroQuoteState, setHeroQuoteState] = useState<{
     market: string;
@@ -3740,6 +3790,52 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     return primary;
   }, [enrichedCards, hydratedSnapshotLead]);
   const hasPriceLevels = hasRenderablePriceLevels(priceLevels);
+  const buyCheckLevels = useMemo(() => {
+    const spot = priceLevels.spotPrice;
+    const rawSupport =
+      priceLevels.supportPrice ??
+      (priceLevels.invalidationPrice != null &&
+      spot != null &&
+      priceLevels.invalidationPrice < spot
+        ? priceLevels.invalidationPrice
+        : null);
+
+    let stop: number | null = null;
+    if (spot != null && spot > 0) {
+      const validSupport =
+        rawSupport != null && rawSupport > 0 && rawSupport < spot
+          ? rawSupport
+          : null;
+      const validSma50 =
+        priceLevels.sma50 != null &&
+        priceLevels.sma50 > 0 &&
+        priceLevels.sma50 < spot
+          ? priceLevels.sma50
+          : null;
+      if (validSma50 != null && validSupport != null) {
+        stop = Math.min(validSma50, validSupport);
+      } else if (validSupport != null) {
+        stop = validSupport;
+      } else if (validSma50 != null) {
+        stop = validSma50;
+      } else {
+        stop = Math.round(spot * 0.94 * 100) / 100;
+      }
+    }
+
+    let target: number | null = null;
+    if (
+      priceLevels.resistancePrice != null &&
+      priceLevels.resistancePrice > 0 &&
+      (spot == null || priceLevels.resistancePrice > spot)
+    ) {
+      target = priceLevels.resistancePrice;
+    } else if (spot != null && spot > 0) {
+      target = Math.round(spot * 1.06 * 100) / 100;
+    }
+
+    return { stop, target };
+  }, [priceLevels]);
   const plannerPriceRow = useMemo(
     () =>
       snapshotRowForTicker(
@@ -4412,9 +4508,27 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   catalystPill={heroCatalystPill}
                   move1dPill={heroMove1dPill}
                   exportInput={deskExportInput}
+                  onOpenBuyCheck={() => setBuyCheckOpen(true)}
                   onRefreshNow={() => runBoard(visibleTicker)}
                   isLaunching={boardRun.isPending}
                   canRefresh={!agents.isLoading && agentItems.length > 0}
+                />
+                <BuyRealityCheckModal
+                  open={buyCheckOpen}
+                  onClose={() => setBuyCheckOpen(false)}
+                  ticker={visibleTicker}
+                  companyName={DESK_COMPANY_NAMES[normalizeTicker(visibleTicker)] ?? null}
+                  spot={priceLevels.spotPrice}
+                  sma20={priceLevels.sma20}
+                  sma50={priceLevels.sma50}
+                  stop={buyCheckLevels.stop}
+                  target={buyCheckLevels.target}
+                  consensusSignal={trust.posture === "NONE" ? "NEUTRAL" : trust.posture}
+                  evidencePct={
+                    averageConfidence ??
+                    (liveCards.length > 0 ? trust.evidenceScore : null)
+                  }
+                  daysToEarnings={buyCheckDaysToEarnings}
                 />
               </div>
             )}

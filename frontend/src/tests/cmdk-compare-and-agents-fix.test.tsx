@@ -459,7 +459,7 @@ describe("CommandPalette instant head-to-head pair compare", () => {
       ["日記", "Trade Journal · 交易日記", "/profile#trade-journal"],
       ["交易日記", "Trade Journal · 交易日記", "/profile#trade-journal"],
       ["交易紀錄", "Trade Journal · 交易日記", "/profile#trade-journal"],
-      ["持倉", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["持倉", "Portfolio Co-Pilot · 持倉行動處方", "/portfolio"],
       // Portfolio Ticket Allocator · 倉位計算 -> /list
       ["allocator", "Portfolio Ticket Allocator · 倉位計算", "/list"],
       ["position size", "Portfolio Ticket Allocator · 倉位計算", "/list"],
@@ -782,6 +782,99 @@ describe("CommandPalette instant head-to-head pair compare", () => {
 
     // Short English keywords (gaps, brief, env, local, ollama) never spawn bogus "Analyze <WORD>" options
     for (const shortTerm of ["gaps", "brief", "env", "local", "ollama"]) {
+      fireEvent.change(input, { target: { value: shortTerm } });
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  it("matches bilingual Portfolio Co-Pilot (/portfolio) and Anti-FOMO Buy Reality Check (/tickers) without empty-query clutter, route duplicates, or bogus ticker rows", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Empty query remains uncluttered (no Workflows group rendered, zero duplicate link routes)
+    expect(within(dialog).queryByRole("group", { name: "Workflows" })).not.toBeInTheDocument();
+    const idleHrefs = within(dialog)
+      .getAllByRole("option")
+      .map((opt) => opt.getAttribute("href"))
+      .filter((href): href is string => Boolean(href));
+    expect(new Set(idleHrefs).size).toBe(idleHrefs.length);
+
+    // 1. Personal Portfolio Co-Pilot (/portfolio)
+    const portfolioTerms = [
+      "portfolio",
+      "holdings",
+      "positions",
+      "cash",
+      "trim",
+      "rebalance",
+      "hold",
+      "持倉",
+      "投資組合",
+      "現金",
+      "部署",
+      "減倉",
+      "止蝕",
+    ];
+    for (const term of portfolioTerms) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Portfolio Co-Pilot · 持倉行動處方");
+      expect(options[0]).toHaveTextContent("PORTFOLIO");
+      expect(options[0]).toHaveAttribute("href", "/portfolio");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/portfolio")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+
+    // "持倉" surfaces Portfolio Co-Pilot (/portfolio) first and still keeps Trade Journal (/profile#trade-journal) reachable
+    fireEvent.change(input, { target: { value: "持倉" } });
+    const holdingsHrefs = within(dialog)
+      .getAllByRole("option")
+      .map((opt) => opt.getAttribute("href"));
+    expect(holdingsHrefs[0]).toBe("/portfolio");
+    expect(holdingsHrefs).toContain("/profile#trade-journal");
+
+    // 2. Anti-FOMO Buy Reality Check (/tickers) — deduplicates cleanly against /tickers workspace hub
+    const antiFomoTerms = [
+      "should i buy",
+      "fomo",
+      "chase",
+      "pullback",
+      "買唔買",
+      "應唔應該買",
+      "追高",
+      "回調",
+    ];
+    for (const term of antiFomoTerms) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Should I Buy Now? · 防追高體檢");
+      expect(options[0]).toHaveAttribute("href", "/tickers");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/tickers")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+
+    // 3. Guard against bogus "Analyze <WORD>" ticker rows for cash, trim, fomo, chase, hold (any case)
+    for (const shortTerm of ["cash", "trim", "fomo", "chase", "hold", "CASH", "TRIM", "FOMO", "CHASE", "HOLD"]) {
       fireEvent.change(input, { target: { value: shortTerm } });
       expect(
         within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),

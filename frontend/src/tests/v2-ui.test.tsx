@@ -56,24 +56,27 @@ vi.mock("next/navigation", () => ({
 afterEach(() => {
   cleanup();
   mockedPathname = "/tickers";
+  window.localStorage.removeItem("marketpulse-portfolio-holdings-v1");
   vi.clearAllMocks();
 });
 
-// ── 4-Step Primary Navigation + Tools Dropdown ───────────────────────────────
+// ── 5-Step Primary Navigation + Tools Dropdown ───────────────────────────────
 
-describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
-  it("renders exactly 4 primary destinations plus the compact Tools dropdown button", () => {
+describe("AppNav (5-step primary navigation + Tools dropdown)", () => {
+  it("renders all 5 primary destinations (including Portfolio) plus the compact Tools dropdown button", () => {
     render(<AppNav />);
     const links = screen.getAllByRole("link");
     expect(links.map((el) => el.textContent?.trim())).toEqual([
       "Insight",
       "Analyze",
+      "Portfolio",
       "Library",
       "Track Record",
     ]);
     expect(links.map((el) => el.getAttribute("href"))).toEqual([
       "/",
       "/tickers",
+      "/portfolio",
       "/signals",
       "/performance",
     ]);
@@ -174,7 +177,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
     expect(toolsBtn).toHaveAttribute("data-active", "true");
   });
 
-  it("MobileNav mirrors the 4 primary destinations and separated Workspace Tools section", () => {
+  it("MobileNav mirrors the 5 primary destinations and separated Workspace Tools section", () => {
     mockedPathname = "/supply-chain";
     render(<MobileNav />);
     fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
@@ -185,6 +188,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
     expect(links.map((el) => el.getAttribute("href"))).toEqual([
       "/",
       "/tickers",
+      "/portfolio",
       "/signals",
       "/performance",
       "/agents",
@@ -207,10 +211,87 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
       expect(screen.getByRole("button", { name: /tools/i })).toHaveAttribute("data-active", "true");
       expect(screen.getByRole("link", { name: "Insight" })).not.toHaveAttribute("aria-current");
       expect(screen.getByRole("link", { name: "Analyze" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByTestId("nav-portfolio-link")).not.toHaveAttribute("aria-current");
       expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
       expect(screen.getByRole("link", { name: "Track Record" })).not.toHaveAttribute("aria-current");
       unmount();
     }
+  });
+
+  it("renders Portfolio link in AppNav & MobileNav pointing to /portfolio, shows live holdings count badge only when holdings exist, and reacts to mp-portfolio-change & storage events", () => {
+    mockedPathname = "/portfolio";
+    render(
+      <div>
+        <AppNav />
+        <MobileNav />
+      </div>,
+    );
+
+    // 1. Empty state: Portfolio links exist & highlight on /portfolio with ZERO count badge
+    const desktopPortfolioLink = screen.getByTestId("nav-portfolio-link");
+    expect(desktopPortfolioLink).toHaveAttribute("href", "/portfolio");
+    expect(desktopPortfolioLink).toHaveAttribute("aria-current", "page");
+    expect(desktopPortfolioLink.textContent?.trim()).toBe("Portfolio");
+    expect(screen.queryByTestId("nav-portfolio-count")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
+    const mobileDrawer = document.getElementById("mobile-nav-drawer");
+    expect(mobileDrawer).not.toBeNull();
+    expect(mobileDrawer!.className).toContain("bg-white");
+    expect(mobileDrawer!.className).toContain("dark:bg-[#161e2e]");
+    expect(mobileDrawer!.className).not.toContain("al-glass");
+    expect(mobileDrawer!.style.isolation).toBe("isolate");
+
+    const mobilePortfolioLink = screen.getByTestId("mobile-nav-portfolio-link");
+    expect(mobilePortfolioLink).toHaveAttribute("href", "/portfolio");
+    expect(mobilePortfolioLink).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByTestId("mobile-nav-portfolio-count")).not.toBeInTheDocument();
+
+    // 2. Populated object payload ({ holdings: [...] }) + mp-portfolio-change -> live count pill "4"
+    window.localStorage.setItem(
+      "marketpulse-portfolio-holdings-v1",
+      JSON.stringify({
+        holdings: [
+          { ticker: "NVDA", shares: 10, avgCost: 120 },
+          { ticker: "MSFT", shares: 5, avgCost: 410 },
+          { ticker: "0700.HK", shares: 100, avgCost: 380 },
+          { ticker: "LLY", shares: 2, avgCost: 780 },
+        ],
+        cashUsd: 5000,
+      }),
+    );
+    fireEvent(window, new Event("mp-portfolio-change"));
+
+    expect(screen.getByTestId("nav-portfolio-count")).toHaveTextContent("4");
+    expect(screen.getByTestId("mobile-nav-portfolio-count")).toHaveTextContent("4");
+
+    // 3. Array payload + cross-tab storage event -> live updates to "2" (ignoring zero-share items)
+    window.localStorage.setItem(
+      "marketpulse-portfolio-holdings-v1",
+      JSON.stringify([
+        { ticker: "NVDA", shares: 10 },
+        { ticker: "0700.HK", shares: 100 },
+        { ticker: "TSLA", shares: 0 },
+      ]),
+    );
+    fireEvent(
+      window,
+      new StorageEvent("storage", { key: "marketpulse-portfolio-holdings-v1" }),
+    );
+
+    expect(screen.getByTestId("nav-portfolio-count")).toHaveTextContent("2");
+    expect(screen.getByTestId("mobile-nav-portfolio-count")).toHaveTextContent("2");
+
+    // 4. Malformed JSON or empty array -> stays clean with zero badge
+    window.localStorage.setItem("marketpulse-portfolio-holdings-v1", "{broken");
+    fireEvent(window, new Event("mp-portfolio-change"));
+    expect(screen.queryByTestId("nav-portfolio-count")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-portfolio-count")).not.toBeInTheDocument();
+
+    window.localStorage.setItem("marketpulse-portfolio-holdings-v1", JSON.stringify([]));
+    fireEvent(window, new Event("mp-portfolio-change"));
+    expect(screen.queryByTestId("nav-portfolio-count")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-portfolio-count")).not.toBeInTheDocument();
   });
 });
 

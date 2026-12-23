@@ -17,6 +17,7 @@ import {
   formatAlertSubtitle,
   isHubActive,
   isToolItemActive,
+  usePortfolioHoldingsCount,
 } from "@/components/AppNav";
 import { fetchMarketQuotes } from "@/lib/api";
 import {
@@ -56,7 +57,7 @@ function copyWithFocusedTextareaFallback(text: string): boolean {
 
 /**
  * MobileNav — hamburger button + slide-in drawer for narrow viewports.
- * Mirrors the 4-step primary navigation + separated WORKSPACE TOOLS section.
+ * Mirrors the 5-step primary navigation + separated WORKSPACE TOOLS section.
  */
 export function MobileNav() {
   const pathname = usePathname() || "/";
@@ -81,6 +82,9 @@ export function MobileNav() {
   }, []);
 
   const alerts = useLevelAlerts();
+  const portfolioHoldingsCount = usePortfolioHoldingsCount();
+  const portfolioBadgeLabel =
+    portfolioHoldingsCount > 99 ? "99+" : String(portfolioHoldingsCount);
   const evaluatedAlerts = React.useMemo(
     () => evaluateLevelAlerts(alerts, spotByTicker),
     [alerts, spotByTicker],
@@ -257,21 +261,24 @@ export function MobileNav() {
                 </button>
               </div>
 
-              {/* 4 Primary Destinations */}
+              {/* 5 Primary Destinations */}
               <div className="space-y-1">
                 {HUB_NAV_LINKS.map((item) => {
                   const active = isHubActive(pathname, item);
                   const Icon = item.icon;
+                  const showPortfolioCount =
+                    item.href === "/portfolio" && portfolioHoldingsCount > 0;
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
+                      data-testid={item.mobileTestId}
                       aria-current={active ? "page" : undefined}
                       onClick={() => setOpenedPath(null)}
                       className={
                         active
-                          ? "flex items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2.5 text-foreground shadow-2xs"
-                          : "flex items-start gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+                          ? "flex min-w-0 items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2.5 text-foreground shadow-2xs"
+                          : "flex min-w-0 items-start gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
                       }
                     >
                       <Icon
@@ -279,9 +286,29 @@ export function MobileNav() {
                         style={active ? { color: "var(--al-gold)" } : undefined}
                         aria-hidden
                       />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold">{item.label}</div>
-                        <div className="text-xs leading-4 text-muted-foreground">{item.description}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold">
+                            {item.label}
+                          </span>
+                          {showPortfolioCount && (
+                            <span
+                              data-testid="mobile-nav-portfolio-count"
+                              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
+                              style={{
+                                backgroundColor: "var(--al-gold-container)",
+                                color: "var(--al-gold)",
+                                border:
+                                  "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
+                              }}
+                            >
+                              {portfolioBadgeLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs leading-4 text-muted-foreground">
+                          {item.description}
+                        </div>
                       </div>
                     </Link>
                   );
