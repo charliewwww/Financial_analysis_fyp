@@ -26,19 +26,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildDossierExecMemo,
+  buildDossierNoteSummary,
   buildDossierSectionMarkdown,
   buildDossierSectionTocItems,
   cleanDossierProse,
   estimateDossierReadMinutes,
+  extractDossierScenarioAlertLevels,
   FullResearchDossierPanel,
 } from "@/components/FullResearchDossierPanel";
 import * as api from "@/lib/api";
-import type { DossierSection, TickerDossier } from "@/lib/api";
+import type { DossierScenario, DossierSection, TickerDossier } from "@/lib/api";
 import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
 import * as deskAudio from "@/lib/desk-audio";
+import { isValidHkexTick } from "@/lib/hkex-ticks";
+import {
+  clearAllLevelAlerts,
+  LEVEL_ALERTS_STORAGE_KEY,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 
 vi.mock("@/lib/api", () => ({
   fetchTickerDossier: vi.fn(),
@@ -466,9 +479,13 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
 describe("FullResearchDossierPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearTickerNotes();
+    clearAllLevelAlerts();
   });
 
   afterEach(() => {
+    clearTickerNotes();
+    clearAllLevelAlerts();
     cleanup();
   });
 
@@ -1544,5 +1561,504 @@ describe("FullResearchDossierPanel", () => {
     } finally {
       soundSpy.mockRestore();
     }
+  });
+
+  it("buildDossierNoteSummary formats stance, EV, HKEX HK$ prefix, strips citations/markdown, and caps cleanly at 200 chars with ellipsis", () => {
+    const nvdaDossier = makeSampleDossier({
+      conviction: 4.0,
+      executive_summary:
+        "NVIDIA **Corporation** (NVDA) carries durable CoWoS-L demand [SOURCE: SEC 10-Q] while spot holds above SMA50 [1]....",
+    });
+    const nvdaSummary = buildDossierNoteSummary(nvdaDossier);
+    expect(nvdaSummary).toBe(
+      "[Dossier · BULLISH 4.0/5 · EV $206.94 (+5.37%)] NVIDIA Corporation (NVDA) carries durable CoWoS-L demand while spot holds above SMA50…",
+    );
+    expect(nvdaSummary).not.toMatch(/\[SOURCE:/i);
+    expect(nvdaSummary).not.toContain("**");
+    expect(nvdaSummary).not.toContain("[1]");
+    expect(nvdaSummary.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // HKEX .HK ticker automatically uses HK$ prefix
+    const hkDossier = makeSampleDossier({
+      ticker: "0700.HK",
+      conviction: 4.2,
+      executive_summary:
+        "Tencent (**0700.HK**) drives margin expansion via WeChat video ads [SOURCE: HKEX Filing].",
+      scenarios: [
+        {
+          case: "Bull",
+          probability_pct: 35,
+          target_price: 440.8,
+          expected_return_pct: 13.49,
+          trigger: "Gaming beat.",
+          invalidation: "Close below HK$374.20.",
+        },
+        {
+          case: "Base",
+          probability_pct: 45,
+          target_price: 409.76,
+          expected_return_pct: 5.5,
+          trigger: "Steady buyback.",
+          invalidation: "Close below HK$372.00.",
+        },
+        {
+          case: "Bear",
+          probability_pct: 20,
+          target_price: 350.2,
+          expected_return_pct: -9.84,
+          trigger: "Macro contraction.",
+          invalidation: "Reclaim HK$410.",
+        },
+      ],
+      raw_data_locker: {
+        prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technicals: [],
+        filings: [],
+        news_macro: [],
+      },
+    });
+    const hkSummary = buildDossierNoteSummary(hkDossier);
+    expect(hkSummary).toContain("[Dossier · BULLISH 4.2/5 · EV HK$408.71 (+5.23%)]");
+    expect(hkSummary).toContain("Tencent (0700.HK) drives margin expansion via WeChat video ads.");
+    expect(hkSummary).not.toMatch(/\[SOURCE:/i);
+
+    // Missing scenario targets omit the EV segment cleanly
+    const noTargetDossier = makeSampleDossier({
+      conviction: 3.5,
+      scenarios: [],
+      executive_summary: "Balanced **desk** outlook pending quarterly guidance [SOURCE: Transcript].",
+    });
+    expect(buildDossierNoteSummary(noTargetDossier)).toBe(
+      "[Dossier · BULLISH 3.5/5] Balanced desk outlook pending quarterly guidance.",
+    );
+
+    // Oversized multi-line summary is strictly capped at 200 chars on a single line with clean … truncation
+    const verboseDossier = makeSampleDossier({
+      executive_summary:
+        "Line one **strong demand** [SOURCE: SEC 10-Q]\n" +
+        "Line two with extensive institutional detail regarding hyperscaler capital expenditure trajectories, Blackwell rack deployment velocity, gross margin resilience above seventy percent, and supply-chain CoWoS packaging capacity utilization through fiscal year end.",
+    });
+    const capped = buildDossierNoteSummary(verboseDossier);
+    expect(capped.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(capped.endsWith("…")).toBe(true);
+    expect(capped).not.toMatch(/[\r\n]/);
+    expect(capped).not.toContain("……");
+    expect(capped).not.toMatch(/\[SOURCE:/i);
+    expect(capped).not.toContain("**");
+  });
+
+  it("extractDossierScenarioAlertLevels extracts US targets and snaps HKEX .HK targets/stops onto Official HKEX Rule 501 ticks", () => {
+    const sample = makeSampleDossier();
+    expect(extractDossierScenarioAlertLevels(sample.scenarios, "NVDA")).toEqual({
+      bullTarget: 222.74,
+      bearTarget: 178.72,
+    });
+
+    // HKEX 0700.HK inside HK$200–HK$500 band (HK$0.20 tick): Bull snaps nearest, Bear stop snaps conservatively down
+    const hk200Band = extractDossierScenarioAlertLevels(
+      [
+        {
+          case: "Bull",
+          probability_pct: 35,
+          target_price: 440.87,
+          expected_return_pct: 13.5,
+          trigger: "Upside breakout.",
+          invalidation: "SMA50 loss.",
+        },
+        {
+          case: "Base",
+          probability_pct: 45,
+          target_price: 409.76,
+          expected_return_pct: 5.5,
+          trigger: "In-line delivery.",
+          invalidation: "Support break.",
+        },
+        {
+          case: "Bear",
+          probability_pct: 20,
+          target_price: 350.17,
+          expected_return_pct: -9.8,
+          trigger: "Macro slowdown.",
+          invalidation: "Reclaim resistance.",
+        },
+      ],
+      "0700.HK",
+    );
+    expect(hk200Band).toEqual({ bullTarget: 440.8, bearTarget: 350 });
+    expect(isValidHkexTick(hk200Band.bullTarget as number)).toBe(true);
+    expect(isValidHkexTick(hk200Band.bearTarget as number)).toBe(true);
+
+    // HKEX HK$500–HK$1000 band (HK$0.50 tick) & HK$20–HK$100 band (HK$0.05 tick) + case-insensitive case labels
+    const hk500Band = extractDossierScenarioAlertLevels(
+      [
+        {
+          case: "BULL" as DossierScenario["case"],
+          probability_pct: 40,
+          target_price: 521.37,
+          expected_return_pct: 12,
+          trigger: "Beat.",
+          invalidation: "Miss.",
+        },
+        {
+          case: "bear" as DossierScenario["case"],
+          probability_pct: 20,
+          target_price: 98.73,
+          expected_return_pct: -8,
+          trigger: "Miss.",
+          invalidation: "Beat.",
+        },
+      ],
+      "9988.hk",
+    );
+    expect(hk500Band).toEqual({ bullTarget: 521.5, bearTarget: 98.7 });
+    expect(isValidHkexTick(hk500Band.bullTarget as number)).toBe(true);
+    expect(isValidHkexTick(hk500Band.bearTarget as number)).toBe(true);
+
+    // Missing or non-positive targets degrade cleanly to null
+    expect(
+      extractDossierScenarioAlertLevels(
+        [
+          {
+            case: "Bull",
+            probability_pct: 50,
+            target_price: 0,
+            expected_return_pct: 0,
+            trigger: "None.",
+            invalidation: "None.",
+          },
+          {
+            case: "Bear",
+            probability_pct: 50,
+            target_price: null,
+            expected_return_pct: null,
+            trigger: "None.",
+            invalidation: "None.",
+          },
+        ],
+        "NVDA",
+      ),
+    ).toEqual({ bullTarget: null, bearTarget: null });
+  });
+
+  it("dossier-save-note-btn persists summary to ticker-notes-store, renders Saved with zero duplicate ✓, plays complete, resets after 1800ms, and cleans up timer on unmount", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { unmount } = renderPanel(
+        <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+      );
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const saveBtn = screen.getByTestId("dossier-save-note-btn");
+      expect(saveBtn).toHaveTextContent("Save to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn.className).toContain("al-chip-btn");
+      expect(saveBtn.className).toContain("print:hidden");
+
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      try {
+        fireEvent.click(saveBtn);
+
+        const storedNote = getTickerNote("NVDA");
+        expect(storedNote).not.toBeNull();
+        expect(storedNote?.note).toBe(buildDossierNoteSummary(sample));
+        expect(soundSpy).toHaveBeenCalledWith("complete");
+        expect(saveBtn).toHaveAttribute("data-saved", "true");
+        expect(saveBtn.textContent).toBe("Saved");
+        expect(saveBtn.textContent).not.toContain("✓");
+
+        // Stays Saved until 1800ms, then resets cleanly
+        act(() => {
+          vi.advanceTimersByTime(1799);
+        });
+        expect(saveBtn.textContent).toBe("Saved");
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(saveBtn.textContent).toBe("Save to Note");
+        expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+        // Re-trigger and unmount while timer is pending -> clearTimeout cleans up
+        clearTimeoutSpy.mockClear();
+        fireEvent.click(saveBtn);
+        expect(saveBtn.textContent).toBe("Saved");
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+      } finally {
+        clearTimeoutSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("dossier-arm-scenario-alerts-btn arms Bull target (above) and Bear stop (below) in level-alerts-store, plays arm, flips to Alerts Armed with zero duplicate ✓, and cleans up timer on unmount", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { unmount } = renderPanel(
+        <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+      );
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const armBtn = screen.getByTestId("dossier-arm-scenario-alerts-btn");
+      expect(armBtn).toHaveTextContent("Arm Scenario Alerts");
+      expect(armBtn).toHaveAttribute("data-armed", "false");
+      expect(armBtn.className).toContain("print:hidden");
+
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      try {
+        fireEvent.click(armBtn);
+
+        const rawAlerts = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+        expect(rawAlerts).toBeTruthy();
+        const alerts = JSON.parse(rawAlerts as string) as LevelAlertRule[];
+        expect(alerts).toHaveLength(2);
+
+        const bullRule = alerts.find((rule) => rule.kind === "target");
+        const bearRule = alerts.find((rule) => rule.kind === "stop");
+        expect(bullRule).toMatchObject({
+          id: "NVDA:target",
+          ticker: "NVDA",
+          kind: "target",
+          label: "Dossier Bull Target",
+          price: 222.74,
+          direction: "above",
+          currencyPrefix: "$",
+          armedSpot: 196.4,
+        });
+        expect(bearRule).toMatchObject({
+          id: "NVDA:stop",
+          ticker: "NVDA",
+          kind: "stop",
+          label: "Dossier Bear Stop",
+          price: 178.72,
+          direction: "below",
+          currencyPrefix: "$",
+          armedSpot: 196.4,
+        });
+
+        expect(soundSpy).toHaveBeenCalledWith("arm");
+        expect(armBtn).toHaveAttribute("data-armed", "true");
+        expect(armBtn.textContent).toBe("Alerts Armed");
+        expect(armBtn.textContent).not.toContain("✓");
+
+        // Resets after 2000ms
+        act(() => {
+          vi.advanceTimersByTime(1999);
+        });
+        expect(armBtn.textContent).toBe("Alerts Armed");
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(armBtn.textContent).toBe("Arm Scenario Alerts");
+        expect(armBtn).toHaveAttribute("data-armed", "false");
+
+        // Re-arm and unmount while timer is active -> clearTimeout called
+        clearTimeoutSpy.mockClear();
+        fireEvent.click(armBtn);
+        expect(armBtn.textContent).toBe("Alerts Armed");
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+      } finally {
+        clearTimeoutSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("dossier-arm-scenario-alerts-btn snaps 0700.HK Bull target & Bear stop onto Official HKEX Rule 501 ticks with HK$ currency prefix", async () => {
+    const hkDossier = makeSampleDossier({
+      ticker: "0700.HK",
+      scenarios: [
+        {
+          case: "Bull",
+          probability_pct: 35,
+          target_price: 440.87,
+          expected_return_pct: 13.51,
+          trigger: "Gaming and WeChat ads beat.",
+          invalidation: "Close below HK$374.20.",
+        },
+        {
+          case: "Base",
+          probability_pct: 45,
+          target_price: 409.76,
+          expected_return_pct: 5.5,
+          trigger: "Steady HK$100B buyback pace.",
+          invalidation: "Close below HK$372.00.",
+        },
+        {
+          case: "Bear",
+          probability_pct: 20,
+          target_price: 350.17,
+          expected_return_pct: -9.84,
+          trigger: "Macro consumer contraction.",
+          invalidation: "Reclaim HK$410.",
+        },
+      ],
+      raw_data_locker: {
+        prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technicals: [],
+        filings: [],
+        news_macro: [],
+      },
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(hkDossier);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="0700.HK" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/0700\.HK Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const armBtn = screen.getByTestId("dossier-arm-scenario-alerts-btn");
+      fireEvent.click(armBtn);
+
+      const rawAlerts = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+      expect(rawAlerts).toBeTruthy();
+      const alerts = JSON.parse(rawAlerts as string) as LevelAlertRule[];
+      expect(alerts).toHaveLength(2);
+
+      const bullRule = alerts.find((rule) => rule.kind === "target");
+      const bearRule = alerts.find((rule) => rule.kind === "stop");
+      expect(bullRule).toMatchObject({
+        id: "0700.HK:target",
+        ticker: "0700.HK",
+        kind: "target",
+        label: "Dossier Bull Target",
+        price: 440.8,
+        direction: "above",
+        currencyPrefix: "HK$",
+        armedSpot: 388.4,
+      });
+      expect(bearRule).toMatchObject({
+        id: "0700.HK:stop",
+        ticker: "0700.HK",
+        kind: "stop",
+        label: "Dossier Bear Stop",
+        price: 350,
+        direction: "below",
+        currencyPrefix: "HK$",
+        armedSpot: 388.4,
+      });
+      expect(isValidHkexTick(bullRule!.price)).toBe(true);
+      expect(isValidHkexTick(bearRule!.price)).toBe(true);
+      expect(soundSpy).toHaveBeenCalledWith("arm");
+      expect(armBtn.textContent).toBe("Alerts Armed");
+      expect(armBtn.textContent).not.toContain("✓");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("dossier-arm-scenario-alerts-btn displays singular Alert Armed when only one side has a target and hides when neither Bull nor Bear target exists", async () => {
+    const bullOnlyDossier = makeSampleDossier({
+      scenarios: [
+        {
+          case: "Bull",
+          probability_pct: 50,
+          target_price: 222.74,
+          expected_return_pct: 13.41,
+          trigger: "Upside breakout.",
+          invalidation: "Close below SMA50.",
+        },
+        {
+          case: "Bear",
+          probability_pct: 50,
+          target_price: null,
+          expected_return_pct: null,
+          trigger: "Downside risk.",
+          invalidation: "Reclaim highs.",
+        },
+      ],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(bullOnlyDossier);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { unmount } = renderPanel(
+        <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+      );
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const armBtn = screen.getByTestId("dossier-arm-scenario-alerts-btn");
+      fireEvent.click(armBtn);
+
+      const rawAlerts = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+      const alerts = JSON.parse(rawAlerts as string) as LevelAlertRule[];
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({
+        id: "NVDA:target",
+        kind: "target",
+        label: "Dossier Bull Target",
+        price: 222.74,
+        direction: "above",
+      });
+      expect(soundSpy).toHaveBeenCalledWith("arm");
+      expect(armBtn.textContent).toBe("Alert Armed");
+      expect(armBtn.textContent).not.toContain("✓");
+      unmount();
+
+      // Base-only scenario with no Bull or Bear levels hides the Arm Scenario Alerts button
+      const baseOnlyDossier = makeSampleDossier({
+        scenarios: [
+          {
+            case: "Base",
+            probability_pct: 100,
+            target_price: 207.2,
+            expected_return_pct: 5.5,
+            trigger: "In-line delivery.",
+            invalidation: "Break below support.",
+          },
+        ],
+      });
+      vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(baseOnlyDossier);
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("dossier-arm-scenario-alerts-btn")).toBeNull();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces solid museum-editorial craft with zero .al-glass and zero backdrop-blur on dossier-section-toc and across the panel", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(makeSampleDossier());
+
+    const { container } = renderPanel(
+      <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+    );
+
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+
+    const toc = screen.getByTestId("dossier-section-toc");
+    expect(toc.className).not.toContain("backdrop-blur");
+    expect(toc.className).not.toContain("al-glass");
+
+    expect(container.querySelectorAll('[class*="backdrop-blur"]')).toHaveLength(0);
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
   });
 });

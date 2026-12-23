@@ -9,12 +9,14 @@ import {
   ArrowRight,
   ArrowUpRight,
   Briefcase,
+  Check,
   Copy,
   Factory,
   Globe,
   Layers,
   LinkIcon,
   Network,
+  NotebookPen,
   PackageOpen,
   Printer,
   Star,
@@ -47,6 +49,10 @@ import {
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { cn } from "@/lib/utils";
 import {
@@ -2043,9 +2049,65 @@ function ValueChainPositionRail({
   );
 }
 
+function truncateNoteText(text: string, maxLength: number): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxLength) return collapsed;
+  if (maxLength <= 1) return collapsed.slice(0, maxLength);
+  const limit = maxLength - 1;
+  const slice = collapsed.slice(0, limit).trimEnd();
+  const lastSpace = slice.lastIndexOf(" ");
+  const cleanCut =
+    lastSpace >= Math.floor(limit * 0.6)
+      ? slice.slice(0, lastSpace).trimEnd()
+      : slice;
+  const base = cleanCut.replace(/[,;:\-·\s]+$/, "") || slice;
+  return `${base}…`;
+}
+
+function buildSupplyChainCompanyNote(params: {
+  company: SupplyChainCompany;
+  chain: SupplyChainData;
+  scenario: ShockScenarioId;
+  scenarioLabel: string;
+  impact: RippleImpact | null;
+}): string {
+  const { company, chain, scenario, scenarioLabel, impact } = params;
+  const ticker = company.ticker.trim().toUpperCase();
+  const layer = company.layer?.trim() || "Value Chain";
+
+  const topSeg = Object.entries(company.revenue_segments).sort(
+    (a, b) => b[1].pct - a[1].pct,
+  )[0];
+  const productSummary = company.products
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(", ");
+  const segSummary = topSeg
+    ? `${topSeg[0]} (${topSeg[1].pct}%${topSeg[1].description?.trim() ? ` — ${topSeg[1].description.trim()}` : ""})`
+    : "";
+  const baselineRole =
+    [productSummary, segSummary ? `Top rev: ${segSummary}` : ""]
+      .filter(Boolean)
+      .join(" · ") ||
+    chain.description?.trim() ||
+    company.name;
+
+  if (scenario !== "baseline" && impact) {
+    const rationale = impact.rationale.trim() || baselineRole;
+    const raw = `[Supply Chain · ${scenarioLabel} · ${impact.label}] ${ticker} (${layer}): ${rationale}`;
+    return truncateNoteText(raw, TICKER_NOTE_MAX_LENGTH);
+  }
+
+  const raw = `[Supply Chain · ${chain.name}] ${ticker} (${layer}): ${baselineRole}`;
+  return truncateNoteText(raw, TICKER_NOTE_MAX_LENGTH);
+}
+
 function CompanyAtGlance({
   company,
   chain,
+  scenario,
+  scenarioLabel,
   signalMap,
   impactsByTicker,
   reviewedTickers,
@@ -2054,6 +2116,8 @@ function CompanyAtGlance({
 }: {
   company: SupplyChainCompany;
   chain: SupplyChainData;
+  scenario: ShockScenarioId;
+  scenarioLabel: string;
   signalMap: Map<string, LiveSignalSummary>;
   impactsByTicker: Map<string, RippleImpact>;
   reviewedTickers: ReadonlySet<string>;
@@ -2068,11 +2132,54 @@ function CompanyAtGlance({
     [chain.companies],
   );
 
+  const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (saveNoteTimerRef.current !== null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const companyKey = company.ticker.trim().toUpperCase();
   const companySignal = getSignalForTicker(signalMap, company.ticker);
   const companyImpact = impactsByTicker.get(companyKey) ?? null;
   const companyImpactStyle = companyImpact ? RIPPLE_STYLES[companyImpact.tone] : null;
   const isReviewed = Boolean(companySignal && reviewedTickers.has(companyKey));
+
+  const noteScopeKey = `${companyKey}:${scenario === "baseline" ? "base" : scenario}`;
+  const isSavedNote = savedNoteKey === noteScopeKey;
+
+  const handleSaveRiskNote = () => {
+    const noteText = buildSupplyChainCompanyNote({
+      company,
+      chain,
+      scenario,
+      scenarioLabel,
+      impact: companyImpact,
+    });
+    if (!noteText) return;
+    const saved = saveTickerNote(company.ticker, noteText);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetKey = noteScopeKey;
+    setSavedNoteKey(targetKey);
+    if (saveNoteTimerRef.current !== null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteKey((current) => (current === targetKey ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
+  };
 
   return (
     <section
@@ -2128,8 +2235,8 @@ function CompanyAtGlance({
           ) : null}
         </div>
 
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {companySignal ? (
               <button
                 type="button"
@@ -2146,6 +2253,33 @@ function CompanyAtGlance({
                 <span>30s Brief</span>
               </button>
             ) : null}
+            <button
+              type="button"
+              data-testid="supply-chain-save-note-btn"
+              data-saved={isSavedNote ? "true" : "false"}
+              onClick={handleSaveRiskNote}
+              title={
+                scenario !== "baseline" && companyImpact
+                  ? `Save ${company.ticker} ${scenarioLabel} risk exposure to private ticker note`
+                  : `Save ${company.ticker} ${chain.name} supply-chain role to private ticker note`
+              }
+              className={cn(
+                "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                isSavedNote &&
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {isSavedNote ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{isSavedNote ? "Saved" : "Save Risk to Note"}</span>
+            </button>
             <TickerHoverPeek
               ticker={company.ticker}
               displayName={company.name}
@@ -2465,6 +2599,7 @@ export default function SupplyChainPage() {
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [shockScenario, setShockScenario] = useState<ShockScenarioId>("baseline");
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const [myBookFilterScope, setMyBookFilterScope] = useState<string | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const portfolioState = usePortfolioState();
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
@@ -2582,6 +2717,28 @@ export default function SupplyChainPage() {
     return matches;
   }, [chain, ownedByTicker, simulation.impactsByTicker, signalMap]);
 
+  const myBookScopeKey = sectorId ? `${market}:${sectorId}` : null;
+  const myBookOnly =
+    ownedChainMatches.length > 0 &&
+    myBookScopeKey !== null &&
+    myBookFilterScope === myBookScopeKey;
+
+  const visibleCompanies = useMemo(() => {
+    if (!chain) return [];
+    if (!myBookOnly) return chain.companies;
+    return chain.companies.filter((company) =>
+      ownedByTicker.has(normalizeTickerKey(company.ticker)),
+    );
+  }, [chain, myBookOnly, ownedByTicker]);
+
+  const handleToggleMyBookOnly = useCallback(() => {
+    if (!myBookScopeKey || ownedChainMatches.length === 0) return;
+    playDeskSound("tick");
+    setMyBookFilterScope((current) =>
+      current === myBookScopeKey ? null : myBookScopeKey,
+    );
+  }, [myBookScopeKey, ownedChainMatches.length]);
+
   const printDateStamp = new Date().toISOString().slice(0, 10);
   const printMarketLabel =
     market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
@@ -2678,6 +2835,7 @@ export default function SupplyChainPage() {
                 setSelected(event.target.value);
                 setSelectedCompany(null);
                 setQuickBriefTicker(null);
+                setMyBookFilterScope(null);
               }}
               disabled={!sectors}
             >
@@ -2934,11 +3092,45 @@ export default function SupplyChainPage() {
               onOpenQuickBrief={handleOpenQuickBrief}
             />
 
+            {ownedChainMatches.length > 0 ? (
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <span
+                  className="text-xs font-medium"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {myBookOnly
+                    ? `Showing ${visibleCompanies.length} held of ${chain.companies.length} ${pluralize(chain.companies.length, "company", "companies")}`
+                    : `Company breakdown · ${chain.companies.length} ${pluralize(chain.companies.length, "company", "companies")}`}
+                </span>
+                <button
+                  type="button"
+                  data-testid="supply-chain-my-book-filter-btn"
+                  aria-pressed={myBookOnly}
+                  data-active={myBookOnly ? "true" : "false"}
+                  onClick={handleToggleMyBookOnly}
+                  title={
+                    myBookOnly
+                      ? "Show all companies in this supply chain"
+                      : `Filter company cards to your ${ownedChainMatches.length} held ${pluralize(ownedChainMatches.length, "position")}`
+                  }
+                  className={cn(
+                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                    myBookOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>My Book ({ownedChainMatches.length})</span>
+                </button>
+              </div>
+            ) : null}
+
             <div
               aria-label="Supply chain company cards"
               className="grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
             >
-              {chain.companies.map((company, idx) => {
+              {visibleCompanies.map((company, idx) => {
                 const key = company.ticker.trim().toUpperCase();
                 const companySignal = getSignalForTicker(signalMap, company.ticker);
                 const isSelected = activeCompany?.ticker === company.ticker;
@@ -3093,6 +3285,8 @@ export default function SupplyChainPage() {
               <CompanyAtGlance
                 company={activeCompany}
                 chain={chain}
+                scenario={shockScenario}
+                scenarioLabel={activeScenarioMeta.label}
                 signalMap={signalMap}
                 impactsByTicker={simulation.impactsByTicker}
                 reviewedTickers={reviewedTickers}

@@ -758,7 +758,12 @@ function SectorRotationLeaderboard({
   isLoading1d,
   coveredBySector,
   totalCoveredTickers,
+  unreviewedCoveredCount,
   reviewedTickers,
+  ownedSectorCount,
+  mySectorsOnly,
+  onToggleMySectorsOnly,
+  onStartBlitz,
   onOpenBrief,
   copiedBrief,
   onCopyBrief,
@@ -774,7 +779,12 @@ function SectorRotationLeaderboard({
     Array<{ ticker: string; consensus: LiveSignalConsensus }>
   >;
   totalCoveredTickers: number;
+  unreviewedCoveredCount: number;
   reviewedTickers: ReadonlySet<string>;
+  ownedSectorCount: number;
+  mySectorsOnly: boolean;
+  onToggleMySectorsOnly: () => void;
+  onStartBlitz: () => void;
   onOpenBrief: (ticker: string) => void;
   copiedBrief: boolean;
   onCopyBrief: () => void;
@@ -916,6 +926,29 @@ function SectorRotationLeaderboard({
             })}
           </div>
 
+          {ownedSectorCount > 0 ? (
+            <button
+              type="button"
+              data-testid="sectors-my-book-filter-btn"
+              aria-pressed={mySectorsOnly}
+              data-active={mySectorsOnly ? "true" : "false"}
+              onClick={onToggleMySectorsOnly}
+              title={
+                mySectorsOnly
+                  ? "Showing sectors with holdings in your book — click to show all sectors"
+                  : "Filter to sectors with holdings in your book"
+              }
+              className={
+                mySectorsOnly
+                  ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] active:scale-[0.985] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              }
+            >
+              <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>My Sectors ({formatInt(ownedSectorCount)})</span>
+            </button>
+          ) : null}
+
           <div className="flex flex-wrap items-center gap-1.5">
             {leadingCount > 0 ? (
               <Pill variant="green" data-testid="sector-advancing-pill">
@@ -933,6 +966,27 @@ function SectorRotationLeaderboard({
               </Pill>
             ) : null}
           </div>
+
+          {totalCoveredTickers > 0 ? (
+            <button
+              type="button"
+              data-testid="sectors-start-blitz-btn"
+              onClick={onStartBlitz}
+              title={
+                unreviewedCoveredCount > 0
+                  ? `Start 30-second sector blitz (${formatInt(unreviewedCoveredCount)} unreviewed covered tickers remaining)`
+                  : "All covered sector tickers reviewed today — restart 30-second sector blitz"
+              }
+              className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            >
+              <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {unreviewedCoveredCount > 0
+                  ? `30s Blitz (${formatInt(unreviewedCoveredCount)} left)`
+                  : "30s Blitz · All reviewed"}
+              </span>
+            </button>
+          ) : null}
 
           <div
             role="group"
@@ -1696,6 +1750,8 @@ function SectorPulseCard({
 function SectorPulse() {
   const { market } = useMarket();
   const [horizon, setHorizon] = useState<MomentumHorizon>("1w");
+  const [mySectorsOnlyMarket, setMySectorsOnlyMarket] =
+    useState<MarketId | null>(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
     null,
   );
@@ -1868,19 +1924,6 @@ function SectorPulse() {
     return map;
   }, [sortedSectors, catalogBySectorId, stats1dBySector, signalMap]);
 
-  const coveredSectorTickersQueue = useMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const sector of sortedSectors) {
-      for (const item of coveredBySector.get(sector.id) ?? []) {
-        if (seen.has(item.ticker)) continue;
-        seen.add(item.ticker);
-        out.push(item.ticker);
-      }
-    }
-    return out;
-  }, [sortedSectors, coveredBySector]);
-
   const ownedTickersBySector = useMemo(() => {
     const map = new Map<string, string[]>();
     if (ownedByTicker.size === 0) return map;
@@ -1907,6 +1950,60 @@ function SectorPulse() {
     stats1dBySector,
   ]);
 
+  const ownedSectorCount = ownedTickersBySector.size;
+  const mySectorsOnly =
+    mySectorsOnlyMarket === market && ownedSectorCount > 0;
+
+  const displayedSectors = useMemo(() => {
+    if (!mySectorsOnly) return sortedSectors;
+    return sortedSectors.filter((sector) =>
+      ownedTickersBySector.has(sector.id),
+    );
+  }, [sortedSectors, mySectorsOnly, ownedTickersBySector]);
+
+  const coveredSectorTickersQueue = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const sector of displayedSectors) {
+      for (const item of coveredBySector.get(sector.id) ?? []) {
+        if (seen.has(item.ticker)) continue;
+        seen.add(item.ticker);
+        out.push(item.ticker);
+      }
+    }
+    return out;
+  }, [displayedSectors, coveredBySector]);
+
+  const firstUnreviewedTicker = useMemo(
+    () =>
+      coveredSectorTickersQueue.find(
+        (ticker) => !reviewedTickers.has(ticker),
+      ) ?? null,
+    [coveredSectorTickersQueue, reviewedTickers],
+  );
+
+  const unreviewedCoveredCount = useMemo(
+    () =>
+      coveredSectorTickersQueue.reduce(
+        (acc, ticker) => acc + (reviewedTickers.has(ticker) ? 0 : 1),
+        0,
+      ),
+    [coveredSectorTickersQueue, reviewedTickers],
+  );
+
+  const handleToggleMySectorsOnly = () => {
+    playDeskSound("tick");
+    setMySectorsOnlyMarket((prev) => (prev === market ? null : market));
+  };
+
+  const handleStartBlitz = () => {
+    const target =
+      firstUnreviewedTicker ?? coveredSectorTickersQueue[0] ?? null;
+    if (!target) return;
+    playDeskSound("tick");
+    setActiveBriefTicker(target);
+  };
+
   const handleOpenBrief = (ticker: string) => {
     const sym = ticker.trim().toUpperCase();
     if (sym) setActiveBriefTicker(sym);
@@ -1924,7 +2021,7 @@ function SectorPulse() {
 
   const briefRows = useMemo<SectorRotationBriefRow[]>(
     () =>
-      sortedSectors.map((sector, index) => {
+      displayedSectors.map((sector, index) => {
         const stats1d = stats1dBySector.get(sector.id);
         return {
           rank: index + 1,
@@ -1934,7 +2031,7 @@ function SectorPulse() {
           covered: (coveredBySector.get(sector.id) ?? []).slice(0, 3),
         };
       }),
-    [sortedSectors, horizon, stats1dBySector, coveredBySector],
+    [displayedSectors, horizon, stats1dBySector, coveredBySector],
   );
 
   const printSummary = useMemo(
@@ -2041,14 +2138,19 @@ function SectorPulse() {
       </section>
 
       <SectorRotationLeaderboard
-        sectors={sortedSectors}
+        sectors={displayedSectors}
         horizon={horizon}
         onHorizonChange={handleHorizonChange}
         stats1dBySector={stats1dBySector}
         isLoading1d={canFetchQuotes && isLoadingQuotes}
         coveredBySector={coveredBySector}
         totalCoveredTickers={coveredSectorTickersQueue.length}
+        unreviewedCoveredCount={unreviewedCoveredCount}
         reviewedTickers={reviewedTickers}
+        ownedSectorCount={ownedSectorCount}
+        mySectorsOnly={mySectorsOnly}
+        onToggleMySectorsOnly={handleToggleMySectorsOnly}
+        onStartBlitz={handleStartBlitz}
         onOpenBrief={handleOpenBrief}
         copiedBrief={copiedBrief}
         onCopyBrief={handleCopyBrief}
@@ -2058,7 +2160,7 @@ function SectorPulse() {
         data-testid="sector-cards-grid"
         className="grid gap-4 md:grid-cols-2"
       >
-        {sortedSectors.map((s, idx) => (
+        {displayedSectors.map((s, idx) => (
           <SectorPulseCard
             key={`${market}:${horizon}:${s.id}`}
             sector={s}
@@ -2209,7 +2311,7 @@ export default function SectorsPage() {
         </button>
       </div>
 
-      {tab === "pulse" ? <SectorPulse /> : <ArchiveTab />}
+      {tab === "pulse" ? <SectorPulse key={market} /> : <ArchiveTab />}
     </div>
   );
 }

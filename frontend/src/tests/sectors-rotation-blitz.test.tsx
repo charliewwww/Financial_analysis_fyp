@@ -23,8 +23,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MarketProvider } from "@/lib/market-context";
+import { MarketProvider, useMarket } from "@/lib/market-context";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import type {
   MarketQuotesResponse,
   MarketSectorCatalogResponse,
@@ -242,6 +247,7 @@ const BASE_SIGNALS: SignalCard[] = [
 beforeEach(async () => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearPortfolioState();
   nextCardId = 100;
 
   const api = await import("@/lib/api");
@@ -292,6 +298,8 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  clearPortfolioState();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -746,5 +754,426 @@ describe("SectorsPage rotation horizon toggle & 30s commuter blitz", () => {
       vi.useRealTimers();
       printSpy.mockRestore();
     }
+  });
+});
+
+// ── Cycle 112 Track 112B: My Sectors Filter & 30s Sector Blitz Launcher ───────
+
+const HK_SECTORS_RESPONSE: MarketSectorsResponse = {
+  market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+  sectors: [
+    {
+      id: "hk_tech",
+      name: "Hang Seng TECH",
+      instrument: {
+        ticker: "3033.HK",
+        name: "CSOP Hang Seng TECH ETF",
+        price: 5.12,
+        change_1w_pct: 3.4,
+        change_1m_pct: 6.1,
+      },
+      cap_weighted_change_1w_pct: 3.1,
+      breadth: { advancers: 5, decliners: 2, total: 7 },
+      constituent_count: 7,
+      top_movers: [
+        {
+          ticker: "0700.HK",
+          price: 420.0,
+          change_1w_pct: 4.1,
+          market_cap: 3_800_000_000_000,
+        },
+      ],
+      bottom_movers: [
+        {
+          ticker: "9988.HK",
+          price: 96.5,
+          change_1w_pct: -1.4,
+          market_cap: 1_800_000_000_000,
+        },
+      ],
+    },
+    {
+      id: "hk_financials",
+      name: "HK Financials",
+      instrument: {
+        ticker: "^HSCE",
+        name: "Hang Seng China Enterprises Index",
+        price: 7200.0,
+        change_1w_pct: 0.9,
+        change_1m_pct: 2.2,
+      },
+      cap_weighted_change_1w_pct: 0.85,
+      breadth: { advancers: 4, decliners: 2, total: 6 },
+      constituent_count: 6,
+      top_movers: [
+        {
+          ticker: "0388.HK",
+          price: 310.0,
+          change_1w_pct: 1.5,
+          market_cap: 390_000_000_000,
+        },
+      ],
+      bottom_movers: [
+        {
+          ticker: "2318.HK",
+          price: 46.2,
+          change_1w_pct: -0.6,
+          market_cap: 820_000_000_000,
+        },
+      ],
+    },
+  ],
+};
+
+function MarketSwitchHarness({ children }: { children: React.ReactNode }) {
+  const { market, setMarket } = useMarket();
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="test-switch-market-btn"
+        onClick={() => setMarket(market === "us" ? "hk" : "us")}
+      >
+        Switch market ({market})
+      </button>
+      {children}
+    </>
+  );
+}
+
+describe("Cycle 112B: My Sectors filter pill & 30s Sector Blitz launcher", () => {
+  it("hides My Sectors filter pill when portfolio is empty or unmatched, and displays exact sector count when holdings match", async () => {
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    await screen.findByTestId("sector-cards-grid");
+
+    // Empty portfolio -> filter pill stays completely hidden
+    expect(
+      screen.queryByTestId("sectors-my-book-filter-btn"),
+    ).not.toBeInTheDocument();
+
+    // Non-matching HKEX holding on US market -> filter pill remains hidden
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 352,
+        currency: "HKD",
+      });
+    });
+    expect(
+      screen.queryByTestId("sectors-my-book-filter-btn"),
+    ).not.toBeInTheDocument();
+
+    // Add US holdings across 2 sectors (Technology: NVDA, Energy: XOM)
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+      upsertPortfolioHolding({ ticker: "XOM", shares: 20, avgCost: 112.0 });
+    });
+
+    const filterBtn = await screen.findByTestId("sectors-my-book-filter-btn");
+    expect(filterBtn).toHaveTextContent("My Sectors (2)");
+    expect(filterBtn).toHaveAttribute("aria-pressed", "false");
+    expect(filterBtn.className).toContain("print:hidden");
+    expect(filterBtn.className).toContain("border-[var(--al-outline)]");
+    expect(filterBtn.className).toContain("bg-[var(--al-surface-card)]");
+  });
+
+  it("toggles My Sectors filter with brushed-gold high-contrast styling, aria-pressed='true', playDeskSound('tick'), and filters both leaderboard rows and sector-cards-grid", async () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const filterBtn = await screen.findByTestId("sectors-my-book-filter-btn");
+    expect(filterBtn).toHaveTextContent("My Sectors (1)");
+    expect(filterBtn).toHaveAttribute("aria-pressed", "false");
+
+    const getCardIds = () =>
+      within(screen.getByTestId("sector-cards-grid"))
+        .getAllByTestId("sector-pulse-card")
+        .map((card) => card.getAttribute("data-sector-id"));
+    const getRowIds = () =>
+      screen
+        .getAllByTestId("sector-leaderboard-row")
+        .map((row) => row.getAttribute("data-sector-id"));
+
+    // All 3 sectors shown before activation
+    expect(getCardIds()).toEqual([
+      "us_technology",
+      "us_financials",
+      "us_energy",
+    ]);
+    expect(getRowIds()).toEqual([
+      "us_technology",
+      "us_financials",
+      "us_energy",
+    ]);
+    expect(screen.getByTestId("sectors-start-blitz-btn")).toHaveTextContent(
+      "30s Blitz (6 left)",
+    );
+
+    // Activate My Sectors filter
+    fireEvent.click(filterBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(filterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(filterBtn.className).toContain("border-[var(--al-gold)]");
+    expect(filterBtn.className).toContain("bg-[#fef9eb]");
+    expect(filterBtn.className).toContain("text-[#7c5a00]");
+    expect(filterBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(filterBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Both sector-cards-grid and leaderboard rows filter strictly to owned sector
+    expect(getCardIds()).toEqual(["us_technology"]);
+    expect(getRowIds()).toEqual(["us_technology"]);
+    expect(screen.getByTestId("sectors-start-blitz-btn")).toHaveTextContent(
+      "30s Blitz (4 left)",
+    );
+
+    // Toggle off restores full sector list and plays tick cue again
+    fireEvent.click(filterBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(filterBtn).toHaveAttribute("aria-pressed", "false");
+    expect(getCardIds()).toEqual([
+      "us_technology",
+      "us_financials",
+      "us_energy",
+    ]);
+    expect(getRowIds()).toEqual([
+      "us_technology",
+      "us_financials",
+      "us_energy",
+    ]);
+  });
+
+  it("matches HKEX 0700.HK in My Sectors filter and resets filter state cleanly when switching US ↔ HKEX", async () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketSectors).mockImplementation(async (m) =>
+      m === "hk" ? HK_SECTORS_RESPONSE : BASE_SECTORS_RESPONSE,
+    );
+    vi.mocked(api.fetchMarketSectorCatalog).mockImplementation(async (m) =>
+      m === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+            sectors: [
+              {
+                id: "hk_tech",
+                name: "Hang Seng TECH",
+                instrument: "3033.HK",
+                instrument_name: "CSOP Hang Seng TECH ETF",
+                constituents: ["0700.HK", "9988.HK"],
+              },
+              {
+                id: "hk_financials",
+                name: "HK Financials",
+                instrument: "^HSCE",
+                instrument_name: "Hang Seng China Enterprises Index",
+                constituents: ["0388.HK", "2318.HK"],
+              },
+            ],
+          }
+        : BASE_CATALOG_RESPONSE,
+    );
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) =>
+      params?.market === "hk"
+        ? {
+            items: [
+              makeSignalCard("0700.HK", 1, "BULLISH", {
+                one_line: "Tencent gaming & WeChat ad margins expanding.",
+              }),
+            ],
+            total: 1,
+            page: 1,
+            page_size: 40,
+          }
+        : {
+            items: BASE_SIGNALS,
+            total: BASE_SIGNALS.length,
+            page: 1,
+            page_size: 40,
+          },
+    );
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(
+      <MarketSwitchHarness>
+        <SectorsPage />
+      </MarketSwitchHarness>,
+    );
+
+    // Activate My Sectors on US
+    const usFilterBtn = await screen.findByTestId("sectors-my-book-filter-btn");
+    expect(usFilterBtn).toHaveTextContent("My Sectors (1)");
+    fireEvent.click(usFilterBtn);
+    expect(usFilterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByTestId("sector-cards-grid"))
+        .getAllByTestId("sector-pulse-card")
+        .map((c) => c.getAttribute("data-sector-id")),
+    ).toEqual(["us_technology"]);
+
+    // Switch to HKEX -> filter resets cleanly to inactive and shows all HKEX sectors
+    fireEvent.click(screen.getByTestId("test-switch-market-btn"));
+
+    await waitFor(() => {
+      const ids = within(screen.getByTestId("sector-cards-grid"))
+        .getAllByTestId("sector-pulse-card")
+        .map((c) => c.getAttribute("data-sector-id"));
+      expect(ids).toEqual(["hk_tech", "hk_financials"]);
+    });
+
+    const hkFilterBtn = screen.getByTestId("sectors-my-book-filter-btn");
+    expect(hkFilterBtn).toHaveTextContent("My Sectors (1)");
+    expect(hkFilterBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Activating My Sectors on HKEX filters strictly to Hang Seng TECH (0700.HK)
+    fireEvent.click(hkFilterBtn);
+    expect(hkFilterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByTestId("sector-cards-grid"))
+        .getAllByTestId("sector-pulse-card")
+        .map((c) => c.getAttribute("data-sector-id")),
+    ).toEqual(["hk_tech"]);
+    expect(
+      screen
+        .getAllByTestId("sector-leaderboard-row")
+        .map((r) => r.getAttribute("data-sector-id")),
+    ).toEqual(["hk_tech"]);
+
+    // Switching back to US resets cleanly again (all 3 US sectors shown)
+    fireEvent.click(screen.getByTestId("test-switch-market-btn"));
+
+    await waitFor(() => {
+      const ids = within(screen.getByTestId("sector-cards-grid"))
+        .getAllByTestId("sector-pulse-card")
+        .map((c) => c.getAttribute("data-sector-id"));
+      expect(ids).toEqual(["us_technology", "us_financials", "us_energy"]);
+    });
+    expect(screen.getByTestId("sectors-my-book-filter-btn")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("displays 30s Blitz launcher with accurate unreviewed count, opens InstantThesisPulseModal on the first unreviewed ticker (skipping reviewed ones), and plays tick sound", async () => {
+    // Queue in default 1W order: NVDA, INTC, MSFT, AMD, JPM, XOM (6 total).
+    // Pre-mark first 2 reviewed so MSFT is the first unreviewed ticker.
+    window.localStorage.setItem(
+      getCommuteReviewedStorageKey(),
+      JSON.stringify(["NVDA", "INTC"]),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const blitzBtn = await screen.findByTestId("sectors-start-blitz-btn");
+    expect(blitzBtn).toHaveTextContent("30s Blitz (4 left)");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("border-[var(--al-gold)]");
+    expect(blitzBtn.className).toContain("bg-[#fef9eb]");
+    expect(blitzBtn.className).toContain("text-[#7c5a00]");
+    expect(blitzBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(blitzBtn.className).toContain("dark:text-[#f5d57a]");
+
+    fireEvent.click(blitzBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "MSFT" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("3 / 6");
+
+    // Marking MSFT reviewed live-updates the remaining count to 3 left
+    fireEvent.keyDown(document, { key: "r" });
+    await waitFor(() => {
+      expect(screen.getByTestId("sectors-start-blitz-btn")).toHaveTextContent(
+        "30s Blitz (3 left)",
+      );
+    });
+  });
+
+  it("shows '30s Blitz · All reviewed' without duplicate checkmarks, falls back to first covered ticker on click, and hides when no tickers are covered", async () => {
+    window.localStorage.setItem(
+      getCommuteReviewedStorageKey(),
+      JSON.stringify(["NVDA", "INTC", "MSFT", "AMD", "JPM", "XOM"]),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const blitzBtn = await screen.findByTestId("sectors-start-blitz-btn");
+    expect(blitzBtn).toHaveTextContent("30s Blitz · All reviewed");
+    expect(blitzBtn.textContent).not.toContain("✓");
+
+    // Falls back to first covered ticker (NVDA) when all are reviewed
+    fireEvent.click(blitzBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 6");
+
+    // When zero tickers are desk-covered, launcher hides completely
+    cleanup();
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderSectorsPage(<SectorsPage />);
+    await screen.findByTestId("sector-cards-grid");
+    expect(
+      screen.queryByTestId("sectors-start-blitz-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("enforces strict Next.js 16 default-only page export and zero .al-glass tokens", async () => {
+    const sectorsModule = await import("@/app/sectors/page");
+    expect(Object.keys(sectorsModule)).toEqual(["default"]);
+    expect(typeof sectorsModule.default).toBe("function");
+
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    const SectorsPage = sectorsModule.default;
+    const { container } = renderSectorsPage(<SectorsPage />);
+
+    const filterBtn = await screen.findByTestId("sectors-my-book-filter-btn");
+    expect(screen.getByTestId("sectors-start-blitz-btn")).toBeInTheDocument();
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+
+    // Still zero .al-glass after toggling My Sectors active
+    fireEvent.click(filterBtn);
+    expect(filterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
   });
 });

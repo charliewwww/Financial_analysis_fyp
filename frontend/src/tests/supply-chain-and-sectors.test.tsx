@@ -25,10 +25,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type {
   MarketSectorsResponse,
   SupplyChainData,
@@ -286,12 +292,16 @@ const OPTICAL_CHAIN: SupplyChainData = {
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearPortfolioState();
+  clearTickerNotes();
   mockedPathname = "/supply-chain";
 });
 
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  clearPortfolioState();
+  clearTickerNotes();
   vi.clearAllMocks();
 });
 
@@ -964,6 +974,364 @@ describe("SupplyChainPage Ripple Impact Simulator", () => {
     } finally {
       printSpy.mockRestore();
     }
+  });
+
+  it("hides supply-chain-my-book-filter-btn when 0 holdings match and shows live count pill when holdings match", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 1, ticker: "NVDA", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const companyGrid = await screen.findByLabelText("Supply chain company cards");
+    expect(within(companyGrid).getAllByTestId("supply-chain-company-card")).toHaveLength(6);
+    expect(screen.queryByTestId("supply-chain-my-book-filter-btn")).not.toBeInTheDocument();
+
+    // Non-matching holding keeps filter button completely hidden
+    act(() => {
+      upsertPortfolioHolding({ ticker: "AAPL", shares: 10, avgCost: 210 });
+    });
+    expect(screen.queryByTestId("supply-chain-my-book-filter-btn")).not.toBeInTheDocument();
+
+    // Matching holdings reveal My Book (2) pill with print:hidden and aria-pressed="false"
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+      upsertPortfolioHolding({ ticker: "TSM", shares: 12, avgCost: 185 });
+    });
+
+    const myBookBtn = await screen.findByTestId("supply-chain-my-book-filter-btn");
+    expect(myBookBtn).toHaveTextContent("My Book (2)");
+    expect(myBookBtn).toHaveAttribute("aria-pressed", "false");
+    expect(myBookBtn.className).toContain("print:hidden");
+    expect(myBookBtn.className).not.toContain("bg-[#fef9eb]");
+  });
+
+  it("toggles supply-chain-my-book-filter-btn with brushed-gold active contrast, playDeskSound('tick'), and filters company cards to owned holdings", async () => {
+    upsertPortfolioHolding({ ticker: "nvda", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "TSM", shares: 12, avgCost: 185 });
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 1, ticker: "TSM", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 2, ticker: "NVDA", agent_id: 1, signal: "BULLISH" }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      const myBookBtn = await screen.findByTestId("supply-chain-my-book-filter-btn");
+      const companyGrid = screen.getByLabelText("Supply chain company cards");
+      expect(within(companyGrid).getAllByTestId("supply-chain-company-card")).toHaveLength(6);
+
+      // Toggle ON -> filters cards strictly to TSM + NVDA with brushed-gold contrast + tick cue
+      fireEvent.click(myBookBtn);
+      expect(myBookBtn).toHaveAttribute("aria-pressed", "true");
+      expect(myBookBtn.className).toContain("border-[var(--al-gold)]");
+      expect(myBookBtn.className).toContain("bg-[#fef9eb]");
+      expect(myBookBtn.className).toContain("text-[#7c5a00]");
+      expect(myBookBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(myBookBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const filteredCards = within(companyGrid).getAllByTestId("supply-chain-company-card");
+      expect(filteredCards).toHaveLength(2);
+      expect(filteredCards.map((el) => el.getAttribute("data-supply-chain-card"))).toEqual([
+        "TSM",
+        "NVDA",
+      ]);
+      expect(within(companyGrid).queryByRole("button", { name: /MSFT/i })).not.toBeInTheDocument();
+      expect(within(companyGrid).queryByRole("button", { name: /SMCI/i })).not.toBeInTheDocument();
+
+      // Toggle OFF -> restores all 6 company cards
+      soundSpy.mockClear();
+      fireEvent.click(myBookBtn);
+      expect(myBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(within(companyGrid).getAllByTestId("supply-chain-company-card")).toHaveLength(6);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("resets supply-chain-my-book-filter-btn cleanly when switching sectors", async () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "TSM", shares: 12, avgCost: 185 });
+    upsertPortfolioHolding({ ticker: "ANET", shares: 8, avgCost: 310 });
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockImplementation(async (sectorId) =>
+      sectorId === "optical_communications" ? OPTICAL_CHAIN : AI_CHAIN,
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const myBookBtn = await screen.findByTestId("supply-chain-my-book-filter-btn");
+    fireEvent.click(myBookBtn);
+    expect(myBookBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByLabelText("Supply chain company cards")).getAllByTestId(
+        "supply-chain-company-card",
+      ),
+    ).toHaveLength(2);
+
+    // Switch to Optical & Light Communication (1 owned holding: ANET) -> resets filter to false and renders all 3 cards
+    const sectorSelect = screen.getByRole("combobox");
+    fireEvent.change(sectorSelect, { target: { value: "optical_communications" } });
+
+    await waitFor(() => {
+      const optBtn = screen.getByTestId("supply-chain-my-book-filter-btn");
+      expect(optBtn).toHaveTextContent("My Book (1)");
+      expect(optBtn).toHaveAttribute("aria-pressed", "false");
+    });
+
+    const optGrid = screen.getByLabelText("Supply chain company cards");
+    expect(within(optGrid).getAllByTestId("supply-chain-company-card")).toHaveLength(3);
+
+    // Switch back to AI & Semiconductors -> stays reset (aria-pressed="false", all 6 cards visible)
+    fireEvent.change(sectorSelect, { target: { value: "ai_semiconductors" } });
+    await waitFor(() => {
+      const aiBtn = screen.getByTestId("supply-chain-my-book-filter-btn");
+      expect(aiBtn).toHaveTextContent("My Book (2)");
+      expect(aiBtn).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(
+      within(screen.getByLabelText("Supply chain company cards")).getAllByTestId(
+        "supply-chain-company-card",
+      ),
+    ).toHaveLength(6);
+  });
+
+  it("saves baseline supply-chain role into ticker-notes-store (<= 200 chars), plays complete cue, shows single-icon Saved without duplicate checkmark, and resets on company or shock change", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 1, ticker: "NVDA", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      const companyGrid = await screen.findByLabelText("Supply chain company cards");
+      fireEvent.click(within(companyGrid).getByRole("button", { name: /NVDA/i }));
+
+      const saveBtn = screen.getByTestId("supply-chain-save-note-btn");
+      expect(saveBtn.className).toContain("print:hidden");
+      expect(saveBtn).toHaveTextContent("Save Risk to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // Save baseline supply-chain role for NVDA
+      fireEvent.click(saveBtn);
+
+      const savedEntry = getTickerNote("NVDA");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry!.note).toMatch(
+        /^\[Supply Chain · AI & Semiconductors\] NVDA \(Chip Design\):/,
+      );
+      expect(savedEntry!.note).toContain("B200 GPU");
+      expect(savedEntry!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.textContent).toBe("Saved");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+
+      // Switching company resets Saved state immediately without useEffect setState
+      fireEvent.click(within(companyGrid).getByRole("button", { name: /TSM/i }));
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save Risk to Note");
+
+      // Saving TSM then activating a shock scenario also resets Saved state immediately
+      fireEvent.click(saveBtn);
+      expect(saveBtn.textContent).toBe("Saved");
+      const simulator = screen.getByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+      );
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save Risk to Note");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("saves active shock scenario impact with clean ellipsis truncation <= 200 chars, reverts Saved after 1800ms, and clears timer on unmount", async () => {
+    const longChain: SupplyChainData = {
+      ...AI_CHAIN,
+      companies: [
+        ...AI_CHAIN.companies,
+        {
+          ticker: "AVGO",
+          name: "Broadcom Custom AI Silicon & Optical Networking Platform",
+          layer: "Custom Silicon Packaging, Optical Interconnect & Hyperscale Infrastructure Fabrication",
+          products: ["XPU ASICs", "Tomahawk 5 switches"],
+          supplies_to: ["end_users"],
+          receives_from: ["TSM"],
+          revenue_segments: {
+            "AI Accelerators & Networking": {
+              pct: 75,
+              description: "Global hyperscale custom accelerators and switches",
+            },
+          },
+          cost_inputs: {
+            "Wafer Foundry": { pct: 40, source: "TSMC in Taiwan and Japan" },
+          },
+        },
+      ],
+    };
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(longChain);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 1, ticker: "NVDA", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      const { unmount } = renderWithProviders(<SupplyChainPage />);
+
+      const simulator = await screen.findByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+      const companyGrid = screen.getByLabelText("Supply chain company cards");
+      fireEvent.click(within(companyGrid).getByRole("button", { name: /NVDA/i }));
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+      );
+
+      vi.useFakeTimers();
+      try {
+        const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+        const saveBtn = screen.getByTestId("supply-chain-save-note-btn");
+
+        // 1) Save Upstream Bottleneck impact for NVDA
+        fireEvent.click(saveBtn);
+        const shockNote = getTickerNote("NVDA");
+        expect(shockNote).not.toBeNull();
+        expect(shockNote!.note).toMatch(
+          /^\[Supply Chain · Upstream Bottleneck · Margin Squeeze\] NVDA \(Chip Design\):/,
+        );
+        expect(shockNote!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+        expect(soundSpy).toHaveBeenCalledWith("complete");
+        expect(saveBtn.textContent).toBe("Saved");
+        expect(saveBtn.textContent).not.toContain("✓");
+
+        // Holds Saved through 1700ms, resets cleanly after 1800ms
+        act(() => {
+          vi.advanceTimersByTime(1700);
+        });
+        expect(saveBtn.textContent).toBe("Saved");
+
+        act(() => {
+          vi.advanceTimersByTime(150);
+        });
+        expect(saveBtn).toHaveTextContent("Save Risk to Note");
+        expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+        // 2) Long layer + Export / Tariff Shock -> cleanly truncated with … and strictly <= 200 chars
+        fireEvent.click(within(companyGrid).getByRole("button", { name: /AVGO/i }));
+        fireEvent.click(
+          within(simulator).getByRole("button", { name: /export \/ tariff shock/i }),
+        );
+        clearTimeoutSpy.mockClear();
+        fireEvent.click(saveBtn);
+
+        const truncatedNote = getTickerNote("AVGO");
+        expect(truncatedNote).not.toBeNull();
+        expect(truncatedNote!.note).toMatch(
+          /^\[Supply Chain · Export \/ Tariff Shock · Policy Risk\] AVGO \(/,
+        );
+        expect(truncatedNote!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+        expect(truncatedNote!.note.endsWith("…")).toBe(true);
+        expect(saveBtn.textContent).toBe("Saved");
+
+        // 3) Unmounting while 1800ms timer is pending clears the timeout
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces Next.js 16 default-only export invariant and zero .al-glass tokens with My Book filter and Save Risk to Note active", async () => {
+    const supplyChainModule = await import("@/app/supply-chain/page");
+    expect(Object.keys(supplyChainModule)).toEqual(["default"]);
+    expect(typeof supplyChainModule.default).toBe("function");
+
+    upsertPortfolioHolding({ ticker: "TSM", shares: 12, avgCost: 185 });
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 1, ticker: "TSM", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const SupplyChainPage = supplyChainModule.default;
+    const { container } = renderWithProviders(<SupplyChainPage />);
+
+    const myBookBtn = await screen.findByTestId("supply-chain-my-book-filter-btn");
+    fireEvent.click(myBookBtn);
+    const simulator = screen.getByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /capex surge \(\+15%\)/i }),
+    );
+    const saveBtn = screen.getByTestId("supply-chain-save-note-btn");
+    fireEvent.click(saveBtn);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(myBookBtn.className).toContain("print:hidden");
+    expect(myBookBtn.className).toContain("max-w-full");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("max-w-full");
+    expect(saveBtn.textContent).toBe("Saved");
+    expect(saveBtn.textContent).not.toContain("✓");
   });
 });
 

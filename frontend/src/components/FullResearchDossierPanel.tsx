@@ -7,6 +7,7 @@ import ReactMarkdown from "react-markdown";
 import {
   AlertCircle,
   AlignCenter,
+  BellRing,
   BookOpen,
   Check,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
+  NotebookPen,
   Printer,
   RefreshCw,
   ShieldCheck,
@@ -52,6 +54,12 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
+import { roundToHkexTick } from "@/lib/hkex-ticks";
+import { upsertSingleLevelAlert } from "@/lib/level-alerts-store";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   buildInteractiveCitationHref,
   linkifyCitations,
@@ -394,6 +402,147 @@ function computeScenarioEv(
       ? ((weightedTarget - spotPrice) / spotPrice) * 100
       : null;
   return { weightedTarget, weightedReturnPct };
+}
+
+function roundTo2Decimals(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Extracts Bull (upside target) and Bear (downside invalidation stop) levels
+ * from a Stage-2 dossier's scenario matrix.
+ *
+ * For Hong Kong `.HK` equities, both prices are snapped cleanly onto the
+ * Official HKEX Rule 501 Spread Table (`nearest` for Bull target, `down` for
+ * conservative Bear stop) so armed alerts and broker orders sit on valid SEHK
+ * tick spreads.
+ */
+export function extractDossierScenarioAlertLevels(
+  scenarios: readonly DossierScenario[] | null | undefined,
+  ticker: string,
+): { bullTarget: number | null; bearTarget: number | null } {
+  const list = Array.isArray(scenarios) ? scenarios : [];
+  if (list.length === 0) {
+    return { bullTarget: null, bearTarget: null };
+  }
+
+  const sym = normalizeTicker(ticker);
+  const isHk = sym.endsWith(".HK") || /^\d{1,5}$/.test(sym);
+
+  const bullScenario = list.find(
+    (sc) => typeof sc.case === "string" && sc.case.trim().toLowerCase() === "bull",
+  );
+  const bearScenario = list.find(
+    (sc) => typeof sc.case === "string" && sc.case.trim().toLowerCase() === "bear",
+  );
+
+  const rawBull =
+    bullScenario &&
+    typeof bullScenario.target_price === "number" &&
+    Number.isFinite(bullScenario.target_price) &&
+    bullScenario.target_price > 0
+      ? bullScenario.target_price
+      : null;
+
+  const rawBear =
+    bearScenario &&
+    typeof bearScenario.target_price === "number" &&
+    Number.isFinite(bearScenario.target_price) &&
+    bearScenario.target_price > 0
+      ? bearScenario.target_price
+      : null;
+
+  const snappedBull =
+    rawBull != null
+      ? isHk
+        ? roundToHkexTick(rawBull, "nearest")
+        : roundTo2Decimals(rawBull)
+      : null;
+
+  const snappedBear =
+    rawBear != null
+      ? isHk
+        ? roundToHkexTick(rawBear, "down")
+        : roundTo2Decimals(rawBear)
+      : null;
+
+  return {
+    bullTarget: snappedBull != null && snappedBull > 0 ? snappedBull : null,
+    bearTarget: snappedBear != null && snappedBear > 0 ? snappedBear : null,
+  };
+}
+
+/**
+ * Builds a crisp single-line private notebook summary for a Stage-2 dossier,
+ * stripping `[SOURCE: ...]` tags, numeric citations, and inline Markdown markup,
+ * and strictly capping output at `TICKER_NOTE_MAX_LENGTH` (200 chars) with clean
+ * `…` truncation.
+ */
+export function buildDossierNoteSummary(
+  dossier: TickerDossier,
+  spotPrice?: number | null,
+  prefix?: string,
+): string {
+  const symbol = normalizeTicker(dossier.ticker);
+  const resolvedPrefix = prefix ?? currencyPrefix(symbol, dossier.raw_data_locker);
+  const rawSpot = dossier.raw_data_locker?.prices?.[0]?.price;
+  const resolvedSpot =
+    spotPrice !== undefined
+      ? spotPrice
+      : typeof rawSpot === "number" && Number.isFinite(rawSpot)
+        ? rawSpot
+        : null;
+
+  const { weightedTarget, weightedReturnPct } = computeScenarioEv(
+    dossier.scenarios ?? [],
+    resolvedSpot,
+  );
+
+  const signal = (dossier.consensus_signal || "NEUTRAL").trim().toUpperCase();
+  const convictionStr =
+    typeof dossier.conviction === "number" && Number.isFinite(dossier.conviction)
+      ? `${dossier.conviction.toFixed(1)}/5`
+      : null;
+  const stancePart = convictionStr ? `${signal} ${convictionStr}` : signal;
+
+  const evPart =
+    weightedTarget != null
+      ? `EV ${fmtPrice(weightedTarget, resolvedPrefix)}${
+          weightedReturnPct != null ? ` (${fmtSignedPct(weightedReturnPct)})` : ""
+        }`
+      : null;
+
+  const headerSegments = ["Dossier", stancePart, ...(evPart ? [evPart] : [])];
+  const header = `[${headerSegments.join(" · ")}]`;
+
+  const rawBody =
+    dossier.executive_summary?.trim() ||
+    dossier.sections?.[0]?.key_takeaway?.trim() ||
+    dossier.sections?.[0]?.summary?.trim() ||
+    "";
+
+  const cleanBody = cleanDossierProse(
+    stripInlineMarkupAndSourceTags(stripCitationTags(rawBody))
+      .replace(/[ \t]*\[\d{1,2}\]/g, "")
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+([.,;:!?])/g, "$1")
+      .replace(/\s{2,}/g, " ")
+      .trim(),
+  );
+
+  const combined = cleanBody ? `${header} ${cleanBody}` : header;
+  if (combined.length <= TICKER_NOTE_MAX_LENGTH) {
+    return combined;
+  }
+
+  const maxChars = TICKER_NOTE_MAX_LENGTH - 1;
+  let truncated = combined.slice(0, maxChars).trimEnd();
+  const lastSpace = truncated.lastIndexOf(" ");
+  if (lastSpace > Math.floor(maxChars * 0.65)) {
+    truncated = truncated.slice(0, lastSpace).trimEnd();
+  }
+  truncated = truncated.replace(/[.,;:!?—–\-…]+$/, "").trimEnd();
+  return `${truncated}…`;
 }
 
 const KNOWN_COMPANY_NAMES: Readonly<Record<string, string>> = {
@@ -1417,17 +1566,30 @@ function TearSheetSectionBody({
 }
 
 function ScenarioMatrixTable({
+  ticker,
   scenarios,
   prefix,
   spotPrice,
+  armedAlertsCount,
+  onArmScenarioAlerts,
 }: {
+  ticker: string;
   scenarios: DossierScenario[];
   prefix: string;
   spotPrice: number | null;
+  armedAlertsCount: number | null;
+  onArmScenarioAlerts: (levels: {
+    bullTarget: number | null;
+    bearTarget: number | null;
+  }) => void;
 }) {
   if (!scenarios.length) return null;
 
   const { weightedTarget, weightedReturnPct } = computeScenarioEv(scenarios, spotPrice);
+  const alertLevels = extractDossierScenarioAlertLevels(scenarios, ticker);
+  const canArmAlerts =
+    alertLevels.bullTarget != null || alertLevels.bearTarget != null;
+  const isArmedFeedback = armedAlertsCount != null && armedAlertsCount > 0;
 
   return (
     <div
@@ -1445,21 +1607,64 @@ function ScenarioMatrixTable({
           <div className="al-eyebrow">Valuation &amp; Outcome Distribution</div>
           <h3 className="mt-0.5 text-sm font-bold">Bull / Base / Bear Scenario Matrix</h3>
         </div>
-        {weightedTarget != null ? (
-          <div className="flex items-center gap-2 text-xs tabular-nums">
-            <span style={{ color: "var(--al-on-surface-muted)" }}>
-              Probability-weighted EV:
-            </span>
-            <span className="font-mono font-bold text-foreground">
-              {fmtPrice(weightedTarget, prefix)}
-            </span>
-            {weightedReturnPct != null ? (
-              <span className="font-mono font-semibold" style={deltaToneStyle(weightedReturnPct)}>
-                ({fmtSignedPct(weightedReturnPct)})
+        <div className="flex flex-wrap items-center gap-2.5">
+          {weightedTarget != null ? (
+            <div className="flex items-center gap-2 text-xs tabular-nums">
+              <span style={{ color: "var(--al-on-surface-muted)" }}>
+                Probability-weighted EV:
               </span>
-            ) : null}
-          </div>
-        ) : null}
+              <span className="font-mono font-bold text-foreground">
+                {fmtPrice(weightedTarget, prefix)}
+              </span>
+              {weightedReturnPct != null ? (
+                <span className="font-mono font-semibold" style={deltaToneStyle(weightedReturnPct)}>
+                  ({fmtSignedPct(weightedReturnPct)})
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          {canArmAlerts ? (
+            <button
+              type="button"
+              data-testid="dossier-arm-scenario-alerts-btn"
+              data-armed={isArmedFeedback ? "true" : "false"}
+              onClick={() => onArmScenarioAlerts(alertLevels)}
+              className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+              style={
+                isArmedFeedback
+                  ? {
+                      borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                      background: "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                      color: "var(--al-gold)",
+                    }
+                  : {
+                      borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      background: "color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-card))",
+                      color: "var(--al-gold)",
+                    }
+              }
+              title={
+                alertLevels.bullTarget != null && alertLevels.bearTarget != null
+                  ? `Arm price alerts at Bull target ${fmtPrice(alertLevels.bullTarget, prefix)} (above) & Bear stop ${fmtPrice(alertLevels.bearTarget, prefix)} (below)`
+                  : alertLevels.bullTarget != null
+                    ? `Arm price alert at Bull target ${fmtPrice(alertLevels.bullTarget, prefix)} (above)`
+                    : `Arm price alert at Bear stop ${fmtPrice(alertLevels.bearTarget, prefix)} (below)`
+              }
+            >
+              {isArmedFeedback ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden="true" />
+                  <span>{armedAlertsCount === 1 ? "Alert Armed" : "Alerts Armed"}</span>
+                </>
+              ) : (
+                <>
+                  <BellRing className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Arm Scenario Alerts</span>
+                </>
+              )}
+            </button>
+          ) : null}
+        </div>
       </div>
       {/* Mobile Stacked Scenario Cards (< sm) */}
       <div
@@ -2194,6 +2399,11 @@ export function FullResearchDossierPanel({
   const [copied, setCopied] = useState(false);
   const [execMemoCopied, setExecMemoCopied] = useState(false);
   const [copiedSectionKey, setCopiedSectionKey] = useState<string | null>(null);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(null);
+  const [armedScenarioState, setArmedScenarioState] = useState<{
+    scopeKey: string;
+    count: number;
+  } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeCiteLabel, setActiveCiteLabel] = useState<string | null>(null);
@@ -2201,6 +2411,8 @@ export function FullResearchDossierPanel({
   const copiedTimerRef = useRef<number | null>(null);
   const execMemoTimerRef = useRef<number | null>(null);
   const sectionCopyTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
+  const armScenarioTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -2218,6 +2430,14 @@ export function FullResearchDossierPanel({
       if (sectionCopyTimerRef.current != null) {
         window.clearTimeout(sectionCopyTimerRef.current);
         sectionCopyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+      if (armScenarioTimerRef.current != null) {
+        window.clearTimeout(armScenarioTimerRef.current);
+        armScenarioTimerRef.current = null;
       }
     };
   }, []);
@@ -2466,6 +2686,80 @@ export function FullResearchDossierPanel({
     downloadMarkdownFile(dossier.full_markdown, dossierFilename(dossier.ticker));
   }, [dossier]);
 
+  const handleSaveDossierNote = useCallback(() => {
+    if (!dossier || !symbol) return;
+    const summary = buildDossierNoteSummary(dossier, spotPrice, prefix);
+    if (!summary) return;
+    const saved = saveTickerNote(symbol, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    if (!mountedRef.current) return;
+    const targetScope = `${dossier.ticker}:${dossier.generated_at || dossier.id}`;
+    setSavedNoteScopeKey(targetScope);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((current) =>
+          current === targetScope ? null : current,
+        );
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
+  }, [dossier, symbol, spotPrice, prefix]);
+
+  const handleArmScenarioAlerts = useCallback(
+    (levels: { bullTarget: number | null; bearTarget: number | null }) => {
+      if (!dossier || !symbol) return;
+      let armedCount = 0;
+      if (levels.bullTarget != null && levels.bullTarget > 0) {
+        const created = upsertSingleLevelAlert({
+          id: `${symbol}:target`,
+          ticker: symbol,
+          kind: "target",
+          label: "Dossier Bull Target",
+          price: levels.bullTarget,
+          direction: "above",
+          currencyPrefix: prefix,
+          armedSpot: spotPrice,
+        });
+        if (created) armedCount += 1;
+      }
+      if (levels.bearTarget != null && levels.bearTarget > 0) {
+        const created = upsertSingleLevelAlert({
+          id: `${symbol}:stop`,
+          ticker: symbol,
+          kind: "stop",
+          label: "Dossier Bear Stop",
+          price: levels.bearTarget,
+          direction: "below",
+          currencyPrefix: prefix,
+          armedSpot: spotPrice,
+        });
+        if (created) armedCount += 1;
+      }
+      if (armedCount === 0) return;
+
+      playDeskSound("arm");
+      if (!mountedRef.current) return;
+      const targetScope = `${dossier.ticker}:${dossier.generated_at || dossier.id}`;
+      setArmedScenarioState({ scopeKey: targetScope, count: armedCount });
+      if (armScenarioTimerRef.current != null) {
+        window.clearTimeout(armScenarioTimerRef.current);
+      }
+      armScenarioTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setArmedScenarioState((current) =>
+            current?.scopeKey === targetScope ? null : current,
+          );
+        }
+        armScenarioTimerRef.current = null;
+      }, 2000);
+    },
+    [dossier, symbol, prefix, spotPrice],
+  );
+
   const handlePrint = useCallback(() => {
     if (typeof window !== "undefined" && typeof window.print === "function") {
       window.print();
@@ -2603,6 +2897,12 @@ export function FullResearchDossierPanel({
     (c) => c.status === "VERIFIED",
   ).length;
   const headlineEv = computeScenarioEv(dossier.scenarios, spotPrice);
+  const dossierScopeKey = `${dossier.ticker}:${dossier.generated_at || dossier.id}`;
+  const isNoteSaved = savedNoteScopeKey === dossierScopeKey;
+  const armedScenarioCount =
+    armedScenarioState?.scopeKey === dossierScopeKey
+      ? armedScenarioState.count
+      : null;
 
   return (
     <section
@@ -2739,6 +3039,42 @@ export function FullResearchDossierPanel({
               <>
                 <Copy className="size-3.5" style={{ color: "var(--al-gold)" }} aria-hidden />
                 <span>Copy Exec Memo</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="dossier-save-note-btn"
+            data-saved={isNoteSaved ? "true" : "false"}
+            onClick={handleSaveDossierNote}
+            className="al-chip-btn al-print-hide text-xs print:hidden"
+            style={
+              isNoteSaved
+                ? {
+                    borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                    background: "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                    color: "var(--al-gold)",
+                  }
+                : {
+                    borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+                    color: "var(--al-on-surface)",
+                  }
+            }
+            title={`Save ${dossier.ticker} Stage-2 dossier takeaway to private ticker notebook`}
+          >
+            {isNoteSaved ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved</span>
+              </>
+            ) : (
+              <>
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Save to Note</span>
               </>
             )}
           </button>
@@ -2900,7 +3236,7 @@ export function FullResearchDossierPanel({
             <nav
               data-testid="dossier-section-toc"
               aria-label="Dossier sections"
-              className="al-print-hide sticky top-2 z-10 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border px-3 py-2 backdrop-blur-md print:hidden"
+              className="al-print-hide sticky top-2 z-10 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border px-3 py-2 print:hidden"
               style={{
                 borderColor: "var(--al-outline)",
                 background: "var(--al-surface-card)",
@@ -3050,9 +3386,12 @@ export function FullResearchDossierPanel({
 
           {/* Bull / Base / Bear Scenario Matrix */}
           <ScenarioMatrixTable
+            ticker={symbol}
             scenarios={dossier.scenarios}
             prefix={prefix}
             spotPrice={spotPrice}
+            armedAlertsCount={armedScenarioCount}
+            onArmScenarioAlerts={handleArmScenarioAlerts}
           />
 
           {/* 6 Long-Form Institutional Sections */}
