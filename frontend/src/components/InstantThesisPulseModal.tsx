@@ -19,6 +19,7 @@ import {
   Copy,
   FileText,
   MessageSquareText,
+  NotebookPen,
   Scale,
   ShieldCheck,
   Star,
@@ -56,6 +57,12 @@ import {
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  removeTickerNote,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+  useTickerNote,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   useTradeJournal,
@@ -1555,6 +1562,13 @@ export function InstantThesisPulseModal({
   const [buyCheckTicker, setBuyCheckTicker] = React.useState<string | null>(
     null,
   );
+  const savedNote = useTickerNote(normalizedTicker);
+  const [noteEditorState, setNoteEditorState] = React.useState<{
+    ticker: string;
+    draft: string;
+  } | null>(null);
+  const noteInputRef = React.useRef<HTMLInputElement | null>(null);
+  const noteToggleRef = React.useRef<HTMLButtonElement | null>(null);
   const [optimisticWatchlist, setOptimisticWatchlist] = React.useState<
     Record<string, boolean>
   >({});
@@ -1568,11 +1582,18 @@ export function InstantThesisPulseModal({
       if (buyCheckTicker !== null) {
         setBuyCheckTicker(null);
       }
+      if (noteEditorState !== null) {
+        setNoteEditorState(null);
+      }
     }
   }
   const buyCheckOpen = Boolean(
     open && normalizedTicker && buyCheckTicker === normalizedTicker,
   );
+  const noteEditorOpen = Boolean(
+    open && normalizedTicker && noteEditorState?.ticker === normalizedTicker,
+  );
+  const noteDraft = noteEditorOpen ? (noteEditorState?.draft ?? "") : "";
   const watchlistReqSeqRef = React.useRef<Record<string, number>>({});
   const isMountedRef = React.useRef(true);
   const bodyScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -1664,6 +1685,7 @@ export function InstantThesisPulseModal({
     setCopiedTicker(null);
     setLoggedTicker(null);
     setBuyCheckTicker(null);
+    setNoteEditorState(null);
     setOptimisticWatchlist({});
     onClose();
   }, [onClose]);
@@ -1684,6 +1706,7 @@ export function InstantThesisPulseModal({
       setCopiedTicker(null);
       setLoggedTicker(null);
       setBuyCheckTicker(null);
+      setNoteEditorState(null);
       if (bodyScrollRef.current) {
         bodyScrollRef.current.scrollTop = 0;
       }
@@ -1754,6 +1777,12 @@ export function InstantThesisPulseModal({
     };
   }, [open]);
 
+  // Focus inline quick-note input when opened.
+  React.useEffect(() => {
+    if (!noteEditorOpen) return;
+    noteInputRef.current?.focus();
+  }, [noteEditorOpen]);
+
   // Wire Escape + ArrowLeft/ArrowRight + R shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
   React.useEffect(() => {
     if (!open || buyCheckOpen) return;
@@ -1761,6 +1790,11 @@ export function InstantThesisPulseModal({
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (noteEditorOpen) {
+          setNoteEditorState(null);
+          noteToggleRef.current?.focus();
+          return;
+        }
         handleClose();
         return;
       }
@@ -1806,6 +1840,7 @@ export function InstantThesisPulseModal({
   }, [
     open,
     buyCheckOpen,
+    noteEditorOpen,
     handleClose,
     canStep,
     handleStep,
@@ -2512,6 +2547,49 @@ export function InstantThesisPulseModal({
     playDeskSound("tick");
   }
 
+  function handleToggleNoteEditor() {
+    if (!normalizedTicker) return;
+    playDeskSound("tick");
+    if (noteEditorOpen) {
+      setNoteEditorState(null);
+      return;
+    }
+    setNoteEditorState({
+      ticker: normalizedTicker,
+      draft: savedNote?.note ?? "",
+    });
+  }
+
+  function handleOpenNoteEditorFromPreview() {
+    if (!normalizedTicker) return;
+    playDeskSound("tick");
+    setNoteEditorState({
+      ticker: normalizedTicker,
+      draft: savedNote?.note ?? "",
+    });
+  }
+
+  function handleCloseNoteEditor() {
+    setNoteEditorState(null);
+    noteToggleRef.current?.focus();
+  }
+
+  function handleSaveNote() {
+    if (!normalizedTicker) return;
+    saveTickerNote(normalizedTicker, noteDraft);
+    playDeskSound("complete");
+    setNoteEditorState(null);
+    noteToggleRef.current?.focus();
+  }
+
+  function handleClearNote() {
+    if (!normalizedTicker) return;
+    removeTickerNote(normalizedTicker);
+    playDeskSound("tick");
+    setNoteEditorState(null);
+    noteToggleRef.current?.focus();
+  }
+
   async function handleToggleWatchlist() {
     if (!normalizedTicker) return;
     const targetTicker = normalizedTicker;
@@ -2945,6 +3023,33 @@ export function InstantThesisPulseModal({
                   />
                   <span>{isPinned ? "Pinned" : "Pin"}</span>
                 </button>
+                <button
+                  ref={noteToggleRef}
+                  type="button"
+                  data-testid="pulse-note-toggle"
+                  aria-expanded={noteEditorOpen}
+                  aria-controls={noteEditorOpen ? "pulse-note-editor" : undefined}
+                  onClick={handleToggleNoteEditor}
+                  title={
+                    savedNote
+                      ? `Private note: ${savedNote.note} (click to edit)`
+                      : `Add a private 1-line note for ${normalizedTicker}`
+                  }
+                  style={savedNote ? { color: "var(--al-gold)" } : undefined}
+                  className={cn(
+                    "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    savedNote || noteEditorOpen
+                      ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                  )}
+                >
+                  <NotebookPen
+                    className="size-3 shrink-0"
+                    style={savedNote ? { color: "var(--al-gold)" } : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{savedNote ? "Note ✓" : "My Note"}</span>
+                </button>
               </div>
             </div>
 
@@ -3201,6 +3306,128 @@ export function InstantThesisPulseModal({
           ref={bodyScrollRef}
           className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5"
         >
+          {/* Private Per-Ticker Note Banner / Inline Quick-Editor */}
+          {savedNote && !noteEditorOpen ? (
+            <button
+              type="button"
+              data-testid="pulse-saved-note-preview"
+              onClick={handleOpenNoteEditorFromPreview}
+              title={`Edit private note for ${normalizedTicker}: ${savedNote.note}`}
+              className="print:hidden flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border border-amber-600/35 bg-[#fef9eb] px-3 py-2 text-left text-xs text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-[#d4af37]/40 dark:bg-[#241d0c]"
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 line-clamp-1 break-words font-medium">
+                  {savedNote.note}
+                </span>
+              </span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                Edit
+              </span>
+            </button>
+          ) : null}
+
+          {noteEditorOpen ? (
+            <div
+              id="pulse-note-editor"
+              data-testid="pulse-note-editor"
+              className="print:hidden min-w-0 space-y-2 rounded-xl border border-[var(--al-gold)]/55 bg-white p-3 text-[var(--al-on-surface)] shadow-sm dark:border-[#d4af37]/50 dark:bg-[#161e2e]"
+            >
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-bold tracking-tight text-[var(--al-on-surface)]">
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    Private Note · {normalizedTicker}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                  {noteDraft.length}/{TICKER_NOTE_MAX_LENGTH}
+                </span>
+              </div>
+
+              <input
+                ref={noteInputRef}
+                type="text"
+                data-testid="pulse-note-input"
+                aria-label={`Private 1-line note for ${normalizedTicker}`}
+                maxLength={TICKER_NOTE_MAX_LENGTH}
+                value={noteDraft}
+                onChange={(e) =>
+                  setNoteEditorState({
+                    ticker: normalizedTicker,
+                    draft: e.target.value.slice(0, TICKER_NOTE_MAX_LENGTH),
+                  })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleCloseNoteEditor();
+                    return;
+                  }
+                  if (e.key === "Enter" && !e.altKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleSaveNote();
+                    return;
+                  }
+                  if (
+                    e.key === "ArrowLeft" ||
+                    e.key === "ArrowRight" ||
+                    e.key === "r" ||
+                    e.key === "R"
+                  ) {
+                    e.stopPropagation();
+                  }
+                }}
+                placeholder="1-line reminder (e.g. Wait for CoWoS earnings pullback)…"
+                className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-600 dark:bg-[#0f172a]"
+              />
+
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <span className="text-[10.5px] text-[var(--al-on-surface-muted)]">
+                  Enter to save · Esc closes editor
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {savedNote ? (
+                    <button
+                      type="button"
+                      data-testid="pulse-note-clear-btn"
+                      onClick={handleClearNote}
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-400/60 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:text-rose-400"
+                    >
+                      Clear
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid="pulse-note-cancel-btn"
+                    onClick={handleCloseNoteEditor}
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pulse-note-save-btn"
+                    onClick={handleSaveNote}
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-[var(--al-gold)]/70 bg-[var(--al-gold-container)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {/* Headline Strip */}
           <section
             aria-label="Consensus headline summary"

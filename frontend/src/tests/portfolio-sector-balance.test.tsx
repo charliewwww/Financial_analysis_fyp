@@ -19,13 +19,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildSectorBalanceMarkdown,
   computePortfolioSectorBalance,
   getPortfolioHoldingSector,
   PortfolioSectorBalanceStrip,
   type PortfolioSectorBalanceRowInput,
+  type PortfolioSectorSummary,
 } from "@/components/PortfolioSectorBalanceStrip";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import {
   clearPortfolioState,
@@ -681,5 +684,199 @@ describe("PortfolioSectorBalanceStrip integration inside PortfolioCopilotPanel",
     expect(
       screen.getByTestId("portfolio-copilot-panel").querySelector(".al-glass"),
     ).toBeNull();
+  });
+});
+
+// ── 5. Cycle 89C: Sector Compare Bridge & Copy Sector Mix Markdown ───────────
+
+describe("Cycle 89C: PortfolioSectorBalanceStrip compare bridge & Copy Mix Markdown", () => {
+  it("renders sector-balance-compare-btn with exact top-2 URL when an inspected sector has >= 2 holdings and omits it for single-holding sectors", () => {
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          // Semiconductors & AI Hardware has 3 holdings: AVGO ($12k), NVDA ($24k), AMD ($6k)
+          // Sorted descending -> top 2 are NVDA then AVGO
+          { ticker: "AMD", currency: "USD", marketValueUsd: 6_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 12_000 },
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+          // China Internet & Platform has 1 holding: 0700.HK ($28k)
+          { ticker: "0700.HK", currency: "HKD", marketValueUsd: 28_000 },
+          // Financials & Insurance has 2 holdings: 1299.HK ($18k), JPM ($12k)
+          { ticker: "JPM", currency: "USD", marketValueUsd: 12_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 18_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const strip = screen.getByTestId("portfolio-sector-balance-strip");
+    expect(strip.innerHTML).not.toContain("al-glass");
+
+    // Idle state (no inspected sector) -> compare button not shown
+    expect(
+      screen.queryByTestId("sector-balance-compare-btn"),
+    ).not.toBeInTheDocument();
+
+    // Inspect Semiconductors & AI Hardware (3 holdings) -> Compare NVDA vs AVGO
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-semiconductors-ai-hardware"),
+    );
+    const semisCompare = screen.getByTestId("sector-balance-compare-btn");
+    expect(semisCompare).toHaveTextContent("Compare NVDA vs AVGO");
+    expect(semisCompare).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=AVGO",
+    );
+    expect(semisCompare.className).toContain("print:hidden");
+    expect(semisCompare.className).toContain("shrink-0");
+    expect(semisCompare.className).not.toContain("al-glass");
+    expect(semisCompare.closest("button")).toBeNull();
+    expect(semisCompare.querySelectorAll("button")).toHaveLength(0);
+
+    // Inspect Financials & Insurance (2 holdings) -> Compare 1299.HK vs JPM
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-financials-insurance"),
+    );
+    const finCompare = screen.getByTestId("sector-balance-compare-btn");
+    expect(finCompare).toHaveTextContent("Compare 1299.HK vs JPM");
+    expect(finCompare).toHaveAttribute(
+      "href",
+      "/tickers?ticker=1299.HK&compare=JPM",
+    );
+
+    // Inspect China Internet & Platform (1 holding) -> compare button omitted
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-china-internet-platform"),
+    );
+    expect(
+      screen.queryByTestId("sector-balance-compare-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("builds a clean Markdown table + Tech / AI Cluster summary line via buildSectorBalanceMarkdown", () => {
+    const fixedDate = new Date("2026-12-23T18:00:00.000Z");
+    const summary: PortfolioSectorSummary = computePortfolioSectorBalance(
+      [
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+        { ticker: "AVGO", currency: "USD", marketValueUsd: 16_000 },
+        { ticker: "MSFT", currency: "USD", marketValueUsd: 15_000 },
+        { ticker: "0700.HK", currency: "HKD", marketValueUsd: 15_000 },
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 30_000 },
+      ],
+      7.78,
+      "USD",
+    );
+
+    const markdown = buildSectorBalanceMarkdown(summary, "$", fixedDate);
+    expect(markdown).toContain(
+      "# MarketPulse Portfolio Sector Balance (2026-12-23)",
+    );
+    expect(markdown).toContain(
+      "Total Invested: $100,000 · 4 sectors · 5 holdings",
+    );
+    expect(markdown).toContain(
+      "Tech / AI Cluster: 70.0% ($70,000) · High correlated beta (> 65% cap)",
+    );
+    expect(markdown).toContain("| Sector | Value | Weight | Holdings |");
+    expect(markdown).toContain(
+      "| Semiconductors & AI Hardware | $40,000 | 40.0% | NVDA (24.0%), AVGO (16.0%) |",
+    );
+    expect(markdown).toContain(
+      "| Financials & Insurance | $30,000 | 30.0% | 1299.HK (30.0%) |",
+    );
+    expect(markdown).toContain(
+      "| China Internet & Platform | $15,000 | 15.0% | 0700.HK (15.0%) |",
+    );
+    expect(markdown).toContain(
+      "| Software & Cloud | $15,000 | 15.0% | MSFT (15.0%) |",
+    );
+
+    const emptySummary = computePortfolioSectorBalance([], 7.78, "HKD");
+    const emptyMd = buildSectorBalanceMarkdown(emptySummary, "HK$", fixedDate);
+    expect(emptyMd).toContain(
+      "# MarketPulse Portfolio Sector Balance (2026-12-23)",
+    );
+    expect(emptyMd).toContain("_No invested sector holdings._");
+  });
+
+  it("copies full sector allocation Markdown via sector-balance-copy-btn with tick audio, 2s emerald ✓ Copied feedback, print:hidden, zero al-glass, and timer cleanup on unmount", async () => {
+    vi.useFakeTimers();
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { unmount } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueHkd: 200_000 },
+          { ticker: "AVGO", currency: "USD", marketValueHkd: 100_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueHkd: 200_000 },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.78}
+      />,
+    );
+
+    const strip = screen.getByTestId("portfolio-sector-balance-strip");
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.querySelectorAll("a button")).toHaveLength(0);
+    expect(strip.querySelectorAll("button a")).toHaveLength(0);
+
+    const copyBtn = screen.getByTestId("sector-balance-copy-btn");
+    expect(copyBtn).toHaveTextContent("Copy Mix");
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(copyBtn.className).toContain("shrink-0");
+    expect(copyBtn.className).not.toContain("al-glass");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copiedMarkdown).toContain("| Sector | Value | Weight | Holdings |");
+    expect(copiedMarkdown).toContain(
+      "Tech / AI Cluster: 60.0% (HK$300,000) · Within 65% cap",
+    );
+    expect(copiedMarkdown).toContain(
+      "| Semiconductors & AI Hardware | HK$300,000 | 60.0% | NVDA (40.0%), AVGO (20.0%) |",
+    );
+    expect(copiedMarkdown).toContain(
+      "| Financials & Insurance | HK$200,000 | 40.0% | 1299.HK (40.0%) |",
+    );
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+    expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+    // Still confirmed before 2s, reverts cleanly at 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Mix");
+    expect(copyBtn.style.backgroundColor).toBe("");
+
+    // Unmount with active timer -> cleans up cleanly without console errors
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 });

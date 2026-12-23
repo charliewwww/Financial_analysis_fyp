@@ -2,9 +2,11 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
+import { NotebookPen } from "lucide-react";
 
 import { stripInlineMarkupAndSourceTags } from "@/lib/citations";
 import { marketForTicker } from "@/lib/market-context";
+import { useTickerNote } from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 const HOVER_INTENT_DELAY_MS = 250;
@@ -326,6 +328,7 @@ export function TickerHoverPeek({
   );
 
   const normalizedTicker = ticker.trim().toUpperCase();
+  const savedNote = useTickerNote(normalizedTicker);
   const signalTone = resolveSignalTone(signal);
   const cleanThesis = sanitizePeekThesis(thesis);
   const hasSpotPrice =
@@ -418,7 +421,7 @@ export function TickerHoverPeek({
     cardEl.style.top = `${refined.top}px`;
     cardEl.style.left = `${refined.left}px`;
     cardEl.dataset.placement = refined.placement;
-  }, [isVisible]);
+  }, [isVisible, savedNote?.note]);
 
   if (!shouldRenderPeek) {
     return <>{children}</>;
@@ -566,6 +569,28 @@ export function TickerHoverPeek({
               >
                 {cleanThesis}
               </p>
+            ) : null}
+
+            {/* Row 4: Private personal investment note snippet (when saved) */}
+            {savedNote ? (
+              <div
+                data-testid="hover-peek-note"
+                className="mt-2 flex min-w-0 items-center gap-1.5 rounded-lg border border-amber-600/35 bg-[#fef9eb] px-2 py-1 text-[11px] leading-snug text-[var(--al-on-surface)] dark:border-[#d4af37]/40 dark:bg-[#241d0c]"
+              >
+                <NotebookPen
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 line-clamp-1 break-words">
+                  <span className="font-semibold text-[var(--al-on-surface)]">
+                    My note:
+                  </span>{" "}
+                  <span className="text-[var(--al-on-surface-muted)]">
+                    {savedNote.note}
+                  </span>
+                </span>
+              </div>
             ) : null}
 
             {/* Footer */}

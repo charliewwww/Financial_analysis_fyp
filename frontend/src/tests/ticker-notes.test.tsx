@@ -17,6 +17,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CommandPalette } from "@/components/CommandPalette";
+import {
+  InstantThesisPulseModal,
+  clearInstantPulseCatalystCache,
+  clearInstantPulseQuoteCache,
+} from "@/components/InstantThesisPulseModal";
 import { PinnedIdeasRibbon } from "@/components/PinnedIdeasRibbon";
 import { TickerDeskJumpBar } from "@/components/TickerDeskJumpBar";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
@@ -25,7 +31,7 @@ import {
   seedGuidedHkUsDemoWorkspace,
 } from "@/lib/demo-workspace-seed";
 import * as deskAudio from "@/lib/desk-audio";
-import { MarketProvider } from "@/lib/market-context";
+import { MarketProvider, useMarket } from "@/lib/market-context";
 import {
   clearPinnedTickers,
   togglePinnedTicker,
@@ -110,17 +116,66 @@ function TickerNotesHookProbe({ ticker }: { ticker: string }) {
   );
 }
 
+function MarketObserver() {
+  const { market } = useMarket();
+  return <span data-testid="active-market">{market}</span>;
+}
+
+function makePulseCard(
+  ticker: string,
+  overrides: Partial<SignalCard> = {},
+): SignalCard {
+  return {
+    id: 700,
+    ticker,
+    run_id: `run-${ticker}`,
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: `${ticker} thesis remains constructive.`,
+    key_catalyst: "Data center demand inflection.",
+    key_risk: "Margin pressure below support.",
+    confidence: 0.88,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "9/10",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    price_snapshot: [{ ticker, currency: ticker.endsWith(".HK") ? "HKD" : "USD", price: 150, change_1d_pct: 1.5 }],
+    technical_snapshot: [
+      {
+        ticker,
+        sma_20: 142,
+        sma_50: 135,
+        support_level: 132,
+        resistance_level: 175,
+        rsi_14: 58,
+      },
+    ],
+    sector_context: null,
+    created_at: "2026-12-23T09:00:00Z",
+    status: "active",
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   clearTickerNotes();
   clearPinnedTickers();
+  clearInstantPulseCatalystCache();
+  clearInstantPulseQuoteCache();
 });
 
 afterEach(() => {
   cleanup();
   clearTickerNotes();
   clearPinnedTickers();
+  clearInstantPulseCatalystCache();
+  clearInstantPulseQuoteCache();
   window.localStorage.clear();
+  document.body.style.overflow = "";
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     writable: true,
@@ -655,5 +710,325 @@ describe("PinnedIdeasRibbon personal note snippets", () => {
     expect(
       screen.queryByTestId("home-pinned-ideas-ribbon"),
     ).not.toBeInTheDocument();
+  });
+});
+
+// ── 4. InstantThesisPulseModal Inline Quick-Note & Keyboard Isolation ───────
+
+describe("InstantThesisPulseModal inline private note editor", () => {
+  it("toggles solid-surface inline note editor, saves with audio cue, shows saved-note preview with click-to-edit, supports Enter/Cmd+Enter save, and clears cleanly", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[makePulseCard("NVDA")]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    const toggleBtn = within(drawer).getByTestId("pulse-note-toggle");
+    expect(toggleBtn).toHaveTextContent("My Note");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(drawer).queryByTestId("pulse-saved-note-preview"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(drawer).queryByTestId("pulse-note-editor"),
+    ).not.toBeInTheDocument();
+
+    // Open inline editor -> plays tick, renders solid surface with zero al-glass
+    fireEvent.click(toggleBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+
+    const editor = within(drawer).getByTestId("pulse-note-editor");
+    expect(editor.className).toContain("bg-white");
+    expect(editor.className).toContain("dark:bg-[#161e2e]");
+    expect(editor.className).not.toContain("al-glass");
+    expect(editor.innerHTML).not.toContain("al-glass");
+    expect(
+      within(editor).queryByTestId("pulse-note-clear-btn"),
+    ).not.toBeInTheDocument();
+
+    const input = within(editor).getByTestId(
+      "pulse-note-input",
+    ) as HTMLInputElement;
+    expect(input).toHaveAttribute("maxLength", String(TICKER_NOTE_MAX_LENGTH));
+
+    fireEvent.change(input, {
+      target: { value: "Check CoWoS packaging capacity on earnings call" },
+    });
+
+    // Click Save -> persists note, plays complete sound, closes editor, renders saved preview
+    soundSpy.mockClear();
+    fireEvent.click(within(editor).getByTestId("pulse-note-save-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(getTickerNote("NVDA")?.note).toBe(
+      "Check CoWoS packaging capacity on earnings call",
+    );
+    expect(
+      within(drawer).queryByTestId("pulse-note-editor"),
+    ).not.toBeInTheDocument();
+    expect(toggleBtn).toHaveTextContent("Note ✓");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn.style.color).toBe("var(--al-gold)");
+
+    const preview = within(drawer).getByTestId("pulse-saved-note-preview");
+    expect(preview).toHaveTextContent(
+      "Check CoWoS packaging capacity on earnings call",
+    );
+
+    // Clicking saved preview re-opens editor pre-populated, Cmd/Ctrl+Enter saves update
+    soundSpy.mockClear();
+    fireEvent.click(preview);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    const editInput = within(drawer).getByTestId(
+      "pulse-note-input",
+    ) as HTMLInputElement;
+    expect(editInput.value).toBe(
+      "Check CoWoS packaging capacity on earnings call",
+    );
+    expect(
+      within(drawer).getByTestId("pulse-note-clear-btn"),
+    ).toBeInTheDocument();
+
+    fireEvent.change(editInput, {
+      target: { value: "Hold core position into Blackwell ramp" },
+    });
+    soundSpy.mockClear();
+    fireEvent.keyDown(editInput, { key: "Enter", ctrlKey: true });
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(getTickerNote("NVDA")?.note).toBe(
+      "Hold core position into Blackwell ramp",
+    );
+
+    // Reopen and press plain Enter to save updated note
+    fireEvent.click(within(drawer).getByTestId("pulse-saved-note-preview"));
+    const editInput2 = within(drawer).getByTestId("pulse-note-input");
+    fireEvent.change(editInput2, {
+      target: { value: "Wait for $140 support test" },
+    });
+    soundSpy.mockClear();
+    fireEvent.keyDown(editInput2, { key: "Enter" });
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(getTickerNote("NVDA")?.note).toBe("Wait for $140 support test");
+
+    // Reopen and click Clear -> deletes note with tick sound and hides preview
+    fireEvent.click(within(drawer).getByTestId("pulse-note-toggle"));
+    soundSpy.mockClear();
+    fireEvent.click(within(drawer).getByTestId("pulse-note-clear-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(getTickerNote("NVDA")).toBeNull();
+    expect(toggleBtn).toHaveTextContent("My Note");
+    expect(
+      within(drawer).queryByTestId("pulse-saved-note-preview"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("isolates ArrowLeft, ArrowRight, R, and Escape while typing in pulse-note-input so Blitz hotkeys never fire and Escape closes editor before drawer", () => {
+    const onNavigateTicker = vi.fn();
+    const onToggleReviewed = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[makePulseCard("NVDA"), makePulseCard("0700.HK", { id: 701 })]}
+        tickerQueue={["NVDA", "0700.HK", "MSFT"]}
+        reviewedTickers={new Set()}
+        onNavigateTicker={onNavigateTicker}
+        onToggleReviewed={onToggleReviewed}
+        onClose={onClose}
+      />,
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    fireEvent.click(within(drawer).getByTestId("pulse-note-toggle"));
+    const input = within(drawer).getByTestId("pulse-note-input");
+    input.focus();
+
+    // Typing ArrowLeft, ArrowRight, r, R inside pulse-note-input must NEVER step or mark reviewed
+    fireEvent.keyDown(input, { key: "ArrowLeft" });
+    fireEvent.keyDown(input, { key: "ArrowRight" });
+    fireEvent.keyDown(input, { key: "r" });
+    fireEvent.keyDown(input, { key: "R" });
+
+    expect(onNavigateTicker).not.toHaveBeenCalled();
+    expect(onToggleReviewed).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(drawer).getByTestId("pulse-note-editor")).toBeInTheDocument();
+
+    // First Escape inside pulse-note-input closes ONLY the inline editor; drawer stays open
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(
+      within(drawer).queryByTestId("pulse-note-editor"),
+    ).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("instant-brief-drawer")).toBeInTheDocument();
+
+    // Second Escape (now that editor is closed) closes the Blitz drawer cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-resets the inline note editor cleanly when switching tickers without leaking unsaved draft text", () => {
+    saveTickerNote("0700.HK", "Respect HK$350 hard stop on WeChat beat");
+
+    const cards = [makePulseCard("NVDA"), makePulseCard("0700.HK", { id: 701 })];
+    const { rerender } = render(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={cards}
+        tickerQueue={["NVDA", "0700.HK"]}
+        onNavigateTicker={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    fireEvent.click(within(drawer).getByTestId("pulse-note-toggle"));
+    fireEvent.change(within(drawer).getByTestId("pulse-note-input"), {
+      target: { value: "Unsaved NVDA reminder" },
+    });
+    expect(within(drawer).getByTestId("pulse-note-editor")).toBeInTheDocument();
+
+    // Switch ticker to 0700.HK -> editor auto-closes, shows 0700.HK saved banner
+    rerender(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={cards}
+        tickerQueue={["NVDA", "0700.HK"]}
+        onNavigateTicker={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      within(drawer).queryByTestId("pulse-note-editor"),
+    ).not.toBeInTheDocument();
+    expect(within(drawer).getByTestId("pulse-note-toggle")).toHaveTextContent(
+      "Note ✓",
+    );
+    expect(
+      within(drawer).getByTestId("pulse-saved-note-preview"),
+    ).toHaveTextContent("Respect HK$350 hard stop on WeChat beat");
+
+    // Reopening editor on 0700.HK loads 0700.HK's saved note, never NVDA's draft
+    fireEvent.click(within(drawer).getByTestId("pulse-note-toggle"));
+    expect(
+      (within(drawer).getByTestId("pulse-note-input") as HTMLInputElement)
+        .value,
+    ).toBe("Respect HK$350 hard stop on WeChat beat");
+  });
+});
+
+// ── 5. CommandPalette YOUR NOTES Full-Text & Bilingual Search ────────────────
+
+describe("CommandPalette YOUR NOTES search group", () => {
+  it("matches private notes by full-text content, ticker symbol, and bilingual note triggers sorted by updatedAt desc, switches market on HKEX click, and suppresses bogus Analyze rows", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Seed 7 notes with distinct timestamps so newest-6 ordering is deterministic
+    saveTickerNote("AMD", "Oldest MI350 note", new Date("2026-12-17T10:00:00Z"));
+    saveTickerNote("AAPL", "Services growth check", new Date("2026-12-18T10:00:00Z"));
+    saveTickerNote("MSFT", "Azure capex discipline", new Date("2026-12-19T10:00:00Z"));
+    saveTickerNote("LLY", "GLP-1 supply ramp watch", new Date("2026-12-20T10:00:00Z"));
+    saveTickerNote("9988.HK", "Cloud acceleration watch", new Date("2026-12-21T10:00:00Z"));
+    saveTickerNote("NVDA", "Check CoWoS packaging capacity on earnings", new Date("2026-12-22T10:00:00Z"));
+    saveTickerNote("0700.HK", "Core HKEX compounder hold below HK$380", new Date("2026-12-23T10:00:00Z"));
+
+    render(
+      <MarketProvider>
+        <MarketObserver />
+        <CommandPalette />
+      </MarketProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // 1. Empty query stays clean — YOUR NOTES group is hidden when query is empty
+    expect(within(dialog).queryByTestId("cmdk-notes-group")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("YOUR NOTES")).not.toBeInTheDocument();
+
+    // 2. Full-text note search: "CoWoS" matches NVDA note with excerpt & US badge
+    fireEvent.change(input, { target: { value: "CoWoS" } });
+    const cowosGroup = within(dialog).getByTestId("cmdk-notes-group");
+    expect(cowosGroup).toHaveTextContent("YOUR NOTES");
+    const nvdaNoteRow = within(cowosGroup).getByTestId("cmdk-note-NVDA");
+    expect(nvdaNoteRow).toHaveTextContent("NVDA · Private Note");
+    expect(nvdaNoteRow).toHaveTextContent("Check CoWoS packaging capacity on earnings");
+    expect(nvdaNoteRow).toHaveTextContent("US");
+    expect(nvdaNoteRow).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(within(cowosGroup).getAllByRole("option")).toHaveLength(1);
+
+    // 3. Bilingual note triggers list up to 6 notes sorted by updatedAt desc with zero bogus Analyze rows
+    for (const term of ["note", "notes", "memo", "notebook", "筆記", "備忘"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const notesGroup = within(dialog).getByTestId("cmdk-notes-group");
+      expect(notesGroup).toHaveTextContent("YOUR NOTES");
+      const noteOpts = within(notesGroup).getAllByRole("option");
+      expect(noteOpts).toHaveLength(6);
+      // Newest note (0700.HK) first, NVDA second, oldest (AMD) excluded by 6-item cap
+      expect(noteOpts[0]).toHaveAttribute("data-testid", "cmdk-note-0700.HK");
+      expect(noteOpts[0]).toHaveTextContent("0700.HK · Private Note");
+      expect(noteOpts[0]).toHaveTextContent("HKEX");
+      expect(noteOpts[1]).toHaveAttribute("data-testid", "cmdk-note-NVDA");
+      expect(within(notesGroup).queryByTestId("cmdk-note-AMD")).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // 4. Clicking 0700.HK note switches active market to HKEX, plays tick, and closes palette
+    fireEvent.change(input, { target: { value: "筆記" } });
+    soundSpy.mockClear();
+    expect(screen.getByTestId("active-market")).toHaveTextContent("us");
+    fireEvent.click(within(dialog).getByTestId("cmdk-note-0700.HK"));
+    expect(screen.getByTestId("active-market")).toHaveTextContent("hk");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps YOUR NOTES 100% hidden when 0 private notes exist and never spawns bogus Analyze rows on bilingual note triggers", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    render(
+      <MarketProvider>
+        <CommandPalette />
+      </MarketProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    expect(within(dialog).queryByTestId("cmdk-notes-group")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("YOUR NOTES")).not.toBeInTheDocument();
+
+    for (const term of ["note", "NOTE", "notes", "memo", "notebook", "筆記", "備忘"]) {
+      fireEvent.change(input, { target: { value: term } });
+      expect(within(dialog).queryByTestId("cmdk-notes-group")).not.toBeInTheDocument();
+      expect(within(dialog).queryByText("YOUR NOTES")).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
   });
 });

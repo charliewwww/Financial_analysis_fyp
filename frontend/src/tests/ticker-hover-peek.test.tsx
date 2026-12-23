@@ -22,6 +22,11 @@ import {
   normalizeEvidencePct,
   sanitizePeekThesis,
 } from "@/components/TickerHoverPeek";
+import {
+  clearTickerNotes,
+  removeTickerNote,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 
 function mockViewport(width: number, height: number) {
   Object.defineProperty(window, "innerWidth", {
@@ -74,12 +79,16 @@ function mockElementRect(
 
 beforeEach(() => {
   vi.useFakeTimers();
+  window.localStorage.clear();
+  clearTickerNotes();
   mockViewport(1280, 800);
   mockCoarsePointer(false);
 });
 
 afterEach(() => {
   cleanup();
+  clearTickerNotes();
+  window.localStorage.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -465,5 +474,84 @@ describe("TickerHoverPeek", () => {
         "Check [SEC 10-K](https://sec.gov/10k) and **guidance** [SOURCE: Filing #2].",
       ),
     ).toBe("Check SEC 10-K and guidance.");
+  });
+
+  it("renders a live brushed-gold hover-peek-note snippet with zero al-glass when a private ticker note exists and updates reactively", () => {
+    saveTickerNote("700", "Wait for HKEX pullback near HK$360 before adding.");
+
+    render(
+      <TickerHoverPeek
+        ticker="0700.HK"
+        displayName="Tencent 騰訊"
+        signal="BULLISH"
+        conviction={4}
+        evidenceScore={0.9}
+        spotPrice={388.2}
+        thesis="WeChat monetization accelerates."
+      >
+        <a href="/tickers?ticker=0700.HK">0700.HK</a>
+      </TickerHoverPeek>,
+    );
+
+    const link = screen.getByRole("link", { name: "0700.HK" });
+    mockElementRect(link.parentElement!, { top: 120, bottom: 152, left: 100 });
+
+    fireEvent.mouseEnter(link);
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+
+    const card = screen.getByTestId("ticker-hover-peek");
+    const noteRow = within(card).getByTestId("hover-peek-note");
+    expect(noteRow).toHaveTextContent(
+      "My note: Wait for HKEX pullback near HK$360 before adding.",
+    );
+    expect(noteRow.querySelector("svg")).not.toBeNull();
+    expect(noteRow.innerHTML).toContain("line-clamp-1");
+    expect(card.className).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    // Live reactive update & removal while hover peek is open
+    act(() => {
+      saveTickerNote("0700.HK", "Trim 25% above HK$420 resistance.");
+    });
+    expect(within(card).getByTestId("hover-peek-note")).toHaveTextContent(
+      "My note: Trim 25% above HK$420 resistance.",
+    );
+
+    act(() => {
+      removeTickerNote("0700.HK");
+    });
+    expect(within(card).queryByTestId("hover-peek-note")).not.toBeInTheDocument();
+  });
+
+  it("omits hover-peek-note completely when the hovered ticker has no saved private note", () => {
+    saveTickerNote("NVDA", "CoWoS supply check on earnings.");
+
+    render(
+      <TickerHoverPeek
+        ticker="MSFT"
+        displayName="Microsoft"
+        signal="BULLISH"
+        conviction={4}
+        spotPrice={448.2}
+        thesis="Azure backlog stays strong."
+      >
+        <a href="/tickers?ticker=MSFT">MSFT</a>
+      </TickerHoverPeek>,
+    );
+
+    const link = screen.getByRole("link", { name: "MSFT" });
+    mockElementRect(link.parentElement!, { top: 120, bottom: 152, left: 100 });
+
+    fireEvent.mouseEnter(link);
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+
+    const card = screen.getByTestId("ticker-hover-peek");
+    expect(within(card).queryByTestId("hover-peek-note")).not.toBeInTheDocument();
+    expect(card.innerHTML).not.toContain("al-glass");
   });
 });

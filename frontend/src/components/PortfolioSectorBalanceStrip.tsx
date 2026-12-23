@@ -2,10 +2,13 @@
 
 import Link from "next/link";
 import * as React from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
+  Check,
+  Copy,
   Layers,
   ShieldCheck,
 } from "lucide-react";
@@ -18,6 +21,7 @@ import {
   normalizePortfolioTicker,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export const SINGLE_SECTOR_CONCENTRATION_PCT = 50;
@@ -227,6 +231,8 @@ export interface PortfolioSectorBalanceSummary {
   hasSectorConcentration: boolean;
 }
 
+export type PortfolioSectorSummary = PortfolioSectorBalanceSummary;
+
 export interface PortfolioSectorBalanceStripProps {
   rows: readonly PortfolioSectorBalanceRowInput[];
   displayCurrency: PortfolioCurrency;
@@ -249,9 +255,70 @@ function round2(value: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
-function fmtWholeMoney(value: number, prefix: "$" | "HK$"): string {
+function fmtWholeMoney(value: number, prefix: string): string {
   if (!Number.isFinite(value)) return `${prefix}0`;
   return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+function formatIsoDate(now?: Date): string {
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  return safeDate.toISOString().slice(0, 10);
+}
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+/**
+ * Pure Markdown exporter for the full portfolio sector allocation table,
+ * Tech / AI & Internet cluster summary, and top holdings per sector.
+ */
+export function buildSectorBalanceMarkdown(
+  summary: PortfolioSectorSummary,
+  currencyPrefix: string,
+  now?: Date,
+): string {
+  const isoDate = formatIsoDate(now);
+  const prefix = currencyPrefix || "$";
+  const lines: string[] = [
+    `# MarketPulse Portfolio Sector Balance (${isoDate})`,
+    "",
+  ];
+
+  if (summary.sectors.length === 0) {
+    lines.push("_No invested sector holdings._");
+    return lines.join("\n");
+  }
+
+  const techStatus = summary.hasTechClusterConcentration
+    ? `High correlated beta (> ${TECH_CLUSTER_CONCENTRATION_PCT}% cap)`
+    : `Within ${TECH_CLUSTER_CONCENTRATION_PCT}% cap`;
+
+  lines.push(
+    `Total Invested: ${fmtWholeMoney(summary.totalInvestedDisplay, prefix)} · ${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"} · ${summary.holdingCount} ${summary.holdingCount === 1 ? "holding" : "holdings"}`,
+    `Tech / AI Cluster: ${summary.techClusterPct.toFixed(1)}% (${fmtWholeMoney(summary.techClusterValueDisplay, prefix)}) · ${techStatus}`,
+    "",
+    "| Sector | Value | Weight | Holdings |",
+    "| --- | ---: | ---: | --- |",
+  );
+
+  for (const bucket of summary.sectors) {
+    const holdingsList =
+      bucket.holdings.length > 0
+        ? bucket.holdings
+            .map((h) => `${h.ticker} (${h.weightPct.toFixed(1)}%)`)
+            .join(", ")
+        : bucket.tickers.length > 0
+          ? bucket.tickers.join(", ")
+          : "—";
+
+    lines.push(
+      `| ${escapeMarkdownCell(bucket.sector)} | ${fmtWholeMoney(bucket.valueDisplay, prefix)} | ${bucket.weightPct.toFixed(1)}% | ${escapeMarkdownCell(holdingsList)} |`,
+    );
+  }
+
+  return lines.join("\n");
 }
 
 function normalizeLookupTicker(ticker: string): string {
@@ -477,6 +544,20 @@ export function PortfolioSectorBalanceStrip({
     useState<PortfolioSectorName | null>(null);
   const [pinnedSector, setPinnedSector] =
     useState<PortfolioSectorName | null>(null);
+  const [copiedMix, setCopiedMix] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const summary = useMemo(
     () => computePortfolioSectorBalance(rows, fxRate, displayCurrency),
@@ -497,6 +578,23 @@ export function PortfolioSectorBalanceStrip({
   function handleToggleSector(sector: PortfolioSectorName) {
     setPinnedSector((prev) => (prev === sector ? null : sector));
     playDeskSound("tick");
+  }
+
+  async function handleCopySectorMix() {
+    const markdown = buildSectorBalanceMarkdown(summary, displayPrefix);
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedMix(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedMix(false);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
   }
 
   const warningText = (() => {
@@ -556,48 +654,87 @@ export function PortfolioSectorBalanceStrip({
           </div>
         </div>
 
-        {/* Combined Tech / AI & Internet Cluster Readout */}
-        <div
-          data-testid="sector-tech-cluster-metric"
-          className={cn(
-            "inline-flex max-w-full shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs tabular-nums",
-            !summary.hasTechClusterConcentration &&
-              "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
-          )}
-          style={
-            summary.hasTechClusterConcentration
-              ? {
-                  backgroundColor: "var(--al-amber-bg)",
-                  color: "var(--al-amber-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
-                }
-              : undefined
-          }
-        >
-          <span
-            className="text-[11px] font-semibold"
+        {/* Combined Tech / AI & Internet Cluster Readout + Copy Sector Mix */}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div
+            data-testid="sector-tech-cluster-metric"
+            className={cn(
+              "inline-flex max-w-full shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs tabular-nums",
+              !summary.hasTechClusterConcentration &&
+                "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
+            )}
             style={
               summary.hasTechClusterConcentration
-                ? undefined
-                : { color: "var(--al-on-surface-muted)" }
+                ? {
+                    backgroundColor: "var(--al-amber-bg)",
+                    color: "var(--al-amber-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+                  }
+                : undefined
             }
           >
-            Tech / AI Cluster
-          </span>
-          <span
-            className={cn(
-              "font-extrabold",
-              !summary.hasTechClusterConcentration &&
-                "text-[var(--al-on-surface)]",
-            )}
+            <span
+              className="text-[11px] font-semibold"
+              style={
+                summary.hasTechClusterConcentration
+                  ? undefined
+                  : { color: "var(--al-on-surface-muted)" }
+              }
+            >
+              Tech / AI Cluster
+            </span>
+            <span
+              className={cn(
+                "font-extrabold",
+                !summary.hasTechClusterConcentration &&
+                  "text-[var(--al-on-surface)]",
+              )}
+            >
+              <AnimatedNumber
+                value={summary.techClusterPct}
+                durationMs={160}
+                format={(val) => `${val.toFixed(1)}%`}
+              />
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="sector-balance-copy-btn"
+            onClick={() => void handleCopySectorMix()}
+            title="Copy sector allocation table as Markdown"
+            aria-label={
+              copiedMix
+                ? "Copied sector mix as Markdown"
+                : "Copy sector mix as Markdown"
+            }
+            className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            style={
+              copiedMix
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
           >
-            <AnimatedNumber
-              value={summary.techClusterPct}
-              durationMs={160}
-              format={(val) => `${val.toFixed(1)}%`}
-            />
-          </span>
+            {copiedMix ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="sr-only">✓ </span>Copied
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Mix</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -790,6 +927,28 @@ export function PortfolioSectorBalanceStrip({
                   </Link>
                 ))}
               </div>
+              {activeBucket.holdings.length >= 2 && (
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(activeBucket.holdings[0].ticker)}&compare=${encodeURIComponent(activeBucket.holdings[1].ticker)}`}
+                  data-testid="sector-balance-compare-btn"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:ml-auto"
+                  style={{
+                    backgroundColor: "var(--al-gold-container)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  }}
+                >
+                  <ArrowLeftRight
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Compare {activeBucket.holdings[0].ticker} vs{" "}
+                    {activeBucket.holdings[1].ticker}
+                  </span>
+                </Link>
+              )}
             </div>
           ) : (
             <div

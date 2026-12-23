@@ -2,7 +2,15 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { NotebookPen, Star, X, Zap } from "lucide-react";
+import {
+  ArrowLeftRight,
+  Check,
+  Copy,
+  NotebookPen,
+  Star,
+  X,
+  Zap,
+} from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -11,12 +19,88 @@ import {
   removePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   normalizeNoteTicker,
   useTickerNotes,
 } from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
+
+export interface PinnedIdeaMarkdownItem {
+  ticker: string;
+  signal?: string | null;
+  conviction?: number | null;
+  evidencePct?: number | null;
+  note?: string | null;
+}
+
+function formatIsoDate(now?: Date): string {
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  return safeDate.toISOString().slice(0, 10);
+}
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+/**
+ * Pure Markdown exporter for pinned stalking ideas including live consensus
+ * signal, conviction, evidence percentage, and saved private notes.
+ */
+export function buildPinnedIdeasMarkdown(
+  items: readonly PinnedIdeaMarkdownItem[],
+  now?: Date,
+): string {
+  const isoDate = formatIsoDate(now);
+  const lines: string[] = [
+    `# MarketPulse Stalking Ideas (${isoDate})`,
+    "",
+  ];
+
+  if (items.length === 0) {
+    lines.push("_No pinned ideas._");
+    return lines.join("\n");
+  }
+
+  lines.push(
+    `Pinned Ideas: ${items.length}`,
+    "",
+    "| Ticker | Signal | Conviction | Evidence | Note |",
+    "| --- | --- | ---: | ---: | --- |",
+  );
+
+  for (const item of items) {
+    const ticker = escapeMarkdownCell(item.ticker || "—");
+    const signal =
+      typeof item.signal === "string" && item.signal.trim()
+        ? escapeMarkdownCell(item.signal.trim().toUpperCase())
+        : "—";
+    const conviction =
+      typeof item.conviction === "number" &&
+      Number.isFinite(item.conviction) &&
+      item.conviction > 0
+        ? `${item.conviction.toFixed(1)}/5`
+        : "—";
+    const evidence =
+      typeof item.evidencePct === "number" &&
+      Number.isFinite(item.evidencePct) &&
+      item.evidencePct >= 0
+        ? `${Math.round(item.evidencePct)}%`
+        : "—";
+    const note =
+      typeof item.note === "string" && item.note.trim()
+        ? escapeMarkdownCell(item.note)
+        : "—";
+
+    lines.push(
+      `| ${ticker} | ${signal} | ${conviction} | ${evidence} | ${note} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
 
 export type PinnedCardsLookup =
   | ReadonlyMap<string, readonly SignalCard[]>
@@ -84,8 +168,29 @@ function resolveCardsForTicker(
   return [];
 }
 
-function deriveConsensusSignal(cards: readonly SignalCard[]): Signal | null {
-  if (cards.length === 0) return null;
+function normalizeConfidenceToPct(
+  confidence: number | null | undefined,
+): number | null {
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) {
+    return null;
+  }
+  if (confidence <= 1) {
+    return Math.round(Math.max(0, confidence) * 100);
+  }
+  if (confidence <= 10) {
+    return Math.round(confidence * 10);
+  }
+  return Math.round(Math.min(100, confidence));
+}
+
+function deriveTickerSnapshot(cards: readonly SignalCard[]): {
+  consensusSignal: Signal | null;
+  conviction: number | null;
+  evidencePct: number | null;
+} {
+  if (cards.length === 0) {
+    return { consensusSignal: null, conviction: null, evidencePct: null };
+  }
 
   const sorted = [...cards].sort((a, b) => {
     const tA = Date.parse(a.created_at);
@@ -107,22 +212,56 @@ function deriveConsensusSignal(cards: readonly SignalCard[]): Signal | null {
     deskCards.push(card);
   }
 
-  if (deskCards.length === 0) return null;
+  if (deskCards.length === 0) {
+    return { consensusSignal: null, conviction: null, evidencePct: null };
+  }
 
   let bullish = 0;
   let neutral = 0;
   let bearish = 0;
+  let convictionSum = 0;
+  let convictionCount = 0;
+  let evidenceSum = 0;
+  let evidenceCount = 0;
 
   for (const card of deskCards) {
     const sig = normalizeSignal(card.signal);
     if (sig === "BULLISH") bullish += 1;
     else if (sig === "BEARISH") bearish += 1;
     else neutral += 1;
+
+    if (
+      card.conviction_stated !== false &&
+      typeof card.conviction === "number" &&
+      Number.isFinite(card.conviction) &&
+      card.conviction > 0
+    ) {
+      convictionSum += card.conviction;
+      convictionCount += 1;
+    }
+
+    const pct = normalizeConfidenceToPct(card.confidence);
+    if (pct != null) {
+      evidenceSum += pct;
+      evidenceCount += 1;
+    }
   }
 
-  if (bullish > bearish && bullish >= neutral) return "BULLISH";
-  if (bearish > bullish && bearish >= neutral) return "BEARISH";
-  return "NEUTRAL";
+  const consensusSignal: Signal =
+    bullish > bearish && bullish >= neutral
+      ? "BULLISH"
+      : bearish > bullish && bearish >= neutral
+        ? "BEARISH"
+        : "NEUTRAL";
+
+  const conviction =
+    convictionCount > 0
+      ? Math.round((convictionSum / convictionCount) * 10) / 10
+      : null;
+  const evidencePct =
+    evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+
+  return { consensusSignal, conviction, evidencePct };
 }
 
 export function PinnedIdeasRibbon({
@@ -133,12 +272,28 @@ export function PinnedIdeasRibbon({
 }: PinnedIdeasRibbonProps) {
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
+  const [copiedList, setCopiedList] = React.useState(false);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const resolvedRows = React.useMemo(
     () =>
       pinnedTickers.map((ticker) => {
         const cards = resolveCardsForTicker(cardsByTicker, ticker);
-        const consensusSignal = deriveConsensusSignal(cards);
+        const snapshot = deriveTickerSnapshot(cards);
         const noteEntry =
           tickerNotes[ticker] ??
           tickerNotes[normalizeNoteTicker(ticker)] ??
@@ -146,7 +301,9 @@ export function PinnedIdeasRibbon({
         return {
           ticker,
           hasCoverage: cards.length > 0,
-          consensusSignal,
+          consensusSignal: snapshot.consensusSignal,
+          conviction: snapshot.conviction,
+          evidencePct: snapshot.evidencePct,
           noteEntry,
         };
       }),
@@ -163,7 +320,40 @@ export function PinnedIdeasRibbon({
     return null;
   }
 
+  const topTwoTickers: [string, string] | null =
+    pinnedTickers.length >= 2 ? [pinnedTickers[0], pinnedTickers[1]] : null;
+
+  async function handleCopyList() {
+    const markdown = buildPinnedIdeasMarkdown(
+      resolvedRows.map((row) => ({
+        ticker: row.ticker,
+        signal: row.consensusSignal,
+        conviction: row.conviction,
+        evidencePct: row.evidencePct,
+        note: row.noteEntry?.note ?? null,
+      })),
+    );
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedList(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedList(false);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
   function handleClearAll() {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedList(false);
     clearPinnedTickers();
     playDeskSound("tick");
   }
@@ -195,15 +385,80 @@ export function PinnedIdeasRibbon({
           </span>
         </div>
 
-        <button
-          type="button"
-          data-testid="home-pinned-clear-btn"
-          onClick={handleClearAll}
-          aria-label="Clear all pinned ideas"
-          className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:bg-slate-50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-[#0f172a]"
-        >
-          Clear
-        </button>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          {topTwoTickers ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(topTwoTickers[0])}&compare=${encodeURIComponent(topTwoTickers[1])}`}
+              data-testid="pinned-ribbon-compare-top2"
+              className="print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={{
+                backgroundColor: "var(--al-gold-container)",
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+              }}
+            >
+              <ArrowLeftRight
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>
+                Compare {topTwoTickers[0]} vs {topTwoTickers[1]}
+              </span>
+            </Link>
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="pinned-ribbon-copy-btn"
+            onClick={() => void handleCopyList()}
+            aria-label={
+              copiedList
+                ? "Copied pinned ideas list"
+                : "Copy pinned ideas list as Markdown"
+            }
+            title="Copy pinned stalking ideas as Markdown"
+            className={cn(
+              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              !copiedList &&
+                "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+            )}
+            style={
+              copiedList
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedList ? (
+              <>
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="sr-only">✓ </span>Copied
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copy List</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="home-pinned-clear-btn"
+            onClick={handleClearAll}
+            aria-label="Clear all pinned ideas"
+            className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:bg-slate-50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-[#0f172a]"
+          >
+            Clear
+          </button>
+        </div>
       </div>
 
       <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">

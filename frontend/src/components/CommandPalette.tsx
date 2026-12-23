@@ -23,6 +23,7 @@ import {
   LayoutDashboard,
   Minus,
   Moon,
+  NotebookPen,
   PieChart,
   RotateCcw,
   Search,
@@ -53,6 +54,10 @@ import {
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
 import {
+  useTickerNotes,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
+import {
   getServerThemeSnapshot,
   getThemeSnapshot,
   subscribeTheme,
@@ -70,6 +75,7 @@ type CommandGroupId =
   | "portfolio"
   | "pinned"
   | "compare"
+  | "notes"
   | "workflows"
   | "workspaces"
   | "tickers"
@@ -87,6 +93,16 @@ const PORTFOLIO_HOLDINGS_STORAGE_KEY = "marketpulse-portfolio-holdings-v1";
 const PORTFOLIO_HOLDINGS_CHANGE_EVENT = "mp-portfolio-change";
 const MAX_PORTFOLIO_CMDK_ITEMS = 4;
 const MAX_PINNED_CMDK_ITEMS = 6;
+const MAX_NOTES_CMDK_ITEMS = 6;
+
+const NOTE_QUERY_TRIGGERS = [
+  "note",
+  "notes",
+  "memo",
+  "notebook",
+  "筆記",
+  "備忘",
+] as const;
 
 const PINNED_QUERY_TRIGGERS = [
   "pinned",
@@ -918,6 +934,7 @@ const GROUP_LABELS: Record<CommandGroupId, string> = {
   portfolio: "Your Portfolio",
   pinned: "Pinned Ideas",
   compare: "Head-to-Head Compare",
+  notes: "YOUR NOTES",
   workflows: "Workflows",
   workspaces: "Workspaces",
   tickers: "Quick Tickers (US & HKEX)",
@@ -929,6 +946,7 @@ const GROUP_ORDER: CommandGroupId[] = [
   "portfolio",
   "pinned",
   "compare",
+  "notes",
   "workflows",
   "workspaces",
   "tickers",
@@ -1211,11 +1229,15 @@ function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
   }
   if (item.tickerSymbol) {
     const recentSubtitle =
-      item.group === "portfolio" || item.group === "pinned"
+      item.group === "portfolio" ||
+      item.group === "pinned" ||
+      item.group === "notes"
         ? (TICKER_NAME_BY_SYMBOL.get(item.tickerSymbol) ?? item.subtitle)
         : item.subtitle;
     const recentBadge =
-      item.group === "portfolio" || item.group === "pinned"
+      item.group === "portfolio" ||
+      item.group === "pinned" ||
+      item.group === "notes"
         ? item.targetMarket === "hk"
           ? "HKEX"
           : "US"
@@ -1297,6 +1319,43 @@ function matchesPinnedIdeasQuery(normalizedQuery: string): boolean {
           kw.startsWith(token)),
     );
   });
+}
+
+function matchesNoteTriggerQuery(normalizedQuery: string): boolean {
+  if (!normalizedQuery) return false;
+  const isNonAscii = /[^\x00-\x7F]/.test(normalizedQuery);
+  return NOTE_QUERY_TRIGGERS.some((trigger) => {
+    if (trigger === normalizedQuery) return true;
+    if (isNonAscii) {
+      return normalizedQuery.length >= 2 && trigger.startsWith(normalizedQuery);
+    }
+    return normalizedQuery.length >= 4 && trigger.startsWith(normalizedQuery);
+  });
+}
+
+function noteEntryToCommandItem(entry: TickerNoteEntry): LinkCommandItem {
+  const targetMarket = marketForTicker(entry.ticker);
+  const exchangeLabel = targetMarket === "hk" ? "HKEX" : "US";
+
+  return {
+    id: `note-${entry.ticker}`,
+    kind: "link",
+    group: "notes",
+    label: `${entry.ticker} · Private Note`,
+    subtitle: entry.note,
+    badge: exchangeLabel,
+    testId: `cmdk-note-${entry.ticker}`,
+    tickerSymbol: entry.ticker,
+    href: `/tickers?ticker=${encodeURIComponent(entry.ticker)}`,
+    keywords: [
+      entry.ticker,
+      entry.note,
+      exchangeLabel,
+      ...NOTE_QUERY_TRIGGERS,
+    ],
+    icon: NotebookPen,
+    targetMarket,
+  };
 }
 
 function pinnedTickerToCommandItem(ticker: string): LinkCommandItem {
@@ -1389,6 +1448,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const { market, setMarket } = useMarket();
   const portfolioHoldings = usePortfolioHoldings();
   const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
   const guidedDemoActive = useGuidedDemoActive();
   const theme = React.useSyncExternalStore(
     subscribeTheme,
@@ -1796,6 +1856,43 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         : [];
     const pinnedQueryHrefs = new Set(pinnedQueryMatches.map((item) => item.href));
 
+    const isNoteTriggerQuery = matchesNoteTriggerQuery(normalized);
+    const allSavedNotes = Object.values(tickerNotes);
+    const noteQueryMatches: LinkCommandItem[] =
+      allSavedNotes.length > 0
+        ? (() => {
+            const sortedNotes = [...allSavedNotes].sort((a, b) => {
+              const tA = Date.parse(a.updatedAt);
+              const tB = Date.parse(b.updatedAt);
+              const validA = Number.isFinite(tA) ? tA : 0;
+              const validB = Number.isFinite(tB) ? tB : 0;
+              if (validA !== validB) return validB - validA;
+              return a.ticker.localeCompare(b.ticker);
+            });
+            const matchedEntries = isNoteTriggerQuery
+              ? sortedNotes.slice(0, MAX_NOTES_CMDK_ITEMS)
+              : sortedNotes
+                  .filter((entry) => {
+                    const lowerNote = entry.note.toLowerCase();
+                    const lowerTicker = entry.ticker.toLowerCase();
+                    if (
+                      lowerNote.includes(normalized) ||
+                      lowerTicker.includes(normalized)
+                    ) {
+                      return true;
+                    }
+                    const tokens = normalized.split(/\s+/).filter(Boolean);
+                    if (tokens.length > 1) {
+                      const combined = `${lowerTicker} ${lowerNote}`;
+                      return tokens.every((tok) => combined.includes(tok));
+                    }
+                    return false;
+                  })
+                  .slice(0, MAX_NOTES_CMDK_ITEMS);
+            return matchedEntries.map(noteEntryToCommandItem);
+          })()
+        : [];
+
     const rawWorkflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
       ...item,
       kind: "link" as const,
@@ -1872,13 +1969,14 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
     const matched = [
       ...pinnedQueryMatches,
+      ...noteQueryMatches,
       ...workflowMatches,
       ...demoActionMatches,
       ...dedupedBaseMatched,
       ...extendedTickerMatches,
     ].sort(
       (a, b) => {
-        if (a.group !== b.group) return 0;
+        if (a.group !== b.group || a.group === "notes") return 0;
         return matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized);
       },
     );
@@ -1954,7 +2052,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     if (
       customTicker &&
       !hasExactNonTickerKeywordMatch(matched, normalized) &&
-      !isPinnedQuery
+      !isPinnedQuery &&
+      !isNoteTriggerQuery
     ) {
       const inferredMarket = marketForTicker(customTicker);
       const peer = defaultComparePeer(customTicker);
@@ -2022,6 +2121,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     recentCommandItems,
     portfolioCommandItems,
     pinnedTickers,
+    tickerNotes,
     guidedDemoActive,
   ]);
 
@@ -2258,7 +2358,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             ? "cmdk-portfolio-group"
                             : section.id === "pinned"
                               ? "cmdk-pinned-group"
-                              : undefined
+                              : section.id === "notes"
+                                ? "cmdk-notes-group"
+                                : undefined
                         }
                       >
                         <div className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-1">
@@ -2289,6 +2391,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             const selected = flatIndex === clampedIndex;
                             const Icon = item.icon;
                             const isPinnedItem = item.group === "pinned";
+                            const isNoteItem = item.group === "notes";
                             const isTicker =
                               (item.group === "tickers" && !item.highlight) ||
                               (item.group === "recent" && Boolean(item.tickerSymbol)) ||
@@ -2332,7 +2435,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   <span
                                     className={cn(
                                       "flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
-                                      selected || item.highlight || isPinnedItem
+                                      selected ||
+                                        item.highlight ||
+                                        isPinnedItem ||
+                                        isNoteItem
                                         ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                         : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
                                     )}
@@ -2343,7 +2449,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         isPinnedItem && "fill-current",
                                       )}
                                       style={
-                                        isPinnedItem
+                                        isPinnedItem || isNoteItem
                                           ? { color: "var(--al-gold)" }
                                           : undefined
                                       }
@@ -2480,6 +2586,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   ref={setNodeRef}
                                   role="option"
                                   aria-selected={selected}
+                                  data-testid={item.testId}
                                   href={item.href}
                                   onMouseEnter={() => setActiveIndex(flatIndex)}
                                   onClick={() => {

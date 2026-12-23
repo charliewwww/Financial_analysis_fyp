@@ -8,6 +8,7 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -24,12 +25,17 @@ import {
   readPinnedTickers,
   togglePinnedTicker,
 } from "@/lib/pinned-tickers-store";
+import * as tearSheet from "@/lib/tear-sheet";
+import { clearTickerNotes, saveTickerNote } from "@/lib/ticker-notes-store";
 import {
   InstantThesisPulseModal,
   clearInstantPulseCatalystCache,
   clearInstantPulseQuoteCache,
 } from "@/components/InstantThesisPulseModal";
-import { PinnedIdeasRibbon } from "@/components/PinnedIdeasRibbon";
+import {
+  buildPinnedIdeasMarkdown,
+  PinnedIdeasRibbon,
+} from "@/components/PinnedIdeasRibbon";
 import type { PerformanceReport } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
 
@@ -166,6 +172,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   clearPinnedTickers();
+  clearTickerNotes();
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
   mockPush.mockReset();
@@ -173,7 +180,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   clearPinnedTickers();
+  clearTickerNotes();
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
   window.localStorage.clear();
@@ -456,5 +465,189 @@ describe("HomePage PinnedIdeasRibbon integration & export invariant", () => {
     expect(
       within(ribbon).getByTestId("home-pinned-chip-LLY"),
     ).toBeInTheDocument();
+  });
+});
+
+// ── 4. Cycle 89C: 1-Click Top-2 Compare Bridge & Markdown Copy List ──────────
+
+describe("Cycle 89C: PinnedIdeasRibbon compare bridge & Copy List Markdown", () => {
+  it("hides pinned-ribbon-compare-top2 when only 1 ticker is pinned, renders exact compare URL when >= 2 are pinned, and hides again after unpinning to 1", () => {
+    togglePinnedTicker("LLY");
+
+    render(<PinnedIdeasRibbon />);
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-compare-top2"),
+    ).not.toBeInTheDocument();
+
+    // Pin a second ticker (9988.HK becomes newest -> top1 = 9988.HK, top2 = LLY)
+    act(() => {
+      togglePinnedTicker("9988.HK");
+    });
+
+    const compareLink = within(ribbon).getByTestId(
+      "pinned-ribbon-compare-top2",
+    );
+    expect(compareLink).toHaveTextContent("Compare 9988.HK vs LLY");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=9988.HK&compare=LLY",
+    );
+    expect(compareLink.className).toContain("print:hidden");
+    expect(compareLink.className).toContain("shrink-0");
+    expect(compareLink.className).not.toContain("al-glass");
+    expect(compareLink.closest("button")).toBeNull();
+    expect(compareLink.querySelectorAll("button")).toHaveLength(0);
+
+    // Unpin 9988.HK -> back to 1 pinned ticker -> compare link disappears cleanly
+    fireEvent.click(within(ribbon).getByTestId("home-pinned-unpin-9988.HK"));
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-compare-top2"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("builds a clean Markdown stalking brief via buildPinnedIdeasMarkdown with header date, signals, conviction, evidence%, notes, and pipe escaping", () => {
+    const fixedDate = new Date("2026-12-23T18:00:00.000Z");
+
+    const markdown = buildPinnedIdeasMarkdown(
+      [
+        {
+          ticker: "LLY",
+          signal: "BULLISH",
+          conviction: 4.5,
+          evidencePct: 88,
+          note: "Wait for pullback | check GLP-1 supply",
+        },
+        {
+          ticker: "9988.HK",
+          signal: "BEARISH",
+          conviction: 3,
+          evidencePct: 74,
+          note: null,
+        },
+        {
+          ticker: "AMD",
+          signal: null,
+          conviction: null,
+          evidencePct: null,
+          note: undefined,
+        },
+      ],
+      fixedDate,
+    );
+
+    expect(markdown).toContain("# MarketPulse Stalking Ideas (2026-12-23)");
+    expect(markdown).toContain("Pinned Ideas: 3");
+    expect(markdown).toContain(
+      "| Ticker | Signal | Conviction | Evidence | Note |",
+    );
+    expect(markdown).toContain(
+      "| LLY | BULLISH | 4.5/5 | 88% | Wait for pullback \\| check GLP-1 supply |",
+    );
+    expect(markdown).toContain("| 9988.HK | BEARISH | 3.0/5 | 74% | — |");
+    expect(markdown).toContain("| AMD | — | — | — | — |");
+
+    const emptyMarkdown = buildPinnedIdeasMarkdown([], fixedDate);
+    expect(emptyMarkdown).toContain("# MarketPulse Stalking Ideas (2026-12-23)");
+    expect(emptyMarkdown).toContain("_No pinned ideas._");
+  });
+
+  it("copies hydrated live signals + private notes via pinned-ribbon-copy-btn with tick audio, 2s emerald ✓ Copied confirmation, print:hidden, zero al-glass, and timer cleanup on unmount", async () => {
+    vi.useFakeTimers();
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("9988.HK");
+    saveTickerNote("LLY", "Core compounder — buy near 20d SMA");
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      [
+        "LLY",
+        [
+          makeSignalCard("LLY", 1, "BULLISH", {
+            conviction: 4,
+            confidence: 0.9,
+          }),
+          makeSignalCard("LLY", 2, "BULLISH", {
+            conviction: 5,
+            confidence: 0.84,
+          }),
+        ],
+      ],
+      [
+        "9988.HK",
+        [
+          makeSignalCard("9988.HK", 1, "BEARISH", {
+            conviction: 3,
+            confidence: 0.76,
+          }),
+        ],
+      ],
+    ]);
+
+    const { unmount } = render(
+      <PinnedIdeasRibbon cardsByTicker={cardsByTicker} />,
+    );
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    expect(ribbon.innerHTML).not.toContain("al-glass");
+
+    const copyBtn = within(ribbon).getByTestId("pinned-ribbon-copy-btn");
+    expect(copyBtn).toHaveTextContent("Copy List");
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(copyBtn.className).toContain("shrink-0");
+    expect(copyBtn.className).not.toContain("al-glass");
+    expect(copyBtn.closest("a")).toBeNull();
+
+    // Click Copy List -> copies Markdown brief, plays tick, flips to emerald ✓ Copied
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copiedMarkdown).toContain("# MarketPulse Stalking Ideas (");
+    expect(copiedMarkdown).toContain(
+      "| 9988.HK | BEARISH | 3.0/5 | 76% | — |",
+    );
+    expect(copiedMarkdown).toContain(
+      "| LLY | BULLISH | 4.5/5 | 87% | Core compounder — buy near 20d SMA |",
+    );
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+    expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+    // Still emerald before 2000ms, reverts cleanly at 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(copyBtn).toHaveTextContent("Copy List");
+    expect(copyBtn.style.backgroundColor).toBe("");
+
+    // Click again then unmount before 2s -> timer cleans up with zero React state warnings
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 });

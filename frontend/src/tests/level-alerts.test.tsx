@@ -19,6 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AppNav,
   buildLevelAlertsChecklistMarkdown,
+  computeAlertProximityPct,
+  computeRearmPrice,
   normalizeQuickAlertTicker,
 } from "@/components/AppNav";
 import { MobileNav } from "@/components/MobileNav";
@@ -2101,6 +2103,610 @@ describe("Cycle 81C: AppNav Quick Custom Price Alert Creator & Tactile Alert Aud
       } else {
         delete (navigator as { clipboard?: unknown }).clipboard;
       }
+    }
+  });
+});
+
+describe("Cycle 89B: Alerts Proximity Gauge, Inline Price Edit, Re-Arm ±2% & Status Filter", () => {
+  it("computes computeAlertProximityPct and computeRearmPrice accurately across boundary and edge inputs", () => {
+    // Triggered always returns 100 regardless of distancePct
+    expect(computeAlertProximityPct(0, "triggered")).toBe(100);
+    expect(computeAlertProximityPct(null, "triggered")).toBe(100);
+
+    // Missing / non-finite distancePct when not triggered returns null
+    expect(computeAlertProximityPct(null, "watching")).toBeNull();
+    expect(computeAlertProximityPct(Number.NaN, "watching")).toBeNull();
+    expect(computeAlertProximityPct(Number.POSITIVE_INFINITY, "approaching")).toBeNull();
+
+    // 0%..10% scale with [6, 96] clamp
+    expect(computeAlertProximityPct(0, "approaching")).toBe(96);
+    expect(computeAlertProximityPct(0.5, "approaching")).toBe(95);
+    expect(computeAlertProximityPct(-2, "approaching")).toBe(80);
+    expect(computeAlertProximityPct(5, "watching")).toBe(50);
+    expect(computeAlertProximityPct(10, "watching")).toBe(6);
+    expect(computeAlertProximityPct(25, "watching")).toBe(6);
+
+    // 1-click ±2% re-arm price math rounded to cents
+    expect(computeRearmPrice(100, "below")).toBe(98);
+    expect(computeRearmPrice(100, "above")).toBe(102);
+    expect(computeRearmPrice(193, "below")).toBe(189.14);
+    expect(computeRearmPrice(225, "above")).toBe(229.5);
+    expect(computeRearmPrice(505.35, "below")).toBe(495.24);
+    expect(computeRearmPrice(0, "below")).toBe(0);
+    expect(computeRearmPrice(-50, "above")).toBe(0);
+    expect(computeRearmPrice(Number.NaN, "above")).toBe(0);
+  });
+
+  it("renders nav-alert-proximity bars with accurate data-proximity-pct and tone across triggered, approaching, and watching rows, and omits them when live spot is null", async () => {
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1_700_000_000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["us_technology"],
+          price: 193, // entry 195 -> triggered (100, bullish); stop 190 -> 1.58% approaching (84, gold); target 203 -> ~4.93% watching (51, neutral)
+          change_1d_pct: -0.9,
+          change_1w_pct: 0.4,
+          volume: 38_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["us_technology"],
+          price: 390, // stop 395 -> triggered (100, bearish)
+          change_1d_pct: -2.1,
+          change_1w_pct: -1.5,
+          volume: 22_000_000,
+          error: null,
+        },
+        // META intentionally absent -> live spot is null
+      ],
+    });
+
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 195,
+      stopPrice: 190,
+      targetPrice: 203,
+      armedSpot: 200,
+    });
+    upsertSingleLevelAlert({
+      id: "MSFT:stop",
+      ticker: "MSFT",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 395,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 400,
+    });
+    upsertSingleLevelAlert({
+      id: "META:entry",
+      ticker: "META",
+      kind: "entry",
+      label: "Limit Entry",
+      price: 600,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+
+    render(<AppNav />);
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const popover = screen.getByTestId("nav-alerts-popover");
+
+    await waitFor(() => {
+      expect(
+        within(popover).getByTestId("nav-alert-proximity-NVDA:entry"),
+      ).toHaveAttribute("data-proximity-pct", "100");
+    });
+
+    // Triggered entry -> 100%, bullish emerald
+    const nvdaEntryBar = within(popover).getByTestId(
+      "nav-alert-proximity-NVDA:entry",
+    );
+    expect(nvdaEntryBar.style.width).toBe("100%");
+    expect(nvdaEntryBar.style.backgroundColor).toBe("var(--al-bullish)");
+
+    // Triggered stop -> 100%, bearish crimson
+    const msftStopBar = within(popover).getByTestId(
+      "nav-alert-proximity-MSFT:stop",
+    );
+    expect(msftStopBar).toHaveAttribute("data-proximity-pct", "100");
+    expect(msftStopBar.style.backgroundColor).toBe("var(--al-bearish)");
+
+    // Approaching stop ((193 - 190) / 190 * 100 = 1.5789% -> 84%), gold
+    const nvdaStopBar = within(popover).getByTestId(
+      "nav-alert-proximity-NVDA:stop",
+    );
+    expect(nvdaStopBar).toHaveAttribute("data-proximity-pct", "84");
+    expect(nvdaStopBar.style.width).toBe("84%");
+    expect(nvdaStopBar.style.backgroundColor).toBe("var(--al-gold)");
+
+    // Watching target ((203 - 193) / 203 * 100 = 4.926% -> 51%), neutral slate
+    const nvdaTargetBar = within(popover).getByTestId(
+      "nav-alert-proximity-NVDA:target",
+    );
+    expect(nvdaTargetBar).toHaveAttribute("data-proximity-pct", "51");
+    expect(nvdaTargetBar.style.width).toBe("51%");
+    expect(nvdaTargetBar.style.backgroundColor).toBe("var(--al-neutral)");
+
+    // Null spot row (META:entry) omits proximity bar cleanly
+    expect(
+      within(popover).getByTestId("nav-alert-row-META:entry"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("nav-alert-proximity-META:entry"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("supports inline target price editing with Enter / Save, validates <= 0 inputs, plays arm audio, and lets Escape cancel edit without dismissing the popover", async () => {
+    const audio = installAlertAudioMock();
+    try {
+      setDeskSoundEnabled(true);
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1_700_000_000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 200,
+            change_1d_pct: 0.5,
+            change_1w_pct: 1.1,
+            volume: 32_000_000,
+            error: null,
+          },
+        ],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+      });
+
+      // 1. Open inline editor on NVDA:entry -> pre-filled with "195.00"
+      const editBtn = within(popover).getByTestId("nav-alert-edit-btn-NVDA:entry");
+      expect(editBtn).toHaveAttribute("title", "Edit alert price");
+      expect(editBtn).toHaveAttribute("aria-label", "Edit price for NVDA Entry");
+      fireEvent.click(editBtn);
+
+      const editInput = within(popover).getByTestId(
+        "nav-alert-edit-input-NVDA:entry",
+      ) as HTMLInputElement;
+      expect(editInput.value).toBe("195.00");
+
+      // 2. Pressing Escape inside edit input cancels inline edit WITHOUT closing nav-alerts-popover
+      fireEvent.change(editInput, { target: { value: "188.50" } });
+      fireEvent.keyDown(editInput, { key: "Escape" });
+
+      expect(screen.getByTestId("nav-alerts-popover")).toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-edit-input-NVDA:entry"),
+      ).not.toBeInTheDocument();
+      // Price remained untouched ($195.00) and zero audio played
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+      ).toHaveTextContent("≤ $195.00");
+      expect(audio.oscillators).toHaveLength(0);
+
+      // 3. Re-open inline editor -> reject <= 0 price cleanly without mutating store
+      fireEvent.click(editBtn);
+      const editInput2 = within(popover).getByTestId(
+        "nav-alert-edit-input-NVDA:entry",
+      ) as HTMLInputElement;
+      fireEvent.change(editInput2, { target: { value: "0" } });
+      fireEvent.click(
+        within(popover).getByTestId("nav-alert-edit-save-NVDA:entry"),
+      );
+      expect(
+        within(popover).getByTestId("nav-alert-edit-error-NVDA:entry"),
+      ).toHaveTextContent(/greater than 0/i);
+      expect(audio.oscillators).toHaveLength(0);
+
+      // 4. Enter valid price and press Enter -> updates store + UI + fires "arm" audio (2 oscillators: 660 -> 990)
+      fireEvent.change(editInput2, { target: { value: "198.25" } });
+      fireEvent.keyDown(editInput2, { key: "Enter" });
+
+      expect(
+        within(popover).queryByTestId("nav-alert-edit-input-NVDA:entry"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+      ).toHaveTextContent("≤ $198.25");
+
+      let stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored.find((r) => r.id === "NVDA:entry")).toMatchObject({
+        price: 198.25,
+        armedSpot: 200,
+      });
+      expect(audio.oscillators).toHaveLength(2);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        660,
+        1.0,
+      );
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        990,
+        expect.closeTo(1.03, 5),
+      );
+
+      // 5. Save button also persists updates cleanly on NVDA:target, and Cancel button closes without saving
+      fireEvent.click(
+        within(popover).getByTestId("nav-alert-edit-btn-NVDA:target"),
+      );
+      const targetInput = within(popover).getByTestId(
+        "nav-alert-edit-input-NVDA:target",
+      ) as HTMLInputElement;
+      expect(targetInput.value).toBe("220.00");
+      fireEvent.change(targetInput, { target: { value: "235.50" } });
+      fireEvent.click(
+        within(popover).getByTestId("nav-alert-edit-save-NVDA:target"),
+      );
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:target"),
+      ).toHaveTextContent("≥ $235.50");
+      stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored.find((r) => r.id === "NVDA:target")?.price).toBe(235.5);
+      expect(audio.oscillators).toHaveLength(4);
+
+      // Cancel button test on NVDA:stop
+      fireEvent.click(
+        within(popover).getByTestId("nav-alert-edit-btn-NVDA:stop"),
+      );
+      fireEvent.change(
+        within(popover).getByTestId("nav-alert-edit-input-NVDA:stop"),
+        { target: { value: "175" } },
+      );
+      fireEvent.click(
+        within(popover).getByTestId("nav-alert-edit-cancel-NVDA:stop"),
+      );
+      expect(
+        within(popover).queryByTestId("nav-alert-edit-input-NVDA:stop"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:stop"),
+      ).toHaveTextContent("≤ $190.00");
+
+      // Subsequent Escape when NOT editing closes the bell popover normally
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("nav-alerts-popover")).not.toBeInTheDocument();
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("re-arms triggered below alerts -2% and above alerts +2% in 1 click, flips status out of triggered, and plays arm audio", async () => {
+    const audio = installAlertAudioMock();
+    try {
+      setDeskSoundEnabled(true);
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1_700_000_000,
+        count: 2,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 193, // triggers NVDA:entry (<= 195); NVDA:stop (<= 190) is approaching (not triggered)
+            change_1d_pct: -1.1,
+            change_1w_pct: 0.2,
+            volume: 40_000_000,
+            error: null,
+          },
+          {
+            ticker: "AVGO",
+            sectors: ["us_technology"],
+            price: 225, // triggers AVGO:target (>= 220)
+            change_1d_pct: 2.3,
+            change_1w_pct: 4.1,
+            volume: 18_000_000,
+            error: null,
+          },
+        ],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+      upsertSingleLevelAlert({
+        id: "AVGO:target",
+        ticker: "AVGO",
+        kind: "target",
+        label: "Base Target",
+        price: 220,
+        direction: "above",
+        currencyPrefix: "$",
+        armedSpot: 210,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alert-rearm-NVDA:entry"),
+        ).toBeInTheDocument();
+        expect(
+          within(popover).getByTestId("nav-alert-rearm-AVGO:target"),
+        ).toBeInTheDocument();
+      });
+
+      // Non-triggered alerts never show Re-arm pill
+      expect(
+        within(popover).queryByTestId("nav-alert-rearm-NVDA:stop"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-rearm-NVDA:target"),
+      ).not.toBeInTheDocument();
+
+      // 1. Triggered "below" alert shows Re-arm -2% -> shifts 195 -> 193 * 0.98 = 189.14
+      const rearmBelowBtn = within(popover).getByTestId(
+        "nav-alert-rearm-NVDA:entry",
+      );
+      expect(rearmBelowBtn).toHaveTextContent("Re-arm -2%");
+      fireEvent.click(rearmBelowBtn);
+
+      const nvdaEntryRow = within(popover).getByTestId("nav-alert-row-NVDA:entry");
+      expect(nvdaEntryRow).toHaveTextContent("≤ $189.14");
+      expect(within(nvdaEntryRow).getByText("Watching")).toHaveAttribute(
+        "data-status",
+        "watching",
+      );
+      expect(
+        within(popover).queryByTestId("nav-alert-rearm-NVDA:entry"),
+      ).not.toBeInTheDocument();
+
+      // 2. Triggered "above" alert shows Re-arm +2% -> shifts 220 -> 225 * 1.02 = 229.50
+      const rearmAboveBtn = within(popover).getByTestId(
+        "nav-alert-rearm-AVGO:target",
+      );
+      expect(rearmAboveBtn).toHaveTextContent("Re-arm +2%");
+      fireEvent.click(rearmAboveBtn);
+
+      const avgoTargetRow = within(popover).getByTestId(
+        "nav-alert-row-AVGO:target",
+      );
+      expect(avgoTargetRow).toHaveTextContent("≥ $229.50");
+      expect(within(avgoTargetRow).queryByText("Triggered")).not.toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-rearm-AVGO:target"),
+      ).not.toBeInTheDocument();
+
+      // Storage updated with exact prices & armedSpot = live spot
+      const stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored.find((r) => r.id === "NVDA:entry")).toMatchObject({
+        price: 189.14,
+        armedSpot: 193,
+      });
+      expect(stored.find((r) => r.id === "AVGO:target")).toMatchObject({
+        price: 229.5,
+        armedSpot: 225,
+      });
+
+      // Both re-arms fired the 2-note "arm" cue (4 oscillators total)
+      expect(audio.oscillators).toHaveLength(4);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        660,
+        1.0,
+      );
+      expect(audio.oscillators[2].frequency.setValueAtTime).toHaveBeenCalledWith(
+        660,
+        1.0,
+      );
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("renders nav-alerts-filter-bar only when totalCount >= 2 with triggered/approaching alerts, filters All / Triggered / Approaching with tick audio, auto-falls back to All when triggered alerts clear, and keeps zero .al-glass", async () => {
+    const audio = installAlertAudioMock();
+    try {
+      setDeskSoundEnabled(true);
+
+      // Phase 1: Single triggered alert (totalCount === 1) -> filter bar stays hidden
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValueOnce({
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1_700_000_000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 193,
+            change_1d_pct: -1.0,
+            change_1w_pct: 0.1,
+            volume: 30_000_000,
+            error: null,
+          },
+        ],
+      });
+
+      upsertSingleLevelAlert({
+        id: "NVDA:entry",
+        ticker: "NVDA",
+        kind: "entry",
+        label: "Limit Entry",
+        price: 195,
+        direction: "below",
+        currencyPrefix: "$",
+        armedSpot: 200,
+      });
+
+      const { unmount } = render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const singlePopover = screen.getByTestId("nav-alerts-popover");
+      await waitFor(() => {
+        expect(within(singlePopover).getByText("Triggered")).toBeInTheDocument();
+      });
+      expect(
+        within(singlePopover).queryByTestId("nav-alerts-filter-bar"),
+      ).not.toBeInTheDocument();
+      unmount();
+
+      // Phase 2: 3 alerts -> 1 triggered (NVDA:entry), 1 approaching (NVDA:stop), 1 watching (NVDA:target)
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1_700_000_010,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 193, // entry 195 -> triggered; stop 190 -> 1.58% approaching; target 220 -> watching
+            change_1d_pct: -1.1,
+            change_1w_pct: 0.4,
+            volume: 38_000_000,
+            error: null,
+          },
+        ],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alerts-filter-bar"),
+        ).toBeInTheDocument();
+      });
+
+      // Zero .al-glass / backdrop-blur / al-surface-card inside upgraded popover
+      expect(popover.className).toContain("bg-white");
+      expect(popover.className).toContain("dark:bg-[#161e2e]");
+      expect(popover.innerHTML).not.toContain("al-glass");
+      expect(popover.innerHTML).not.toContain("backdrop-blur");
+      expect(popover.innerHTML).not.toContain("al-surface-card");
+
+      const filterBar = within(popover).getByTestId("nav-alerts-filter-bar");
+      const allTab = within(filterBar).getByTestId("nav-alerts-filter-all");
+      const triggeredTab = within(filterBar).getByTestId(
+        "nav-alerts-filter-triggered",
+      );
+      const approachingTab = within(filterBar).getByTestId(
+        "nav-alerts-filter-approaching",
+      );
+
+      expect(allTab).toHaveTextContent("All (3)");
+      expect(allTab).toHaveAttribute("aria-selected", "true");
+      expect(triggeredTab).toHaveTextContent("Triggered (1)");
+      expect(approachingTab).toHaveTextContent("Approaching (1)");
+
+      // Switch to Approaching -> shows ONLY NVDA:stop + plays tick sound
+      fireEvent.click(approachingTab);
+      expect(approachingTab).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:stop"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-NVDA:entry"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-NVDA:target"),
+      ).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+
+      // Switch to Triggered -> shows ONLY NVDA:entry + plays tick sound
+      fireEvent.click(triggeredTab);
+      expect(triggeredTab).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-NVDA:stop"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-NVDA:target"),
+      ).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(2);
+
+      // Clear Triggered while Triggered tab is active -> auto-falls back to All (2), showing NVDA:stop + NVDA:target
+      const callsBeforeClear = vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+      fireEvent.click(
+        within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+      );
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(callsBeforeClear + 1);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const updatedFilterBar = within(popover).getByTestId(
+        "nav-alerts-filter-bar",
+      );
+      expect(
+        within(updatedFilterBar).getByTestId("nav-alerts-filter-all"),
+      ).toHaveTextContent("All (2)");
+      expect(
+        within(updatedFilterBar).getByTestId("nav-alerts-filter-all"),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(updatedFilterBar).queryByTestId("nav-alerts-filter-triggered"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(updatedFilterBar).getByTestId("nav-alerts-filter-approaching"),
+      ).toHaveTextContent("Approaching (1)");
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:stop"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:target"),
+      ).toBeInTheDocument();
+
+      // Dismiss the approaching alert too -> only 1 watching alert remains -> filter bar hides cleanly
+      fireEvent.click(within(popover).getByTestId("nav-alert-dismiss-NVDA:stop"));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        within(popover).queryByTestId("nav-alerts-filter-bar"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:target"),
+      ).toBeInTheDocument();
+    } finally {
+      audio.restore();
     }
   });
 });

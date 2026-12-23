@@ -11,12 +11,15 @@ import {
   BellRing,
   BookOpen,
   Briefcase,
+  Check,
   ChevronDown,
   Coins,
   Compass,
   Copy,
   GitBranch,
   Keyboard,
+  Pencil,
+  RotateCw,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -47,6 +50,7 @@ import {
   type EvaluatedLevelAlert,
   type LevelAlertDirection,
   type LevelAlertKind,
+  type LevelAlertStatus,
   type LevelAlertsEvaluation,
 } from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
@@ -312,6 +316,54 @@ export function defaultDirectionForAlertKind(
 }
 
 /**
+ * Maps an alert's distance-to-trigger percentage into a 6–100% visual proximity
+ * meter fill width on a 0%..10% scale:
+ * - Triggered alerts always fill 100%.
+ * - Missing/non-finite distancePct (no live quote or diverged quote) returns null.
+ * - Closer levels fill fuller (0.5% away -> 95%, 5% away -> 50%, >=10% away -> 6% floor).
+ */
+export function computeAlertProximityPct(
+  distancePct: number | null,
+  status: LevelAlertStatus,
+): number | null {
+  if (status === "triggered") return 100;
+  if (distancePct == null || !Number.isFinite(distancePct)) return null;
+  return Math.round(
+    Math.max(
+      6,
+      Math.min(96, (1 - Math.min(Math.abs(distancePct), 10) / 10) * 100),
+    ),
+  );
+}
+
+/**
+ * Computes a 1-click ±2% ladder step price from live spot for re-arming a
+ * triggered alert without manual typing:
+ * - "below" -> spot * 0.98 (rounded to cents)
+ * - "above" -> spot * 1.02 (rounded to cents)
+ */
+export function computeRearmPrice(
+  spot: number,
+  direction: LevelAlertDirection,
+): number {
+  if (!Number.isFinite(spot) || spot <= 0) return 0;
+  const factor = direction === "below" ? 0.98 : 1.02;
+  return Math.round(spot * factor * 100) / 100;
+}
+
+function alertProximityColor(alert: EvaluatedLevelAlert): string {
+  if (alert.status === "triggered") {
+    return alert.kind === "stop" ? "var(--al-bearish)" : "var(--al-bullish)";
+  }
+  if (alert.status === "approaching") {
+    return "var(--al-gold)";
+  }
+  return "var(--al-neutral)";
+}
+
+type AlertStatusFilter = "all" | "triggered" | "approaching";
+
+/**
  * Normalizes a quick-alert ticker symbol across US and HKEX conventions:
  * - 1–5 digit numeric HKEX codes (`700`, `0700`, `00700`, `700.HK`, `HKEX:700`) -> `0700.HK` (`HK$`)
  * - Standard US/alpha tickers (`nvda`, `BRK.B`, `NASDAQ:MSFT`) -> `NVDA`, `BRK.B`, `MSFT` (`$`)
@@ -550,6 +602,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     React.useState<LevelAlertDirection>("below");
   const [quickPrice, setQuickPrice] = React.useState("");
   const [quickError, setQuickError] = React.useState<string | null>(null);
+  const [alertFilter, setAlertFilter] =
+    React.useState<AlertStatusFilter>("all");
+  const [editingAlertId, setEditingAlertId] = React.useState<string | null>(
+    null,
+  );
+  const [editingPriceInput, setEditingPriceInput] = React.useState("");
+  const [editingError, setEditingError] = React.useState<string | null>(null);
   const [popoverPos, setPopoverPos] = React.useState<{
     top: number;
     left?: number;
@@ -561,6 +620,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const alertsTriggerRef = React.useRef<HTMLButtonElement>(null);
   const popoverRef = React.useRef<HTMLDivElement>(null);
   const quickTickerInputRef = React.useRef<HTMLInputElement>(null);
+  const editInputRef = React.useRef<HTMLInputElement>(null);
   const copyAlertsTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
 
@@ -599,6 +659,10 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     setQuotesBusy(false);
     setQuickAddOpen(false);
     setQuickError(null);
+    setEditingAlertId(null);
+    setEditingPriceInput("");
+    setEditingError(null);
+    setAlertFilter("all");
   }, []);
 
   const handleShortcutsOpened = React.useCallback(() => {
@@ -632,6 +696,24 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
         ? "var(--al-bearish)"
         : "var(--al-bullish)"
       : "var(--al-gold)";
+
+  const showAlertFilterBar =
+    evaluatedAlerts.totalCount >= 2 &&
+    (evaluatedAlerts.triggeredCount > 0 || evaluatedAlerts.approachingCount > 0);
+  const effectiveAlertFilter: AlertStatusFilter =
+    !showAlertFilterBar
+      ? "all"
+      : alertFilter === "triggered" && evaluatedAlerts.triggeredCount === 0
+        ? "all"
+        : alertFilter === "approaching" && evaluatedAlerts.approachingCount === 0
+          ? "all"
+          : alertFilter;
+  const visibleAlerts = React.useMemo(() => {
+    if (effectiveAlertFilter === "all") return evaluatedAlerts.items;
+    return evaluatedAlerts.items.filter(
+      (item) => item.status === effectiveAlertFilter,
+    );
+  }, [evaluatedAlerts.items, effectiveAlertFilter]);
 
   // Close dropdown on outside click or Escape (restoring focus to trigger).
   React.useEffect(() => {
@@ -670,6 +752,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (editingAlertId !== null) {
+          e.preventDefault();
+          setEditingAlertId(null);
+          setEditingPriceInput("");
+          setEditingError(null);
+          return;
+        }
         closeAlertsPopover();
         alertsTriggerRef.current?.focus();
       }
@@ -690,7 +779,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [alertsOpen, closeAlertsPopover]);
+  }, [alertsOpen, closeAlertsPopover, editingAlertId]);
 
   // Lightweight guarded live-quote fetch ONLY when the popover is open AND alerts are armed.
   React.useEffect(() => {
@@ -740,6 +829,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     }
   }, [alertsOpen, quickAddOpen]);
 
+  React.useEffect(() => {
+    if (alertsOpen && editingAlertId !== null) {
+      editInputRef.current?.focus();
+      editInputRef.current?.select();
+    }
+  }, [alertsOpen, editingAlertId]);
+
   const handleToggleDeskSound = React.useCallback(() => {
     const next = toggleDeskSound();
     if (next) {
@@ -768,6 +864,116 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const handleToggleQuickAdd = React.useCallback(() => {
     setQuickAddOpen((prev) => !prev);
     setQuickError(null);
+    setEditingAlertId(null);
+    setEditingPriceInput("");
+    setEditingError(null);
+  }, []);
+
+  const handleSelectAlertFilter = React.useCallback(
+    (next: AlertStatusFilter) => {
+      setAlertFilter(next);
+      if (next !== effectiveAlertFilter) {
+        setEditingAlertId(null);
+        setEditingPriceInput("");
+        setEditingError(null);
+        playDeskSound("tick");
+      }
+    },
+    [effectiveAlertFilter],
+  );
+
+  const handleCancelInlineEdit = React.useCallback(() => {
+    setEditingAlertId(null);
+    setEditingPriceInput("");
+    setEditingError(null);
+  }, []);
+
+  const handleStartInlineEdit = React.useCallback(
+    (alert: EvaluatedLevelAlert) => {
+      if (editingAlertId === alert.id) {
+        setEditingAlertId(null);
+        setEditingPriceInput("");
+        setEditingError(null);
+        return;
+      }
+      setQuickAddOpen(false);
+      setQuickError(null);
+      setEditingAlertId(alert.id);
+      setEditingPriceInput(alert.price.toFixed(2));
+      setEditingError(null);
+    },
+    [editingAlertId],
+  );
+
+  const handleSaveInlineEdit = React.useCallback(
+    (alert: EvaluatedLevelAlert) => {
+      const trimmed = editingPriceInput.trim();
+      const parsed = trimmed ? Number(trimmed) : Number.NaN;
+      const nextPrice = Number.isFinite(parsed)
+        ? Math.round((parsed + Number.EPSILON) * 100) / 100
+        : Number.NaN;
+      if (!Number.isFinite(parsed) || parsed <= 0 || !(nextPrice > 0)) {
+        setEditingError("Enter a price greater than 0.");
+        return;
+      }
+
+      const updated = upsertSingleLevelAlert({
+        id: alert.id,
+        ticker: alert.ticker,
+        kind: alert.kind,
+        label: alert.label,
+        price: nextPrice,
+        direction: alert.direction,
+        currencyPrefix: alert.currencyPrefix,
+        armedSpot: alert.spot ?? alert.armedSpot,
+      });
+
+      if (!updated) {
+        setEditingError("Unable to update alert price.");
+        return;
+      }
+
+      playDeskSound("arm");
+      setEditingAlertId(null);
+      setEditingPriceInput("");
+      setEditingError(null);
+      setAlertsCopied(false);
+      if (copyAlertsTimerRef.current != null) {
+        window.clearTimeout(copyAlertsTimerRef.current);
+        copyAlertsTimerRef.current = null;
+      }
+    },
+    [editingPriceInput],
+  );
+
+  const handleRearmAlert = React.useCallback((alert: EvaluatedLevelAlert) => {
+    if (alert.spot == null || !Number.isFinite(alert.spot) || alert.spot <= 0) {
+      return;
+    }
+    const nextPrice = computeRearmPrice(alert.spot, alert.direction);
+    if (!(nextPrice > 0)) return;
+
+    const updated = upsertSingleLevelAlert({
+      id: alert.id,
+      ticker: alert.ticker,
+      kind: alert.kind,
+      label: alert.label,
+      price: nextPrice,
+      direction: alert.direction,
+      currencyPrefix: alert.currencyPrefix,
+      armedSpot: alert.spot,
+    });
+    if (!updated) return;
+
+    playDeskSound("arm");
+    setEditingAlertId((prev) => (prev === alert.id ? null : prev));
+    setEditingPriceInput("");
+    setEditingError(null);
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
   }, []);
 
   const handleQuickAlertSubmit = React.useCallback(
@@ -852,6 +1058,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       (alert) => alert.status === "triggered",
     );
     if (triggered.length === 0) return;
+    const triggeredIds = new Set(triggered.map((alert) => alert.id));
     for (const alert of triggered) {
       removeLevelAlert(alert.id);
     }
@@ -859,6 +1066,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     if (triggered.length >= evaluatedAlerts.items.length) {
       setQuotesBusy(false);
     }
+    setAlertFilter((prev) => (prev === "triggered" ? "all" : prev));
+    setEditingAlertId((prev) => (prev && triggeredIds.has(prev) ? null : prev));
+    setEditingError(null);
     setAlertsCopied(false);
     if (copyAlertsTimerRef.current != null) {
       window.clearTimeout(copyAlertsTimerRef.current);
@@ -870,6 +1080,10 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     clearAllLevelAlerts();
     playDeskSound("tick");
     setQuotesBusy(false);
+    setAlertFilter("all");
+    setEditingAlertId(null);
+    setEditingPriceInput("");
+    setEditingError(null);
     setAlertsCopied(false);
     if (copyAlertsTimerRef.current != null) {
       window.clearTimeout(copyAlertsTimerRef.current);
@@ -1285,6 +1499,92 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     </button>
                   </div>
                 ) : null}
+
+                {showAlertFilterBar ? (
+                  <div
+                    data-testid="nav-alerts-filter-bar"
+                    role="tablist"
+                    aria-label="Filter alerts by status"
+                    className="flex min-w-0 flex-wrap items-center gap-1 pt-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={effectiveAlertFilter === "all"}
+                      data-testid="nav-alerts-filter-all"
+                      onClick={() => handleSelectAlertFilter("all")}
+                      className={`shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                        effectiveAlertFilter === "all"
+                          ? "font-bold"
+                          : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                      }`}
+                      style={
+                        effectiveAlertFilter === "all"
+                          ? {
+                              backgroundColor: "var(--al-gold-container)",
+                              color: "var(--al-gold)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                            }
+                          : undefined
+                      }
+                    >
+                      {`All (${evaluatedAlerts.totalCount})`}
+                    </button>
+                    {evaluatedAlerts.triggeredCount > 0 ? (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveAlertFilter === "triggered"}
+                        data-testid="nav-alerts-filter-triggered"
+                        onClick={() => handleSelectAlertFilter("triggered")}
+                        className={`shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                          effectiveAlertFilter === "triggered"
+                            ? "font-bold"
+                            : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                        }`}
+                        style={
+                          effectiveAlertFilter === "triggered"
+                            ? {
+                                backgroundColor: "var(--al-gold-container)",
+                                color: "var(--al-gold)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                              }
+                            : undefined
+                        }
+                      >
+                        {`Triggered (${evaluatedAlerts.triggeredCount})`}
+                      </button>
+                    ) : null}
+                    {evaluatedAlerts.approachingCount > 0 ? (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveAlertFilter === "approaching"}
+                        data-testid="nav-alerts-filter-approaching"
+                        onClick={() => handleSelectAlertFilter("approaching")}
+                        className={`shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                          effectiveAlertFilter === "approaching"
+                            ? "font-bold"
+                            : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                        }`}
+                        style={
+                          effectiveAlertFilter === "approaching"
+                            ? {
+                                backgroundColor: "var(--al-gold-container)",
+                                color: "var(--al-gold)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                              }
+                            : undefined
+                        }
+                      >
+                        {`Approaching (${evaluatedAlerts.approachingCount})`}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
 
               {/* Inline Quick Custom Price Alert Creator (100% solid opaque surface) */}
@@ -1462,76 +1762,231 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                   aria-label="Armed price level alerts"
                   className="max-h-80 divide-y divide-slate-200 overflow-y-auto bg-white dark:divide-slate-700 dark:bg-[#161e2e]"
                 >
-                  {evaluatedAlerts.items.map((alert) => {
+                  {visibleAlerts.map((alert) => {
                     const statusMeta = alertStatusMeta(alert);
                     const kindLabel = alertKindLabel(alert.kind);
                     const dirSymbol = alert.direction === "below" ? "≤" : "≥";
+                    const proximityPct = computeAlertProximityPct(
+                      alert.distancePct,
+                      alert.status,
+                    );
+                    const isEditing = editingAlertId === alert.id;
+                    const canRearm =
+                      alert.status === "triggered" &&
+                      alert.spot != null &&
+                      alert.spot > 0;
+                    const rearmStepLabel =
+                      alert.direction === "below" ? "-2%" : "+2%";
+                    const rearmPrice = canRearm
+                      ? computeRearmPrice(alert.spot as number, alert.direction)
+                      : 0;
                     return (
                       <li
                         key={alert.id}
                         data-testid={`nav-alert-row-${alert.id}`}
-                        className="flex items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 transition-colors hover:bg-slate-100 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                        className="bg-slate-50 px-3.5 py-2.5 transition-colors hover:bg-slate-100 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Link
-                              href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
-                              onClick={closeAlertsPopover}
-                              className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
-                            >
-                              {alert.ticker}
-                            </Link>
-                            <span
-                              className="text-[11px] font-semibold"
-                              style={{ color: alertKindColor(alert.kind) }}
-                            >
-                              {kindLabel}
-                            </span>
-                            <span className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]">
-                              {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
-                            </span>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <Link
+                                href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
+                                onClick={closeAlertsPopover}
+                                className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
+                              >
+                                {alert.ticker}
+                              </Link>
+                              <span
+                                className="text-[11px] font-semibold"
+                                style={{ color: alertKindColor(alert.kind) }}
+                              >
+                                {kindLabel}
+                              </span>
+                              <span className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]">
+                                {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                              <span
+                                title={formatAlertSubtitle(alert)}
+                                className="min-w-0 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums"
+                              >
+                                {formatAlertSubtitle(alert)}
+                              </span>
+                              <Link
+                                href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`}
+                                data-testid={`nav-alert-plan-link-${alert.id}`}
+                                aria-label={`Open ${alert.ticker} Trade Plan`}
+                                title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
+                                onClick={closeAlertsPopover}
+                                className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              >
+                                Plan →
+                              </Link>
+                              {canRearm ? (
+                                <button
+                                  type="button"
+                                  data-testid={`nav-alert-rearm-${alert.id}`}
+                                  title={`Re-arm ${alert.ticker} ${kindLabel} at ${formatAlertPrice(rearmPrice, alert.currencyPrefix)} (${rearmStepLabel} from spot)`}
+                                  aria-label={`Re-arm ${alert.ticker} ${kindLabel} ${rearmStepLabel} to ${formatAlertPrice(rearmPrice, alert.currencyPrefix)}`}
+                                  onClick={() => handleRearmAlert(alert)}
+                                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-3 tabular-nums transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                  style={{
+                                    backgroundColor: "var(--al-gold-container)",
+                                    color: "var(--al-gold)",
+                                    borderColor:
+                                      "color-mix(in srgb, var(--al-gold) 42%, transparent)",
+                                  }}
+                                >
+                                  <RotateCw
+                                    className="size-2.5 shrink-0"
+                                    aria-hidden
+                                  />
+                                  <span>{`Re-arm ${rearmStepLabel}`}</span>
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
-                          <div className="mt-0.5 flex min-w-0 items-center gap-2">
+
+                          <div className="flex shrink-0 items-center gap-1">
                             <span
-                              title={formatAlertSubtitle(alert)}
-                              className="min-w-0 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums"
+                              data-status={alert.status}
+                              className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
+                              style={statusMeta.style}
                             >
-                              {formatAlertSubtitle(alert)}
+                              {statusMeta.label}
                             </span>
-                            <Link
-                              href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`}
-                              data-testid={`nav-alert-plan-link-${alert.id}`}
-                              aria-label={`Open ${alert.ticker} Trade Plan`}
-                              title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
-                              onClick={closeAlertsPopover}
-                              className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            <button
+                              type="button"
+                              data-testid={`nav-alert-edit-btn-${alert.id}`}
+                              aria-label={`Edit price for ${alert.ticker} ${kindLabel}`}
+                              title="Edit alert price"
+                              aria-expanded={isEditing}
+                              onClick={() => handleStartInlineEdit(alert)}
+                              className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                                isEditing
+                                  ? "bg-slate-200 text-[var(--al-gold)] dark:bg-slate-700"
+                                  : "text-[var(--al-on-surface-muted)] hover:bg-slate-200 hover:text-[var(--al-on-surface)] dark:hover:bg-slate-700"
+                              }`}
                             >
-                              Plan →
-                            </Link>
+                              <Pencil className="size-3" aria-hidden />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`nav-alert-dismiss-${alert.id}`}
+                              aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
+                              onClick={() => {
+                                removeLevelAlert(alert.id);
+                                if (editingAlertId === alert.id) {
+                                  setEditingAlertId(null);
+                                  setEditingPriceInput("");
+                                  setEditingError(null);
+                                }
+                                playDeskSound("tick");
+                              }}
+                              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                            >
+                              <X className="size-3.5" aria-hidden />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <span
-                            data-status={alert.status}
-                            className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
-                            style={statusMeta.style}
-                          >
-                            {statusMeta.label}
-                          </span>
-                          <button
-                            type="button"
-                            data-testid={`nav-alert-dismiss-${alert.id}`}
-                            aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
-                            onClick={() => {
-                              removeLevelAlert(alert.id);
-                              playDeskSound("tick");
+                        {isEditing ? (
+                          <form
+                            noValidate
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleSaveInlineEdit(alert);
                             }}
-                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                            className="mt-2 space-y-1 rounded-lg border border-slate-200 bg-white p-1.5 dark:border-slate-600 dark:bg-[#0f172a]"
                           >
-                            <X className="size-3.5" aria-hidden />
-                          </button>
-                        </div>
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-md border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e]">
+                                <span className="shrink-0 select-none border-r border-slate-200 bg-slate-100 px-1.5 py-1 font-mono text-[10px] font-bold text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#1e293b]">
+                                  {`${dirSymbol} ${alert.currencyPrefix}`}
+                                </span>
+                                <input
+                                  ref={editInputRef}
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="any"
+                                  min="0.01"
+                                  data-testid={`nav-alert-edit-input-${alert.id}`}
+                                  aria-label={`Edit trigger price for ${alert.ticker} ${kindLabel}`}
+                                  value={editingPriceInput}
+                                  onChange={(e) => {
+                                    setEditingPriceInput(e.target.value);
+                                    if (editingError) setEditingError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      e.nativeEvent.stopImmediatePropagation?.();
+                                      handleCancelInlineEdit();
+                                    } else if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleSaveInlineEdit(alert);
+                                    }
+                                  }}
+                                  className="w-full min-w-0 bg-white px-2 py-1 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] focus:outline-none dark:bg-[#161e2e]"
+                                />
+                              </div>
+                              <button
+                                type="submit"
+                                data-testid={`nav-alert-edit-save-${alert.id}`}
+                                aria-label={`Save price for ${alert.ticker} ${kindLabel}`}
+                                title="Save price"
+                                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-bold transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                style={{
+                                  backgroundColor: "var(--al-gold-container)",
+                                  color: "var(--al-gold)",
+                                  borderColor:
+                                    "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                                }}
+                              >
+                                <Check className="size-3 shrink-0" aria-hidden />
+                                <span>Save</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`nav-alert-edit-cancel-${alert.id}`}
+                                aria-label={`Cancel editing ${alert.ticker} ${kindLabel}`}
+                                title="Cancel"
+                                onClick={handleCancelInlineEdit}
+                                className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md px-1.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-800"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                            {editingError ? (
+                              <p
+                                role="alert"
+                                data-testid={`nav-alert-edit-error-${alert.id}`}
+                                className="text-[10px] font-medium leading-4 text-[var(--al-red-fg)]"
+                              >
+                                {editingError}
+                              </p>
+                            ) : null}
+                          </form>
+                        ) : null}
+
+                        {proximityPct != null ? (
+                          <div
+                            className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted/60"
+                            aria-hidden="true"
+                          >
+                            <div
+                              data-testid={`nav-alert-proximity-${alert.id}`}
+                              data-proximity-pct={proximityPct}
+                              className="h-full rounded-full transition-[width] duration-300 ease-out"
+                              style={{
+                                width: `${proximityPct}%`,
+                                backgroundColor: alertProximityColor(alert),
+                              }}
+                            />
+                          </div>
+                        ) : null}
                       </li>
                     );
                   })}
