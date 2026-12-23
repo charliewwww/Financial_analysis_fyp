@@ -32,6 +32,7 @@ import {
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
 import { SignalCardItem } from "@/components/SignalCard";
 import SignalsPage from "@/app/signals/page";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -39,15 +40,26 @@ import type { AgentSummary, SignalCard } from "@/types/api";
 const mockFetchSignals = vi.fn();
 const mockFetchAgents = vi.fn();
 const mockFetchSignalCard = vi.fn();
+const mockFetchPerformance = vi.fn();
+const mockFetchWatchlist = vi.fn();
+const mockFetchMarketCatalysts = vi.fn();
+const mockFetchMarketQuotes = vi.fn();
+const mockFetchMarketRegime = vi.fn();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/signals",
+  useRouter: () => ({ push: vi.fn() }),
 }));
 
 vi.mock("@/lib/api", () => ({
   fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
   fetchSignalCard: (...args: unknown[]) => mockFetchSignalCard(...args),
+  fetchPerformance: (...args: unknown[]) => mockFetchPerformance(...args),
+  fetchWatchlist: (...args: unknown[]) => mockFetchWatchlist(...args),
+  fetchMarketCatalysts: (...args: unknown[]) => mockFetchMarketCatalysts(...args),
+  fetchMarketQuotes: (...args: unknown[]) => mockFetchMarketQuotes(...args),
+  fetchMarketRegime: (...args: unknown[]) => mockFetchMarketRegime(...args),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
@@ -184,6 +196,16 @@ beforeEach(() => {
   window.localStorage.clear();
   mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
   mockFetchSignalCard.mockResolvedValue(null);
+  mockFetchPerformance.mockResolvedValue(null);
+  mockFetchWatchlist.mockResolvedValue([]);
+  mockFetchMarketCatalysts.mockResolvedValue({ as_of: "2026-06-15T12:00:00Z", items: [] });
+  mockFetchMarketQuotes.mockResolvedValue({
+    market: { id: "us", name: "US", currency: "USD" },
+    scanned_at: 1750000000,
+    count: 0,
+    rows: [],
+  });
+  mockFetchMarketRegime.mockResolvedValue(null);
   mockFetchSignals.mockResolvedValue({
     items: [MSFT_MOMENTUM, MSFT_RISK, MSFT_VALUE, NVDA_SUPPLY_CHAIN],
     total: 4,
@@ -866,6 +888,339 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
       );
     } finally {
       printSpy.mockRestore();
+    }
+  });
+
+  it("applies .al-magnetic-card specular craft on SignalCardItem cards, caps .al-stagger-in --stagger-idx at 8 across views, and fires opt-in playDeskSound('tick') on view/filter/copy controls", async () => {
+    const tickers = [
+      "AAPL",
+      "AMD",
+      "AMZN",
+      "AVGO",
+      "GOOGL",
+      "JPM",
+      "LLY",
+      "META",
+      "MSFT",
+      "NVDA",
+    ];
+    const tenCards = tickers.map((sym, idx) =>
+      makeCard({
+        id: 801 + idx,
+        ticker: sym,
+        agent_id: (idx % 4) + 1,
+        created_at: `2026-06-15T12:${String(59 - idx).padStart(2, "0")}:00Z`,
+      }),
+    );
+
+    mockFetchSignals.mockResolvedValue({
+      items: tenCards,
+      total: tenCards.length,
+      page: 1,
+      page_size: 12,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const origRaf = window.requestAnimationFrame;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(16);
+        return 1;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { container } = renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      // Every SignalCardItem card carries .al-magnetic-card, solid bg-card, and zero .al-glass
+      const cardEls = Array.from(container.querySelectorAll<HTMLElement>('[data-slot="card"]'));
+      expect(cardEls).toHaveLength(10);
+      for (const cardEl of cardEls) {
+        expect(cardEl).toHaveClass("al-magnetic-card");
+        expect(cardEl).not.toHaveClass("al-glass");
+      }
+
+      // Pointer tracking writes --mx / --my when motion is allowed, and suppresses under reduced motion
+      const firstCard = cardEls[0];
+      vi.spyOn(firstCard, "getBoundingClientRect").mockReturnValue({
+        left: 20,
+        top: 40,
+        right: 320,
+        bottom: 240,
+        width: 300,
+        height: 200,
+        x: 20,
+        y: 40,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(firstCard, { clientX: 110, clientY: 95 });
+      expect(firstCard.style.getPropertyValue("--mx")).toBe("90px");
+      expect(firstCard.style.getPropertyValue("--my")).toBe("55px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(firstCard, { clientX: 200, clientY: 160 });
+      expect(firstCard.style.getPropertyValue("--mx")).toBe("90px");
+      expect(firstCard.style.getPropertyValue("--my")).toBe("55px");
+
+      // Card View slots carry .al-stagger-in with --stagger-idx capped at 8 (10th card idx 9 -> 8)
+      tenCards.forEach((card, idx) => {
+        const slot = screen.getByTestId(`signal-card-slot-${card.id}`);
+        expect(slot).toHaveClass("al-stagger-in");
+        expect(slot.style.getPropertyValue("--stagger-idx")).toBe(
+          String(Math.min(idx, 8)),
+        );
+      });
+      expect(
+        screen.getByTestId("signal-card-slot-810").style.getPropertyValue("--stagger-idx"),
+      ).toBe("8");
+
+      // Toggle Latest per ticker -> fires subtle tick
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("signals-dedupe-toggle"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Switch to Compact View -> fires subtle tick and caps --stagger-idx at 8 on rows
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+      await screen.findAllByTestId("signal-row-desk-badge");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      tenCards.forEach((card, idx) => {
+        const row = screen.getByTestId(`signal-row-${card.id}`);
+        expect(row).toHaveClass("al-stagger-in");
+        expect(row.style.getPropertyValue("--stagger-idx")).toBe(
+          String(Math.min(idx, 8)),
+        );
+      });
+      expect(
+        screen.getByTestId("signal-row-810").style.getPropertyValue("--stagger-idx"),
+      ).toBe("8");
+
+      // Copy Signals Ledger -> fires subtle tick upon copy
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("signals-copy-ledger-btn"));
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      window.requestAnimationFrame = origRaf;
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
+  });
+
+  it("opens <TickerHoverPeek> after 250ms hover on /signals Compact View ticker links with 'Open Desk →', zero nested <a>, untouched sibling 30s button, and zero extra API calls", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1280,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      writable: true,
+      value: 800,
+    });
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+      await screen.findAllByTestId("signal-row-desk-badge");
+
+      // Zero nested <a> inside any Compact View row, and sibling 30s button stays untouched outside <a>
+      const msftRow = screen.getByTestId("signal-row-501");
+      for (const anchor of msftRow.querySelectorAll("a")) {
+        expect(anchor.querySelector("a")).toBeNull();
+      }
+      const sibling30sBtn = within(msftRow).getByTestId("signal-row-30s-btn");
+      expect(sibling30sBtn.closest("a")).toBeNull();
+
+      const callsBeforeHover = {
+        signals: mockFetchSignals.mock.calls.length,
+        signalCard: mockFetchSignalCard.mock.calls.length,
+      };
+
+      const rowLink = screen.getByTestId("signal-row-link-501");
+      expect(rowLink.tagName).toBe("A");
+      expect(rowLink).toHaveAttribute("href", "/signals/501");
+
+      const triggerSpan = rowLink.parentElement as HTMLElement;
+      vi.spyOn(triggerSpan, "getBoundingClientRect").mockReturnValue({
+        x: 64,
+        y: 180,
+        top: 180,
+        bottom: 224,
+        left: 64,
+        right: 980,
+        width: 916,
+        height: 44,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.mouseEnter(rowLink);
+
+        // Enforces 250ms hover intent delay
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        expect(screen.queryByTestId("ticker-hover-peek")).not.toBeInTheDocument();
+
+        // Opens after 250ms with hydrated SignalCard data & "Open Desk →"
+        act(() => {
+          vi.advanceTimersByTime(160);
+        });
+
+        const peek = screen.getByTestId("ticker-hover-peek");
+        expect(peek).toHaveAttribute("data-ticker", "MSFT");
+        expect(within(peek).getByTestId("ticker-hover-peek-signal")).toHaveTextContent(
+          "BULLISH",
+        );
+        expect(within(peek).getByTestId("ticker-hover-peek-conviction")).toHaveTextContent(
+          "4/5",
+        );
+        expect(within(peek).getByTestId("ticker-hover-peek-evidence")).toHaveTextContent(
+          "Evid 84%",
+        );
+        expect(within(peek).getByTestId("ticker-hover-peek-thesis")).toHaveTextContent(
+          "Momentum breakout confirms institutional accumulation above $450.",
+        );
+        expect(
+          within(peek).getByTestId("ticker-hover-peek-desk-summary"),
+        ).toHaveTextContent("Momentum · 1 Bull · 1 Hold · 1 Bear");
+        expect(
+          within(peek).getByTestId("ticker-hover-peek-footer-hint"),
+        ).toHaveTextContent("Open Desk →");
+
+        // Zero extra API calls on hover
+        expect(mockFetchSignals.mock.calls.length).toBe(callsBeforeHover.signals);
+        expect(mockFetchSignalCard.mock.calls.length).toBe(callsBeforeHover.signalCard);
+
+        // Dismisses cleanly on mouseLeave
+        fireEvent.mouseLeave(rowLink);
+        expect(screen.queryByTestId("ticker-hover-peek")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
+  });
+
+  it("enforces strictly default-only exports on signals/page.tsx and page.tsx and verifies Home Live Market Insights .al-magnetic-card craft & opt-in audio cues", async () => {
+    const signalsModule = await import("@/app/signals/page");
+    const homeModule = await import("@/app/page");
+    expect(Object.keys(signalsModule)).toEqual(["default"]);
+    expect(Object.keys(homeModule)).toEqual(["default"]);
+
+    mockFetchSignals.mockResolvedValue({
+      items: [NVDA_SUPPLY_CHAIN, MSFT_MOMENTUM, HK_TENCENT],
+      total: 3,
+      page: 1,
+      page_size: 80,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const HomePage = homeModule.default;
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <HomePage />
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      const nvdaPulseCard = await screen.findByTestId("pulse-card-NVDA");
+      const msftPulseCard = screen.getByTestId("pulse-card-MSFT");
+
+      // Both Live Market Insights pulse cards use .al-magnetic-card with zero .al-glass & intact 3-action footer
+      for (const card of [nvdaPulseCard, msftPulseCard]) {
+        expect(card).toHaveClass("al-magnetic-card");
+        expect(card).not.toHaveClass("al-glass");
+      }
+      expect(
+        within(nvdaPulseCard).getByRole("link", { name: "Open insight for NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(nvdaPulseCard).getByRole("button", { name: "30s Read for NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(nvdaPulseCard).getByRole("link", { name: /Compare NVDA/i }),
+      ).toBeInTheDocument();
+
+      // US/HKEX pulse switch pill fires subtle opt-in tick
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "HKEX · 1 covered" }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const hkPulseCard = await screen.findByTestId("pulse-card-0700.HK");
+      expect(hkPulseCard).toHaveClass("al-magnetic-card");
+      expect(hkPulseCard).not.toHaveClass("al-glass");
+
+      // 30s Read trigger fires subtle opt-in tick and opens InstantThesisPulseModal
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(hkPulseCard).getByRole("button", { name: "30s Read for 0700.HK" }),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(await screen.findByTestId("instant-brief-drawer")).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
     }
   });
 });

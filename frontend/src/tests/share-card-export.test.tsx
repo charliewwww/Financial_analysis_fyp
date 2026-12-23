@@ -43,14 +43,19 @@ import {
   buildBuyCheckShareCardSvg,
   buildDisciplineStreakShareCardSvg,
   buildJournalScorecardShareCardSvg,
+  buildPortfolioHealthShareCardSvg,
   buildTradePlanShareCardSvg,
   DISCIPLINE_STREAK_WATERMARK,
   disciplineStreakShareCardFilename,
   downloadDisciplineStreakShareCardPng,
+  downloadPortfolioHealthShareCardPng,
   downloadShareCardPng,
+  PORTFOLIO_HEALTH_WATERMARK,
+  portfolioHealthShareCardFilename,
   SHARE_CARD_WATERMARK,
   shareCardFilename,
   type DisciplineStreakShareCardCell,
+  type PortfolioHealthShareCardInput,
 } from "@/lib/share-card-export";
 import {
   addTradeJournalEntry,
@@ -547,6 +552,164 @@ describe("share-card-export SVG builders & filename helpers", () => {
     expect(paddedSvg).toContain("3%");
     expect(paddedSvg).toContain("1/30 days · Last 7d: 1/7");
   });
+
+  it("builds a well-formed 1200×630 Privacy-Safe Portfolio Health SVG (maskBalances true vs false), XML escaping, ribbon segments, and zero <script>", () => {
+    expect(portfolioHealthShareCardFilename(FIXED_NOW)).toBe(
+      "marketpulse-portfolio-health-2026-12-23.png",
+    );
+
+    const baseInput: PortfolioHealthShareCardInput = {
+      displayCurrency: "HKD",
+      totalEquity: 345_678,
+      unrealizedPnl: 28_450.5,
+      unrealizedPnlPct: 9.4,
+      hkexPct: 44.5,
+      usPct: 33.5,
+      cashPct: 22.0,
+      protectedCount: 3,
+      totalHoldingsCount: 4,
+      overnightShock5Pct: -3.9,
+      overnightShock5Amount: 13_481,
+      topHoldings: [
+        {
+          ticker: '0700.HK <script>alert("x")</script>',
+          market: "HKEX",
+          weightPct: 34.2,
+          pnlPct: 12.1,
+          hasStop: true,
+        },
+        {
+          ticker: "NVDA & Co",
+          market: "US",
+          weightPct: 19.5,
+          pnlPct: 8.6,
+          hasStop: true,
+        },
+        {
+          ticker: "MSFT",
+          market: "US",
+          weightPct: 14.0,
+          pnlPct: 3.2,
+          hasStop: true,
+        },
+        {
+          ticker: "1299.HK",
+          market: "HKEX",
+          weightPct: 10.3,
+          pnlPct: -1.4,
+          hasStop: false,
+        },
+        {
+          ticker: "EXTRA.HK",
+          market: "HKEX",
+          weightPct: 4.0,
+          pnlPct: 1.0,
+          hasStop: false,
+        },
+      ],
+      maxSingleNameTicker: "0700.HK",
+      maxSingleNamePct: 34.2,
+      fxRate: 7.78,
+      maskBalances: true,
+      now: FIXED_NOW,
+    };
+
+    // 1. Privacy-Safe (% Only) Mode: maskBalances = true
+    const maskedSvg = buildPortfolioHealthShareCardSvg(baseInput);
+    expect(maskedSvg).toContain('width="1200"');
+    expect(maskedSvg).toContain('height="630"');
+    expect(maskedSvg).toContain('viewBox="0 0 1200 630"');
+    expect(maskedSvg).toContain("#0c1322");
+    expect(maskedSvg).toContain("#d4af37");
+    expect(maskedSvg).toContain("#38bdf8");
+    expect(maskedSvg).toContain("#64748b");
+    expect(maskedSvg).toContain("MARKETPULSE");
+    expect(maskedSvg).toContain("PORTFOLIO HEALTH SNAPSHOT");
+    expect(maskedSvg).toContain("PRIVACY MODE · % ONLY");
+    expect(maskedSvg).toContain("••• (Hidden)");
+    expect(maskedSvg).toContain("+9.4%");
+    expect(maskedSvg).toContain("HKEX 44.5% · US 33.5% · Cash 22%");
+    expect(maskedSvg).toContain("3/4 · 75%");
+    expect(maskedSvg).toContain("3/4 Protected");
+    expect(maskedSvg).toContain("-3.9%");
+    expect(maskedSvg).toContain("0700.HK 34.2%");
+    expect(maskedSvg).toContain("2026-12-23 · 22:47 HKT");
+    expect(maskedSvg).toContain(
+      "Disciplined HKEX &amp; US Portfolio Co-Pilot · MarketPulse · Not financial advice",
+    );
+    // Exact balances MUST be hidden in masked mode!
+    expect(maskedSvg).not.toContain("345,678");
+    expect(maskedSvg).not.toContain("28,450");
+    expect(maskedSvg).not.toContain("13,481");
+    expect(maskedSvg).not.toContain("HK$");
+    // Capped to top 4 holdings
+    expect(maskedSvg).not.toContain("EXTRA.HK");
+    // XML escaping & zero executable <script>
+    expect(maskedSvg).not.toContain("<script>");
+    expect(maskedSvg).toContain("&lt;");
+    expect(maskedSvg).toContain("&amp;");
+
+    const parsedMasked = new DOMParser().parseFromString(
+      maskedSvg,
+      "image/svg+xml",
+    );
+    expect(parsedMasked.querySelector("parsererror")).toBeNull();
+    expect(parsedMasked.querySelectorAll("script")).toHaveLength(0);
+    expect(parsedMasked.documentElement.textContent).toContain(
+      PORTFOLIO_HEALTH_WATERMARK,
+    );
+
+    // Explicit XSS payload in maxSingleNameTicker escapes <, >, ", & completely without <script>
+    const xssSvg = buildPortfolioHealthShareCardSvg({
+      ...baseInput,
+      maxSingleNameTicker: '<script>"x"&y</script>',
+    });
+    expect(xssSvg).not.toContain("<script>");
+    expect(xssSvg).toContain("&lt;SCRIPT&gt;&quot;X&quot;&amp;Y&lt;/SCRIPT&gt;");
+    const parsedXss = new DOMParser().parseFromString(xssSvg, "image/svg+xml");
+    expect(parsedXss.querySelector("parsererror")).toBeNull();
+    expect(parsedXss.querySelectorAll("script")).toHaveLength(0);
+    expect(
+      parsedMasked.querySelector(
+        '#portfolio-allocation-ribbon rect[data-allocation-segment="hkex"]',
+      )?.getAttribute("fill"),
+    ).toBe("#d4af37");
+    expect(
+      parsedMasked.querySelector(
+        '#portfolio-allocation-ribbon rect[data-allocation-segment="us"]',
+      )?.getAttribute("fill"),
+    ).toBe("#38bdf8");
+    expect(
+      parsedMasked.querySelector(
+        '#portfolio-allocation-ribbon rect[data-allocation-segment="cash"]',
+      )?.getAttribute("fill"),
+    ).toBe("#64748b");
+
+    // 2. Full Balance Mode: maskBalances = false
+    const unmaskedSvg = buildPortfolioHealthShareCardSvg({
+      ...baseInput,
+      topHoldings: [
+        { ticker: "0700.HK", market: "HKEX", weightPct: 24.5, hasStop: true },
+        { ticker: "NVDA", market: "US", weightPct: 19.5, hasStop: true },
+      ],
+      maxSingleNameTicker: "0700.HK",
+      maxSingleNamePct: 24.5,
+      maskBalances: false,
+    });
+    const parsedUnmasked = new DOMParser().parseFromString(
+      unmaskedSvg,
+      "image/svg+xml",
+    );
+    expect(parsedUnmasked.querySelector("parsererror")).toBeNull();
+    expect(parsedUnmasked.querySelectorAll("script")).toHaveLength(0);
+    expect(unmaskedSvg).not.toContain("PRIVACY MODE · % ONLY");
+    expect(unmaskedSvg).not.toContain("••• (Hidden)");
+    expect(unmaskedSvg).toContain("HK$345,678");
+    expect(unmaskedSvg).toContain("+HK$28,450.50");
+    expect(unmaskedSvg).toContain("-HK$13,481");
+    expect(unmaskedSvg).toContain("+9.4%");
+    expect(unmaskedSvg).toContain("Balanced · Max single-name 24.5%");
+  });
 });
 
 // ── 2. downloadShareCardPng (Canvas PNG + jsdom SVG Fallback) ─────────────────
@@ -894,6 +1057,126 @@ describe("downloadShareCardPng", () => {
 
       vi.advanceTimersByTime(1050);
       expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-discipline-png-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
+    }
+  });
+
+  it("downloadPortfolioHealthShareCardPng downloads marketpulse-portfolio-health-YYYY-MM-DD.png in Canvas mode and .svg in jsdom fallback", async () => {
+    vi.useFakeTimers();
+
+    const sampleInput: PortfolioHealthShareCardInput = {
+      displayCurrency: "HKD",
+      totalEquity: 250_000,
+      unrealizedPnl: 12_500,
+      unrealizedPnlPct: 5.3,
+      hkexPct: 48,
+      usPct: 32,
+      cashPct: 20,
+      protectedCount: 4,
+      totalHoldingsCount: 4,
+      overnightShock5Pct: -4.0,
+      overnightShock5Amount: 10_000,
+      topHoldings: [
+        { ticker: "0700.HK", market: "HKEX", weightPct: 28, hasStop: true },
+        { ticker: "NVDA", market: "US", weightPct: 20, hasStop: true },
+      ],
+      maskBalances: true,
+      now: FIXED_NOW,
+    };
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-health-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback =
+        await downloadPortfolioHealthShareCardPng(sampleInput);
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual([
+        "marketpulse-portfolio-health-2026-12-23.svg",
+      ]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith("blob:mock-health-svg");
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-health-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: vi.fn(),
+        fillRect: vi.fn(),
+        drawImage: vi.fn(),
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadPortfolioHealthShareCardPng(sampleInput);
+      expect(okPng).toBe(true);
+      expect(pngDownloads).toEqual([
+        "marketpulse-portfolio-health-2026-12-23.png",
+      ]);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-health-png-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-health-png-2");
     } finally {
       vi.stubGlobal("Image", OriginalImage);
       toBlobSpy.mockRestore();

@@ -16,11 +16,15 @@ export const SHARE_CARD_WATERMARK =
 export const DISCIPLINE_STREAK_WATERMARK =
   "Process over FOMO · Pre-sleep discipline verified on MarketPulse · Not financial advice";
 
+export const PORTFOLIO_HEALTH_WATERMARK =
+  "Disciplined HKEX & US Portfolio Co-Pilot · MarketPulse · Not financial advice";
+
 export type ShareCardKind =
   | "plan"
   | "buy-check"
   | "scorecard"
-  | "discipline-streak";
+  | "discipline-streak"
+  | "portfolio-health";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -157,6 +161,34 @@ export interface DisciplineStreakShareCardInput {
   now?: Date;
 }
 
+export interface PortfolioHealthTopHolding {
+  ticker: string;
+  market?: "HKEX" | "US";
+  weightPct: number;
+  pnlPct?: number | null;
+  hasStop?: boolean;
+}
+
+export interface PortfolioHealthShareCardInput {
+  displayCurrency: "HKD" | "USD";
+  totalEquity: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+  hkexPct: number;
+  usPct: number;
+  cashPct: number;
+  protectedCount: number;
+  totalHoldingsCount: number;
+  overnightShock5Pct: number;
+  overnightShock5Amount?: number | null;
+  topHoldings: readonly PortfolioHealthTopHolding[];
+  maxSingleNameTicker?: string | null;
+  maxSingleNamePct?: number | null;
+  fxRate?: number | null;
+  maskBalances?: boolean;
+  now?: Date;
+}
+
 const FONT_SANS =
   "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const FONT_MONO =
@@ -188,6 +220,9 @@ const COLORS = {
   crimsonText: "#fb7185",
   crimsonBg: "#2b0f18",
   crimsonBorder: "#6e1f37",
+  sky: "#38bdf8",
+  skyBg: "#0b2236",
+  skyBorder: "#1d4f73",
 } as const;
 
 /** Escape XML special characters and strip invalid XML control chars. */
@@ -254,6 +289,12 @@ export function disciplineStreakShareCardFilename(
     ? trimmed
     : formatHktDateStamp(now).slice(0, 10);
   return `marketpulse-discipline-streak-${safeStamp}.png`;
+}
+
+/** Build a clean download filename for the Portfolio Health PNG card: `marketpulse-portfolio-health-YYYY-MM-DD.png`. */
+export function portfolioHealthShareCardFilename(now?: Date): string {
+  const safeStamp = formatHktDateStamp(now).slice(0, 10);
+  return `marketpulse-portfolio-health-${safeStamp}.png`;
 }
 
 function round2(value: number): number {
@@ -1371,6 +1412,355 @@ export async function downloadDisciplineStreakShareCardPng(
     input.todayHktKey,
     input.now,
   );
+  return downloadShareCardPng(svg, filename);
+}
+
+function clampPct1(value: number | undefined | null): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  const clamped = Math.max(0, Math.min(100, value));
+  const rounded = Math.round((clamped + Number.EPSILON) * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function fmtSignedPct1(value: number): string {
+  if (!Number.isFinite(value)) return "0.0%";
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  if (rounded === 0) return "0.0%";
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${Math.abs(rounded).toFixed(1)}%`;
+}
+
+function fmtWholeCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+function fmtSignedCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const rounded = round2(value);
+  if (rounded === 0) return `${prefix}0.00`;
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${fmtCash(rounded, prefix)}`;
+}
+
+/**
+ * 5. Privacy-Safe Portfolio Health Institutional Share Card (1200×630 SVG).
+ * Supports `maskBalances: true` (% only flex mode that hides exact cash/equity balances)
+ * and `maskBalances: false` (full balance + percentage mode).
+ */
+export function buildPortfolioHealthShareCardSvg(
+  input: PortfolioHealthShareCardInput,
+): string {
+  const maskBalances = input.maskBalances ?? true;
+  const currency = input.displayCurrency === "USD" ? "USD" : "HKD";
+  const prefix = currency === "HKD" ? "HK$" : "$";
+
+  const hkexPct = clampPct1(input.hkexPct);
+  const usPct = clampPct1(input.usPct);
+  const cashPct = clampPct1(input.cashPct);
+
+  const normalizedTopHoldings = (input.topHoldings ?? [])
+    .filter((item) => item && typeof item.ticker === "string" && item.ticker.trim())
+    .slice(0, 4)
+    .map((item) => {
+      const ticker = item.ticker.trim().toUpperCase();
+      const market: "HKEX" | "US" =
+        item.market === "HKEX" || item.market === "US"
+          ? item.market
+          : ticker.endsWith(".HK")
+            ? "HKEX"
+            : "US";
+      const weightPct = clampPct1(item.weightPct);
+      const pnlPct =
+        typeof item.pnlPct === "number" && Number.isFinite(item.pnlPct)
+          ? Math.round((item.pnlPct + Number.EPSILON) * 10) / 10
+          : null;
+      return {
+        ticker,
+        market,
+        weightPct,
+        pnlPct,
+        hasStop: item.hasStop === true,
+      };
+    });
+
+  const totalHoldings = Math.max(
+    normalizedTopHoldings.length,
+    clampNonNegativeInt(input.totalHoldingsCount, normalizedTopHoldings.length),
+  );
+  const protectedCount = Math.min(
+    totalHoldings,
+    clampNonNegativeInt(input.protectedCount, 0),
+  );
+  const stopCoveragePct =
+    totalHoldings > 0 ? Math.round((protectedCount / totalHoldings) * 100) : 0;
+
+  const returnPct = Number.isFinite(input.unrealizedPnlPct)
+    ? Math.round((input.unrealizedPnlPct + Number.EPSILON) * 10) / 10
+    : 0;
+  const returnPctText = fmtSignedPct1(returnPct);
+  const returnColor =
+    returnPct > 0
+      ? COLORS.emeraldText
+      : returnPct < 0
+        ? COLORS.crimsonText
+        : COLORS.textPrimary;
+
+  const stress5PctAbs = Number.isFinite(input.overnightShock5Pct)
+    ? Math.round((Math.abs(input.overnightShock5Pct) + Number.EPSILON) * 10) / 10
+    : 0;
+  const stress5PctText =
+    stress5PctAbs === 0 ? "0.0%" : `-${stress5PctAbs.toFixed(1)}%`;
+
+  const topTicker =
+    (typeof input.maxSingleNameTicker === "string" &&
+      input.maxSingleNameTicker.trim().toUpperCase()) ||
+    normalizedTopHoldings[0]?.ticker ||
+    "";
+  const topWeightPct =
+    typeof input.maxSingleNamePct === "number" &&
+    Number.isFinite(input.maxSingleNamePct)
+      ? clampPct1(input.maxSingleNamePct)
+      : (normalizedTopHoldings[0]?.weightPct ?? 0);
+  const isOverConcentrated = topWeightPct > 30;
+
+  const fxText =
+    typeof input.fxRate === "number" &&
+    Number.isFinite(input.fxRate) &&
+    input.fxRate > 0
+      ? input.fxRate.toFixed(2)
+      : null;
+
+  const marketSplitSummary = `HKEX ${fmtPct(hkexPct)}% · US ${fmtPct(usPct)}% · Cash ${fmtPct(cashPct)}%`;
+  const topPositionSummary = topTicker
+    ? `Top Position: ${topTicker} ${fmtPct(topWeightPct)}%`
+    : "No concentrated single-name position";
+  const subtitleText = `${marketSplitSummary} · ${protectedCount}/${totalHoldings} Protected`;
+
+  // Header status pill (top-right)
+  const badgeSvg = maskBalances
+    ? [
+        `  <rect x="844" y="70" width="308" height="78" rx="14" fill="${COLORS.goldSoftBg}" stroke="${COLORS.gold}" stroke-width="1.6" />`,
+        `  <text x="998" y="104" text-anchor="middle" fill="${COLORS.goldText}" font-family="${FONT_MONO}" font-size="14.5" font-weight="800" letter-spacing="1.1">PRIVACY MODE · % ONLY</text>`,
+        `  <text x="998" y="129" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Exact cash &amp; equity balances hidden</text>`,
+      ].join("\n")
+    : [
+        `  <rect x="844" y="70" width="308" height="78" rx="14" fill="${COLORS.panel}" stroke="${COLORS.goldSoftBorder}" stroke-width="1.4" />`,
+        `  <text x="998" y="104" text-anchor="middle" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="14.5" font-weight="800" letter-spacing="1.1">${escapeXml(`${currency} FULL SNAPSHOT`)}</text>`,
+        `  <text x="998" y="129" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(fxText ? `USD/HKD ${fxText} · ${totalHoldings} holdings` : `${totalHoldings} active holdings`)}</text>`,
+      ].join("\n");
+
+  // Horizontal Allocation Ribbon (x=72..1128, w=1056)
+  const ribbonX = 72;
+  const ribbonY = 204;
+  const ribbonW = 1056;
+  const ribbonH = 18;
+  const rawSplitSum = hkexPct + usPct + cashPct;
+  const hkW = rawSplitSum > 0 ? round2((hkexPct / rawSplitSum) * ribbonW) : 0;
+  const usW = rawSplitSum > 0 ? round2((usPct / rawSplitSum) * ribbonW) : 0;
+  const cashW =
+    rawSplitSum > 0 ? Math.max(0, round2(ribbonW - hkW - usW)) : 0;
+
+  const ribbonSegments = [
+    `    <rect x="${ribbonX}" y="${ribbonY}" width="${ribbonW}" height="${ribbonH}" fill="${COLORS.frame}" />`,
+    hkW > 0
+      ? `    <rect x="${ribbonX}" y="${ribbonY}" width="${hkW}" height="${ribbonH}" fill="${COLORS.gold}" data-allocation-segment="hkex" />`
+      : "",
+    usW > 0
+      ? `    <rect x="${round2(ribbonX + hkW)}" y="${ribbonY}" width="${usW}" height="${ribbonH}" fill="${COLORS.sky}" data-allocation-segment="us" />`
+      : "",
+    cashW > 0
+      ? `    <rect x="${round2(ribbonX + hkW + usW)}" y="${ribbonY}" width="${cashW}" height="${ribbonH}" fill="${COLORS.textSubtle}" data-allocation-segment="cash" />`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  // 4 Institutional KPI Blocks (y=276..414, h=138, w=264, gap=16)
+  const kpiY = 276;
+  const kpiH = 138;
+  const kpiW = 264;
+  const kpiGap = 16;
+  const kpiX = (idx: number) => 48 + idx * (kpiW + kpiGap);
+
+  const equityValueText = maskBalances
+    ? "••• (Hidden)"
+    : fmtWholeCash(input.totalEquity, prefix);
+  const equitySubText = maskBalances
+    ? `Privacy-safe % mode · ${totalHoldings} ${totalHoldings === 1 ? "holding" : "holdings"}`
+    : `${currency} book · ${totalHoldings} ${totalHoldings === 1 ? "holding" : "holdings"}${fxText ? ` @ ${fxText}` : ""}`;
+
+  const pnlSubText = maskBalances
+    ? "••• (Hidden)"
+    : `${fmtSignedCash(input.unrealizedPnl, prefix)} unrealized P&L`;
+
+  const stopColor =
+    totalHoldings > 0 && protectedCount === totalHoldings
+      ? COLORS.emeraldText
+      : stopCoveragePct >= 50
+        ? COLORS.goldText
+        : COLORS.amberText;
+
+  const stressSubText = maskBalances
+    ? "Total equity impact · Cash buffered"
+    : typeof input.overnightShock5Amount === "number" &&
+        Number.isFinite(input.overnightShock5Amount) &&
+        Math.abs(input.overnightShock5Amount) > 0
+      ? `-${fmtWholeCash(input.overnightShock5Amount, prefix)} est. drawdown`
+      : "Total equity impact · Cash buffered";
+
+  // Top Holdings Bar (y=432..552, h=120)
+  const holdingsPanelY = 432;
+  const holdingsPanelH = 120;
+  const guardStatusText = topTicker
+    ? isOverConcentrated
+      ? `${topTicker} ${topWeightPct.toFixed(1)}% · Above 30% single-name cap`
+      : `Balanced · Max single-name ${topWeightPct.toFixed(1)}%`
+    : "Add holdings to monitor concentration";
+  const guardStatusColor =
+    topTicker && isOverConcentrated
+      ? COLORS.amberText
+      : topTicker
+        ? COLORS.emeraldText
+        : COLORS.textMuted;
+
+  const slotCount = Math.max(1, normalizedTopHoldings.length);
+  const slotGap = 16;
+  const totalSlotsW = 1056;
+  const slotW = round2(
+    (totalSlotsW - slotGap * (Math.min(4, slotCount) - 1)) /
+      Math.min(4, slotCount),
+  );
+
+  const topHoldingsSvg =
+    normalizedTopHoldings.length === 0
+      ? `  <text x="72" y="514" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="14">No active holdings recorded in this snapshot.</text>`
+      : normalizedTopHoldings
+          .map((holding, idx) => {
+            const sx = round2(72 + idx * (slotW + slotGap));
+            const sy = 478;
+            const sh = 56;
+            const isHk = holding.market === "HKEX";
+            const accentColor = isHk ? COLORS.gold : COLORS.sky;
+            const overCap = holding.weightPct > 30;
+            const weightPillText = `${fmtPct(holding.weightPct)}%`;
+            const weightPillW = Math.max(66, estimatePillWidth(weightPillText, 12.5, 22));
+            const weightPillX = round2(sx + slotW - weightPillW - 14);
+            const metaLine =
+              holding.pnlPct != null
+                ? `${holding.market} · ${fmtSignedPct1(holding.pnlPct)}`
+                : `${holding.market} · ${holding.hasStop ? "Stop armed" : "No stop"}`;
+            return [
+              `    <rect x="${sx}" y="${sy}" width="${slotW}" height="${sh}" rx="10" fill="${COLORS.panelDeep}" stroke="${overCap ? COLORS.amberBorder : COLORS.frame}" stroke-width="1.1" />`,
+              `    <rect x="${sx}" y="${sy + 10}" width="3.5" height="${sh - 20}" rx="2" fill="${accentColor}" />`,
+              `    <text x="${sx + 16}" y="${sy + 24}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="15.5" font-weight="800">${truncateAndEscape(holding.ticker, 11)}</text>`,
+              `    <text x="${sx + 16}" y="${sy + 44}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="600">${truncateAndEscape(metaLine, 20)}</text>`,
+              renderPill({
+                x: weightPillX,
+                y: sy + 14,
+                width: weightPillW,
+                height: 28,
+                text: weightPillText,
+                bg: overCap ? COLORS.amberBg : isHk ? COLORS.goldSoftBg : COLORS.skyBg,
+                border: overCap
+                  ? COLORS.amberBorder
+                  : isHk
+                    ? COLORS.goldSoftBorder
+                    : COLORS.skyBorder,
+                color: overCap
+                  ? COLORS.amberText
+                  : isHk
+                    ? COLORS.goldText
+                    : COLORS.sky,
+                fontSize: 12.5,
+              }),
+            ].join("\n");
+          })
+          .join("\n");
+
+  const bodySvg = [
+    `  <defs>`,
+    `    <clipPath id="mp-portfolio-ribbon-clip">`,
+    `      <rect x="${ribbonX}" y="${ribbonY}" width="${ribbonW}" height="${ribbonH}" rx="9" />`,
+    `    </clipPath>`,
+    `  </defs>`,
+    `  <!-- Hero Title & Privacy Badge -->`,
+    `  <text x="48" y="114" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="38" font-weight="800" letter-spacing="-0.8">Portfolio Health Snapshot</text>`,
+    `  <text x="48" y="146" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="13.5" font-weight="600">${truncateAndEscape(subtitleText, 68)}</text>`,
+    badgeSvg,
+    ``,
+    `  <!-- Horizontal Market & Cash Allocation Ribbon -->`,
+    `  <rect x="48" y="168" width="1104" height="90" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `  <text x="72" y="193" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.4">MARKET &amp; CASH ALLOCATION RIBBON</text>`,
+    `  <text x="1128" y="193" text-anchor="end" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="700">${escapeXml(marketSplitSummary)}</text>`,
+    `  <g id="portfolio-allocation-ribbon" clip-path="url(#mp-portfolio-ribbon-clip)">`,
+    ribbonSegments,
+    `  </g>`,
+    `  <g id="portfolio-allocation-legend">`,
+    `    <circle cx="78" cy="242" r="5" fill="${COLORS.gold}" />`,
+    `    <text x="90" y="246" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(`HKEX ${fmtPct(hkexPct)}%`)}</text>`,
+    `    <circle cx="218" cy="242" r="5" fill="${COLORS.sky}" />`,
+    `    <text x="230" y="246" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(`US ${fmtPct(usPct)}%`)}</text>`,
+    `    <circle cx="342" cy="242" r="5" fill="${COLORS.textSubtle}" />`,
+    `    <text x="354" y="246" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(`Idle Cash ${fmtPct(cashPct)}%`)}</text>`,
+    `    <text x="1128" y="246" text-anchor="end" fill="${COLORS.goldText}" font-family="${FONT_MONO}" font-size="12" font-weight="700">${truncateAndEscape(topPositionSummary, 34)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- 4 Crisp Institutional KPI Cards -->`,
+    `  <!-- 1. Portfolio Equity / Mode -->`,
+    `  <rect x="${kpiX(0)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${maskBalances ? COLORS.goldSoftBorder : COLORS.frame}" stroke-width="1.1" />`,
+    `  <text x="${kpiX(0) + 20}" y="${kpiY + 30}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">${maskBalances ? "PORTFOLIO EQUITY / MODE" : "PORTFOLIO EQUITY"}</text>`,
+    `  <text x="${kpiX(0) + 20}" y="${kpiY + 84}" fill="${maskBalances ? COLORS.goldText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="${maskBalances ? 26 : 30}" font-weight="800">${truncateAndEscape(equityValueText, 16)}</text>`,
+    `  <text x="${kpiX(0) + 20}" y="${kpiY + 116}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5">${truncateAndEscape(equitySubText, 30)}</text>`,
+    ``,
+    `  <!-- 2. Unrealized Return -->`,
+    `  <rect x="${kpiX(1)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `  <text x="${kpiX(1) + 20}" y="${kpiY + 30}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">UNREALIZED RETURN</text>`,
+    `  <text x="${kpiX(1) + 20}" y="${kpiY + 84}" fill="${returnColor}" font-family="${FONT_MONO}" font-size="34" font-weight="800">${escapeXml(returnPctText)}</text>`,
+    `  <text x="${kpiX(1) + 20}" y="${kpiY + 116}" fill="${maskBalances ? COLORS.textMuted : returnColor}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${truncateAndEscape(pnlSubText, 30)}</text>`,
+    ``,
+    `  <!-- 3. Stop-Loss Protection -->`,
+    `  <rect x="${kpiX(2)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `  <text x="${kpiX(2) + 20}" y="${kpiY + 30}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">STOP-LOSS PROTECTION</text>`,
+    `  <text x="${kpiX(2) + 20}" y="${kpiY + 84}" fill="${stopColor}" font-family="${FONT_MONO}" font-size="30" font-weight="800">${escapeXml(`${protectedCount}/${totalHoldings} · ${stopCoveragePct}%`)}</text>`,
+    `  <text x="${kpiX(2) + 20}" y="${kpiY + 116}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${escapeXml(`${protectedCount}/${totalHoldings} Protected`)}</text>`,
+    ``,
+    `  <!-- 4. Overnight -5% Stress -->`,
+    `  <rect x="${kpiX(3)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1" />`,
+    `  <text x="${kpiX(3) + 20}" y="${kpiY + 30}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.3">OVERNIGHT -5% STRESS</text>`,
+    `  <text x="${kpiX(3) + 20}" y="${kpiY + 84}" fill="${stress5PctAbs > 0 ? COLORS.crimsonText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="34" font-weight="800">${escapeXml(stress5PctText)}</text>`,
+    `  <text x="${kpiX(3) + 20}" y="${kpiY + 116}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5">${truncateAndEscape(stressSubText, 30)}</text>`,
+    ``,
+    `  <!-- Top Holdings Weight Bar (Up to 4 Tickers, % Only) -->`,
+    `  <rect x="48" y="${holdingsPanelY}" width="1104" height="${holdingsPanelH}" rx="12" fill="${COLORS.panel}" stroke="${isOverConcentrated ? COLORS.amberBorder : COLORS.frame}" stroke-width="1.1" />`,
+    `  <text x="72" y="${holdingsPanelY + 30}" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.4">TOP HOLDINGS WEIGHTS (% OF TOTAL EQUITY)</text>`,
+    `  <text x="1128" y="${holdingsPanelY + 30}" text-anchor="end" fill="${guardStatusColor}" font-family="${FONT_MONO}" font-size="12" font-weight="700">${truncateAndEscape(guardStatusText, 52)}</text>`,
+    `  <g id="portfolio-top-holdings">`,
+    topHoldingsSvg,
+    `  </g>`,
+  ].join("\n");
+
+  return renderCardChrome({
+    eyebrow: "PORTFOLIO HEALTH SNAPSHOT",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: formatHktDateStamp(input.now),
+    footerLeft: PORTFOLIO_HEALTH_WATERMARK,
+    footerRight: maskBalances
+      ? "PRIVACY MODE · % ONLY"
+      : `${currency} PORTFOLIO HEALTH`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Privacy-Safe Portfolio Health PNG
+ * (`marketpulse-portfolio-health-YYYY-MM-DD.png`) with graceful `.svg` fallback.
+ */
+export async function downloadPortfolioHealthShareCardPng(
+  input: PortfolioHealthShareCardInput,
+): Promise<boolean> {
+  const svg = buildPortfolioHealthShareCardSvg(input);
+  const filename = portfolioHealthShareCardFilename(input.now);
   return downloadShareCardPng(svg, filename);
 }
 

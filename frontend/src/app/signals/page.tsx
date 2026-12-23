@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -44,8 +45,10 @@ import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
+import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
+import { playDeskSound } from "@/lib/desk-audio";
 import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
 import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
 import { openEvidenceChat } from "@/lib/chat-events";
@@ -438,12 +441,30 @@ function SignalsScopeToggle({
   );
 }
 
+function formatRowPeekDeskSummary(
+  deskLabel: string,
+  deskSplit?: DeskSplit,
+): string | null {
+  const parts: string[] = [];
+  if (deskSplit) {
+    if (deskSplit.bullish > 0) parts.push(`${deskSplit.bullish} Bull`);
+    if (deskSplit.neutral > 0) parts.push(`${deskSplit.neutral} Hold`);
+    if (deskSplit.bearish > 0) parts.push(`${deskSplit.bearish} Bear`);
+  }
+  const splitSummary = parts.length > 0 ? parts.join(" · ") : null;
+  if (deskLabel && splitSummary) {
+    return `${deskLabel} · ${splitSummary}`;
+  }
+  return deskLabel || splitSummary;
+}
+
 /** Dense institutional row with specialist desk column, stripped thesis, conviction pips, horizon badges & 30s brief trigger. */
 function SignalRow({
   card,
   deskSplit,
   deskLabel,
   reviewedToday = false,
+  staggerIdx = 0,
   onQuickInspect,
   onQuickBrief,
   keyboardFocused = false,
@@ -453,6 +474,7 @@ function SignalRow({
   deskSplit?: DeskSplit;
   deskLabel?: string | null;
   reviewedToday?: boolean;
+  staggerIdx?: number;
   onQuickInspect?: (card: SignalCard) => void;
   onQuickBrief?: (ticker: string) => void;
   keyboardFocused?: boolean;
@@ -467,18 +489,30 @@ function SignalRow({
   const showDeskSplit =
     deskSplit != null &&
     deskSplit.bullish + deskSplit.neutral + deskSplit.bearish >= 2;
+  const peekConviction =
+    card.conviction_stated !== false &&
+    typeof card.conviction === "number" &&
+    Number.isFinite(card.conviction)
+      ? card.conviction
+      : null;
+  const peekDeskSummary = formatRowPeekDeskSummary(cleanedDeskLabel, deskSplit);
+  const cappedStaggerIdx = Math.min(Math.max(0, staggerIdx), 8);
 
   return (
     <div
+      data-testid={`signal-row-${card.id}`}
       className={cn(
-        "al-row-interactive al-print-block group relative flex min-w-0 items-center overflow-hidden rounded-xl border bg-[var(--al-surface-card)]",
+        "al-row-interactive al-print-block al-stagger-in group relative flex min-w-0 items-center overflow-hidden rounded-xl border bg-[var(--al-surface-card)]",
         keyboardFocused && "shadow-[var(--al-shadow-hover)]",
       )}
-      style={{
-        borderColor: keyboardFocused
-          ? "color-mix(in srgb, var(--al-gold) 60%, var(--al-outline))"
-          : "var(--al-outline)",
-      }}
+      style={
+        {
+          "--stagger-idx": cappedStaggerIdx,
+          borderColor: keyboardFocused
+            ? "color-mix(in srgb, var(--al-gold) 60%, var(--al-outline))"
+            : "var(--al-outline)",
+        } as CSSProperties
+      }
     >
       {/* Semantic directional hairline */}
       <span
@@ -487,15 +521,25 @@ function SignalRow({
         style={{ backgroundColor: stripeColor }}
       />
 
-      <Link
-        ref={rowRef}
-        href={`/signals/${card.id}`}
-        data-keyboard-focused={keyboardFocused ? "true" : undefined}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3.5 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-          keyboardFocused && "ring-2 ring-inset ring-[var(--al-gold)]/75",
-        )}
+      <TickerHoverPeek
+        ticker={card.ticker}
+        signal={card.signal}
+        conviction={peekConviction}
+        evidenceScore={evidencePct}
+        thesis={cleanOneLine || card.key_catalyst || null}
+        deskSummary={peekDeskSummary}
+        className="flex min-w-0 flex-1"
       >
+        <Link
+          ref={rowRef}
+          href={`/signals/${card.id}`}
+          data-testid={`signal-row-link-${card.id}`}
+          data-keyboard-focused={keyboardFocused ? "true" : undefined}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3.5 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            keyboardFocused && "ring-2 ring-inset ring-[var(--al-gold)]/75",
+          )}
+        >
         {/* Ticker + Reviewed ✓ + Desk Attribution Column + Clean Stripped Thesis */}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-3">
           <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:w-[206px]">
@@ -610,7 +654,8 @@ function SignalRow({
             aria-hidden="true"
           />
         </div>
-      </Link>
+        </Link>
+      </TickerHoverPeek>
 
       {onQuickBrief ? (
         <div className="shrink-0 pr-2.5">
@@ -1152,6 +1197,9 @@ export default function SignalsPage() {
   };
 
   function handleScopeChange(nextScope: ArchiveScope) {
+    if (nextScope !== activeScope) {
+      playDeskSound("tick");
+    }
     setScopeOverride({ baseMarket: market, scope: nextScope });
     setPageState({ scopeKey: `${market}:${nextScope}`, page: 1 });
   }
@@ -1420,6 +1468,7 @@ export default function SignalsPage() {
     });
     const copied = await copyTextToClipboard(markdown);
     if (copied) {
+      playDeskSound("tick");
       setCopiedLedger(true);
       if (copyLedgerTimerRef.current !== null) {
         window.clearTimeout(copyLedgerTimerRef.current);
@@ -1824,6 +1873,9 @@ export default function SignalsPage() {
                   key={opt.value || "ALL"}
                   type="button"
                   onClick={() => {
+                    if (opt.value !== signal) {
+                      playDeskSound("tick");
+                    }
                     setSignal(opt.value);
                     setPage(1);
                   }}
@@ -1850,7 +1902,12 @@ export default function SignalsPage() {
           >
             <button
               type="button"
-              onClick={() => writeViewPreference("cards")}
+              onClick={() => {
+                if (view !== "cards") {
+                  playDeskSound("tick");
+                }
+                writeViewPreference("cards");
+              }}
               aria-pressed={view === "cards"}
               data-active={view === "cards"}
               title="Card view"
@@ -1865,7 +1922,12 @@ export default function SignalsPage() {
             </button>
             <button
               type="button"
-              onClick={() => writeViewPreference("compact")}
+              onClick={() => {
+                if (view !== "compact") {
+                  playDeskSound("tick");
+                }
+                writeViewPreference("compact");
+              }}
               aria-pressed={view === "compact"}
               data-active={view === "compact"}
               title="Compact list"
@@ -1899,7 +1961,12 @@ export default function SignalsPage() {
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setSortBy(opt.value)}
+                    onClick={() => {
+                      if (opt.value !== sortBy) {
+                        playDeskSound("tick");
+                      }
+                      setSortBy(opt.value);
+                    }}
                     aria-pressed={active}
                     data-active={active}
                     className="al-chip-btn"
@@ -1913,7 +1980,10 @@ export default function SignalsPage() {
             <button
               type="button"
               data-testid="signals-dedupe-toggle"
-              onClick={() => setLatestPerTicker((prev) => !prev)}
+              onClick={() => {
+                playDeskSound("tick");
+                setLatestPerTicker((prev) => !prev);
+              }}
               aria-pressed={latestPerTicker}
               data-active={latestPerTicker}
               title="Collapse duplicate specialist cards to one lead card per unique ticker"
@@ -2020,7 +2090,10 @@ export default function SignalsPage() {
 
       {/* Cards grid or Compact rows */}
       {view === "compact" ? (
-        <div className="min-w-0 space-y-2">
+        <div
+          key={`compact:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${sortBy}`}
+          className="min-w-0 space-y-2"
+        >
           {isLoading
             ? Array.from({ length: 8 }).map((_, i) => (
                 <Skeleton key={i} className="h-12 w-full rounded-xl" />
@@ -2034,6 +2107,7 @@ export default function SignalsPage() {
                     deskSplit={deskSplitByTicker.get(normalizedTicker)}
                     deskLabel={resolveDeskLabel(card.agent_id, agentNameById)}
                     reviewedToday={reviewedTickers.has(normalizedTicker)}
+                    staggerIdx={Math.min(idx, 8)}
                     onQuickInspect={handleQuickInspect}
                     onQuickBrief={handleOpenQuickBrief}
                     keyboardFocused={clampedFocusedIndex === idx}
@@ -2043,19 +2117,25 @@ export default function SignalsPage() {
               })}
         </div>
       ) : (
-        <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div
+          key={`cards:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${sortBy}`}
+          className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+        >
           {isLoading
             ? Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)
             : displayedItems.map((card, idx) => {
                 const isKeyboardFocused = clampedFocusedIndex === idx;
                 const normalizedTicker = card.ticker.trim().toUpperCase();
+                const staggerIdx = Math.min(idx, 8);
                 return (
                   <div
                     key={card.id}
                     ref={(el) => setCardNodeRef(card.id, el)}
+                    data-testid={`signal-card-slot-${card.id}`}
                     data-keyboard-focused={isKeyboardFocused ? "true" : undefined}
+                    style={{ "--stagger-idx": staggerIdx } as CSSProperties}
                     className={cn(
-                      "al-print-block h-full min-w-0 rounded-xl transition-shadow duration-150",
+                      "al-print-block al-stagger-in h-full min-w-0 rounded-xl transition-shadow duration-150",
                       isKeyboardFocused &&
                         "ring-2 ring-[var(--al-gold)]/75 shadow-[var(--al-shadow-hover)]",
                     )}

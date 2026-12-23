@@ -24,7 +24,9 @@ import {
 import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   marketForTicker,
   useMarket,
@@ -376,12 +378,14 @@ function InsightPulseCard({
     summary.neutral,
     summary.bearish,
   );
+  const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   return (
     <article
+      {...magneticCardProps}
       data-testid={`pulse-card-${summary.ticker}`}
       className={cn(
-        "flex h-full min-w-0 flex-col justify-between rounded-2xl border p-4 transition-all duration-150",
+        "al-magnetic-card flex h-full min-w-0 flex-col justify-between rounded-2xl border p-4 transition-all duration-150",
         previewing
           ? "border-[var(--al-gold)] bg-[var(--al-surface-elevated)] ring-1 ring-[var(--al-gold)]/35 shadow-[var(--al-shadow-premium)]"
           : "border-[var(--al-outline)] bg-[var(--al-surface-card)] hover:border-[var(--al-gold)]/50 hover:shadow-[var(--al-shadow-premium)]",
@@ -768,6 +772,7 @@ export default function HomePage() {
   function handleOpenQuickBrief(ticker: string, orderedTickers?: string[]) {
     const cleanTicker = ticker.trim().toUpperCase();
     if (!cleanTicker) return;
+    playDeskSound("tick");
     const cleanQueue: string[] = [];
     const seen = new Set<string>();
     for (const item of orderedTickers ?? []) {
@@ -911,7 +916,12 @@ export default function HomePage() {
             <button
               type="button"
               aria-pressed={market === "us"}
-              onClick={() => setMarket("us")}
+              onClick={() => {
+                if (market !== "us") {
+                  playDeskSound("tick");
+                }
+                setMarket("us");
+              }}
               className={cn(
                 "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 market === "us"
@@ -924,7 +934,12 @@ export default function HomePage() {
             <button
               type="button"
               aria-pressed={market === "hk"}
-              onClick={() => setMarket("hk")}
+              onClick={() => {
+                if (market !== "hk") {
+                  playDeskSound("tick");
+                }
+                setMarket("hk");
+              }}
               className={cn(
                 "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 market === "hk"

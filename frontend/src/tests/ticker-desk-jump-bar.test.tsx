@@ -1,0 +1,687 @@
+/**
+ * Unit + integration tests for Cycle 74 Track 74B:
+ * Sticky Single-Stock Section Quick-Jump Ribbon (`TickerDeskJumpBar`)
+ * + Power-User Shortcuts (`B` Buy Check / `P` Trade Plan) on `/tickers`
+ * + `KeyboardShortcuts` `?` documentation.
+ */
+
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { TickerDeskJumpBar } from "@/components/TickerDeskJumpBar";
+import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
+import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import * as deskAudio from "@/lib/desk-audio";
+import { MarketProvider } from "@/lib/market-context";
+import { OvernightProvider } from "@/components/overnight/OvernightContext";
+import type { AgentSummary, SignalCard } from "@/types/api";
+
+const mockPush = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/tickers",
+  useRouter: () => ({ push: mockPush }),
+}));
+
+vi.mock("@/lib/api", () => ({
+  askSignalEvidence: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchLatestSignal: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchRuns: vi.fn(),
+  fetchRun: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchMarkets: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketRegime: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchModelCatalog: vi.fn(),
+  fetchVectorDbStats: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  addToWatchlist: vi.fn(),
+  removeFromWatchlist: vi.fn(),
+  createBatch: vi.fn(),
+  fetchChiefVerdict: vi.fn(),
+  triggerBoardRun: vi.fn(),
+  triggerSectorSynthesis: vi.fn(),
+}));
+
+const CORE_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Momentum lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+const HYDRATED_NVDA_CARD: SignalCard = {
+  id: 901,
+  ticker: "NVDA",
+  run_id: "run-901",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 4,
+  one_line: "Blackwell rack demand remains resilient.",
+  key_catalyst: "Data center backlog extending through FY27.",
+  key_risk: "Break below $130 invalidates trend.",
+  confidence: 0.86,
+  signal_type: "supply_chain",
+  conviction_stated: true,
+  validation_score: "9/10",
+  supply_chain_impact: [],
+  sources: [
+    {
+      url: "https://reuters.com/nvda",
+      title: "Reuters",
+      domain: "reuters.com",
+    },
+  ],
+  numerical_claims: [],
+  price_snapshot: [
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      price: 150,
+      change_1d_pct: 2.4,
+    },
+  ],
+  technical_snapshot: [
+    {
+      ticker: "NVDA",
+      sma_20: 139.31,
+      sma_50: 130,
+      support_level: 130,
+      resistance_level: 178,
+      rsi_14: 64,
+    },
+  ],
+  sector_context: null,
+  created_at: "2026-06-12T10:00:00Z",
+  status: "active",
+};
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>
+        <OvernightProvider>{ui}</OvernightProvider>
+      </MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+async function setupTickerBoardMocks() {
+  const api = await import("@/lib/api");
+  vi.mocked(api.fetchMe).mockResolvedValue({
+    id: 1,
+    email: "pm@fund.io",
+    username: "PM",
+    saved_sectors: [],
+    preferences: {},
+    role: "user",
+    status: "active",
+    picture: null,
+    last_login_at: null,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  });
+  vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: [HYDRATED_NVDA_CARD],
+    total: 1,
+    page: 1,
+    page_size: 50,
+  });
+  vi.mocked(api.fetchSignalCard).mockResolvedValue(HYDRATED_NVDA_CARD);
+  vi.mocked(api.fetchRuns).mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 8,
+  });
+  vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+  vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+  vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+    market: { id: "us", name: "United States", currency: "USD" },
+    sectors: [],
+  });
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-06-12T10:00:00Z",
+    items: [],
+  });
+  vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+    market: { id: "us", name: "United States", currency: "USD" },
+    scanned_at: 1749722400,
+    count: 0,
+    rows: [],
+  });
+}
+
+const originalIntersectionObserver = window.IntersectionObserver;
+const originalMatchMedia = window.matchMedia;
+
+beforeEach(async () => {
+  window.localStorage.clear();
+  mockPush.mockReset();
+  const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
+    await import("@/components/TickerBoard");
+  clearTickerHeroCatalystCache();
+  clearTickerHeroQuoteCache();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  document.body.style.overflow = "";
+  Object.defineProperty(window, "IntersectionObserver", {
+    value: originalIntersectionObserver,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(window, "matchMedia", {
+    value: originalMatchMedia,
+    configurable: true,
+    writable: true,
+  });
+});
+
+// ── 1. TickerDeskJumpBar Unit Tests ───────────────────────────────────────────
+
+describe("TickerDeskJumpBar", () => {
+  it("renders solid-opaque sticky surface (zero al-glass/backdrop-blur, print:hidden), ticker badge, all 4 jump pills, and Buy Check + Ask Chat utilities", () => {
+    const onOpenBuyCheck = vi.fn();
+    render(
+      <TickerDeskJumpBar
+        ticker="0700.HK"
+        leadCardId={42}
+        onOpenBuyCheck={onOpenBuyCheck}
+      />,
+    );
+
+    const bar = screen.getByTestId("ticker-desk-jump-bar");
+    expect(bar).toBeInTheDocument();
+    expect(bar.className).toContain("sticky");
+    expect(bar.className).toContain("top-[60px]");
+    expect(bar.className).toContain("z-30");
+    expect(bar.className).toContain("print:hidden");
+    expect(bar.className).toContain("bg-white");
+    expect(bar.className).toContain("dark:bg-[#161e2e]");
+    expect(bar.className).toContain("min-w-0");
+    expect(bar.className).toContain("max-w-full");
+    expect(bar.style.isolation).toBe("isolate");
+    expect(bar.className).not.toContain("al-glass");
+    expect(bar.innerHTML).not.toContain("al-glass");
+    expect(bar.className).not.toContain("backdrop-blur");
+    expect(bar.innerHTML).not.toContain("backdrop-blur");
+
+    // Ticker badge
+    expect(screen.getByTestId("jump-bar-ticker-badge")).toHaveTextContent("0700.HK");
+
+    // All 4 section jump pills with first pill highlighted active by default
+    const expectedPills = [
+      { id: "desk-verdict-hero", label: "Verdict" },
+      { id: "desk-specialist-cards", label: "4 Desks" },
+      { id: "trade-discipline-planner", label: "Trade Plan" },
+      { id: "full-research-dossier", label: "Full Dossier" },
+    ] as const;
+
+    for (const [idx, pill] of expectedPills.entries()) {
+      const btn = within(bar).getByTestId(`jump-bar-pill-${pill.id}`);
+      expect(btn).toHaveTextContent(pill.label);
+      expect(btn).toHaveAttribute("data-active", idx === 0 ? "true" : "false");
+    }
+
+    // Buy Check micro-button with desktop-only B <kbd> hint
+    const buyBtn = screen.getByTestId("jump-bar-buy-check-btn");
+    expect(buyBtn).toHaveTextContent("Buy Check");
+    const kbd = buyBtn.querySelector("kbd");
+    expect(kbd).not.toBeNull();
+    expect(kbd).toHaveTextContent("B");
+    expect(kbd?.className).toContain("hidden");
+    expect(kbd?.className).toContain("sm:inline-flex");
+
+    // Ask Chat micro-button
+    expect(screen.getByTestId("jump-bar-ask-chat-btn")).toHaveTextContent("Ask Chat");
+  });
+
+  it("smooth-scrolls to each anchor on click, highlights active pill with gold ring, respects reduced motion, and plays tick audio", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const targets = [
+      "desk-verdict-hero",
+      "desk-specialist-cards",
+      "trade-discipline-planner",
+      "full-research-dossier",
+    ] as const;
+    const spies = new Map<string, ReturnType<typeof vi.fn>>();
+    const created: HTMLElement[] = [];
+
+    for (const id of targets) {
+      const section = document.createElement("section");
+      section.id = id;
+      const spy = vi.fn();
+      section.scrollIntoView = spy;
+      document.body.appendChild(section);
+      spies.set(id, spy);
+      created.push(section);
+    }
+
+    try {
+      // Standard motion -> smooth scroll
+      Object.defineProperty(window, "matchMedia", {
+        value: vi.fn().mockReturnValue({ matches: false }),
+        configurable: true,
+        writable: true,
+      });
+
+      render(<TickerDeskJumpBar ticker="NVDA" onOpenBuyCheck={vi.fn()} />);
+
+      const tradePlanPill = screen.getByTestId(
+        "jump-bar-pill-trade-discipline-planner",
+      );
+      fireEvent.click(tradePlanPill);
+
+      expect(spies.get("trade-discipline-planner")).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+      expect(tradePlanPill).toHaveAttribute("data-active", "true");
+      expect(tradePlanPill).toHaveAttribute("aria-current", "location");
+      expect(tradePlanPill.className).toContain("ring-1");
+      expect(
+        screen.getByTestId("jump-bar-pill-desk-verdict-hero"),
+      ).toHaveAttribute("data-active", "false");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Reduced motion -> auto scroll
+      Object.defineProperty(window, "matchMedia", {
+        value: vi.fn().mockReturnValue({ matches: true }),
+        configurable: true,
+        writable: true,
+      });
+
+      const dossierPill = screen.getByTestId(
+        "jump-bar-pill-full-research-dossier",
+      );
+      fireEvent.click(dossierPill);
+      expect(spies.get("full-research-dossier")).toHaveBeenCalledWith({
+        behavior: "auto",
+        block: "start",
+      });
+      expect(dossierPill).toHaveAttribute("data-active", "true");
+    } finally {
+      for (const el of created) document.body.removeChild(el);
+    }
+  });
+
+  it("tracks active section via IntersectionObserver and falls back gracefully when IntersectionObserver is unavailable", async () => {
+    const verdictEl = document.createElement("section");
+    verdictEl.id = "desk-verdict-hero";
+    const desksEl = document.createElement("section");
+    desksEl.id = "desk-specialist-cards";
+    const plannerEl = document.createElement("section");
+    plannerEl.id = "trade-discipline-planner";
+    document.body.append(verdictEl, desksEl, plannerEl);
+
+    let observerCallback: IntersectionObserverCallback | null = null;
+    const observeMock = vi.fn();
+    const disconnectMock = vi.fn();
+
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        observerCallback = cb;
+      }
+      observe = observeMock;
+      unobserve = vi.fn();
+      disconnect = disconnectMock;
+      takeRecords = vi.fn(() => []);
+      root = null;
+      rootMargin = "";
+      thresholds = [];
+    }
+
+    Object.defineProperty(window, "IntersectionObserver", {
+      value: MockIntersectionObserver,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const { unmount } = render(<TickerDeskJumpBar ticker="NVDA" />);
+
+      // Only the 3 DOM-present sections render (#full-research-dossier was omitted)
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("jump-bar-pill-full-research-dossier"),
+        ).not.toBeInTheDocument();
+      });
+      expect(observeMock).toHaveBeenCalledWith(verdictEl);
+      expect(observeMock).toHaveBeenCalledWith(desksEl);
+      expect(observeMock).toHaveBeenCalledWith(plannerEl);
+
+      // Simulate scrolling to #trade-discipline-planner
+      act(() => {
+        observerCallback?.(
+          [
+            {
+              target: verdictEl,
+              isIntersecting: false,
+              intersectionRatio: 0,
+            } as unknown as IntersectionObserverEntry,
+            {
+              target: plannerEl,
+              isIntersecting: true,
+              intersectionRatio: 0.75,
+            } as unknown as IntersectionObserverEntry,
+          ],
+          {} as IntersectionObserver,
+        );
+      });
+
+      expect(
+        screen.getByTestId("jump-bar-pill-trade-discipline-planner"),
+      ).toHaveAttribute("data-active", "true");
+      expect(
+        screen.getByTestId("jump-bar-pill-desk-verdict-hero"),
+      ).toHaveAttribute("data-active", "false");
+
+      unmount();
+      expect(disconnectMock).toHaveBeenCalled();
+
+      // Graceful no-op fallback when IntersectionObserver is undefined
+      Object.defineProperty(window, "IntersectionObserver", {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      expect(() => render(<TickerDeskJumpBar ticker="NVDA" />)).not.toThrow();
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("jump-bar-pill-full-research-dossier"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      verdictEl.remove();
+      desksEl.remove();
+      plannerEl.remove();
+    }
+  });
+
+  it("omits Trade Plan pill when hasTradePlan is false", () => {
+    render(
+      <TickerDeskJumpBar
+        ticker="NVDA"
+        hasTradePlan={false}
+        onOpenBuyCheck={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("jump-bar-pill-desk-verdict-hero"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("jump-bar-pill-desk-specialist-cards"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("jump-bar-pill-trade-discipline-planner"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("jump-bar-pill-full-research-dossier"),
+    ).toBeInTheDocument();
+  });
+
+  it("wires Buy Check callback and dispatches openEvidenceChat on Ask Chat click with tick audio", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const onOpenBuyCheck = vi.fn();
+    const chatEvents: OpenEvidenceChatDetail[] = [];
+
+    const listener = (event: Event) => {
+      chatEvents.push((event as CustomEvent<OpenEvidenceChatDetail>).detail);
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+
+    try {
+      render(
+        <TickerDeskJumpBar
+          ticker="NVDA"
+          leadCardId={901}
+          onOpenBuyCheck={onOpenBuyCheck}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("jump-bar-buy-check-btn"));
+      expect(onOpenBuyCheck).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      fireEvent.click(screen.getByTestId("jump-bar-ask-chat-btn"));
+      expect(chatEvents).toEqual([{ ticker: "NVDA", cardId: 901 }]);
+      expect(soundSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+    }
+  });
+});
+
+// ── 2. TickerBoard Integration & Power-User Shortcuts (`B` & `P`) ─────────────
+
+describe("TickerBoard sticky jump bar and B / P keyboard shortcuts", () => {
+  it("mounts TickerDeskJumpBar with stable scroll-mt-28 anchors, handles B (Buy Check) and P (Trade Plan), and ignores inputs, modifiers, and open dialogs", async () => {
+    await setupTickerBoardMocks();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderWithProviders(<TickerBoard initialTicker="NVDA" />);
+
+    // Wait for jump bar and Trade Plan anchor to render
+    const jumpBar = await screen.findByTestId("ticker-desk-jump-bar");
+    expect(jumpBar).toBeInTheDocument();
+
+    // Verify all 4 stable section anchors exist in the DOM with scroll-mt-28 on wrapped sections
+    const verdictAnchor = document.getElementById("desk-verdict-hero");
+    const desksAnchor = document.getElementById("desk-specialist-cards");
+    const plannerAnchor = document.getElementById("trade-discipline-planner");
+    const dossierAnchor = document.getElementById("full-research-dossier");
+
+    expect(verdictAnchor).not.toBeNull();
+    expect(verdictAnchor?.className).toContain("scroll-mt-28");
+    expect(desksAnchor).not.toBeNull();
+    expect(desksAnchor?.className).toContain("scroll-mt-28");
+    expect(plannerAnchor).not.toBeNull();
+    expect(dossierAnchor).not.toBeNull();
+    expect(dossierAnchor?.className).toContain("scroll-mt-28");
+
+    const plannerScrollSpy = vi.fn();
+    plannerAnchor!.scrollIntoView = plannerScrollSpy;
+
+    // 1. Typing `b` or `p` inside the ticker search <input> is strictly ignored
+    const tickerInput = screen.getByLabelText(/search any ticker/i);
+    tickerInput.focus();
+    fireEvent.keyDown(tickerInput, { key: "b" });
+    fireEvent.keyDown(tickerInput, { key: "B", shiftKey: true });
+    fireEvent.keyDown(tickerInput, { key: "p" });
+    fireEvent.keyDown(tickerInput, { key: "P", shiftKey: true });
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+    expect(plannerScrollSpy).not.toHaveBeenCalled();
+    tickerInput.blur();
+
+    // 2. Typing inside <select>, <textarea>, or contentEditable is strictly ignored
+    const selectEl = screen.getByLabelText(/model for next run/i);
+    selectEl.focus();
+    fireEvent.keyDown(selectEl, { key: "b" });
+    fireEvent.keyDown(selectEl, { key: "p" });
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+    expect(plannerScrollSpy).not.toHaveBeenCalled();
+    selectEl.blur();
+
+    const editableDiv = document.createElement("div");
+    editableDiv.setAttribute("contenteditable", "true");
+    document.body.appendChild(editableDiv);
+    try {
+      fireEvent.keyDown(editableDiv, { key: "b" });
+      fireEvent.keyDown(editableDiv, { key: "p" });
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(plannerScrollSpy).not.toHaveBeenCalled();
+    } finally {
+      editableDiv.remove();
+    }
+
+    // 3. Holding Ctrl / Meta / Alt is strictly ignored
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    fireEvent.keyDown(window, { key: "b", altKey: true });
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "p", metaKey: true });
+    fireEvent.keyDown(window, { key: "p", altKey: true });
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+    expect(plannerScrollSpy).not.toHaveBeenCalled();
+
+    // 4. When another [role="dialog"] is already open, both `b` and `p` are ignored
+    const existingDialog = document.createElement("div");
+    existingDialog.setAttribute("role", "dialog");
+    document.body.appendChild(existingDialog);
+    try {
+      fireEvent.keyDown(window, { key: "b" });
+      fireEvent.keyDown(window, { key: "p" });
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(plannerScrollSpy).not.toHaveBeenCalled();
+    } finally {
+      existingDialog.remove();
+    }
+
+    // 5. Pressing `g` then `p` (navigation chord) does NOT hijack Trade Plan scroll
+    fireEvent.keyDown(window, { key: "g" });
+    fireEvent.keyDown(window, { key: "p" });
+    expect(plannerScrollSpy).not.toHaveBeenCalled();
+
+    // 6. Pressing `p` smoothly scrolls to #trade-discipline-planner & plays tick
+    soundSpy.mockClear();
+    fireEvent.keyDown(window, { key: "p" });
+    expect(plannerScrollSpy).toHaveBeenCalledTimes(1);
+    expect(plannerScrollSpy).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // 7. Pressing `P` (uppercase) also smoothly scrolls to #trade-discipline-planner
+    fireEvent.keyDown(window, { key: "P", shiftKey: true });
+    expect(plannerScrollSpy).toHaveBeenCalledTimes(2);
+
+    // 8. Pressing `b` opens BuyRealityCheckModal & plays tick
+    soundSpy.mockClear();
+    fireEvent.keyDown(window, { key: "b" });
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(modal).toBeInTheDocument();
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // While BuyRealityCheckModal is open, pressing `p` must NOT scroll behind the modal
+    plannerScrollSpy.mockClear();
+    fireEvent.keyDown(window, { key: "p" });
+    expect(plannerScrollSpy).not.toHaveBeenCalled();
+
+    // Close modal via Escape, then reopen via uppercase `B`
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: "B", shiftKey: true });
+    expect(
+      await screen.findByTestId("buy-reality-check-modal"),
+    ).toBeInTheDocument();
+
+    // Close again, then verify jump bar Ask Chat dispatches evidence chat for NVDA
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+
+    const chatDetails: OpenEvidenceChatDetail[] = [];
+    const onChat = (e: Event) => {
+      chatDetails.push((e as CustomEvent<OpenEvidenceChatDetail>).detail);
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, onChat);
+    try {
+      fireEvent.click(within(jumpBar).getByTestId("jump-bar-ask-chat-btn"));
+      expect(chatDetails).toEqual([{ ticker: "NVDA", cardId: 901 }]);
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, onChat);
+    }
+  });
+});
+
+// ── 3. KeyboardShortcuts (?) Decision Desk Documentation ──────────────────────
+
+describe("KeyboardShortcuts Decision Desk (/tickers) group", () => {
+  it("documents B (Should I Buy Now? Anti-FOMO check) and P (Jump to Sleep-Well Trade Plan) inside the ? modal", () => {
+    render(<KeyboardShortcuts />);
+
+    fireEvent.keyDown(document, { key: "?" });
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const deskSection = within(modal).getByTestId(
+      "keyboard-shortcuts-decision-desk",
+    );
+
+    expect(deskSection).toHaveTextContent("Decision Desk (/tickers)");
+    const deskList = within(deskSection).getByRole("list", {
+      name: /decision desk shortcuts/i,
+    });
+    expect(within(deskList).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(deskList).getByText("B")).toBeInTheDocument();
+    expect(
+      within(deskList).getByText('Open "Should I Buy Now?" Anti-FOMO check'),
+    ).toBeInTheDocument();
+    expect(within(deskList).getByText("P")).toBeInTheDocument();
+    expect(
+      within(deskList).getByText("Jump to Sleep-Well Trade Plan"),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByTestId("keyboard-shortcuts-modal"),
+    ).not.toBeInTheDocument();
+  });
+});

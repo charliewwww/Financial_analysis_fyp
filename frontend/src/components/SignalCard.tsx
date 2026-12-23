@@ -28,6 +28,7 @@ import {
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 
 const SIGNAL_COLORS: Record<string, string> = {
   BULLISH:
@@ -357,6 +358,7 @@ export function SignalCardItem({
   const accentClass = SIGNAL_ACCENT[card.signal] ?? SIGNAL_ACCENT["NEUTRAL"];
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
   const cleanedDeskLabel = deskLabel?.trim() || "";
+  const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
 
   const evidencePct =
     card.confidence != null && Number.isFinite(card.confidence)
@@ -398,7 +400,10 @@ export function SignalCardItem({
       2;
 
   return (
-    <Card className="al-card-interactive group relative flex h-full min-w-0 flex-col gap-0 overflow-hidden border border-border/80 bg-card/90 py-0 has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]/50">
+    <Card
+      {...magneticCardProps}
+      className="al-card-interactive al-magnetic-card group relative flex h-full min-w-0 flex-col gap-0 overflow-hidden border border-border/80 bg-card py-0 has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]/50"
+    >
       <Link
         href={`/signals/${card.id}`}
         className="flex min-w-0 flex-1 flex-col gap-4 focus-visible:outline-none"

@@ -63,6 +63,7 @@ import { BatchProgress, useActiveBatch } from "@/components/BatchProgress";
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
 import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import { playDeskSound } from "@/lib/desk-audio";
 import { isAdminRole } from "@/lib/admin";
 import {
   normalizeSupplyChainRipple,
@@ -85,6 +86,10 @@ import { FactorAngleMatrix, getCuratedEcosystemPeers } from "@/components/Factor
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
+import {
+  TickerDeskJumpBar,
+  scrollToDeskSection,
+} from "@/components/TickerDeskJumpBar";
 import { TradeDisciplinePlanner } from "@/components/TradeDisciplinePlanner";
 import {
   CatalystRiskBalance,
@@ -478,13 +483,16 @@ function scrollToDebateMatrix() {
   }
 }
 
+function isEditableShortcutTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
+}
+
 function scrollToTradeDisciplinePlanner() {
-  if (typeof document === "undefined") return;
-  const target = document.getElementById("trade-discipline-planner");
-  if (!target) return;
-  if (typeof target.scrollIntoView === "function") {
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
+  scrollToDeskSection("trade-discipline-planner");
 }
 
 const TICKER_HERO_CATALYST_TTL_MS = 10 * 60 * 1000;
@@ -3947,6 +3955,85 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   ]);
   const boardLoading = agents.isLoading || signals.isLoading;
 
+  // Power-user keyboard shortcuts on Decision Desk (/tickers):
+  // - `b` / `B` opens the "Should I Buy Now?" BuyRealityCheckModal when available
+  // - `p` / `P` smoothly scrolls to #trade-discipline-planner
+  // Strictly ignored while typing in editable elements, holding Ctrl/Meta/Alt,
+  // during a `G` navigation chord, or when any modal/dialog is already open.
+  const lastGChordAtRef = useRef(0);
+  const canUseBuyCheckShortcut =
+    scope === "ticker" &&
+    !boardLoading &&
+    liveCards.length > 0 &&
+    normalizeTicker(visibleTicker).length > 0;
+  const canUseTradePlanShortcut = scope === "ticker" && !boardLoading;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    function handleDeskShortcutKeyDown(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.isComposing ||
+        event.repeat
+      ) {
+        return;
+      }
+
+      if (
+        isEditableShortcutTarget(event.target) ||
+        isEditableShortcutTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      if (buyCheckOpen || Boolean(document.querySelector('[role="dialog"]'))) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+
+      if (key === "escape") {
+        lastGChordAtRef.current = 0;
+        return;
+      }
+
+      if (key === "g" && !event.shiftKey) {
+        lastGChordAtRef.current = Date.now();
+        return;
+      }
+
+      const withinGChord =
+        lastGChordAtRef.current > 0 && Date.now() - lastGChordAtRef.current <= 950;
+      lastGChordAtRef.current = 0;
+      if (withinGChord) {
+        return;
+      }
+
+      if (key === "b" && canUseBuyCheckShortcut) {
+        event.preventDefault();
+        setBuyCheckOpen(true);
+        playDeskSound("tick");
+        return;
+      }
+
+      if (key === "p" && canUseTradePlanShortcut) {
+        if (scrollToDeskSection("trade-discipline-planner")) {
+          event.preventDefault();
+          playDeskSound("tick");
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleDeskShortcutKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleDeskShortcutKeyDown);
+    };
+  }, [buyCheckOpen, canUseBuyCheckShortcut, canUseTradePlanShortcut]);
+
   // (First-run guide removed — empty decision panels now render greyed-out
   // in place instead of a separate onboarding screen.)
 
@@ -4496,7 +4583,13 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             {boardLoading ? (
               <DecisionDeskLoading />
             ) : (
-              <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
+              <div
+                id="desk-verdict-hero"
+                className={cn(
+                  "scroll-mt-28",
+                  liveCards.length === 0 && "opacity-45 grayscale transition-opacity",
+                )}
+              >
                 <DecisionHero
                   ticker={visibleTicker}
                   mode={decisionMode}
@@ -4533,9 +4626,15 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               </div>
             )}
 
-            {/* 1-Click Decision Desk Quick-Jump Strip */}
+            {/* Sticky Single-Stock Section Quick-Jump Ribbon */}
             {!boardLoading && liveCards.length > 0 ? (
-              <DeskQuickJumpBar ticker={visibleTicker} />
+              <TickerDeskJumpBar
+                ticker={visibleTicker}
+                hasTradePlan={priceLevels.spotPrice != null}
+                hasDossier={!boardLoading}
+                leadCardId={snapshotLeadCard?.id ?? null}
+                onOpenBuyCheck={() => setBuyCheckOpen(true)}
+              />
             ) : null}
 
             {/* Spatial Price-Level Geometry directly beneath DecisionHero */}
@@ -4600,11 +4699,13 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
             {/* Stage 2 — On-demand Full Research Dossier & Audit Proof Ledger */}
             {!boardLoading ? (
-              <div id="research-dossier-panel" className="scroll-mt-24">
-                <FullResearchDossierPanel
-                  ticker={visibleTicker}
-                  hasStage1Cards={liveCards.length > 0}
-                />
+              <div id="full-research-dossier" className="scroll-mt-28">
+                <div id="research-dossier-panel" className="scroll-mt-28">
+                  <FullResearchDossierPanel
+                    ticker={visibleTicker}
+                    hasStage1Cards={liveCards.length > 0}
+                  />
+                </div>
               </div>
             ) : null}
 
@@ -4650,28 +4751,30 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                 title="Multi-horizon trajectory"
               />
             ) : null}
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <div className="al-eyebrow">Analyst lanes</div>
-                <h2 className="mt-1 text-xl">{agentItems.length} specialist lenses</h2>
+            <div id="desk-specialist-cards" className="scroll-mt-28 space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <div className="al-eyebrow">Analyst lanes</div>
+                  <h2 className="mt-1 text-xl">{agentItems.length} specialist lenses</h2>
+                </div>
+                <Link href="/agents" className="inline-flex items-center gap-1 text-sm font-semibold hover:underline" style={{ color: "var(--al-gold)" }}>
+                  Manage agents <ArrowRight className="size-4" aria-hidden />
+                </Link>
               </div>
-              <Link href="/agents" className="inline-flex items-center gap-1 text-sm font-semibold hover:underline" style={{ color: "var(--al-gold)" }}>
-                Manage agents <ArrowRight className="size-4" aria-hidden />
-              </Link>
-            </div>
-            <div className="grid gap-4 lg:grid-cols-2">
-              {agentItems.map((agent) => (
-                <AgentLane
-                  key={agent.id}
-                  agent={agent}
-                  card={byAgent.get(agent.id)}
-                  latestRun={runsByAgent.get(agent.id)}
-                  ticker={visibleTicker}
-                  loading={agents.isLoading || signals.isLoading}
-                  enabled={!disabledAgentIds.has(agent.id)}
-                  onToggleEnabled={() => toggleAgent(agent.id)}
-                />
-              ))}
+              <div className="grid gap-4 lg:grid-cols-2">
+                {agentItems.map((agent) => (
+                  <AgentLane
+                    key={agent.id}
+                    agent={agent}
+                    card={byAgent.get(agent.id)}
+                    latestRun={runsByAgent.get(agent.id)}
+                    ticker={visibleTicker}
+                    loading={agents.isLoading || signals.isLoading}
+                    enabled={!disabledAgentIds.has(agent.id)}
+                    onToggleEnabled={() => toggleAgent(agent.id)}
+                  />
+                ))}
+              </div>
             </div>
           </>
         ) : null}

@@ -144,7 +144,12 @@ interface ShortcutEntry {
   separator?: "/";
   title: string;
   detail: string;
-  scope: "Global" | "/ · /list · /signals" | "30s Blitz · HKT" | "30s Drawer";
+  scope:
+    | "Global"
+    | "/ · /list · /signals"
+    | "30s Blitz · HKT"
+    | "30s Drawer"
+    | "Decision Desk (/tickers)";
   accent?: boolean;
 }
 
@@ -207,6 +212,26 @@ const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
     detail:
       "Close any open drawer, modal, or clear keyboard focus, popover, or compare picks",
     scope: "Global",
+  },
+] as const;
+
+const DECISION_DESK_SHORTCUTS: readonly ShortcutEntry[] = [
+  {
+    id: "desk-buy-check",
+    keys: ["B"],
+    title: 'Open "Should I Buy Now?" Anti-FOMO check',
+    detail:
+      "Launch the 5-point Buy Reality Check modal (20d SMA chase, R:R, earnings, HKEX lot) on the active ticker",
+    scope: "Decision Desk (/tickers)",
+    accent: true,
+  },
+  {
+    id: "desk-trade-plan",
+    keys: ["P"],
+    title: "Jump to Sleep-Well Trade Plan",
+    detail:
+      "Smooth-scroll directly to the Sleep-Well Trade Plan & Position Sizer (#trade-discipline-planner)",
+    scope: "Decision Desk (/tickers)",
   },
 ] as const;
 
@@ -531,7 +556,56 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
             </div>
           </section>
 
-          {/* Section 2: Quick Navigation Chords (G then key) */}
+          {/* Section 2: Decision Desk (/tickers) Power-User Shortcuts */}
+          <section
+            aria-label="Decision Desk shortcuts"
+            data-testid="keyboard-shortcuts-decision-desk"
+            className="space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="al-eyebrow">Decision Desk (/tickers)</span>
+              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                Single-Stock Desk
+              </span>
+            </div>
+
+            <div
+              role="list"
+              aria-label="Decision Desk shortcuts"
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+            >
+              {DECISION_DESK_SHORTCUTS.map((entry) => (
+                <div
+                  key={entry.id}
+                  role="listitem"
+                  className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      {entry.scope}
+                    </span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                      {entry.keys.map((keyLabel) => (
+                        <KeyCap key={keyLabel} accent={entry.accent}>
+                          {keyLabel}
+                        </KeyCap>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                      {entry.title}
+                    </div>
+                    <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                      {entry.detail}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Section 3: Quick Navigation Chords (G then key) */}
           <section aria-label="Workspace navigation chords" className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="al-eyebrow">Quick Navigation Chords</span>

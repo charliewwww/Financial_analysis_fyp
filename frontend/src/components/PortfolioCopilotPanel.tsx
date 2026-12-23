@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
 import { PortfolioStressSimulator } from "@/components/PortfolioStressSimulator";
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
@@ -423,6 +424,19 @@ export function PortfolioCopilotPanel() {
         shares: row.shares,
         avgCost: row.avgCost,
         spotPrice: row.spotPrice,
+        stopPrice: armedStopByTicker.get(row.ticker) ?? row.stopPrice,
+      })),
+    [evaluation.rows, armedStopByTicker],
+  );
+
+  const exposureRows = useMemo(
+    () =>
+      evaluation.rows.map((row) => ({
+        ticker: row.ticker,
+        currency: row.currency,
+        marketValueUsd: row.marketValueUsd,
+        marketValueHkd: row.marketValueHkd,
+        unrealizedPnlPct: row.unrealizedPnlPct,
         stopPrice: armedStopByTicker.get(row.ticker) ?? row.stopPrice,
       })),
     [evaluation.rows, armedStopByTicker],
@@ -1583,6 +1597,20 @@ export function PortfolioCopilotPanel() {
           </>
         )}
       </section>
+
+      {/* Smart Portfolio Exposure & Concentration Guard + Privacy-Safe Health PNG Card */}
+      {!isEmpty && (
+        <PortfolioExposureCard
+          rows={exposureRows}
+          idleCashUsd={portfolio.idleCashUsd}
+          idleCashHkd={portfolio.idleCashHkd}
+          displayCurrency={displayCurrency}
+          fxRate={fxRate}
+          unrealizedPnlDisplay={totalPnlDisplay}
+          unrealizedPnlPct={evaluation.totalUnrealizedPnlPct}
+          overnightShock5Display={shock5Display}
+        />
+      )}
 
       {/* Interactive 60fps Portfolio Stress-Test & FX Shock Simulator */}
       {!isEmpty && (
