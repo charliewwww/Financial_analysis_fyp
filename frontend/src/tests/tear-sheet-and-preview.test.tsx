@@ -34,6 +34,11 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  clearPinnedTickers,
+  isTickerPinned,
+  readPinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   TRADE_JOURNAL_STORAGE_KEY,
   addTradeJournalEntry,
   clearTradeJournal,
@@ -282,6 +287,7 @@ function renderWithQuery(ui: React.ReactElement) {
 beforeEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   clearTradeJournal();
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
@@ -320,6 +326,7 @@ afterEach(() => {
   cleanup();
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   clearTradeJournal();
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
@@ -3045,5 +3052,511 @@ describe("InstantThesisPulseModal Next Unreviewed queue accelerator & hotkey U",
     } finally {
       soundSpy.mockRestore();
     }
+  });
+});
+
+// ── 11. InstantThesisPulseModal P (Pin) & B (Buy Check) Accelerators (Cycle 130B) ──
+
+describe("InstantThesisPulseModal P (Pin) & B (Buy Check) keyboard accelerators & desktop keycap hints", () => {
+  it("toggles pinned-tickers-store for active US ticker NVDA on p / P, updates pulse-pin-btn aria-pressed & tooltip, prevents default, and fires tick audio", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD, NVDA_RISK_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      const pinBtn = within(drawer).getByTestId("pulse-pin-btn");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("title", "Pin NVDA to Stalk (P)");
+      expect(isTickerPinned("NVDA")).toBe(false);
+
+      // Lowercase 'p' pins NVDA
+      const pinEvent = new KeyboardEvent("keydown", {
+        key: "p",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        document.dispatchEvent(pinEvent);
+      });
+      expect(pinEvent.defaultPrevented).toBe(true);
+      expect(isTickerPinned("NVDA")).toBe(true);
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn).toHaveAttribute("title", "Unpin NVDA from Stalk (P)");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Uppercase 'P' unpins NVDA
+      const unpinEvent = new KeyboardEvent("keydown", {
+        key: "P",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        document.dispatchEvent(unpinEvent);
+      });
+      expect(unpinEvent.defaultPrevented).toBe(true);
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(readPinnedTickers()).toEqual([]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn).toHaveAttribute("title", "Pin NVDA to Stalk (P)");
+      expect(soundSpy).toHaveBeenCalledTimes(2);
+      expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("toggles pinned-tickers-store cleanly for active HKEX ticker 0700.HK on p / P and fires tick audio", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="0700.HK"
+          cards={[HK_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      const pinBtn = within(drawer).getByTestId("pulse-pin-btn");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("title", "Pin 0700.HK to Stalk (P)");
+
+      fireEvent.keyDown(document, { key: "P" });
+      expect(isTickerPinned("0700.HK")).toBe(true);
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("title", "Unpin 0700.HK from Stalk (P)");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      soundSpy.mockClear();
+      fireEvent.keyDown(document, { key: "p" });
+      expect(isTickerPinned("0700.HK")).toBe(false);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("opens BuyRealityCheckModal on b / B when spot is available, prevents default, and fires tick audio for both US & HKEX", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const nvdaView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await screen.findByTestId("instant-brief-drawer");
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+
+      // Lowercase 'b' opens BuyRealityCheckModal for US ticker NVDA
+      const openEvent = new KeyboardEvent("keydown", {
+        key: "b",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        document.dispatchEvent(openEvent);
+      });
+      expect(openEvent.defaultPrevented).toBe(true);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const nvdaModal = await screen.findByTestId("buy-reality-check-modal");
+      expect(nvdaModal).toBeInTheDocument();
+      expect(
+        within(nvdaModal).getByTestId("buy-check-pullback-strip"),
+      ).toHaveTextContent("Spot $196.40");
+      nvdaView.unmount();
+
+      // Uppercase 'B' opens BuyRealityCheckModal for HKEX ticker 0700.HK
+      soundSpy.mockClear();
+      const hkView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="0700.HK"
+          cards={[HK_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await screen.findByTestId("instant-brief-drawer");
+      fireEvent.keyDown(document, { key: "B" });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const hkModal = await screen.findByTestId("buy-reality-check-modal");
+      expect(hkModal).toBeInTheDocument();
+      expect(
+        within(hkModal).getByTestId("buy-check-pullback-strip"),
+      ).toHaveTextContent("Spot HK$520.00");
+      hkView.unmount();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("safely no-ops on b / B when spot is missing (null) without opening BuyRealityCheckModal or firing audio", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const bareCard: SignalCard = {
+      ...HK_CARD,
+      id: 13001,
+      ticker: "0700.HK",
+      key_risk: "Regulatory overhang.",
+      numerical_claims: [],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(null);
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="0700.HK"
+          cards={[bareCard]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      await waitFor(() => {
+        expect(mockFetchSignalCard).toHaveBeenCalledWith(13001);
+      });
+      expect(
+        within(drawer).queryByTestId("pulse-buy-check-btn"),
+      ).not.toBeInTheDocument();
+
+      const lowerEvent = new KeyboardEvent("keydown", {
+        key: "b",
+        bubbles: true,
+        cancelable: true,
+      });
+      const upperEvent = new KeyboardEvent("keydown", {
+        key: "B",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        document.dispatchEvent(lowerEvent);
+        document.dispatchEvent(upperEvent);
+      });
+
+      expect(lowerEvent.defaultPrevented).toBe(false);
+      expect(upperEvent.defaultPrevented).toBe(false);
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(soundSpy).not.toHaveBeenCalled();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("never hijacks P, B, R, or U while noteEditorOpen is true (both focused in pulse-note-input and with focus on Save button)", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const onToggleReviewed = vi.fn();
+    const onNavigateTicker = vi.fn();
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD, HK_CARD]}
+          tickerQueue={["NVDA", "0700.HK"]}
+          reviewedTickers={new Set()}
+          onToggleReviewed={onToggleReviewed}
+          onNavigateTicker={onNavigateTicker}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      fireEvent.click(within(drawer).getByTestId("pulse-note-toggle"));
+      const noteInput = within(drawer).getByTestId("pulse-note-input");
+      noteInput.focus();
+      soundSpy.mockClear();
+
+      // Typing p, P, b, B, r, R, u, U inside pulse-note-input must NEVER hijack typing
+      for (const key of ["p", "P", "b", "B", "r", "R", "u", "U"]) {
+        fireEvent.keyDown(noteInput, { key });
+      }
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(onToggleReviewed).not.toHaveBeenCalled();
+      expect(onNavigateTicker).not.toHaveBeenCalled();
+      expect(soundSpy).not.toHaveBeenCalled();
+
+      // Even if focus moves to the Save button while noteEditorOpen stays true, P/B/R/U remain paused
+      const saveBtn = within(drawer).getByTestId("pulse-note-save-btn");
+      saveBtn.focus();
+      for (const key of ["p", "P", "b", "B", "r", "R", "u", "U"]) {
+        fireEvent.keyDown(document, { key });
+      }
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(onToggleReviewed).not.toHaveBeenCalled();
+      expect(onNavigateTicker).not.toHaveBeenCalled();
+      expect(soundSpy).not.toHaveBeenCalled();
+
+      // Escape closes ONLY the inline note editor first, restoring P/B afterward
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(
+        within(drawer).queryByTestId("pulse-note-editor"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.keyDown(document, { key: "p" });
+      expect(isTickerPinned("NVDA")).toBe(true);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("ignores P and B when focus or event target is a textarea, input, select, or contentEditable element", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithQuery(
+        <div>
+          <textarea data-testid="ext-textarea" aria-label="External notes" />
+          <input data-testid="ext-input" aria-label="External search" />
+          <select data-testid="ext-select" aria-label="External filter">
+            <option value="us">US</option>
+          </select>
+          <div
+            data-testid="ext-contenteditable"
+            contentEditable="true"
+            suppressContentEditableWarning
+          >
+            Editable
+          </div>
+          <InstantThesisPulseModal
+            ticker="NVDA"
+            cards={[NVDA_CARD]}
+            onClose={vi.fn()}
+          />
+        </div>,
+      );
+
+      await screen.findByTestId("instant-brief-drawer");
+
+      const editableTargets = [
+        screen.getByTestId("ext-textarea"),
+        screen.getByTestId("ext-input"),
+        screen.getByTestId("ext-select"),
+        screen.getByTestId("ext-contenteditable"),
+      ];
+
+      for (const el of editableTargets) {
+        el.focus();
+        fireEvent.keyDown(el, { key: "p" });
+        fireEvent.keyDown(el, { key: "P" });
+        fireEvent.keyDown(el, { key: "b" });
+        fireEvent.keyDown(el, { key: "B" });
+      }
+
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(soundSpy).not.toHaveBeenCalled();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("ignores P and B when ctrlKey, metaKey, or altKey modifiers are held", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await screen.findByTestId("instant-brief-drawer");
+
+      const modifiedCombos: Array<KeyboardEventInit> = [
+        { key: "p", ctrlKey: true },
+        { key: "P", metaKey: true },
+        { key: "p", altKey: true },
+        { key: "b", ctrlKey: true },
+        { key: "B", metaKey: true },
+        { key: "b", altKey: true },
+      ];
+
+      for (const combo of modifiedCombos) {
+        const evt = new KeyboardEvent("keydown", {
+          ...combo,
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          document.dispatchEvent(evt);
+        });
+        expect(evt.defaultPrevented).toBe(false);
+      }
+
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+      expect(soundSpy).not.toHaveBeenCalled();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("blocks P (and duplicate B) while BuyRealityCheckModal is open so shortcuts never fire behind the modal, then resumes after Escape", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      expect(isTickerPinned("NVDA")).toBe(false);
+
+      // Open BuyRealityCheckModal via B
+      fireEvent.keyDown(document, { key: "b" });
+      expect(
+        await screen.findByTestId("buy-reality-check-modal"),
+      ).toBeInTheDocument();
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      soundSpy.mockClear();
+
+      // Pressing p / P / b / B while BuyRealityCheckModal is open must NOT pin or fire sounds behind it
+      fireEvent.keyDown(document, { key: "p" });
+      fireEvent.keyDown(document, { key: "P" });
+      fireEvent.keyDown(document, { key: "b" });
+      fireEvent.keyDown(document, { key: "B" });
+
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(within(drawer).getByTestId("pulse-pin-btn")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      expect(soundSpy).not.toHaveBeenCalled();
+
+      // Escape closes ONLY BuyRealityCheckModal; afterward P pins NVDA immediately
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("buy-reality-check-modal"),
+        ).not.toBeInTheDocument();
+      });
+
+      fireEvent.keyDown(document, { key: "P" });
+      expect(isTickerPinned("NVDA")).toBe(true);
+      expect(within(drawer).getByTestId("pulse-pin-btn")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders desktop-only pulse-pin-kbd (P) and pulse-buy-check-kbd (B) with hidden sm:inline-flex, updated tooltips, mobile-safe classes, zero .al-glass/backdrop-blur on drawer/buttons, and preserves ←/→/R/U/Esc", async () => {
+    const onToggleReviewed = vi.fn();
+    const onNavigateTicker = vi.fn();
+    const onClose = vi.fn();
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD, HK_CARD]}
+        tickerQueue={["NVDA", "0700.HK"]}
+        reviewedTickers={new Set()}
+        onToggleReviewed={onToggleReviewed}
+        onNavigateTicker={onNavigateTicker}
+        onClose={onClose}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(drawer.className).not.toContain("al-glass");
+    expect(drawer.className).not.toContain("backdrop-blur");
+    expect(drawer.innerHTML).not.toContain("al-glass");
+    expect(drawer.innerHTML).not.toContain("backdrop-blur");
+
+    const pinBtn = within(drawer).getByTestId("pulse-pin-btn");
+    expect(pinBtn).toHaveAttribute("title", "Pin NVDA to Stalk (P)");
+    expect(pinBtn.className).toContain("min-w-0");
+    expect(pinBtn.className).toContain("max-w-full");
+    expect(pinBtn.className).not.toContain("al-glass");
+    expect(pinBtn.className).not.toContain("backdrop-blur");
+
+    const pinKbd = within(pinBtn).getByTestId("pulse-pin-kbd");
+    expect(pinKbd.tagName).toBe("KBD");
+    expect(pinKbd).toHaveTextContent("P");
+    expect(pinKbd.className).toContain("hidden sm:inline-flex");
+    expect(pinKbd.className).not.toContain("al-glass");
+
+    const buyCheckBtn = within(drawer).getByTestId("pulse-buy-check-btn");
+    expect(buyCheckBtn).toHaveAttribute(
+      "title",
+      "Run 5-check Anti-FOMO Buy Check for NVDA (B)",
+    );
+    expect(buyCheckBtn.className).toContain("min-w-0");
+    expect(buyCheckBtn.className).toContain("max-w-full");
+    expect(buyCheckBtn.className).not.toContain("al-glass");
+    expect(buyCheckBtn.className).not.toContain("backdrop-blur");
+
+    const buyCheckKbd = within(buyCheckBtn).getByTestId("pulse-buy-check-kbd");
+    expect(buyCheckKbd.tagName).toBe("KBD");
+    expect(buyCheckKbd).toHaveTextContent("B");
+    expect(buyCheckKbd.className).toContain("hidden sm:inline-flex");
+    expect(buyCheckKbd.className).not.toContain("al-glass");
+
+    // Existing ← / → / R / U / Esc shortcuts continue working cleanly
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(onNavigateTicker).toHaveBeenCalledWith("0700.HK");
+
+    onNavigateTicker.mockClear();
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    expect(onNavigateTicker).toHaveBeenCalledWith("0700.HK");
+
+    onNavigateTicker.mockClear();
+    fireEvent.keyDown(document, { key: "r" });
+    expect(onToggleReviewed).toHaveBeenCalledWith("NVDA");
+    expect(onNavigateTicker).toHaveBeenCalledWith("0700.HK");
+
+    onToggleReviewed.mockClear();
+    onNavigateTicker.mockClear();
+    fireEvent.keyDown(document, { key: "u" });
+    expect(onToggleReviewed).toHaveBeenCalledWith("NVDA");
+    expect(onNavigateTicker).toHaveBeenCalledWith("0700.HK");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

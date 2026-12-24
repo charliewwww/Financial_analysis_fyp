@@ -1678,3 +1678,369 @@ describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts doc
     expect(container.querySelector(".al-glass")).toBeNull();
   });
 });
+
+// ── 8. Cycle 130 Track 130A: CommandPalette Desk Audio Action & Personal Quick-Filter Chips ──
+
+describe("Cycle 130A: CommandPalette Desk Audio action & Personal Quick-Filter Chips bar", () => {
+  it("keeps cmdk-quick-chips hidden on a clean empty workspace (0 alerts & 0 notes) and hides it immediately while typing a query", () => {
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // 0 alerts & 0 notes -> zero extra chips strip on empty workspace
+    expect(within(dialog).queryByTestId("cmdk-quick-chips")).not.toBeInTheDocument();
+
+    // Arm 1 alert -> chips bar appears on empty query
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "NVDA:stop",
+        ticker: "NVDA",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 175.0,
+        direction: "below",
+        currencyPrefix: "$",
+      });
+    });
+    expect(within(dialog).getByTestId("cmdk-quick-chips")).toBeInTheDocument();
+
+    // Typing any non-empty query hides the chips strip
+    fireEvent.change(input, { target: { value: "NVDA" } });
+    expect(within(dialog).queryByTestId("cmdk-quick-chips")).not.toBeInTheDocument();
+
+    // Clearing the query back to empty restores the chips strip cleanly
+    fireEvent.change(input, { target: { value: "" } });
+    expect(within(dialog).getByTestId("cmdk-quick-chips")).toBeInTheDocument();
+  });
+
+  it("shows cmdk-chip-alerts with accurate count when alerts are armed, and clicking populates 'alert', plays tick, refocuses input, and surfaces YOUR ARMED ALERTS live", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 318.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    upsertSingleLevelAlert({
+      id: "NVDA:target",
+      ticker: "NVDA",
+      kind: "target",
+      label: "1R Target",
+      price: 215.0,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    const chipsBar = within(dialog).getByTestId("cmdk-quick-chips");
+    const alertsChip = within(chipsBar).getByTestId("cmdk-chip-alerts");
+    expect(alertsChip).toHaveTextContent("Alerts (2)");
+    expect(within(chipsBar).queryByTestId("cmdk-chip-notes")).not.toBeInTheDocument();
+    expect(within(chipsBar).getByTestId("cmdk-chip-audio")).toBeInTheDocument();
+
+    soundSpy.mockClear();
+    fireEvent.click(alertsChip);
+
+    expect(input).toHaveValue("alert");
+    expect(document.activeElement).toBe(input);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(within(dialog).queryByTestId("cmdk-quick-chips")).not.toBeInTheDocument();
+
+    const alertsSection = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(alertsSection).toHaveTextContent("YOUR ARMED ALERTS");
+    const rows = within(alertsSection).getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveAttribute("aria-selected", "true");
+    expect(within(alertsSection).getByTestId("cmdk-alert-row-0700.HK:stop")).toBeInTheDocument();
+    expect(within(alertsSection).getByTestId("cmdk-alert-row-NVDA:target")).toBeInTheDocument();
+  });
+
+  it("shows cmdk-chip-notes with accurate count when notes exist, and clicking populates 'note', plays tick, refocuses input, and surfaces YOUR NOTES live", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    saveTickerNote("NVDA", "Wait for 20d SMA pullback below $185", new Date("2026-12-22T10:00:00Z"));
+    saveTickerNote("0700.HK", "Core compounder hold into buyback", new Date("2026-12-23T10:00:00Z"));
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    const chipsBar = within(dialog).getByTestId("cmdk-quick-chips");
+    const notesChip = within(chipsBar).getByTestId("cmdk-chip-notes");
+    expect(notesChip).toHaveTextContent("Notes (2)");
+    expect(within(chipsBar).queryByTestId("cmdk-chip-alerts")).not.toBeInTheDocument();
+    expect(within(chipsBar).getByTestId("cmdk-chip-audio")).toBeInTheDocument();
+
+    soundSpy.mockClear();
+    fireEvent.click(notesChip);
+
+    expect(input).toHaveValue("note");
+    expect(document.activeElement).toBe(input);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(within(dialog).queryByTestId("cmdk-quick-chips")).not.toBeInTheDocument();
+
+    const notesGroup = within(dialog).getByTestId("cmdk-notes-group");
+    expect(notesGroup).toHaveTextContent("YOUR NOTES");
+    const rows = within(notesGroup).getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveAttribute("aria-selected", "true");
+    expect(within(notesGroup).getByTestId("cmdk-note-0700.HK")).toBeInTheDocument();
+    expect(within(notesGroup).getByTestId("cmdk-note-NVDA")).toBeInTheDocument();
+  });
+
+  it("renders both Alerts and Notes chips reactively with live counts and hides the strip once both stores are cleared", () => {
+    upsertSingleLevelAlert({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 175.0,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    saveTickerNote("NVDA", "Watch CoWoS supply");
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+
+    expect(within(dialog).getByTestId("cmdk-chip-alerts")).toHaveTextContent("Alerts (1)");
+    expect(within(dialog).getByTestId("cmdk-chip-notes")).toHaveTextContent("Notes (1)");
+
+    // Reactive updates while palette stays open
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "0700.HK:target",
+        ticker: "0700.HK",
+        kind: "target",
+        label: "2R Target",
+        price: 450.0,
+        direction: "above",
+        currencyPrefix: "HK$",
+      });
+      saveTickerNote("0700.HK", "Track Southbound flows");
+    });
+
+    expect(within(dialog).getByTestId("cmdk-chip-alerts")).toHaveTextContent("Alerts (2)");
+    expect(within(dialog).getByTestId("cmdk-chip-notes")).toHaveTextContent("Notes (2)");
+
+    // Clearing both stores removes cmdk-quick-chips completely
+    act(() => {
+      clearAllLevelAlerts();
+      clearTickerNotes();
+    });
+
+    expect(within(dialog).queryByTestId("cmdk-quick-chips")).not.toBeInTheDocument();
+  });
+
+  it("toggles desk-audio inline via cmdk-chip-audio without closing the palette, applying brushed-gold active styling and updating aria-pressed", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    upsertSingleLevelAlert({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 175.0,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+
+    const audioChip = within(dialog).getByTestId("cmdk-chip-audio");
+    expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+    expect(audioChip).toHaveAttribute("aria-pressed", "false");
+    expect(audioChip).toHaveTextContent("Audio: Muted");
+    expect(audioChip.className).not.toContain("bg-[#fef9eb]");
+
+    // Toggle ON -> stays open, plays tick, applies brushed-gold active styling, syncs action item
+    soundSpy.mockClear();
+    fireEvent.click(audioChip);
+
+    expect(screen.getByRole("dialog", { name: /command palette/i })).toBeInTheDocument();
+    expect(deskAudio.isDeskSoundEnabled()).toBe(true);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(audioChip).toHaveAttribute("aria-pressed", "true");
+    expect(audioChip).toHaveTextContent("Audio: On");
+    expect(audioChip.className).toContain("border-[var(--al-gold)]");
+    expect(audioChip.className).toContain("bg-[#fef9eb]");
+    expect(audioChip.className).toContain("text-[#7c5a00]");
+    expect(audioChip.className).toContain("dark:bg-[#241d0c]");
+    expect(audioChip.className).toContain("dark:text-[#f5d57a]");
+    expect(within(dialog).getByTestId("action-toggle-audio")).toHaveTextContent(
+      "Mute Desk Audio Cues",
+    );
+
+    // Toggle OFF -> stays open, does NOT play tick, reverts aria-pressed & neutral styling
+    soundSpy.mockClear();
+    fireEvent.click(audioChip);
+
+    expect(screen.getByRole("dialog", { name: /command palette/i })).toBeInTheDocument();
+    expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(audioChip).toHaveAttribute("aria-pressed", "false");
+    expect(audioChip).toHaveTextContent("Audio: Muted");
+    expect(audioChip.className).not.toContain("bg-[#fef9eb]");
+    expect(within(dialog).getByTestId("action-toggle-audio")).toHaveTextContent(
+      "Enable Desk Audio Cues",
+    );
+  });
+
+  it("surfaces action-toggle-audio on bilingual queries (sound, audio, mute, unmute, chime, tactile, 音效, 靜音, 聲音) with zero bogus Analyze rows", () => {
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    const terms = [
+      "sound",
+      "SOUND",
+      "audio",
+      "AUDIO",
+      "mute",
+      "unmute",
+      "chime",
+      "tactile",
+      "音效",
+      "靜音",
+      "聲音",
+    ];
+
+    for (const term of terms) {
+      fireEvent.change(input, { target: { value: term } });
+      const audioOpt = within(dialog).getByTestId("action-toggle-audio");
+      expect(audioOpt).toHaveTextContent("Enable Desk Audio Cues");
+      expect(audioOpt).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  it("executes action-toggle-audio via click and Enter to toggle desk audio, play tick only when enabling, and close the palette cleanly", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    renderWithProviders(<CommandPalette />);
+    const openTrigger = screen.getByRole("button", { name: /open command palette/i });
+
+    // 1. Search "音效" and click -> enables desk audio, plays tick, closes palette
+    fireEvent.click(openTrigger);
+    let dialog = screen.getByRole("dialog", { name: /command palette/i });
+    let input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    fireEvent.change(input, { target: { value: "音效" } });
+    const enableOpt = within(dialog).getByTestId("action-toggle-audio");
+    expect(enableOpt).toHaveTextContent("Enable Desk Audio Cues");
+    expect(enableOpt).toHaveTextContent(
+      "Currently muted — turn on subtle tactile cues",
+    );
+    expect(enableOpt).toHaveTextContent("Muted → On");
+
+    soundSpy.mockClear();
+    fireEvent.click(enableOpt);
+    expect(deskAudio.isDeskSoundEnabled()).toBe(true);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      screen.queryByRole("dialog", { name: /command palette/i }),
+    ).not.toBeInTheDocument();
+
+    // 2. Reopen, search "靜音", press Enter -> mutes desk audio without playing tick, closes palette
+    fireEvent.click(openTrigger);
+    dialog = screen.getByRole("dialog", { name: /command palette/i });
+    input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    fireEvent.change(input, { target: { value: "靜音" } });
+    const muteOpt = within(dialog).getByTestId("action-toggle-audio");
+    expect(muteOpt).toHaveTextContent("Mute Desk Audio Cues");
+    expect(muteOpt).toHaveTextContent("Subtle Web Audio feedback is active");
+    expect(muteOpt).toHaveTextContent("On → Mute");
+    expect(muteOpt).toHaveAttribute("aria-selected", "true");
+
+    soundSpy.mockClear();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("dialog", { name: /command palette/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("synchronizes action-toggle-audio reactively when desk audio preference changes outside the palette", () => {
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+
+    expect(within(dialog).getByTestId("action-toggle-audio")).toHaveTextContent(
+      "Enable Desk Audio Cues",
+    );
+
+    act(() => {
+      deskAudio.setDeskSoundEnabled(true);
+    });
+    expect(within(dialog).getByTestId("action-toggle-audio")).toHaveTextContent(
+      "Mute Desk Audio Cues",
+    );
+    expect(within(dialog).getByTestId("action-toggle-audio")).toHaveTextContent(
+      "Subtle Web Audio feedback is active",
+    );
+
+    act(() => {
+      deskAudio.setDeskSoundEnabled(false);
+    });
+    expect(within(dialog).getByTestId("action-toggle-audio")).toHaveTextContent(
+      "Enable Desk Audio Cues",
+    );
+  });
+
+  it("enforces solid opaque surfaces (zero .al-glass / zero backdrop-blur), mobile-safe wrapping, and zero duplicate checkmarks on cmdk-quick-chips", () => {
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 318.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    saveTickerNote("NVDA", "Hold core position into Blackwell ramp");
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const chipsBar = within(dialog).getByTestId("cmdk-quick-chips");
+
+    expect(chipsBar).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
+    expect(chipsBar.className).toContain("bg-slate-50");
+    expect(chipsBar.className).toContain("dark:bg-[#0f172a]");
+    expect(chipsBar.querySelector(".al-glass")).toBeNull();
+
+    const allChipNodes = [chipsBar, ...Array.from(chipsBar.querySelectorAll("*"))];
+    for (const node of allChipNodes) {
+      const cls = node.getAttribute("class") ?? "";
+      expect(cls).not.toContain("al-glass");
+      expect(cls).not.toContain("backdrop-blur");
+    }
+
+    for (const btn of within(chipsBar).getAllByRole("button")) {
+      expect(btn.className).toContain("min-w-0");
+      expect(btn.className).toContain("max-w-full");
+      expect(btn.textContent ?? "").not.toContain("✓");
+    }
+  });
+});

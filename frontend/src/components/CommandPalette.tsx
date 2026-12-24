@@ -9,6 +9,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Bell,
+  BellRing,
   BookOpen,
   Briefcase,
   Calculator,
@@ -37,6 +38,8 @@ import {
   TrendingDown,
   TrendingUp,
   Users,
+  Volume2,
+  VolumeX,
   Workflow,
   X,
   type LucideIcon,
@@ -48,7 +51,11 @@ import {
   seedGuidedHkUsDemoWorkspace,
   useGuidedDemoActive,
 } from "@/lib/demo-workspace-seed";
-import { playDeskSound } from "@/lib/desk-audio";
+import {
+  playDeskSound,
+  toggleDeskSound,
+  useDeskSoundEnabled,
+} from "@/lib/desk-audio";
 import {
   useLevelAlerts,
   type LevelAlertKind,
@@ -90,6 +97,7 @@ type CommandGroupId =
 type PaletteActionId =
   | "switch-market"
   | "toggle-theme"
+  | "toggle-audio"
   | "start-guided-demo"
   | "reset-guided-demo";
 
@@ -1664,6 +1672,44 @@ function pinnedTickerToCommandItem(ticker: string): LinkCommandItem {
   };
 }
 
+function matchesTokenWithAsciiWordStart(
+  haystack: string,
+  token: string,
+): boolean {
+  if (!token) return true;
+  if (/[^\x00-\x7F]/.test(token)) {
+    return haystack.includes(token);
+  }
+  let idx = haystack.indexOf(token);
+  while (idx !== -1) {
+    if (idx === 0 || !/[a-z0-9]/.test(haystack[idx - 1])) {
+      return true;
+    }
+    idx = haystack.indexOf(token, idx + 1);
+  }
+  return false;
+}
+
+function matchesWorkflowQuery(
+  item: CommandItem,
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedQuery) return true;
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const haystack = [
+    item.label,
+    item.subtitle ?? "",
+    item.badge ?? "",
+    ...item.keywords,
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  return tokens.every((token) =>
+    matchesTokenWithAsciiWordStart(haystack, token),
+  );
+}
+
 function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true;
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
@@ -1731,6 +1777,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const tickerNotes = useTickerNotes();
   const levelAlerts = useLevelAlerts();
   const guidedDemoActive = useGuidedDemoActive();
+  const soundOn = useDeskSoundEnabled();
+  const savedNotesCount = Object.keys(tickerNotes).length;
   const theme = React.useSyncExternalStore(
     subscribeTheme,
     getThemeSnapshot,
@@ -1861,6 +1909,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         playDeskSound("tick");
         toggleTheme();
         closePalette();
+      } else if (action === "toggle-audio") {
+        const next = toggleDeskSound();
+        if (next) playDeskSound("tick");
+        closePalette();
       } else if (action === "start-guided-demo") {
         seedGuidedHkUsDemoWorkspace();
         playDeskSound("complete");
@@ -1929,6 +1981,32 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         keywords: ["theme", "dark", "light", "mode", "appearance", "toggle"],
         icon: isDark ? Sun : Moon,
         action: "toggle-theme",
+      },
+      {
+        id: "action-toggle-audio",
+        kind: "action",
+        group: "actions",
+        label: soundOn ? "Mute Desk Audio Cues" : "Enable Desk Audio Cues",
+        subtitle: soundOn
+          ? "Subtle Web Audio feedback is active"
+          : "Currently muted — turn on subtle tactile cues",
+        badge: soundOn ? "On → Mute" : "Muted → On",
+        testId: "action-toggle-audio",
+        keywords: [
+          "sound",
+          "audio",
+          "mute",
+          "unmute",
+          "chime",
+          "tactile",
+          "音效",
+          "靜音",
+          "聲音",
+          "静音",
+          "声音",
+        ],
+        icon: soundOn ? VolumeX : Volume2,
+        action: "toggle-audio",
       },
       {
         id: "action-watchlist",
@@ -2024,7 +2102,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     ];
 
     return [...workspaceEntries, ...tickerEntries, ...actionEntries];
-  }, [market, isDark]);
+  }, [market, isDark, soundOn]);
 
   const recentCommandItems = React.useMemo<LinkCommandItem[]>(() => {
     if (query.trim() !== "" || recentItems.length === 0) return [];
@@ -2185,7 +2263,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       kind: "link" as const,
       group: "workflows" as const,
     }))
-      .filter((item) => matchesQuery(item, normalized))
+      .filter((item) => matchesWorkflowQuery(item, normalized))
       .sort((a, b) => matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized));
 
     const workflowHrefs = new Set<string>();
@@ -2501,6 +2579,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   };
 
   const activeItemId = clampedIndex >= 0 ? orderedItems[clampedIndex]?.id : undefined;
+  const showQuickChips =
+    query.trim() === "" && (levelAlerts.length > 0 || savedNotesCount > 0);
 
   return (
     <>
@@ -2621,6 +2701,88 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                   ESC
                 </button>
               </div>
+
+              {/* Contextual Personal Quick-Filter Chips Bar (empty query + armed alerts or saved notes only) */}
+              {showQuickChips && (
+                <div
+                  data-testid="cmdk-quick-chips"
+                  role="toolbar"
+                  aria-label="Quick desk filters"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-slate-700 dark:bg-[#0f172a]"
+                >
+                  {levelAlerts.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="cmdk-chip-alerts"
+                      onClick={() => {
+                        setQuery("alert");
+                        setActiveIndex(0);
+                        playDeskSound("tick");
+                        inputRef.current?.focus();
+                      }}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
+                        "transition-colors duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+                        "dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                      )}
+                    >
+                      <BellRing className="size-3 shrink-0 text-[var(--al-gold)]" aria-hidden />
+                      <span>Alerts ({levelAlerts.length})</span>
+                    </button>
+                  )}
+
+                  {savedNotesCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="cmdk-chip-notes"
+                      onClick={() => {
+                        setQuery("note");
+                        setActiveIndex(0);
+                        playDeskSound("tick");
+                        inputRef.current?.focus();
+                      }}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
+                        "transition-colors duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+                        "dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                      )}
+                    >
+                      <NotebookPen className="size-3 shrink-0 text-[var(--al-gold)]" aria-hidden />
+                      <span>Notes ({savedNotesCount})</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="cmdk-chip-audio"
+                    aria-pressed={soundOn}
+                    title={soundOn ? "Mute desk audio cues" : "Enable desk audio cues"}
+                    onClick={() => {
+                      const next = toggleDeskSound();
+                      if (next) playDeskSound("tick");
+                    }}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none sm:ml-auto",
+                      "transition-colors duration-150 active:scale-[0.985]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      soundOn
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-slate-200 bg-white text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:border-[var(--al-gold)]/55 dark:hover:text-slate-100",
+                    )}
+                  >
+                    {soundOn ? (
+                      <Volume2 className="size-3 shrink-0" aria-hidden />
+                    ) : (
+                      <VolumeX className="size-3 shrink-0" aria-hidden />
+                    )}
+                    <span>{soundOn ? "Audio: On" : "Audio: Muted"}</span>
+                  </button>
+                </div>
+              )}
 
               {/* Results list */}
               <div

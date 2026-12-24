@@ -1893,81 +1893,6 @@ export function InstantThesisPulseModal({
     noteInputRef.current?.focus();
   }, [noteEditorOpen]);
 
-  // Wire Escape + ArrowLeft/ArrowRight + R + U shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
-  React.useEffect(() => {
-    if (!open || buyCheckOpen) return;
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (noteEditorOpen) {
-          setNoteEditorState(null);
-          noteToggleRef.current?.focus();
-          return;
-        }
-        handleClose();
-        return;
-      }
-
-      if (event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-
-      const target = event.target as Element | null;
-      if (
-        isEditableKeyboardTarget(target) ||
-        isEditableKeyboardTarget(document.activeElement)
-      ) {
-        return;
-      }
-
-      if ((event.key === "r" || event.key === "R") && onToggleReviewed) {
-        event.preventDefault();
-        handleReviewShortcut();
-        return;
-      }
-
-      if (
-        (event.key === "u" || event.key === "U") &&
-        hasMultiTickerQueue &&
-        nextUnreviewedTicker !== null
-      ) {
-        event.preventDefault();
-        handleNextUnreviewed();
-        return;
-      }
-
-      if (!canStep) {
-        return;
-      }
-
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        handleStep(-1);
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault();
-        handleStep(1);
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [
-    open,
-    buyCheckOpen,
-    noteEditorOpen,
-    handleClose,
-    canStep,
-    handleStep,
-    onToggleReviewed,
-    handleReviewShortcut,
-    hasMultiTickerQueue,
-    nextUnreviewedTicker,
-    handleNextUnreviewed,
-  ]);
-
   const brief = React.useMemo(() => {
     if (!normalizedTicker) return null;
 
@@ -2262,6 +2187,119 @@ export function InstantThesisPulseModal({
     if (!normalizedTicker || telemetryPool.length === 0) return null;
     return buildBriefPriceLevels(telemetryPool, normalizedTicker);
   }, [telemetryPool, normalizedTicker]);
+
+  const hasBuyCheckSpot = priceLevels?.spot != null;
+
+  const handleTogglePin = React.useCallback(() => {
+    if (!normalizedTicker) return;
+    togglePinnedTicker(normalizedTicker);
+    playDeskSound("tick");
+  }, [normalizedTicker]);
+
+  const handleOpenBuyCheck = React.useCallback(() => {
+    if (!normalizedTicker || !hasBuyCheckSpot) return;
+    setBuyCheckTicker(normalizedTicker);
+    playDeskSound("tick");
+  }, [normalizedTicker, hasBuyCheckSpot]);
+
+  // Wire Escape + ArrowLeft/ArrowRight + R + U + P + B shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
+  React.useEffect(() => {
+    if (!open || buyCheckOpen) return;
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (noteEditorOpen) {
+          setNoteEditorState(null);
+          noteToggleRef.current?.focus();
+          return;
+        }
+        handleClose();
+        return;
+      }
+
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      if (noteEditorOpen) {
+        return;
+      }
+
+      const target = event.target as Element | null;
+      if (
+        isEditableKeyboardTarget(target) ||
+        isEditableKeyboardTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      if ((event.key === "p" || event.key === "P") && normalizedTicker) {
+        event.preventDefault();
+        handleTogglePin();
+        return;
+      }
+
+      if (
+        (event.key === "b" || event.key === "B") &&
+        normalizedTicker &&
+        hasBuyCheckSpot
+      ) {
+        event.preventDefault();
+        handleOpenBuyCheck();
+        return;
+      }
+
+      if ((event.key === "r" || event.key === "R") && onToggleReviewed) {
+        event.preventDefault();
+        handleReviewShortcut();
+        return;
+      }
+
+      if (
+        (event.key === "u" || event.key === "U") &&
+        hasMultiTickerQueue &&
+        nextUnreviewedTicker !== null
+      ) {
+        event.preventDefault();
+        handleNextUnreviewed();
+        return;
+      }
+
+      if (!canStep) {
+        return;
+      }
+
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleStep(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        handleStep(1);
+      }
+    }
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    open,
+    buyCheckOpen,
+    noteEditorOpen,
+    normalizedTicker,
+    hasBuyCheckSpot,
+    handleClose,
+    handleTogglePin,
+    handleOpenBuyCheck,
+    canStep,
+    handleStep,
+    onToggleReviewed,
+    handleReviewShortcut,
+    hasMultiTickerQueue,
+    nextUnreviewedTicker,
+    handleNextUnreviewed,
+  ]);
 
   const pinnedTickers = usePinnedTickers();
   const isPinned = React.useMemo(() => {
@@ -2660,12 +2698,6 @@ export function InstantThesisPulseModal({
   );
   const compareHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeer)}`;
   const dossierHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#research-dossier-panel`;
-
-  function handleTogglePin() {
-    if (!normalizedTicker) return;
-    togglePinnedTicker(normalizedTicker);
-    playDeskSound("tick");
-  }
 
   function handleToggleNoteEditor() {
     if (!normalizedTicker) return;
@@ -3124,12 +3156,12 @@ export function InstantThesisPulseModal({
                   onClick={handleTogglePin}
                   title={
                     isPinned
-                      ? `Unpin ${normalizedTicker}`
-                      : `Pin ${normalizedTicker} to Pinned Ideas`
+                      ? `Unpin ${normalizedTicker} from Stalk (P)`
+                      : `Pin ${normalizedTicker} to Stalk (P)`
                   }
                   style={isPinned ? { color: "var(--al-gold)" } : undefined}
                   className={cn(
-                    "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                     isPinned
                       ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
                       : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
@@ -3142,6 +3174,18 @@ export function InstantThesisPulseModal({
                     aria-hidden="true"
                   />
                   <span>{isPinned ? "Pinned" : "Pin"}</span>
+                  <kbd
+                    data-testid="pulse-pin-kbd"
+                    aria-hidden="true"
+                    className={cn(
+                      "hidden sm:inline-flex min-w-[1.0625rem] shrink-0 items-center justify-center rounded border px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none",
+                      isPinned
+                        ? "border-[var(--al-gold)]/45 bg-white text-[var(--al-gold)] dark:bg-[#0f172a]"
+                        : "border-slate-300/80 bg-white text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]",
+                    )}
+                  >
+                    P
+                  </kbd>
                 </button>
                 <button
                   ref={noteToggleRef}
@@ -3593,7 +3637,11 @@ export function InstantThesisPulseModal({
                     e.key === "r" ||
                     e.key === "R" ||
                     e.key === "u" ||
-                    e.key === "U"
+                    e.key === "U" ||
+                    e.key === "p" ||
+                    e.key === "P" ||
+                    e.key === "b" ||
+                    e.key === "B"
                   ) {
                     e.stopPropagation();
                   }
@@ -4078,8 +4126,8 @@ export function InstantThesisPulseModal({
               <button
                 type="button"
                 data-testid="pulse-buy-check-btn"
-                onClick={() => setBuyCheckTicker(normalizedTicker)}
-                title={`Run 5-check Anti-FOMO Buy Check for ${normalizedTicker}`}
+                onClick={handleOpenBuyCheck}
+                title={`Run 5-check Anti-FOMO Buy Check for ${normalizedTicker} (B)`}
                 aria-label={`Run Buy Check for ${normalizedTicker}`}
                 className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
               >
@@ -4089,6 +4137,13 @@ export function InstantThesisPulseModal({
                   aria-hidden="true"
                 />
                 <span>Buy Check</span>
+                <kbd
+                  data-testid="pulse-buy-check-kbd"
+                  aria-hidden="true"
+                  className="hidden sm:inline-flex min-w-[1.125rem] shrink-0 items-center justify-center rounded border border-[var(--al-gold)]/45 bg-white px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-gold)] dark:bg-[#0f172a]"
+                >
+                  B
+                </kbd>
               </button>
             ) : null}
 
