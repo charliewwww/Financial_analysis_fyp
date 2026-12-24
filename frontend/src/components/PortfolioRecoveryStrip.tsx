@@ -5,6 +5,7 @@ import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BellRing,
   Calculator,
   Check,
   Copy,
@@ -17,7 +18,11 @@ import {
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { playDeskSound } from "@/lib/desk-audio";
-import { useLevelAlerts } from "@/lib/level-alerts-store";
+import { roundToHkexTick } from "@/lib/hkex-ticks";
+import {
+  upsertSingleLevelAlert,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   normalizePortfolioTicker,
@@ -33,6 +38,7 @@ import { cn } from "@/lib/utils";
 export const UNDERWATER_MIN_DRAWDOWN_PCT = -0.1;
 export const DEFAULT_HALVE_BREAKEVEN_FRACTION = 0.5;
 export const TRIM_ONE_THIRD_PAIN_FRACTION = 0.67;
+export const RECOVERY_ARM_BREAKEVEN_FEEDBACK_MS = 2000;
 
 const FLOAT_EPSILON = 1e-9;
 const SNAP_EPSILON = 1e-7;
@@ -121,6 +127,17 @@ export interface HalveBreakevenPlan {
   newBlendedAvgCost: number;
   /** New positive rally % needed from spot to break even at `newBlendedAvgCost`. */
   newGainNeededPct: number;
+}
+
+export interface RecoveryBreakevenAlertPayload {
+  id: string;
+  ticker: string;
+  currencyPrefix: "HK$" | "$";
+  kind: "target";
+  direction: "above";
+  price: number;
+  armedSpot: number;
+  label: string;
 }
 
 export interface PortfolioRecoveryStripProps {
@@ -402,6 +419,86 @@ export function computeUnderwaterRecoveryRows(
 }
 
 /**
+ * Builds a deterministic, zero-dollar privacy-safe `level-alerts-store` payload
+ * to arm a 1-click breakeven exit target alert (`kind: "target"`, `direction: "above"`)
+ * for an underwater holding.
+ *
+ * - HKEX holdings (`currency === "HKD"` or `.HK` suffix) snap `avgCost` UP onto the
+ *   official HKEX Rule 501 spread tick (`roundToHkexTick(avgCost, "up")`) so the exit
+ *   target guarantees net breakeven at or above cost without invalid tick rejections.
+ * - US holdings round `avgCost` cleanly to 2 decimal places (`Math.round(avgCost * 100) / 100`).
+ * - Returns `null` for null/undefined rows, blank tickers, non-positive/non-finite
+ *   prices, or positions already at/above breakeven (`avgCost <= spotPrice`).
+ */
+export function buildRecoveryBreakevenAlertPayload(
+  row: UnderwaterRecoveryRow | null | undefined,
+): RecoveryBreakevenAlertPayload | null {
+  if (!row || typeof row !== "object") return null;
+  if (typeof row.ticker !== "string" || !row.ticker.trim()) return null;
+
+  const ticker = normalizePortfolioTicker(row.ticker);
+  if (!ticker) return null;
+
+  if (
+    typeof row.avgCost !== "number" ||
+    !Number.isFinite(row.avgCost) ||
+    row.avgCost <= 0
+  ) {
+    return null;
+  }
+
+  if (
+    typeof row.spotPrice !== "number" ||
+    !Number.isFinite(row.spotPrice) ||
+    row.spotPrice <= 0
+  ) {
+    return null;
+  }
+
+  if (row.avgCost <= row.spotPrice) {
+    return null;
+  }
+
+  const isHkex = row.currency === "HKD" || ticker.endsWith(".HK");
+  const currencyPrefix: "HK$" | "$" = isHkex ? "HK$" : "$";
+  const snappedHkex = isHkex ? roundToHkexTick(row.avgCost, "up") : 0;
+  const price = isHkex
+    ? Number.isFinite(snappedHkex) && snappedHkex > 0
+      ? snappedHkex
+      : Math.round(row.avgCost * 100) / 100
+    : Math.round(row.avgCost * 100) / 100;
+
+  if (!Number.isFinite(price) || price <= 0) {
+    return null;
+  }
+
+  const roundedSpot = Math.round(row.spotPrice * 100) / 100;
+  const armedSpot = roundedSpot > 0 ? roundedSpot : row.spotPrice;
+
+  const fallbackRallyPct = Math.max(
+    0,
+    ((row.avgCost - row.spotPrice) / row.spotPrice) * 100,
+  );
+  const requiredRallyPct =
+    typeof row.requiredRallyPct === "number" &&
+    Number.isFinite(row.requiredRallyPct) &&
+    row.requiredRallyPct > 0
+      ? row.requiredRallyPct
+      : round1(fallbackRallyPct);
+
+  return {
+    id: `${ticker}:recovery-breakeven`,
+    ticker,
+    currencyPrefix,
+    kind: "target",
+    direction: "above",
+    price,
+    armedSpot,
+    label: `Breakeven exit target (+${requiredRallyPct.toFixed(1)}% rally)`,
+  };
+}
+
+/**
  * Builds a concise `<= 200`-character private thesis note capturing drawdown %,
  * required rally %, active target mode (`Halve rebound` vs `Trim 1/3`), exact
  * add shares/lots, and new blended average cost (omitting dollar capital totals
@@ -577,16 +674,21 @@ export function PortfolioRecoveryStrip({
   const [savedNoteTickers, setSavedNoteTickers] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [armedTickers, setArmedTickers] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
   const [targetFraction, setTargetFraction] = useState<number>(
     DEFAULT_HALVE_BREAKEVEN_FRACTION,
   );
   const copyTimerRef = useRef<number | null>(null);
   const saveNoteTimersRef = useRef<Map<string, number>>(new Map());
+  const armedTickerTimersRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     const saveTimers = saveNoteTimersRef.current;
+    const armTimers = armedTickerTimersRef.current;
     return () => {
       mountedRef.current = false;
       if (copyTimerRef.current !== null) {
@@ -597,6 +699,10 @@ export function PortfolioRecoveryStrip({
         window.clearTimeout(timerId);
       }
       saveTimers.clear();
+      for (const timerId of armTimers.values()) {
+        window.clearTimeout(timerId);
+      }
+      armTimers.clear();
     };
   }, []);
 
@@ -672,6 +778,36 @@ export function PortfolioRecoveryStrip({
   function handleTogglePrivacyMask() {
     playDeskSound("tick");
     setHideMoney((prev) => !prev);
+  }
+
+  function handleArmBreakevenAlert(row: UnderwaterRecoveryRow) {
+    const payload = buildRecoveryBreakevenAlertPayload(row);
+    if (!payload) return;
+
+    const saved = upsertSingleLevelAlert(payload);
+    if (!saved) return;
+
+    playDeskSound("arm");
+    setArmedTickers((prev) =>
+      prev[row.ticker] ? prev : { ...prev, [row.ticker]: true },
+    );
+
+    const existingTimer = armedTickerTimersRef.current.get(row.ticker);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const timerId = window.setTimeout(() => {
+      armedTickerTimersRef.current.delete(row.ticker);
+      if (mountedRef.current) {
+        setArmedTickers((prev) => {
+          if (!prev[row.ticker]) return prev;
+          const next = { ...prev };
+          delete next[row.ticker];
+          return next;
+        });
+      }
+    }, RECOVERY_ARM_BREAKEVEN_FEEDBACK_MS);
+    armedTickerTimersRef.current.set(row.ticker, timerId);
   }
 
   function handleSaveRecoveryNote(
@@ -932,6 +1068,8 @@ export function PortfolioRecoveryStrip({
               ? formatBoardLotsLabel(halvePlan.addBoardLots)
               : null;
           const isNoteSaved = savedNoteTickers.has(row.ticker);
+          const isBreakevenArmed = Boolean(armedTickers[row.ticker]);
+          const breakevenPayload = buildRecoveryBreakevenAlertPayload(row);
 
           return (
             <div
@@ -1103,6 +1241,49 @@ export function PortfolioRecoveryStrip({
                 >
                   <Calculator className="size-3 shrink-0" aria-hidden="true" />
                   <span>Avg-Down Sim</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid={`recovery-arm-breakeven-${row.ticker}`}
+                  data-armed={isBreakevenArmed ? "true" : "false"}
+                  disabled={!breakevenPayload}
+                  onClick={() => handleArmBreakevenAlert(row)}
+                  title={
+                    isBreakevenArmed
+                      ? `Armed ${row.ticker} breakeven exit alert (+${row.requiredRallyPct.toFixed(1)}% rally)`
+                      : hideMoney || !breakevenPayload
+                        ? `Arm ${row.ticker} breakeven exit alert (+${row.requiredRallyPct.toFixed(1)}% rally)`
+                        : `Arm ${row.ticker} breakeven exit alert at ${fmtPrice(breakevenPayload.price, breakevenPayload.currencyPrefix)} (+${row.requiredRallyPct.toFixed(1)}% rally)`
+                  }
+                  aria-label={
+                    isBreakevenArmed
+                      ? `Armed ${row.ticker} breakeven exit alert`
+                      : `Arm ${row.ticker} breakeven exit alert`
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isBreakevenArmed
+                      ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
+                    !breakevenPayload && "cursor-not-allowed opacity-45",
+                  )}
+                >
+                  {isBreakevenArmed ? (
+                    <>
+                      <Check className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Armed</span>
+                    </>
+                  ) : (
+                    <>
+                      <BellRing
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Arm Breakeven</span>
+                    </>
+                  )}
                 </button>
 
                 <button

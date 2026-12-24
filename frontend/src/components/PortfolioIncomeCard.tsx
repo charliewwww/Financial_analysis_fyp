@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   Check,
   ChevronDown,
   ChevronUp,
@@ -183,6 +184,8 @@ export interface PortfolioDividendSummary {
   hkDividendsGrossDisplay: number;
 }
 
+export type DividendLedgerSortMode = "net_cash" | "net_yield";
+
 export interface PerHoldingDividendBreakdownItem {
   ticker: string;
   valueDisplay: number;
@@ -193,6 +196,13 @@ export interface PerHoldingDividendBreakdownItem {
   grossAnnualDisplay: number;
   taxWithheldDisplay: number;
   netAnnualDisplay: number;
+}
+
+export type HoldingDividendBreakdownRow = PerHoldingDividendBreakdownItem;
+
+export interface FilterAndSortDividendLedgerOptions {
+  taxFreeOnly: boolean;
+  sortBy: DividendLedgerSortMode;
 }
 
 export interface PassiveIncomeBriefMarkdownInput {
@@ -538,6 +548,74 @@ export function computePerHoldingDividendBreakdown(
   });
 
   return items;
+}
+
+function getEffectiveNetYieldPct(row: HoldingDividendBreakdownRow): number {
+  const safeYield =
+    typeof row.estYieldPct === "number" &&
+    Number.isFinite(row.estYieldPct) &&
+    row.estYieldPct > 0
+      ? row.estYieldPct
+      : 0;
+  const safeWht =
+    typeof row.withholdingRatePct === "number" &&
+    Number.isFinite(row.withholdingRatePct)
+      ? Math.min(100, Math.max(0, row.withholdingRatePct))
+      : 0;
+  return safeYield * (1 - safeWht / 100);
+}
+
+/**
+ * Pure dividend ledger filter & sort helper.
+ *
+ * - Always returns a new array (never mutates the input array).
+ * - When `opts.taxFreeOnly` is `true`, keeps strictly rows with
+ *   `row.jurisdiction === "hk_local_0"` (0% Hong Kong local dividend tax).
+ * - When `opts.sortBy === "net_cash"` (default): sorts by descending
+ *   `netAnnualDisplay`, tie-break by descending effective after-tax yield,
+ *   then ascending `ticker` A–Z.
+ * - When `opts.sortBy === "net_yield"`: sorts by descending effective
+ *   after-tax yield (`estYieldPct * (1 - withholdingRatePct / 100)`),
+ *   tie-break by descending `netAnnualDisplay`, then ascending `ticker` A–Z.
+ */
+export function filterAndSortDividendLedgerRows(
+  rows: readonly HoldingDividendBreakdownRow[],
+  opts: FilterAndSortDividendLedgerOptions,
+): HoldingDividendBreakdownRow[] {
+  const filtered = opts.taxFreeOnly
+    ? rows.filter((row) => row.jurisdiction === "hk_local_0")
+    : [...rows];
+
+  filtered.sort((a, b) => {
+    const aNetCash = Number.isFinite(a.netAnnualDisplay)
+      ? a.netAnnualDisplay
+      : 0;
+    const bNetCash = Number.isFinite(b.netAnnualDisplay)
+      ? b.netAnnualDisplay
+      : 0;
+    const aNetYield = getEffectiveNetYieldPct(a);
+    const bNetYield = getEffectiveNetYieldPct(b);
+
+    if (opts.sortBy === "net_yield") {
+      if (Math.abs(bNetYield - aNetYield) > FLOAT_EPSILON) {
+        return bNetYield - aNetYield;
+      }
+      if (Math.abs(bNetCash - aNetCash) > FLOAT_EPSILON) {
+        return bNetCash - aNetCash;
+      }
+    } else {
+      if (Math.abs(bNetCash - aNetCash) > FLOAT_EPSILON) {
+        return bNetCash - aNetCash;
+      }
+      if (Math.abs(bNetYield - aNetYield) > FLOAT_EPSILON) {
+        return bNetYield - aNetYield;
+      }
+    }
+
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return filtered;
 }
 
 function escapeMarkdownCell(text: string): string {
@@ -1042,6 +1120,9 @@ export function PortfolioIncomeCard({
   );
   const [applyHkResidentTax, setApplyHkResidentTax] = useState<boolean>(true);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
+  const [ledgerTaxFreeOnly, setLedgerTaxFreeOnly] = useState<boolean>(false);
+  const [ledgerSortBy, setLedgerSortBy] =
+    useState<DividendLedgerSortMode>("net_cash");
   const [copiedBrief, setCopiedBrief] = useState<boolean>(false);
   const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
     null,
@@ -1130,6 +1211,27 @@ export function PortfolioIncomeCard({
   const perHoldingBreakdown = useMemo(
     () => computePerHoldingDividendBreakdown(holdings ?? [], applyHkResidentTax),
     [holdings, applyHkResidentTax],
+  );
+
+  const hkLocalCount = useMemo(
+    () =>
+      perHoldingBreakdown.filter((item) => item.jurisdiction === "hk_local_0")
+        .length,
+    [perHoldingBreakdown],
+  );
+
+  const hasMixedTaxJurisdictions =
+    hkLocalCount > 0 && hkLocalCount < perHoldingBreakdown.length;
+
+  const effectiveTaxFreeOnly = hasMixedTaxJurisdictions && ledgerTaxFreeOnly;
+
+  const visibleLedgerRows = useMemo(
+    () =>
+      filterAndSortDividendLedgerRows(perHoldingBreakdown, {
+        taxFreeOnly: effectiveTaxFreeOnly,
+        sortBy: ledgerSortBy,
+      }),
+    [perHoldingBreakdown, effectiveTaxFreeOnly, ledgerSortBy],
   );
 
   const holdingsTotalDisplay = useMemo(() => {
@@ -1227,6 +1329,16 @@ export function PortfolioIncomeCard({
 
   function handleToggleBreakdown() {
     setShowBreakdown((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleToggleLedgerTaxFree() {
+    setLedgerTaxFreeOnly(!effectiveTaxFreeOnly);
+    playDeskSound("tick");
+  }
+
+  function handleToggleLedgerSort() {
+    setLedgerSortBy((prev) => (prev === "net_cash" ? "net_yield" : "net_cash"));
     playDeskSound("tick");
   }
 
@@ -1895,13 +2007,98 @@ export function PortfolioIncomeCard({
                   data-testid="income-holding-breakdown-list"
                   className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e]"
                 >
+                  {perHoldingBreakdown.length >= 2 && (
+                    <div
+                      data-testid="income-ledger-controls"
+                      role="group"
+                      aria-label="Dividend ledger filter and sort controls"
+                      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 border-b border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 dark:bg-[#1e293b]"
+                    >
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                        {hasMixedTaxJurisdictions && (
+                          <button
+                            type="button"
+                            data-testid="income-ledger-taxfree-toggle"
+                            data-active={effectiveTaxFreeOnly ? "true" : "false"}
+                            aria-pressed={effectiveTaxFreeOnly}
+                            onClick={handleToggleLedgerTaxFree}
+                            title={
+                              effectiveTaxFreeOnly
+                                ? "Show all dividend tax jurisdictions"
+                                : "Filter ledger strictly to 0% Hong Kong local tax-free holdings"
+                            }
+                            className={cn(
+                              "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                              effectiveTaxFreeOnly
+                                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                            )}
+                          >
+                            <span>0% Tax-Free ({hkLocalCount})</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          data-testid="income-ledger-sort-toggle"
+                          data-active={
+                            ledgerSortBy === "net_yield" ? "true" : "false"
+                          }
+                          aria-pressed={ledgerSortBy === "net_yield"}
+                          onClick={handleToggleLedgerSort}
+                          title={
+                            ledgerSortBy === "net_yield"
+                              ? "Sort dividend ledger by annual net cashflow"
+                              : "Sort dividend ledger by effective after-tax net yield %"
+                          }
+                          className={cn(
+                            "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            ledgerSortBy === "net_yield"
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          )}
+                        >
+                          <ArrowUpDown
+                            className="size-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {ledgerSortBy === "net_yield"
+                              ? "Sort: Net Yield %"
+                              : "Sort: Net Cash"}
+                          </span>
+                        </button>
+                      </div>
+
+                      {effectiveTaxFreeOnly && (
+                        <span
+                          data-testid="income-ledger-filter-count"
+                          className="font-mono text-[10px] tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Showing {visibleLedgerRows.length} of{" "}
+                          {perHoldingBreakdown.length}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {/* Desktop Column Header */}
                   <div
                     className="hidden border-b border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider dark:bg-[#1e293b] sm:grid sm:grid-cols-[minmax(0,1fr)_82px_138px_124px] sm:items-center sm:gap-2"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     <span>Holding</span>
-                    <span className="text-right">Est. Yield</span>
+                    <span
+                      className="text-right"
+                      style={
+                        ledgerSortBy === "net_yield"
+                          ? { color: "var(--al-gold)" }
+                          : undefined
+                      }
+                    >
+                      Est. Yield
+                    </span>
                     <span className="text-center">Tax Jurisdiction</span>
                     <span className="text-right">
                       {applyHkResidentTax ? "Net Annual" : "Gross Annual"}
@@ -1909,7 +2106,9 @@ export function PortfolioIncomeCard({
                   </div>
 
                   <ul className="divide-y divide-[var(--al-outline)]/70">
-                    {perHoldingBreakdown.map((item, idx) => {
+                    {visibleLedgerRows.map((item, idx) => {
+                      const effectiveNetYieldPct =
+                        getEffectiveNetYieldPct(item);
                       const pillLabel = applyHkResidentTax
                         ? JURISDICTION_PILL_LABEL_BY_KEY[item.jurisdiction]
                         : "Tax off";
@@ -1949,7 +2148,18 @@ export function PortfolioIncomeCard({
                             data-testid={`income-holding-yield-${item.ticker}`}
                             className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] sm:text-right"
                           >
-                            {fmtYieldPct(item.estYieldPct)}
+                            <div>{fmtYieldPct(item.estYieldPct)}</div>
+                            {ledgerSortBy === "net_yield" &&
+                              item.withholdingRatePct > 0 &&
+                              item.estYieldPct > 0 && (
+                                <div
+                                  data-testid={`income-holding-net-yield-${item.ticker}`}
+                                  className="font-mono text-[10px] font-medium tabular-nums"
+                                  style={{ color: "var(--al-gold)" }}
+                                >
+                                  net {fmtYieldPct(effectiveNetYieldPct)}
+                                </div>
+                              )}
                           </div>
 
                           <div className="flex min-w-0 items-center sm:justify-center">

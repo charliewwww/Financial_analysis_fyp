@@ -33,11 +33,26 @@ import {
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_CATALYST_HORIZON_DAYS = 45;
+export type CatalystHorizonPreset = 14 | 45 | 90;
+export const CATALYST_HORIZON_PRESETS: ReadonlyArray<{
+  days: CatalystHorizonPreset;
+  label: string;
+}> = [
+  { days: 14, label: "14d" },
+  { days: 45, label: "45d" },
+  { days: 90, label: "90d" },
+];
 export const AMBUSH_RISK_WINDOW_DAYS = 14;
 export const PORTFOLIO_CATALYST_CACHE_TTL_MS = 10 * 60 * 1000;
 const EARNINGS_MOVE_ESTIMATE_PCT = 0.08;
 const MAX_CATALYST_TICKERS = 20;
 const MONEY_MASK = "••••";
+
+function resolveHorizonDays(raw: number | undefined): number {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0
+    ? raw
+    : DEFAULT_CATALYST_HORIZON_DAYS;
+}
 
 export interface PortfolioCatalystHoldingInput {
   ticker: string;
@@ -741,6 +756,18 @@ export function PortfolioCatalystRadar({
   horizonDays = DEFAULT_CATALYST_HORIZON_DAYS,
   now,
 }: PortfolioCatalystRadarProps) {
+  const normalizedHorizonProp = resolveHorizonDays(horizonDays);
+  const [selectedHorizon, setSelectedHorizon] = useState<number>(
+    normalizedHorizonProp,
+  );
+  const [prevHorizonProp, setPrevHorizonProp] = useState<number>(
+    normalizedHorizonProp,
+  );
+  if (normalizedHorizonProp !== prevHorizonProp) {
+    setPrevHorizonProp(normalizedHorizonProp);
+    setSelectedHorizon(normalizedHorizonProp);
+  }
+
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, PortfolioCatalystCacheEntry>
   >(() => readFreshPortfolioCatalystsSnapshot());
@@ -964,20 +991,22 @@ export function PortfolioCatalystRadar({
     return items;
   }, [uniqueTickers, catalystsByTicker]);
 
+  const effectiveHorizon = resolveHorizonDays(selectedHorizon);
+
   const events = useMemo(
     () =>
       buildHoldingsCatalystEvents(
         enrichedHoldings,
         liveQuotesByTicker,
         catalystItemsForHoldings,
-        horizonDays,
+        effectiveHorizon,
         now,
       ),
     [
       enrichedHoldings,
       liveQuotesByTicker,
       catalystItemsForHoldings,
-      horizonDays,
+      effectiveHorizon,
       now,
     ],
   );
@@ -1000,12 +1029,47 @@ export function PortfolioCatalystRadar({
     return null;
   }
 
-  const effectiveHorizon =
-    typeof horizonDays === "number" &&
-    Number.isFinite(horizonDays) &&
-    horizonDays >= 0
-      ? horizonDays
-      : DEFAULT_CATALYST_HORIZON_DAYS;
+  function handleSelectHorizon(nextHorizon: CatalystHorizonPreset) {
+    if (effectiveHorizon === nextHorizon) {
+      return;
+    }
+    setSelectedHorizon(nextHorizon);
+    playDeskSound("tick");
+  }
+
+  const horizonSelectorBar = (
+    <div
+      data-testid="catalyst-horizon-bar"
+      role="group"
+      aria-label="Catalyst horizon window"
+      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+    >
+      <span className="mr-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+        Window
+      </span>
+      {CATALYST_HORIZON_PRESETS.map((preset) => {
+        const isActive = effectiveHorizon === preset.days;
+        return (
+          <button
+            key={preset.days}
+            type="button"
+            data-testid={`catalyst-horizon-${preset.days}`}
+            data-active={isActive ? "true" : "false"}
+            aria-pressed={isActive}
+            onClick={() => handleSelectHorizon(preset.days)}
+            className={cn(
+              "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              isActive
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+            )}
+          >
+            {preset.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   // Loaded cleanly with 0 catalysts within horizon -> calm 1-line peace-of-mind ribbon
   if (events.length === 0) {
@@ -1016,20 +1080,23 @@ export function PortfolioCatalystRadar({
         aria-label="My Holdings Catalyst Radar"
         className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-4 py-2.5 shadow-xs"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          <CalendarCheck2
-            className="size-3.5 shrink-0"
-            style={{ color: "var(--al-green-fg)" }}
-            aria-hidden="true"
-          />
-          <span
-            data-testid="catalyst-radar-clear-skies"
-            className="min-w-0 break-words font-medium"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            No holdings earnings or ex-dividend dates in the next{" "}
-            {effectiveHorizon} days · Clear skies
-          </span>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <CalendarCheck2
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-green-fg)" }}
+              aria-hidden="true"
+            />
+            <span
+              data-testid="catalyst-radar-clear-skies"
+              className="min-w-0 break-words font-medium"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              No holdings earnings or ex-dividend dates in the next{" "}
+              {effectiveHorizon} days · Clear skies
+            </span>
+          </div>
+          {horizonSelectorBar}
         </div>
       </section>
     );
@@ -1420,37 +1487,41 @@ export function PortfolioCatalystRadar({
         </div>
       </div>
 
-      {/* Compact Catalyst Filter Chips */}
-      {showFilterBar && (
-        <div
-          data-testid="catalyst-radar-filter-bar"
-          role="group"
-          aria-label="Filter holdings catalysts"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-        >
-          {filterChips.map((chip) => {
-            const isActive = effectiveFilter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                data-testid={`catalyst-filter-${chip.id}`}
-                data-active={isActive ? "true" : "false"}
-                aria-pressed={isActive}
-                onClick={() => handleSelectFilter(chip.id)}
-                className={cn(
-                  "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  isActive
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
-                )}
-              >
-                {chip.label} ({chip.count})
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* Interactive Horizon Window Selector & Compact Catalyst Filter Chips */}
+      <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        {horizonSelectorBar}
+
+        {showFilterBar && (
+          <div
+            data-testid="catalyst-radar-filter-bar"
+            role="group"
+            aria-label="Filter holdings catalysts"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {filterChips.map((chip) => {
+              const isActive = effectiveFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  data-testid={`catalyst-filter-${chip.id}`}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectFilter(chip.id)}
+                  className={cn(
+                    "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  )}
+                >
+                  {chip.label} ({chip.count})
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Per-Event Crisp Rows */}
       <div className="space-y-2">
