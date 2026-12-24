@@ -186,6 +186,32 @@ export interface PortfolioDividendSummary {
 
 export type DividendLedgerSortMode = "net_cash" | "net_yield";
 
+export type DividendLedgerMarketFilter = "all" | "hk" | "us";
+
+export type DripHorizonYears = 1 | 3 | 5;
+
+export const DRIP_HORIZON_OPTIONS = [
+  { years: 1, label: "1Y" },
+  { years: 3, label: "3Y" },
+  { years: 5, label: "5Y" },
+] as const;
+
+export interface PassiveCompoundingProjectionInput {
+  startingCapitalDisplay: number;
+  annualYieldPct: number;
+  years: DripHorizonYears;
+}
+
+export interface PassiveCompoundingProjection {
+  years: DripHorizonYears;
+  annualYieldPct: number;
+  simpleTotalIncomeDisplay: number;
+  dripTotalIncomeDisplay: number;
+  dripBonusDisplay: number;
+  projectedEndCapitalDisplay: number;
+  projectedMonthlyIncomeDisplay: number;
+}
+
 export interface PerHoldingDividendBreakdownItem {
   ticker: string;
   valueDisplay: number;
@@ -203,6 +229,7 @@ export type HoldingDividendBreakdownRow = PerHoldingDividendBreakdownItem;
 export interface FilterAndSortDividendLedgerOptions {
   taxFreeOnly: boolean;
   sortBy: DividendLedgerSortMode;
+  market?: DividendLedgerMarketFilter;
 }
 
 export interface PassiveIncomeBriefMarkdownInput {
@@ -565,12 +592,33 @@ function getEffectiveNetYieldPct(row: HoldingDividendBreakdownRow): number {
   return safeYield * (1 - safeWht / 100);
 }
 
+function isHkLedgerRow(row: HoldingDividendBreakdownRow): boolean {
+  const isHkTicker =
+    typeof row.ticker === "string" &&
+    row.ticker.trim().toUpperCase().endsWith(".HK");
+  return (
+    row.jurisdiction === "hk_local_0" ||
+    row.jurisdiction === "hk_hshare_10" ||
+    isHkTicker
+  );
+}
+
+function isUsLedgerRow(row: HoldingDividendBreakdownRow): boolean {
+  const isHkTicker =
+    typeof row.ticker === "string" &&
+    row.ticker.trim().toUpperCase().endsWith(".HK");
+  return row.jurisdiction === "us_30" && !isHkTicker;
+}
+
 /**
  * Pure dividend ledger filter & sort helper.
  *
  * - Always returns a new array (never mutates the input array).
  * - When `opts.taxFreeOnly` is `true`, keeps strictly rows with
  *   `row.jurisdiction === "hk_local_0"` (0% Hong Kong local dividend tax).
+ * - When `opts.market === "hk"`, keeps HKEX rows (`hk_local_0`, `hk_hshare_10`,
+ *   or `.HK` suffix); when `opts.market === "us"`, keeps US rows (`us_30`
+ *   without `.HK` suffix). Omitting `market` or passing `"all"` keeps both.
  * - When `opts.sortBy === "net_cash"` (default): sorts by descending
  *   `netAnnualDisplay`, tie-break by descending effective after-tax yield,
  *   then ascending `ticker` A–Z.
@@ -582,9 +630,19 @@ export function filterAndSortDividendLedgerRows(
   rows: readonly HoldingDividendBreakdownRow[],
   opts: FilterAndSortDividendLedgerOptions,
 ): HoldingDividendBreakdownRow[] {
-  const filtered = opts.taxFreeOnly
-    ? rows.filter((row) => row.jurisdiction === "hk_local_0")
-    : [...rows];
+  const market: DividendLedgerMarketFilter = opts.market ?? "all";
+  const filtered = rows.filter((row) => {
+    if (opts.taxFreeOnly && row.jurisdiction !== "hk_local_0") {
+      return false;
+    }
+    if (market === "hk" && !isHkLedgerRow(row)) {
+      return false;
+    }
+    if (market === "us" && !isUsLedgerRow(row)) {
+      return false;
+    }
+    return true;
+  });
 
   filtered.sort((a, b) => {
     const aNetCash = Number.isFinite(a.netAnnualDisplay)
@@ -616,6 +674,56 @@ export function filterAndSortDividendLedgerRows(
   });
 
   return filtered;
+}
+
+/**
+ * Pure monthly-compounding DRIP & MMF reinvestment horizon projector.
+ *
+ * - Clamps `startingCapitalDisplay >= 0` and `annualYieldPct` into `[0, 100]`
+ *   with safe finite guards.
+ * - Uses monthly compounding `(1 + rate / 12) ** (years * 12)` so monthly
+ *   MMF interest and reinvested dividend cashflows compound cleanly.
+ */
+export function computePassiveCompoundingProjection({
+  startingCapitalDisplay,
+  annualYieldPct,
+  years,
+}: PassiveCompoundingProjectionInput): PassiveCompoundingProjection {
+  const safeCapital =
+    typeof startingCapitalDisplay === "number" &&
+    Number.isFinite(startingCapitalDisplay) &&
+    startingCapitalDisplay > 0
+      ? startingCapitalDisplay
+      : 0;
+  const safeYieldPct =
+    typeof annualYieldPct === "number" && Number.isFinite(annualYieldPct)
+      ? Math.min(100, Math.max(0, annualYieldPct))
+      : 0;
+  const rate = safeYieldPct / 100;
+
+  const simpleTotalIncomeDisplay = round2(safeCapital * rate * years);
+  const dripTotalIncomeDisplay = round2(
+    safeCapital * (Math.pow(1 + rate / 12, years * 12) - 1),
+  );
+  const dripBonusDisplay = round2(
+    Math.max(0, dripTotalIncomeDisplay - simpleTotalIncomeDisplay),
+  );
+  const projectedEndCapitalDisplay = round2(
+    safeCapital + dripTotalIncomeDisplay,
+  );
+  const projectedMonthlyIncomeDisplay = round2(
+    ((safeCapital + dripTotalIncomeDisplay) * rate) / 12,
+  );
+
+  return {
+    years,
+    annualYieldPct: round2(safeYieldPct),
+    simpleTotalIncomeDisplay,
+    dripTotalIncomeDisplay,
+    dripBonusDisplay,
+    projectedEndCapitalDisplay,
+    projectedMonthlyIncomeDisplay,
+  };
 }
 
 function escapeMarkdownCell(text: string): string {
@@ -1121,8 +1229,11 @@ export function PortfolioIncomeCard({
   const [applyHkResidentTax, setApplyHkResidentTax] = useState<boolean>(true);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
   const [ledgerTaxFreeOnly, setLedgerTaxFreeOnly] = useState<boolean>(false);
+  const [ledgerMarket, setLedgerMarket] =
+    useState<DividendLedgerMarketFilter>("all");
   const [ledgerSortBy, setLedgerSortBy] =
     useState<DividendLedgerSortMode>("net_cash");
+  const [dripYears, setDripYears] = useState<DripHorizonYears>(5);
   const [copiedBrief, setCopiedBrief] = useState<boolean>(false);
   const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
     null,
@@ -1225,13 +1336,35 @@ export function PortfolioIncomeCard({
 
   const effectiveTaxFreeOnly = hasMixedTaxJurisdictions && ledgerTaxFreeOnly;
 
+  const hkLedgerCount = useMemo(
+    () => perHoldingBreakdown.filter(isHkLedgerRow).length,
+    [perHoldingBreakdown],
+  );
+
+  const usLedgerCount = useMemo(
+    () => perHoldingBreakdown.filter(isUsLedgerRow).length,
+    [perHoldingBreakdown],
+  );
+
+  const hasDualMarketLedger = hkLedgerCount > 0 && usLedgerCount > 0;
+
+  const effectiveLedgerMarket: DividendLedgerMarketFilter = hasDualMarketLedger
+    ? ledgerMarket
+    : "all";
+
   const visibleLedgerRows = useMemo(
     () =>
       filterAndSortDividendLedgerRows(perHoldingBreakdown, {
         taxFreeOnly: effectiveTaxFreeOnly,
         sortBy: ledgerSortBy,
+        market: effectiveLedgerMarket,
       }),
-    [perHoldingBreakdown, effectiveTaxFreeOnly, ledgerSortBy],
+    [
+      perHoldingBreakdown,
+      effectiveTaxFreeOnly,
+      ledgerSortBy,
+      effectiveLedgerMarket,
+    ],
   );
 
   const holdingsTotalDisplay = useMemo(() => {
@@ -1293,23 +1426,29 @@ export function PortfolioIncomeCard({
     ? dividendSummary.combinedNetMonthlyIncomeDisplay
     : runway.monthlyYieldDisplay;
 
+  const activeCapitalBaseDisplay = showDividendTaxStrip
+    ? Math.max(
+        runway.totalPortfolioEquityDisplay,
+        runway.idleCashDisplay + holdingsTotalDisplay,
+      )
+    : runway.idleCashDisplay;
+
   const effectiveAnnualYieldPct = showDividendTaxStrip
-    ? (() => {
-        const capitalBase = Math.max(
-          runway.totalPortfolioEquityDisplay,
-          runway.idleCashDisplay + holdingsTotalDisplay,
-        );
-        if (
-          capitalBase <= 0 ||
-          dividendSummary.combinedNetAnnualIncomeDisplay <= 0
-        ) {
-          return 0;
-        }
-        return round2(
-          (dividendSummary.combinedNetAnnualIncomeDisplay / capitalBase) * 100,
-        );
-      })()
+    ? activeCapitalBaseDisplay <= 0 ||
+      dividendSummary.combinedNetAnnualIncomeDisplay <= 0
+      ? 0
+      : round2(
+          (dividendSummary.combinedNetAnnualIncomeDisplay /
+            activeCapitalBaseDisplay) *
+            100,
+        )
     : runway.annualYieldPct;
+
+  const dripProjection = computePassiveCompoundingProjection({
+    startingCapitalDisplay: activeCapitalBaseDisplay,
+    annualYieldPct: effectiveAnnualYieldPct,
+    years: dripYears,
+  });
 
   const milestoneProgress = computeIncomeMilestoneProgress(
     monthlyPassiveDisplay,
@@ -1337,8 +1476,26 @@ export function PortfolioIncomeCard({
     playDeskSound("tick");
   }
 
+  function handleSelectLedgerMarket(nextMarket: DividendLedgerMarketFilter) {
+    if (nextMarket === effectiveLedgerMarket) return;
+    setLedgerMarket(nextMarket);
+    playDeskSound("tick");
+  }
+
+  function handleResetLedgerFilters() {
+    setLedgerTaxFreeOnly(false);
+    setLedgerMarket("all");
+    playDeskSound("tick");
+  }
+
   function handleToggleLedgerSort() {
     setLedgerSortBy((prev) => (prev === "net_cash" ? "net_yield" : "net_cash"));
+    playDeskSound("tick");
+  }
+
+  function handleSelectDripHorizon(years: DripHorizonYears) {
+    if (years === dripYears) return;
+    setDripYears(years);
     playDeskSound("tick");
   }
 
@@ -2015,6 +2172,55 @@ export function PortfolioIncomeCard({
                       className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 border-b border-[var(--al-outline)] bg-slate-50 px-3.5 py-2 dark:bg-[#1e293b]"
                     >
                       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                        {hasDualMarketLedger && (
+                          <div
+                            data-testid="income-ledger-market-filter"
+                            role="group"
+                            aria-label="Filter dividend ledger by market"
+                            className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
+                          >
+                            {(
+                              [
+                                {
+                                  id: "all" as const,
+                                  label: `All (${perHoldingBreakdown.length})`,
+                                },
+                                {
+                                  id: "hk" as const,
+                                  label: `HKEX (${hkLedgerCount})`,
+                                },
+                                {
+                                  id: "us" as const,
+                                  label: `US (${usLedgerCount})`,
+                                },
+                              ] as const
+                            ).map((option) => {
+                              const isActive =
+                                effectiveLedgerMarket === option.id;
+                              return (
+                                <button
+                                  key={option.id}
+                                  type="button"
+                                  data-testid={`income-ledger-market-${option.id}`}
+                                  data-active={isActive ? "true" : "false"}
+                                  aria-pressed={isActive}
+                                  onClick={() =>
+                                    handleSelectLedgerMarket(option.id)
+                                  }
+                                  className={cn(
+                                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                    isActive
+                                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                                  )}
+                                >
+                                  {option.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         {hasMixedTaxJurisdictions && (
                           <button
                             type="button"
@@ -2070,7 +2276,8 @@ export function PortfolioIncomeCard({
                         </button>
                       </div>
 
-                      {effectiveTaxFreeOnly && (
+                      {(effectiveTaxFreeOnly ||
+                        effectiveLedgerMarket !== "all") && (
                         <span
                           data-testid="income-ledger-filter-count"
                           className="font-mono text-[10px] tabular-nums"
@@ -2105,117 +2312,141 @@ export function PortfolioIncomeCard({
                     </span>
                   </div>
 
-                  <ul className="divide-y divide-[var(--al-outline)]/70">
-                    {visibleLedgerRows.map((item, idx) => {
-                      const effectiveNetYieldPct =
-                        getEffectiveNetYieldPct(item);
-                      const pillLabel = applyHkResidentTax
-                        ? JURISDICTION_PILL_LABEL_BY_KEY[item.jurisdiction]
-                        : "Tax off";
-                      const pillClassName = !applyHkResidentTax
-                        ? "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                        : item.jurisdiction === "hk_local_0"
-                          ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950 dark:text-emerald-300"
-                          : item.jurisdiction === "hk_hshare_10"
-                            ? "border-amber-600/40 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950 dark:text-amber-300"
-                            : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300";
+                  {visibleLedgerRows.length === 0 ? (
+                    <div
+                      data-testid="income-ledger-empty-state"
+                      className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 px-4 py-5 text-center"
+                    >
+                      <p
+                        className="min-w-0 max-w-full break-words text-xs leading-relaxed"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        No holdings match the active dividend ledger filters
+                        (US equities carry 30% W-8BEN withholding rather than
+                        0% HK Local tax).
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="income-ledger-reset-btn"
+                        onClick={handleResetLedgerFilters}
+                        className="al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      >
+                        Reset Ledger Filters
+                      </button>
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-[var(--al-outline)]/70">
+                      {visibleLedgerRows.map((item, idx) => {
+                        const effectiveNetYieldPct =
+                          getEffectiveNetYieldPct(item);
+                        const pillLabel = applyHkResidentTax
+                          ? JURISDICTION_PILL_LABEL_BY_KEY[item.jurisdiction]
+                          : "Tax off";
+                        const pillClassName = !applyHkResidentTax
+                          ? "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          : item.jurisdiction === "hk_local_0"
+                            ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950 dark:text-emerald-300"
+                            : item.jurisdiction === "hk_hshare_10"
+                              ? "border-amber-600/40 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950 dark:text-amber-300"
+                              : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300";
 
-                      return (
-                        <li
-                          key={`${item.ticker}-${idx}`}
-                          data-testid={`income-holding-row-${item.ticker}`}
-                          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_82px_138px_124px] sm:items-center sm:gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate font-mono text-xs font-bold text-[var(--al-on-surface)]">
-                              {item.ticker}
-                            </div>
-                            <div
-                              data-testid={`income-holding-value-${item.ticker}`}
-                              className="font-mono text-[10px] tabular-nums"
-                              style={{ color: "var(--al-on-surface-muted)" }}
-                            >
-                              {hideMoney
-                                ? MONEY_MASK
-                                : fmtWholeCurrency(
-                                    item.valueDisplay,
-                                    runway.displayPrefix,
-                                  )}
-                            </div>
-                          </div>
-
-                          <div
-                            data-testid={`income-holding-yield-${item.ticker}`}
-                            className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] sm:text-right"
+                        return (
+                          <li
+                            key={`${item.ticker}-${idx}`}
+                            data-testid={`income-holding-row-${item.ticker}`}
+                            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_82px_138px_124px] sm:items-center sm:gap-2"
                           >
-                            <div>{fmtYieldPct(item.estYieldPct)}</div>
-                            {ledgerSortBy === "net_yield" &&
-                              item.withholdingRatePct > 0 &&
-                              item.estYieldPct > 0 && (
-                                <div
-                                  data-testid={`income-holding-net-yield-${item.ticker}`}
-                                  className="font-mono text-[10px] font-medium tabular-nums"
-                                  style={{ color: "var(--al-gold)" }}
-                                >
-                                  net {fmtYieldPct(effectiveNetYieldPct)}
-                                </div>
-                              )}
-                          </div>
-
-                          <div className="flex min-w-0 items-center sm:justify-center">
-                            <span
-                              data-testid={`income-holding-jurisdiction-${item.ticker}`}
-                              className={cn(
-                                "inline-flex max-w-full items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-tight whitespace-nowrap",
-                                pillClassName,
-                              )}
-                            >
-                              {pillLabel}
-                            </span>
-                          </div>
-
-                          <div className="ml-auto text-right sm:ml-0">
-                            <div
-                              data-testid={`income-holding-net-${item.ticker}`}
-                              className="font-mono text-xs font-bold tabular-nums"
-                              style={{
-                                color:
-                                  item.netAnnualDisplay > 0
-                                    ? "var(--al-green-fg)"
-                                    : "var(--al-on-surface-muted)",
-                              }}
-                            >
-                              {hideMoney
-                                ? `${MONEY_MASK} / yr`
-                                : fmtIncomeAnnual(
-                                    item.netAnnualDisplay,
-                                    runway.displayPrefix,
-                                  )}
+                            <div className="min-w-0">
+                              <div className="truncate font-mono text-xs font-bold text-[var(--al-on-surface)]">
+                                {item.ticker}
+                              </div>
+                              <div
+                                data-testid={`income-holding-value-${item.ticker}`}
+                                className="font-mono text-[10px] tabular-nums"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                {hideMoney
+                                  ? MONEY_MASK
+                                  : fmtWholeCurrency(
+                                      item.valueDisplay,
+                                      runway.displayPrefix,
+                                    )}
+                              </div>
                             </div>
-                            {applyHkResidentTax &&
-                              item.taxWithheldDisplay > 0 && (
-                                <div
-                                  data-testid={`income-holding-wht-${item.ticker}`}
-                                  className="font-mono text-[10px] tabular-nums"
-                                  style={{
-                                    color: "var(--al-on-surface-muted)",
-                                  }}
-                                >
-                                  -
-                                  {hideMoney
-                                    ? MONEY_MASK
-                                    : fmtCompactCurrency(
-                                        item.taxWithheldDisplay,
-                                        runway.displayPrefix,
-                                      )}{" "}
-                                  WHT
-                                </div>
-                              )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+
+                            <div
+                              data-testid={`income-holding-yield-${item.ticker}`}
+                              className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] sm:text-right"
+                            >
+                              <div>{fmtYieldPct(item.estYieldPct)}</div>
+                              {ledgerSortBy === "net_yield" &&
+                                item.withholdingRatePct > 0 &&
+                                item.estYieldPct > 0 && (
+                                  <div
+                                    data-testid={`income-holding-net-yield-${item.ticker}`}
+                                    className="font-mono text-[10px] font-medium tabular-nums"
+                                    style={{ color: "var(--al-gold)" }}
+                                  >
+                                    net {fmtYieldPct(effectiveNetYieldPct)}
+                                  </div>
+                                )}
+                            </div>
+
+                            <div className="flex min-w-0 items-center sm:justify-center">
+                              <span
+                                data-testid={`income-holding-jurisdiction-${item.ticker}`}
+                                className={cn(
+                                  "inline-flex max-w-full items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-tight whitespace-nowrap",
+                                  pillClassName,
+                                )}
+                              >
+                                {pillLabel}
+                              </span>
+                            </div>
+
+                            <div className="ml-auto text-right sm:ml-0">
+                              <div
+                                data-testid={`income-holding-net-${item.ticker}`}
+                                className="font-mono text-xs font-bold tabular-nums"
+                                style={{
+                                  color:
+                                    item.netAnnualDisplay > 0
+                                      ? "var(--al-green-fg)"
+                                      : "var(--al-on-surface-muted)",
+                                }}
+                              >
+                                {hideMoney
+                                  ? `${MONEY_MASK} / yr`
+                                  : fmtIncomeAnnual(
+                                      item.netAnnualDisplay,
+                                      runway.displayPrefix,
+                                    )}
+                              </div>
+                              {applyHkResidentTax &&
+                                item.taxWithheldDisplay > 0 && (
+                                  <div
+                                    data-testid={`income-holding-wht-${item.ticker}`}
+                                    className="font-mono text-[10px] tabular-nums"
+                                    style={{
+                                      color: "var(--al-on-surface-muted)",
+                                    }}
+                                  >
+                                    -
+                                    {hideMoney
+                                      ? MONEY_MASK
+                                      : fmtCompactCurrency(
+                                          item.taxWithheldDisplay,
+                                          runway.displayPrefix,
+                                        )}{" "}
+                                    WHT
+                                  </div>
+                                )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
               )}
             </div>
@@ -2231,6 +2462,163 @@ export function PortfolioIncomeCard({
           </p>
         </div>
       )}
+
+      {/* Interactive DRIP / Reinvestment Compounding Horizon Preview Strip */}
+      <div
+        data-testid="income-drip-strip"
+        aria-label="Reinvested Passive Cashflow Horizon"
+        className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5 sm:p-4 space-y-3"
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 space-y-0.5">
+            <div className="al-eyebrow">
+              COMPOUNDING PREVIEW · DRIP &amp; MMF REINVESTMENT
+            </div>
+            <h3 className="text-xs font-bold text-[var(--al-on-surface)] sm:text-sm">
+              Reinvested Passive Cashflow Horizon
+            </h3>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Reinvestment compounding horizon"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+          >
+            {DRIP_HORIZON_OPTIONS.map((option) => {
+              const isActive = dripYears === option.years;
+              return (
+                <button
+                  key={option.years}
+                  type="button"
+                  data-testid={`income-drip-horizon-${option.years}`}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectDripHorizon(option.years)}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {/* DRIP Mini-Tile 1: Reinvested Income */}
+          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3">
+            <div className="al-eyebrow">{dripYears}Y Reinvested Income</div>
+            <div
+              data-testid="income-drip-total"
+              className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums"
+              style={{
+                color:
+                  dripProjection.dripTotalIncomeDisplay > 0
+                    ? "var(--al-green-fg)"
+                    : "var(--al-on-surface-muted)",
+              }}
+            >
+              {hideMoney ? (
+                <span>{MONEY_MASK}</span>
+              ) : (
+                <AnimatedNumber
+                  value={dripProjection.dripTotalIncomeDisplay}
+                  durationMs={160}
+                  format={(v) =>
+                    `+${fmtCompactCurrency(v, runway.displayPrefix)}`
+                  }
+                />
+              )}
+            </div>
+            <div
+              data-testid="income-drip-total-caption"
+              className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Simple{" "}
+              {hideMoney
+                ? MONEY_MASK
+                : fmtCompactCurrency(
+                    dripProjection.simpleTotalIncomeDisplay,
+                    runway.displayPrefix,
+                  )}{" "}
+              · at {dripProjection.annualYieldPct.toFixed(1)}% net yield
+            </div>
+          </div>
+
+          {/* DRIP Mini-Tile 2: Compounding Bonus */}
+          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3">
+            <div className="al-eyebrow">Compounding Bonus</div>
+            <div
+              data-testid="income-drip-bonus"
+              className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums"
+              style={{
+                color:
+                  dripProjection.dripBonusDisplay > 0
+                    ? "var(--al-gold)"
+                    : "var(--al-on-surface-muted)",
+              }}
+            >
+              {hideMoney ? (
+                <span>{MONEY_MASK}</span>
+              ) : (
+                <AnimatedNumber
+                  value={dripProjection.dripBonusDisplay}
+                  durationMs={160}
+                  format={(v) =>
+                    `+${fmtCompactCurrency(v, runway.displayPrefix)}`
+                  }
+                />
+              )}
+            </div>
+            <div
+              data-testid="income-drip-bonus-caption"
+              className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Extra income from monthly reinvestment
+            </div>
+          </div>
+
+          {/* DRIP Mini-Tile 3: Year-N Monthly Pace */}
+          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3">
+            <div className="al-eyebrow">Year-{dripYears} Monthly Pace</div>
+            <div
+              data-testid="income-drip-monthly"
+              className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+            >
+              {hideMoney ? (
+                <span>{MONEY_MASK} / mo</span>
+              ) : (
+                <AnimatedNumber
+                  value={dripProjection.projectedMonthlyIncomeDisplay}
+                  durationMs={160}
+                  format={(v) =>
+                    `≈ ${fmtCompactCurrency(v, runway.displayPrefix)} / mo`
+                  }
+                />
+              )}
+            </div>
+            <div
+              data-testid="income-drip-monthly-caption"
+              className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              End capital{" "}
+              {hideMoney
+                ? MONEY_MASK
+                : fmtWholeCurrency(
+                    dripProjection.projectedEndCapitalDisplay,
+                    runway.displayPrefix,
+                  )}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Monthly Passive-Income Milestone Tracker */}
       <div

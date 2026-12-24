@@ -16,10 +16,12 @@ import {
   ImageDown,
   Layers,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   StickyNote,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -651,9 +653,81 @@ export function buildHoldingStressBreakdown({
 
 export type StressBreakdownSortMode = "worst_impact" | "stop_risk" | "alpha";
 
+export type StressBreakdownMarketFilter = "all" | "hk" | "us";
+
 export interface FilterAndSortStressBreakdownOptions {
   atRiskOnly?: boolean;
   sortBy?: StressBreakdownSortMode;
+  market?: StressBreakdownMarketFilter;
+  query?: string;
+}
+
+/**
+ * Pure shock-to-stop cushion percentage calculator.
+ * Returns `null` when `stopPrice` is missing/invalid or `stressedSpot` is invalid/negative.
+ * Positive values indicate remaining buffer above stop before breach; `<= 0` indicates at or past stop.
+ */
+export function computeStopCushionPct(
+  stressedSpot: number,
+  stopPrice: number | null,
+): number | null {
+  if (
+    stopPrice == null ||
+    typeof stopPrice !== "number" ||
+    !Number.isFinite(stopPrice) ||
+    stopPrice <= 0 ||
+    typeof stressedSpot !== "number" ||
+    !Number.isFinite(stressedSpot) ||
+    stressedSpot < 0
+  ) {
+    return null;
+  }
+
+  const cushion = round1(((stressedSpot - stopPrice) / stopPrice) * 100);
+  return cushion === 0 ? 0 : cushion;
+}
+
+function formatStopCushionLabel(cushionPct: number): string {
+  if (cushionPct > 0) return `+${cushionPct.toFixed(1)}% to stop`;
+  if (cushionPct < 0) return `${cushionPct.toFixed(1)}% past stop`;
+  return "0.0% at stop";
+}
+
+function matchesStressBreakdownQuery(
+  ticker: string,
+  normalizedQuery: string,
+): boolean {
+  const upperTicker = ticker.trim().toUpperCase();
+  if (!normalizedQuery) return true;
+  if (upperTicker.includes(normalizedQuery)) return true;
+
+  const isHkTicker = upperTicker.endsWith(".HK");
+  const strippedHkTicker = isHkTicker
+    ? `${upperTicker.slice(0, -3).replace(/^0+/, "") || "0"}.HK`
+    : null;
+
+  if (strippedHkTicker && strippedHkTicker.includes(normalizedQuery)) {
+    return true;
+  }
+
+  if (/^\d{1,4}$/.test(normalizedQuery)) {
+    const padded = `${normalizedQuery.padStart(4, "0")}.HK`;
+    if (upperTicker === padded) return true;
+  }
+
+  const hkNumericMatch = normalizedQuery.match(
+    /^(?:HKEX:)?0*(\d{1,4})(?:\.HK)?$/,
+  );
+  if (hkNumericMatch) {
+    const coreDigits = hkNumericMatch[1];
+    const padded = `${coreDigits.padStart(4, "0")}.HK`;
+    if (upperTicker === padded) return true;
+    if (strippedHkTicker && strippedHkTicker === `${coreDigits}.HK`) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 const STOP_RISK_PRIORITY: Readonly<Record<HoldingStressStopStatus, number>> = {
@@ -673,7 +747,8 @@ const STRESS_BREAKDOWN_SORT_OPTIONS: readonly {
 
 /**
  * Pure, non-mutating filter & 3-lens sort helper for Per-Holding Stress Impact
- * Breakdown rows. Always returns a fresh array.
+ * Breakdown rows. Composes dual-market (`all` / `hk` / `us`), `atRiskOnly`,
+ * ticker search (including HKEX numeric shorthand), and sort lens. Always returns a fresh array.
  */
 export function filterAndSortStressBreakdownRows(
   rows: readonly HoldingStressBreakdownRow[],
@@ -681,13 +756,31 @@ export function filterAndSortStressBreakdownRows(
 ): HoldingStressBreakdownRow[] {
   const atRiskOnly = options.atRiskOnly === true;
   const sortBy: StressBreakdownSortMode = options.sortBy ?? "worst_impact";
+  const market: StressBreakdownMarketFilter = options.market ?? "all";
+  const normalizedQuery =
+    typeof options.query === "string"
+      ? options.query.trim().toUpperCase()
+      : "";
 
-  const next = atRiskOnly
-    ? rows.filter(
-        (row) =>
-          row.stopStatus === "breached" || row.stopStatus === "no_stop",
-      )
-    : rows.slice();
+  const next = rows.filter((row) => {
+    if ((market === "hk" || market === "us") && row.market !== market) {
+      return false;
+    }
+    if (
+      atRiskOnly &&
+      row.stopStatus !== "breached" &&
+      row.stopStatus !== "no_stop"
+    ) {
+      return false;
+    }
+    if (
+      normalizedQuery.length > 0 &&
+      !matchesStressBreakdownQuery(row.ticker, normalizedQuery)
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   next.sort((a, b) => {
     if (sortBy === "alpha") {
@@ -815,6 +908,9 @@ export function PortfolioStressSimulator({
     useState<boolean>(false);
   const [breakdownSortBy, setBreakdownSortBy] =
     useState<StressBreakdownSortMode>("worst_impact");
+  const [breakdownMarket, setBreakdownMarket] =
+    useState<StressBreakdownMarketFilter>("all");
+  const [breakdownQuery, setBreakdownQuery] = useState<string>("");
   const [armedUnprotectedCount, setArmedUnprotectedCount] = useState<
     number | null
   >(null);
@@ -920,17 +1016,54 @@ export function PortfolioStressSimulator({
       ),
     [breakdownRows],
   );
+  const hkBreakdownCount = useMemo(
+    () =>
+      breakdownRows.reduce(
+        (count, row) => (row.market === "hk" ? count + 1 : count),
+        0,
+      ),
+    [breakdownRows],
+  );
+  const usBreakdownCount = useMemo(
+    () =>
+      breakdownRows.reduce(
+        (count, row) => (row.market === "us" ? count + 1 : count),
+        0,
+      ),
+    [breakdownRows],
+  );
+  const hasDualMarketBreakdown =
+    hkBreakdownCount > 0 && usBreakdownCount > 0;
+  const effectiveBreakdownMarket: StressBreakdownMarketFilter =
+    hasDualMarketBreakdown ? breakdownMarket : "all";
+
+  const showBreakdownSearch = breakdownRows.length >= 3;
+  const effectiveBreakdownQuery = showBreakdownSearch ? breakdownQuery : "";
+
   const hasMixedRiskStatuses =
     atRiskCount > 0 && atRiskCount < breakdownRows.length;
   const effectiveAtRiskOnly = breakdownAtRiskOnly && hasMixedRiskStatuses;
+
+  const hasActiveBreakdownFilter =
+    effectiveAtRiskOnly ||
+    effectiveBreakdownMarket !== "all" ||
+    effectiveBreakdownQuery.trim().length > 0;
 
   const visibleBreakdownRows = useMemo(
     () =>
       filterAndSortStressBreakdownRows(breakdownRows, {
         atRiskOnly: effectiveAtRiskOnly,
         sortBy: breakdownSortBy,
+        market: effectiveBreakdownMarket,
+        query: effectiveBreakdownQuery,
       }),
-    [breakdownRows, effectiveAtRiskOnly, breakdownSortBy],
+    [
+      breakdownRows,
+      effectiveAtRiskOnly,
+      breakdownSortBy,
+      effectiveBreakdownMarket,
+      effectiveBreakdownQuery,
+    ],
   );
 
   if (rows.length === 0) return null;
@@ -1124,6 +1257,25 @@ export function PortfolioStressSimulator({
   function handleSelectBreakdownSort(mode: StressBreakdownSortMode) {
     if (mode === breakdownSortBy) return;
     setBreakdownSortBy(mode);
+    playDeskSound("tick");
+  }
+
+  function handleSelectBreakdownMarket(market: StressBreakdownMarketFilter) {
+    if (market === effectiveBreakdownMarket) return;
+    setBreakdownMarket(market);
+    playDeskSound("tick");
+  }
+
+  function handleClearBreakdownSearch() {
+    if (breakdownQuery.length === 0) return;
+    setBreakdownQuery("");
+    playDeskSound("tick");
+  }
+
+  function handleResetBreakdownFilters() {
+    setBreakdownMarket("all");
+    setBreakdownAtRiskOnly(false);
+    setBreakdownQuery("");
     playDeskSound("tick");
   }
 
@@ -1920,67 +2072,153 @@ export function PortfolioStressSimulator({
             {showBreakdown && breakdownRows.length >= 2 && (
               <div
                 data-testid="stress-breakdown-controls"
-                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                className="al-print-hide print:hidden flex w-full min-w-0 max-w-full flex-col flex-wrap items-stretch gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center"
               >
-                {hasMixedRiskStatuses && (
-                  <button
-                    type="button"
-                    data-testid="stress-breakdown-atrisk-toggle"
-                    aria-pressed={effectiveAtRiskOnly}
-                    title="Filter breakdown to holdings with breached stops or no stop-loss configured"
-                    onClick={handleToggleBreakdownAtRisk}
-                    className={cn(
-                      "inline-flex shrink-0 max-w-full items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                      effectiveAtRiskOnly
-                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
-                    )}
-                  >
-                    <ShieldAlert
-                      className="size-3 shrink-0"
+                {showBreakdownSearch && (
+                  <div className="relative w-full min-w-0 max-w-full sm:w-44">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
                       aria-hidden="true"
                     />
-                    <span>At Risk ({atRiskCount})</span>
-                  </button>
-                )}
-
-                {effectiveAtRiskOnly && (
-                  <span
-                    data-testid="stress-breakdown-count"
-                    className="font-mono text-[11px] font-medium tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Showing {visibleBreakdownRows.length} of{" "}
-                    {breakdownRows.length}
-                  </span>
-                )}
-
-                <div
-                  data-testid="stress-breakdown-sort-group"
-                  role="group"
-                  aria-label="Sort per-holding stress impact"
-                  className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
-                >
-                  {STRESS_BREAKDOWN_SORT_OPTIONS.map((option) => {
-                    const isActive = breakdownSortBy === option.mode;
-                    return (
+                    <input
+                      type="text"
+                      data-testid="stress-breakdown-search-input"
+                      value={breakdownQuery}
+                      onChange={(e) => setBreakdownQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && breakdownQuery.length > 0) {
+                          e.preventDefault();
+                          handleClearBreakdownSearch();
+                        }
+                      }}
+                      placeholder="Filter ticker, 700…"
+                      aria-label="Filter stress breakdown by ticker"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className={cn(
+                        "h-7 w-full min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 pl-7 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:bg-[#1e293b]",
+                        breakdownQuery.length > 0 ? "pr-7" : "pr-2.5",
+                      )}
+                    />
+                    {breakdownQuery.length > 0 && (
                       <button
-                        key={option.mode}
                         type="button"
-                        data-testid={`stress-breakdown-sort-${option.mode}`}
-                        aria-pressed={isActive}
-                        onClick={() => handleSelectBreakdownSort(option.mode)}
-                        className={cn(
-                          "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                          isActive
-                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
-                        )}
+                        data-testid="stress-breakdown-search-clear"
+                        aria-label="Clear stress breakdown ticker search"
+                        onClick={handleClearBreakdownSearch}
+                        className="absolute right-1 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
                       >
-                        {option.label}
+                        <X className="size-3 shrink-0" aria-hidden="true" />
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
+                )}
+
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                  {hasDualMarketBreakdown && (
+                    <div
+                      data-testid="stress-breakdown-market-filter"
+                      role="group"
+                      aria-label="Filter stress breakdown by market"
+                      className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
+                    >
+                      {(
+                        [
+                          {
+                            id: "all",
+                            label: "All",
+                            count: breakdownRows.length,
+                          },
+                          { id: "hk", label: "HKEX", count: hkBreakdownCount },
+                          { id: "us", label: "US", count: usBreakdownCount },
+                        ] as const
+                      ).map((option) => {
+                        const isActive =
+                          effectiveBreakdownMarket === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            data-testid={`stress-breakdown-market-${option.id}`}
+                            data-active={isActive ? "true" : "false"}
+                            aria-pressed={isActive}
+                            onClick={() =>
+                              handleSelectBreakdownMarket(option.id)
+                            }
+                            className={cn(
+                              "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                              isActive
+                                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                            )}
+                          >
+                            {option.label} ({option.count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {hasMixedRiskStatuses && (
+                    <button
+                      type="button"
+                      data-testid="stress-breakdown-atrisk-toggle"
+                      aria-pressed={effectiveAtRiskOnly}
+                      title="Filter breakdown to holdings with breached stops or no stop-loss configured"
+                      onClick={handleToggleBreakdownAtRisk}
+                      className={cn(
+                        "inline-flex shrink-0 max-w-full items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        effectiveAtRiskOnly
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                      )}
+                    >
+                      <ShieldAlert
+                        className="size-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>At Risk ({atRiskCount})</span>
+                    </button>
+                  )}
+
+                  {hasActiveBreakdownFilter && (
+                    <span
+                      data-testid="stress-breakdown-count"
+                      className="font-mono text-[11px] font-medium tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Showing {visibleBreakdownRows.length} of{" "}
+                      {breakdownRows.length}
+                    </span>
+                  )}
+
+                  <div
+                    data-testid="stress-breakdown-sort-group"
+                    role="group"
+                    aria-label="Sort per-holding stress impact"
+                    className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
+                  >
+                    {STRESS_BREAKDOWN_SORT_OPTIONS.map((option) => {
+                      const isActive = breakdownSortBy === option.mode;
+                      return (
+                        <button
+                          key={option.mode}
+                          type="button"
+                          data-testid={`stress-breakdown-sort-${option.mode}`}
+                          aria-pressed={isActive}
+                          onClick={() => handleSelectBreakdownSort(option.mode)}
+                          className={cn(
+                            "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            isActive
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                          )}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
@@ -1992,121 +2230,173 @@ export function PortfolioStressSimulator({
               data-testid="stress-holding-breakdown-table"
               className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]"
             >
-              {/* Desktop Column Header */}
-              <div
-                aria-hidden="true"
-                className="hidden md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1.4fr)_minmax(0,1.25fr)_auto] items-center gap-3 border-b border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                <span>Holding</span>
-                <span>Spot → Stressed Price</span>
-                <span className="text-right">Impact Delta</span>
-                <span className="min-w-[82px] text-right">Stop Status</span>
-              </div>
+              {visibleBreakdownRows.length === 0 ? (
+                <div
+                  data-testid="stress-breakdown-empty-state"
+                  role="status"
+                  className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 px-4 py-6 text-center"
+                >
+                  <p
+                    className="min-w-0 max-w-full break-words text-xs font-medium"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    No holdings match your active breakdown filters.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="stress-breakdown-reset-filters-btn"
+                    onClick={handleResetBreakdownFilters}
+                    className="inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                  >
+                    <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Reset Filters</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Column Header */}
+                  <div
+                    aria-hidden="true"
+                    className="hidden md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1.4fr)_minmax(0,1.25fr)_auto] items-center gap-3 border-b border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span>Holding</span>
+                    <span>Spot → Stressed Price</span>
+                    <span className="text-right">Impact Delta</span>
+                    <span className="min-w-[110px] text-right">Stop Status</span>
+                  </div>
 
-              {/* Responsive Holding Rows */}
-              <div className="divide-y divide-[var(--al-outline)]">
-                {visibleBreakdownRows.map((row) => {
-                  const stopBadgeVariant =
-                    row.stopStatus === "breached"
-                      ? "red"
-                      : row.stopStatus === "safe"
-                        ? "green"
-                        : "gray";
-                  const stopBadgeLabel =
-                    row.stopStatus === "breached"
-                      ? "Breached"
-                      : row.stopStatus === "safe"
-                        ? "Safe"
-                        : "No Stop";
-                  const impactColor = polarityColor(
-                    maskBalances ? row.shockPct : row.deltaDisplay,
-                  );
+                  {/* Responsive Holding Rows */}
+                  <div className="divide-y divide-[var(--al-outline)]">
+                    {visibleBreakdownRows.map((row) => {
+                      const stopBadgeVariant =
+                        row.stopStatus === "breached"
+                          ? "red"
+                          : row.stopStatus === "safe"
+                            ? "green"
+                            : "gray";
+                      const stopBadgeLabel =
+                        row.stopStatus === "breached"
+                          ? "Breached"
+                          : row.stopStatus === "safe"
+                            ? "Safe"
+                            : "No Stop";
+                      const impactColor = polarityColor(
+                        maskBalances ? row.shockPct : row.deltaDisplay,
+                      );
+                      const cushionPct =
+                        row.stopStatus === "no_stop"
+                          ? null
+                          : computeStopCushionPct(
+                              row.stressedSpot,
+                              row.stopPrice,
+                            );
 
-                  return (
-                    <div
-                      key={row.ticker}
-                      data-testid={`stress-holding-row-${row.ticker}`}
-                      className="grid min-w-0 max-w-full grid-cols-1 gap-2 px-3.5 py-3 transition-colors hover:bg-white dark:hover:bg-[#161e2e] md:grid-cols-[minmax(0,1.25fr)_minmax(0,1.4fr)_minmax(0,1.25fr)_auto] md:items-center md:gap-3"
-                    >
-                      {/* Col 1: Clickable Ticker Badge + Share Count */}
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <Link
-                          href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
-                          data-testid={`stress-holding-link-${row.ticker}`}
-                          className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      return (
+                        <div
+                          key={row.ticker}
+                          data-testid={`stress-holding-row-${row.ticker}`}
+                          className="grid min-w-0 max-w-full grid-cols-1 gap-2 px-3.5 py-3 transition-colors hover:bg-white dark:hover:bg-[#161e2e] md:grid-cols-[minmax(0,1.25fr)_minmax(0,1.4fr)_minmax(0,1.25fr)_auto] md:items-center md:gap-3"
                         >
-                          {row.ticker}
-                        </Link>
-                        <span
-                          className="font-mono text-[11px] font-medium tabular-nums"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          {row.shares.toLocaleString("en-US")} sh
-                        </span>
-                      </div>
+                          {/* Col 1: Clickable Ticker Badge + Share Count */}
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <Link
+                              href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                              data-testid={`stress-holding-link-${row.ticker}`}
+                              className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            >
+                              {row.ticker}
+                            </Link>
+                            <span
+                              className="font-mono text-[11px] font-medium tabular-nums"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              {row.shares.toLocaleString("en-US")} sh
+                            </span>
+                          </div>
 
-                      {/* Col 2: Spot → Stressed Price */}
-                      <div className="flex min-w-0 items-center justify-between gap-2 md:block">
-                        <span
-                          className="shrink-0 text-[11px] font-medium md:hidden"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          Spot → Stressed
-                        </span>
-                        <span
-                          data-testid={`stress-holding-price-${row.ticker}`}
-                          className="min-w-0 truncate font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]"
-                        >
-                          {fmtPrice(row.baseSpot, row.localPrefix)} →{" "}
-                          {fmtPrice(row.stressedSpot, row.localPrefix)}
-                        </span>
-                      </div>
+                          {/* Col 2: Spot → Stressed Price */}
+                          <div className="flex min-w-0 items-center justify-between gap-2 md:block">
+                            <span
+                              className="shrink-0 text-[11px] font-medium md:hidden"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              Spot → Stressed
+                            </span>
+                            <span
+                              data-testid={`stress-holding-price-${row.ticker}`}
+                              className="min-w-0 truncate font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]"
+                            >
+                              {fmtPrice(row.baseSpot, row.localPrefix)} →{" "}
+                              {fmtPrice(row.stressedSpot, row.localPrefix)}
+                            </span>
+                          </div>
 
-                      {/* Col 3: Impact Delta */}
-                      <div className="flex min-w-0 items-center justify-between gap-2 md:justify-end">
-                        <span
-                          className="shrink-0 text-[11px] font-medium md:hidden"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          Impact Delta
-                        </span>
-                        <span
-                          data-testid={`stress-holding-delta-${row.ticker}`}
-                          data-masked={maskBalances ? "true" : "false"}
-                          className="min-w-0 truncate font-mono text-xs font-bold tabular-nums md:text-right"
-                          style={{ color: impactColor }}
-                        >
-                          {maskBalances
-                            ? `•••• (${fmtSignedPct(row.shockPct)})`
-                            : `${fmtSignedWholeMoney(row.deltaDisplay, displayPrefix)} (${fmtSignedPct(row.shockPct)})`}
-                        </span>
-                      </div>
+                          {/* Col 3: Impact Delta */}
+                          <div className="flex min-w-0 items-center justify-between gap-2 md:justify-end">
+                            <span
+                              className="shrink-0 text-[11px] font-medium md:hidden"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              Impact Delta
+                            </span>
+                            <span
+                              data-testid={`stress-holding-delta-${row.ticker}`}
+                              data-masked={maskBalances ? "true" : "false"}
+                              className="min-w-0 truncate font-mono text-xs font-bold tabular-nums md:text-right"
+                              style={{ color: impactColor }}
+                            >
+                              {maskBalances
+                                ? `•••• (${fmtSignedPct(row.shockPct)})`
+                                : `${fmtSignedWholeMoney(row.deltaDisplay, displayPrefix)} (${fmtSignedPct(row.shockPct)})`}
+                            </span>
+                          </div>
 
-                      {/* Col 4: Stop Status Badge */}
-                      <div className="flex min-w-0 items-center justify-between gap-2 md:min-w-[82px] md:justify-end">
-                        <span
-                          className="shrink-0 text-[11px] font-medium md:hidden"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          Stop Status
-                        </span>
-                        <Pill
-                          variant={stopBadgeVariant}
-                          data-testid={`stress-holding-stop-${row.ticker}`}
-                          title={
-                            row.stopPrice != null
-                              ? `Stop level ${fmtPrice(row.stopPrice, row.localPrefix)}`
-                              : "No stop-loss configured"
-                          }
-                        >
-                          {stopBadgeLabel}
-                        </Pill>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                          {/* Col 4: Stop Status Badge + Shock-to-Stop Cushion */}
+                          <div className="flex min-w-0 items-center justify-between gap-2 md:min-w-[110px] md:justify-end">
+                            <span
+                              className="shrink-0 text-[11px] font-medium md:hidden"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              Stop Status
+                            </span>
+                            <div className="flex min-w-0 flex-row items-center gap-1.5 md:flex-col md:items-end md:gap-0.5">
+                              <Pill
+                                variant={stopBadgeVariant}
+                                data-testid={`stress-holding-stop-${row.ticker}`}
+                                title={
+                                  row.stopPrice != null
+                                    ? `Stop level ${fmtPrice(row.stopPrice, row.localPrefix)}`
+                                    : "No stop-loss configured"
+                                }
+                              >
+                                {stopBadgeLabel}
+                              </Pill>
+                              {cushionPct !== null && (
+                                <span
+                                  data-testid={`stress-holding-cushion-${row.ticker}`}
+                                  className="font-mono text-[10px] font-semibold leading-tight tabular-nums whitespace-nowrap"
+                                  style={{
+                                    color:
+                                      cushionPct > 0
+                                        ? "var(--al-green-fg)"
+                                        : row.stopStatus === "breached" ||
+                                            cushionPct < 0
+                                          ? "var(--al-red-fg)"
+                                          : "var(--al-amber-fg)",
+                                  }}
+                                >
+                                  {formatStopCushionLabel(cushionPct)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

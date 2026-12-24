@@ -6,10 +6,13 @@ import {
   Bell,
   Check,
   Copy,
+  CornerDownLeft,
   Eye,
   EyeOff,
   Minus,
   NotebookPen,
+  Pin,
+  PinOff,
   Plus,
   Receipt,
   RotateCcw,
@@ -155,6 +158,34 @@ export interface BuildWhatIfNoteInput {
   hideMoney?: boolean;
 }
 
+export interface ComputeWhatIfScenarioDeltaInput {
+  baseline: WhatIfEvaluation;
+  current: WhatIfEvaluation;
+  baselineFeeImpact?: WhatIfFeeEvaluation | null;
+  currentFeeImpact?: WhatIfFeeEvaluation | null;
+}
+
+export interface WhatIfScenarioDelta {
+  priceDelta: number;
+  priceDeltaPct: number;
+  rDelta: number;
+  pnlDelta: number;
+  accountImpactDeltaPct: number;
+  netPnlDelta: number | null;
+}
+
+export interface BuildWhatIfComparisonSummaryInput {
+  ticker: string;
+  direction: WhatIfDirection;
+  currencyPrefix: string;
+  baseline: WhatIfEvaluation;
+  current: WhatIfEvaluation;
+  baselineFeeImpact?: WhatIfFeeEvaluation | null;
+  currentFeeImpact?: WhatIfFeeEvaluation | null;
+  /** When true, masks all personal dollar P&L and net fee deltas with `[Hidden]`. */
+  hideMoney?: boolean;
+}
+
 const WHAT_IF_MASKED_MONEY = "••••";
 const WHAT_IF_HIDDEN_TEXT_MONEY = "[Hidden]";
 
@@ -257,6 +288,13 @@ function formatSignedR(rMultiple: number): string {
   if (rounded > 0) return `+${rounded.toFixed(2)}R`;
   if (rounded < 0) return `-${Math.abs(rounded).toFixed(2)}R`;
   return "0.00R";
+}
+
+function formatSignedPriceDelta(value: number, prefix: string): string {
+  const rounded = round2(value);
+  if (rounded > 0) return `+${fmtPrice(rounded, prefix)}`;
+  if (rounded < 0) return `-${fmtPrice(Math.abs(rounded), prefix)}`;
+  return fmtPrice(0, prefix);
 }
 
 function zoneMeta(zone: WhatIfZone): {
@@ -824,6 +862,140 @@ export function parseWhatIfDirectPrice(
   return normalizeZero(clamp(rounded, opts.minPrice, opts.maxPrice));
 }
 
+function safeRoundedDiff(current: number, baseline: number): number {
+  if (!Number.isFinite(current) || !Number.isFinite(baseline)) return 0;
+  return round2(current - baseline);
+}
+
+/**
+ * Computes exact rounded deltas (`Current B − Pinned A`) for price, % vs A,
+ * R-multiple, gross P&L, account equity impact, and optional net after-fee P&L.
+ * Defensively normalizes `-0` and non-finite operands.
+ */
+export function computeWhatIfScenarioDelta(
+  params: ComputeWhatIfScenarioDeltaInput,
+): WhatIfScenarioDelta {
+  const { baseline, current, baselineFeeImpact, currentFeeImpact } = params;
+
+  const priceDelta = safeRoundedDiff(
+    current.simulatedPrice,
+    baseline.simulatedPrice,
+  );
+  const priceDeltaPct =
+    Number.isFinite(current.simulatedPrice) &&
+    Number.isFinite(baseline.simulatedPrice) &&
+    baseline.simulatedPrice > 0
+      ? round2(
+          ((current.simulatedPrice - baseline.simulatedPrice) /
+            baseline.simulatedPrice) *
+            100,
+        )
+      : 0;
+  const rDelta = safeRoundedDiff(current.rMultiple, baseline.rMultiple);
+  const pnlDelta = safeRoundedDiff(current.pnlAmount, baseline.pnlAmount);
+  const accountImpactDeltaPct = safeRoundedDiff(
+    current.accountImpactPct,
+    baseline.accountImpactPct,
+  );
+  const netPnlDelta =
+    baselineFeeImpact != null && currentFeeImpact != null
+      ? safeRoundedDiff(
+          currentFeeImpact.netPnlAmount,
+          baselineFeeImpact.netPnlAmount,
+        )
+      : null;
+
+  return {
+    priceDelta,
+    priceDeltaPct,
+    rDelta,
+    pnlDelta,
+    accountImpactDeltaPct,
+    netPnlDelta,
+  };
+}
+
+/**
+ * Formats a crisp Markdown comparison snippet contrasting `Pinned A` vs
+ * `Current B`, including signed price/%/R/P&L deltas and optional net
+ * after-fee delta. Strictly redacts all personal dollar figures to `[Hidden]`
+ * when `hideMoney` is enabled while preserving prices, `%`, and R-multiples.
+ */
+export function buildWhatIfComparisonSummary(
+  input: BuildWhatIfComparisonSummaryInput,
+): string {
+  const {
+    ticker,
+    direction,
+    currencyPrefix,
+    baseline,
+    current,
+    baselineFeeImpact,
+    currentFeeImpact,
+  } = input;
+
+  const maskMoney = Boolean(input.hideMoney);
+  const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
+  const isHkex = isHkexInstrument(normalizedTicker, currencyPrefix);
+  const prefix = currencyPrefix.trim() || (isHkex ? "HK$" : "$");
+
+  const delta = computeWhatIfScenarioDelta({
+    baseline,
+    current,
+    baselineFeeImpact,
+    currentFeeImpact,
+  });
+
+  const aPriceText = fmtPrice(baseline.simulatedPrice, prefix);
+  const aRText = formatSignedR(baseline.rMultiple);
+  const aPnlText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : formatSignedPnl(baseline.pnlAmount, prefix);
+
+  const bPriceText = fmtPrice(current.simulatedPrice, prefix);
+  const bRText = formatSignedR(current.rMultiple);
+  const bPnlText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : formatSignedPnl(current.pnlAmount, prefix);
+
+  const deltaPriceText = formatSignedPriceDelta(delta.priceDelta, prefix);
+  const deltaPctText = formatSignedPct(delta.priceDeltaPct);
+  const deltaRText = formatSignedR(delta.rDelta);
+  const deltaPnlText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : formatSignedPnl(delta.pnlDelta, prefix);
+  const deltaAcctText = formatSignedPct(delta.accountImpactDeltaPct);
+
+  const lines = [
+    `**${normalizedTicker} (${direction} What-If A vs B)**`,
+    `Pinned A: ${aPriceText} (${aRText}, ${aPnlText}) | Current B: ${bPriceText} (${bRText}, ${bPnlText})`,
+    `Delta (B - A): ${deltaPriceText} (${deltaPctText}) | ${deltaRText} | P&L ${deltaPnlText} (${deltaAcctText} acct)`,
+  ];
+
+  if (
+    delta.netPnlDelta !== null &&
+    baselineFeeImpact != null &&
+    currentFeeImpact != null
+  ) {
+    const brokerLabel =
+      currentFeeImpact.brokerLabel || baselineFeeImpact.brokerLabel;
+    const netDeltaText = maskMoney
+      ? WHAT_IF_HIDDEN_TEXT_MONEY
+      : formatSignedPnl(delta.netPnlDelta, prefix);
+    const netAText = maskMoney
+      ? WHAT_IF_HIDDEN_TEXT_MONEY
+      : formatSignedPnl(baselineFeeImpact.netPnlAmount, prefix);
+    const netBText = maskMoney
+      ? WHAT_IF_HIDDEN_TEXT_MONEY
+      : formatSignedPnl(currentFeeImpact.netPnlAmount, prefix);
+    lines.push(
+      `Net After-Fee Delta (${brokerLabel}): ${netDeltaText} (A ${netAText} -> B ${netBText})`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
 function resolveNetBreakEvenTargetPrice(params: {
   ticker: string;
   entryPrice: number;
@@ -931,6 +1103,10 @@ export function WhatIfPriceSimulator({
     anchorKey: string;
     price: number;
   } | null>(null);
+  const [pinnedSelection, setPinnedSelection] = useState<{
+    anchorKey: string;
+    price: number;
+  } | null>(null);
   const [directPriceDraftState, setDirectPriceDraftState] = useState<{
     anchorKey: string;
     value: string;
@@ -938,8 +1114,10 @@ export function WhatIfPriceSimulator({
   const [includeFees, setIncludeFees] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedCompareKey, setCopiedCompareKey] = useState<string | null>(null);
   const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyCompareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipNextDirectBlurRef = useRef(false);
   const mountedRef = useRef(true);
@@ -951,6 +1129,10 @@ export function WhatIfPriceSimulator({
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (copyCompareTimerRef.current) {
+        clearTimeout(copyCompareTimerRef.current);
+        copyCompareTimerRef.current = null;
       }
       if (saveNoteTimerRef.current) {
         clearTimeout(saveNoteTimerRef.current);
@@ -1033,6 +1215,56 @@ export function WhatIfPriceSimulator({
   const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}|${includeFees ? brokerProfile : "gross"}|${hideMoney ? "hidden" : "visible"}`;
   const isCopied = copiedKey === activeCopyKey;
   const isNoteSaved = savedNoteKey === activeCopyKey;
+
+  const pinnedPrice =
+    pinnedSelection && pinnedSelection.anchorKey === anchorKey
+      ? clamp(pinnedSelection.price, bounds.minPrice, bounds.maxPrice)
+      : null;
+
+  const pinnedEvaluation =
+    pinnedPrice != null
+      ? evaluateWhatIfPrice({
+          simulatedPrice: pinnedPrice,
+          entryPrice,
+          stopPrice,
+          shares,
+          direction,
+          accountSize,
+        })
+      : null;
+
+  const pinnedFeeImpact =
+    includeFees && pinnedEvaluation != null
+      ? evaluateWhatIfWithFees({
+          ticker: normalizedTicker,
+          entryPrice,
+          simulatedPrice: pinnedEvaluation.simulatedPrice,
+          shares,
+          direction,
+          accountSize,
+          evaluation: pinnedEvaluation,
+          broker: brokerProfile,
+        })
+      : null;
+
+  const scenarioDelta =
+    pinnedEvaluation != null
+      ? computeWhatIfScenarioDelta({
+          baseline: pinnedEvaluation,
+          current: evaluation,
+          baselineFeeImpact: pinnedFeeImpact,
+          currentFeeImpact: feeImpact,
+        })
+      : null;
+
+  const isAtPinnedPrice =
+    pinnedPrice != null && Math.abs(simulatedPrice - pinnedPrice) < 0.005;
+  const activeCompareCopyKey =
+    pinnedEvaluation != null
+      ? `${activeCopyKey}|pin:${pinnedEvaluation.simulatedPrice}`
+      : null;
+  const isCompareCopied =
+    activeCompareCopyKey != null && copiedCompareKey === activeCompareCopyKey;
   const isAtMinPrice = simulatedPrice <= bounds.minPrice + 1e-6;
   const isAtMaxPrice = simulatedPrice >= bounds.maxPrice - 1e-6;
   const downTickSize = isHkex
@@ -1050,6 +1282,7 @@ export function WhatIfPriceSimulator({
   const thumbPct = toPercent(simulatedPrice);
   const entryPct = toPercent(entryPrice);
   const stopPct = toPercent(stopPrice);
+  const pinnedPct = pinnedPrice != null ? toPercent(pinnedPrice) : null;
 
   // Active displacement bar stretched cleanly from Entry -> Thumb
   const fillLeftPct = Math.min(entryPct, thumbPct);
@@ -1271,6 +1504,75 @@ export function WhatIfPriceSimulator({
         setCopiedKey(null);
       }
       copyTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleTogglePin() {
+    if (pinnedPrice != null && isAtPinnedPrice) {
+      setPinnedSelection(null);
+      setCopiedCompareKey(null);
+      if (copyCompareTimerRef.current) {
+        clearTimeout(copyCompareTimerRef.current);
+        copyCompareTimerRef.current = null;
+      }
+      playDeskSound("tick");
+      return;
+    }
+
+    setPinnedSelection({
+      anchorKey,
+      price: simulatedPrice,
+    });
+    playDeskSound("tick");
+  }
+
+  function handleJumpToPinned() {
+    if (pinnedPrice == null || isAtPinnedPrice) return;
+    setSelection({
+      anchorKey,
+      price: pinnedPrice,
+    });
+    setDirectPriceDraft("");
+    playDeskSound("tick");
+  }
+
+  function handleClearPin() {
+    if (pinnedPrice == null) return;
+    setPinnedSelection(null);
+    setCopiedCompareKey(null);
+    if (copyCompareTimerRef.current) {
+      clearTimeout(copyCompareTimerRef.current);
+      copyCompareTimerRef.current = null;
+    }
+    playDeskSound("tick");
+  }
+
+  async function handleCopyComparison() {
+    if (!pinnedEvaluation || !activeCompareCopyKey) return;
+    const summary = buildWhatIfComparisonSummary({
+      ticker: normalizedTicker,
+      direction,
+      currencyPrefix: resolvedCurrencyPrefix,
+      baseline: pinnedEvaluation,
+      current: evaluation,
+      baselineFeeImpact: includeFees ? pinnedFeeImpact : null,
+      currentFeeImpact: includeFees ? feeImpact : null,
+      hideMoney,
+    });
+
+    const ok = await copyTextToClipboard(summary);
+    if (!ok || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    setCopiedCompareKey(activeCompareCopyKey);
+    if (copyCompareTimerRef.current) {
+      clearTimeout(copyCompareTimerRef.current);
+    }
+    copyCompareTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedCompareKey(null);
+      }
+      copyCompareTimerRef.current = null;
     }, 2000);
   }
 
@@ -1628,6 +1930,177 @@ export function WhatIfPriceSimulator({
         </div>
       ) : null}
 
+      {/* Scenario A vs B Live Comparison Strip */}
+      {pinnedEvaluation && scenarioDelta ? (
+        <div
+          data-testid="what-if-compare-strip"
+          aria-label="Pinned Scenario A versus Current Scenario B comparison"
+          className="min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2.5 font-mono text-[11px] tabular-nums"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/70 pb-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <Pin
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span
+                data-testid="what-if-pin-baseline"
+                className="min-w-0 break-words font-mono text-[11px] font-semibold tabular-nums text-slate-800 dark:text-slate-100"
+              >
+                {`Pinned A: ${fmtPrice(pinnedEvaluation.simulatedPrice, resolvedCurrencyPrefix)} · ${formatSignedR(pinnedEvaluation.rMultiple)} · ${hideMoney ? WHAT_IF_MASKED_MONEY : formatSignedPnl(pinnedEvaluation.pnlAmount, resolvedCurrencyPrefix)}`}
+              </span>
+            </div>
+
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="what-if-jump-pin-btn"
+                disabled={isAtPinnedPrice}
+                onClick={handleJumpToPinned}
+                title={
+                  isAtPinnedPrice
+                    ? `Already at Pinned A (${fmtPrice(pinnedEvaluation.simulatedPrice, resolvedCurrencyPrefix)})`
+                    : `Jump slider back to Pinned A (${fmtPrice(pinnedEvaluation.simulatedPrice, resolvedCurrencyPrefix)})`
+                }
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isAtPinnedPrice
+                    ? "cursor-not-allowed border-[var(--al-outline)] bg-white text-slate-400 opacity-55 dark:bg-[#0f172a] dark:text-slate-500"
+                    : "cursor-pointer border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
+                )}
+              >
+                <CornerDownLeft className="size-3 shrink-0" aria-hidden="true" />
+                <span>Jump to A</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="what-if-copy-compare-btn"
+                data-copied={isCompareCopied ? "true" : "false"}
+                onClick={() => void handleCopyComparison()}
+                title={`Copy ${normalizedTicker} Scenario A vs B comparison to clipboard`}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isCompareCopied
+                    ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-950 dark:text-emerald-300"
+                    : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
+                )}
+              >
+                {isCompareCopied ? (
+                  <>
+                    <Check className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copied A/B</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copy A vs B</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="what-if-clear-pin-btn"
+                onClick={handleClearPin}
+                title="Clear pinned baseline Scenario A"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-sans text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
+              >
+                <PinOff className="size-3 shrink-0" aria-hidden="true" />
+                <span>Clear Pin</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-1.5 sm:grid-cols-3 sm:gap-2">
+            <div className="flex min-w-0 items-baseline justify-between gap-2 sm:block">
+              <div className="shrink-0 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Delta Price (B − A)
+              </div>
+              <div
+                data-testid="what-if-compare-delta-price"
+                className="min-w-0 truncate font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
+              >
+                {isAtPinnedPrice
+                  ? "At Pinned A (0.0%)"
+                  : `${formatSignedPriceDelta(scenarioDelta.priceDelta, resolvedCurrencyPrefix)} (${formatSignedPct(scenarioDelta.priceDeltaPct)})`}
+              </div>
+            </div>
+
+            <div className="flex min-w-0 items-baseline justify-between gap-2 sm:block">
+              <div className="shrink-0 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Delta R (B − A)
+              </div>
+              <div
+                data-testid="what-if-compare-delta-r"
+                className={cn(
+                  "min-w-0 truncate font-mono text-xs font-bold tabular-nums",
+                  scenarioDelta.rDelta > 0
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : scenarioDelta.rDelta < 0
+                      ? "text-red-700 dark:text-red-400"
+                      : "text-slate-600 dark:text-slate-300",
+                )}
+              >
+                {formatSignedR(scenarioDelta.rDelta)}
+              </div>
+            </div>
+
+            <div className="flex min-w-0 items-baseline justify-between gap-2 sm:block">
+              <div className="shrink-0 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Delta P&amp;L (B − A)
+              </div>
+              <div
+                data-testid="what-if-compare-delta-pnl"
+                className={cn(
+                  "min-w-0 truncate font-mono text-xs font-bold tabular-nums",
+                  scenarioDelta.pnlDelta > 0
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : scenarioDelta.pnlDelta < 0
+                      ? "text-red-700 dark:text-red-400"
+                      : "text-slate-600 dark:text-slate-300",
+                )}
+              >
+                {hideMoney
+                  ? WHAT_IF_MASKED_MONEY
+                  : formatSignedPnl(scenarioDelta.pnlDelta, resolvedCurrencyPrefix)}
+                {" "}
+                <span className="text-[10px] font-medium opacity-80">
+                  {`(${formatSignedPct(scenarioDelta.accountImpactDeltaPct)} acct)`}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {includeFees &&
+          scenarioDelta.netPnlDelta !== null &&
+          pinnedFeeImpact &&
+          feeImpact ? (
+            <div className="flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-1.5">
+              <span className="font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {`Net After-Fee Delta (${feeImpact.brokerLabel})`}
+              </span>
+              <span
+                data-testid="what-if-compare-delta-net"
+                className={cn(
+                  "min-w-0 truncate font-mono text-xs font-bold tabular-nums",
+                  scenarioDelta.netPnlDelta > 0
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : scenarioDelta.netPnlDelta < 0
+                      ? "text-red-700 dark:text-red-400"
+                      : "text-slate-600 dark:text-slate-300",
+                )}
+              >
+                {hideMoney
+                  ? WHAT_IF_MASKED_MONEY
+                  : formatSignedPnl(scenarioDelta.netPnlDelta, resolvedCurrencyPrefix)}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Silky Interactive Range Slider layered over Zone Track */}
       <div className="min-w-0 max-w-full space-y-1.5 pt-0.5">
         <div className="relative flex h-8 w-full items-center select-none">
@@ -1672,6 +2145,18 @@ export function WhatIfPriceSimulator({
               backgroundColor: "var(--al-on-surface)",
             }}
           />
+
+          {/* Pinned Baseline A Tick */}
+          {pinnedPct !== null ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 z-10 h-4 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full"
+              style={{
+                left: `${pinnedPct}%`,
+                backgroundColor: "var(--al-gold)",
+              }}
+            />
+          ) : null}
 
           {/* Native Accessible 60fps HTML5 Range Slider */}
           <input
@@ -1840,6 +2325,37 @@ export function WhatIfPriceSimulator({
                 </span>
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="what-if-pin-btn"
+            aria-pressed={isAtPinnedPrice}
+            data-pinned={pinnedPrice != null ? "true" : "false"}
+            data-at-pin={isAtPinnedPrice ? "true" : "false"}
+            onClick={handleTogglePin}
+            title={
+              pinnedPrice == null
+                ? `Pin ${fmtPrice(evaluation.simulatedPrice, resolvedCurrencyPrefix)} as Baseline Scenario A for live A vs B comparison`
+                : isAtPinnedPrice
+                  ? `Unpin Baseline Scenario A (${fmtPrice(pinnedPrice, resolvedCurrencyPrefix)})`
+                  : `Update Baseline Scenario A from ${fmtPrice(pinnedPrice, resolvedCurrencyPrefix)} to ${fmtPrice(evaluation.simulatedPrice, resolvedCurrencyPrefix)}`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              isAtPinnedPrice
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-200",
+            )}
+          >
+            <Pin className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {pinnedPrice == null
+                ? "Pin A"
+                : isAtPinnedPrice
+                  ? "Pinned A"
+                  : "Re-Pin A"}
+            </span>
           </button>
 
           <button
