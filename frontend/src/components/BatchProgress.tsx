@@ -23,6 +23,9 @@ export const ACTIVE_BATCH_KEY = "marketpulse-active-batch";
 const ACTIVE_BATCH_EVENT = "marketpulse-active-batch-change";
 
 const ACTIVE = new Set(["queued", "running", "cancelling"]);
+const DIGEST_PREVIEW_LIMIT = 8;
+
+export type BatchDigestChange = NonNullable<PipelineBatchView["digest"]>[number];
 
 let memoryFallbackBatchId: string | null = null;
 
@@ -128,11 +131,41 @@ function collapseInlineText(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+function formatDigestKindLabel(kind: string): string {
+  const cleaned = collapseInlineText(kind).replace(/[_-]+/g, " ");
+  if (!cleaned) return "";
+  return cleaned.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Pure deterministic filter for batch signal-change digest entries by kind.
+ * Normalizes `kindFilter` via `trim().toLowerCase()`; `"all"` or empty returns
+ * a shallow copy of all entries without mutating the input array.
+ */
+export function filterBatchDigestChanges(
+  digest: readonly BatchDigestChange[] | null | undefined,
+  kindFilter: string,
+): BatchDigestChange[] {
+  if (!digest || digest.length === 0) return [];
+  const normalizedKind = (kindFilter ?? "").trim().toLowerCase();
+  if (!normalizedKind || normalizedKind === "all") {
+    return digest.slice();
+  }
+  return digest.filter(
+    (change) => (change.kind ?? "").trim().toLowerCase() === normalizedKind,
+  );
+}
+
 /**
  * Generates an institutional Markdown batch scan digest with status header,
  * progress counts, optional spend, signal-change digest bullets, and failure bullets.
+ * Optional `options.kindFilter` scopes the Signal Changes section cleanly while
+ * keeping omitted / `"all"` output byte-for-byte identical.
  */
-export function buildBatchProgressMarkdown(batch: PipelineBatchView): string {
+export function buildBatchProgressMarkdown(
+  batch: PipelineBatchView,
+  options?: { kindFilter?: string },
+): string {
   const done = batch.done_count + batch.skipped_count;
   const total = batch.stock_count;
   const countSuffix =
@@ -148,15 +181,45 @@ export function buildBatchProgressMarkdown(batch: PipelineBatchView): string {
     lines.push(`- **Spend:** ${formatCostUsd(batch.spend_usd)}`);
   }
 
+  const normalizedKindFilter = collapseInlineText(
+    options?.kindFilter ?? "",
+  ).toLowerCase();
+  const isKindFiltered =
+    normalizedKindFilter.length > 0 && normalizedKindFilter !== "all";
+
   if (batch.digest?.length) {
-    lines.push("", "## Signal Changes", "");
-    for (const change of batch.digest) {
-      const ticker = collapseInlineText(change.ticker);
-      const horizon = collapseInlineText(change.horizon);
-      const kind = collapseInlineText(change.kind);
-      const fromLabel = change.from?.trim() || "new";
-      const toLabel = collapseInlineText(change.to);
-      lines.push(`- **${ticker}** (${horizon}, ${kind}): ${fromLabel} → ${toLabel}`);
+    const digestEntries = isKindFiltered
+      ? filterBatchDigestChanges(batch.digest, normalizedKindFilter)
+      : batch.digest;
+
+    if (isKindFiltered) {
+      lines.push(
+        "",
+        `## Signal Changes (filter: ${normalizedKindFilter} · ${digestEntries.length} of ${batch.digest.length})`,
+        "",
+      );
+      if (digestEntries.length === 0) {
+        lines.push(`- _No signal changes matching "${normalizedKindFilter}"._`);
+      } else {
+        for (const change of digestEntries) {
+          const ticker = collapseInlineText(change.ticker);
+          const horizon = collapseInlineText(change.horizon);
+          const kind = collapseInlineText(change.kind);
+          const fromLabel = change.from?.trim() || "new";
+          const toLabel = collapseInlineText(change.to);
+          lines.push(`- **${ticker}** (${horizon}, ${kind}): ${fromLabel} → ${toLabel}`);
+        }
+      }
+    } else {
+      lines.push("", "## Signal Changes", "");
+      for (const change of digestEntries) {
+        const ticker = collapseInlineText(change.ticker);
+        const horizon = collapseInlineText(change.horizon);
+        const kind = collapseInlineText(change.kind);
+        const fromLabel = change.from?.trim() || "new";
+        const toLabel = collapseInlineText(change.to);
+        lines.push(`- **${ticker}** (${horizon}, ${kind}): ${fromLabel} → ${toLabel}`);
+      }
     }
   }
 
@@ -179,7 +242,21 @@ export function BatchProgress({
   batch: PipelineBatchView;
   onRetry?: () => void;
 }) {
-  const [copiedDigest, setCopiedDigest] = useState(false);
+  const [copiedBatchId, setCopiedBatchId] = useState<string | null>(null);
+  const [kindFilterState, setKindFilterState] = useState<{
+    batchId: string;
+    kind: string;
+  }>({
+    batchId: batch.id,
+    kind: "all",
+  });
+  const [expandedState, setExpandedState] = useState<{
+    batchId: string;
+    expanded: boolean;
+  }>({
+    batchId: batch.id,
+    expanded: false,
+  });
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
 
@@ -204,8 +281,55 @@ export function BatchProgress({
       ? null
       : `${Math.max(1, Math.ceil(batch.eta_seconds / 60))} min`;
   const progressPct = computeBatchProgressPct(batch);
-  const canCopyDigest =
-    done > 0 || batch.failed_count > 0 || (batch.digest?.length ?? 0) > 0;
+  const digest = batch.digest ?? [];
+  const canCopyDigest = done > 0 || batch.failed_count > 0 || digest.length > 0;
+  const copiedDigest = copiedBatchId === batch.id;
+
+  const distinctKinds: { kind: string; label: string; count: number }[] = [];
+  const kindCounts = new Map<
+    string,
+    { kind: string; label: string; count: number }
+  >();
+  for (const change of digest) {
+    const normalizedKind = (change.kind ?? "").trim().toLowerCase();
+    if (!normalizedKind) continue;
+    const existing = kindCounts.get(normalizedKind);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      const entry = {
+        kind: normalizedKind,
+        label: formatDigestKindLabel(normalizedKind),
+        count: 1,
+      };
+      kindCounts.set(normalizedKind, entry);
+      distinctKinds.push(entry);
+    }
+  }
+
+  const showDigestFilter = distinctKinds.length >= 2;
+  const scopedKindFilter =
+    kindFilterState.batchId === batch.id ? kindFilterState.kind : "all";
+  const effectiveKindFilter =
+    showDigestFilter &&
+    scopedKindFilter !== "all" &&
+    kindCounts.has(scopedKindFilter)
+      ? scopedKindFilter
+      : "all";
+
+  const filteredDigest =
+    effectiveKindFilter === "all"
+      ? digest
+      : filterBatchDigestChanges(digest, effectiveKindFilter);
+
+  const isDigestExpanded =
+    expandedState.batchId === batch.id &&
+    expandedState.expanded &&
+    filteredDigest.length > DIGEST_PREVIEW_LIMIT;
+
+  const visibleDigest = isDigestExpanded
+    ? filteredDigest
+    : filteredDigest.slice(0, DIGEST_PREVIEW_LIMIT);
 
   const progressTone: "gold" | "emerald" | "rose" = active
     ? "gold"
@@ -222,20 +346,41 @@ export function BatchProgress({
         ? "bg-rose-600 dark:bg-rose-500"
         : "bg-[var(--al-gold)]";
 
+  function handleSelectKindFilter(nextKind: string) {
+    setKindFilterState({ batchId: batch.id, kind: nextKind });
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopiedBatchId(null);
+    playDeskSound("tick");
+  }
+
+  function handleToggleDigestExpand() {
+    setExpandedState({ batchId: batch.id, expanded: !isDigestExpanded });
+    playDeskSound("tick");
+  }
+
   async function handleCopyDigest() {
-    const markdown = buildBatchProgressMarkdown(batch);
+    const markdown =
+      effectiveKindFilter !== "all"
+        ? buildBatchProgressMarkdown(batch, { kindFilter: effectiveKindFilter })
+        : buildBatchProgressMarkdown(batch);
     if (!markdown) return;
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !isMountedRef.current) return;
     playDeskSound("tick");
-    setCopiedDigest(true);
+    const targetBatchId = batch.id;
+    setCopiedBatchId(targetBatchId);
     if (copyResetTimerRef.current !== null) {
       clearTimeout(copyResetTimerRef.current);
     }
     copyResetTimerRef.current = setTimeout(() => {
       copyResetTimerRef.current = null;
       if (isMountedRef.current) {
-        setCopiedDigest(false);
+        setCopiedBatchId((current) =>
+          current === targetBatchId ? null : current,
+        );
       }
     }, 2000);
   }
@@ -391,16 +536,65 @@ export function BatchProgress({
         </ul>
       ) : null}
 
-      {batch.digest?.length ? (
-        <div className="min-w-0 space-y-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-2.5 dark:bg-[#0f172a]">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-            Signal Changes
-          </p>
-          <ul className="space-y-1 text-xs">
-            {batch.digest.slice(0, 8).map((change) => (
+      {digest.length ? (
+        <div className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-2.5 dark:bg-[#0f172a]">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              Signal Changes
+            </p>
+            {showDigestFilter ? (
+              <div
+                data-testid="batch-digest-filter"
+                role="group"
+                aria-label="Filter signal changes by kind"
+                className="print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  data-testid="batch-digest-filter-all"
+                  aria-pressed={effectiveKindFilter === "all"}
+                  onClick={() => handleSelectKindFilter("all")}
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    effectiveKindFilter === "all"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                  )}
+                >
+                  {`All (${digest.length})`}
+                </button>
+                {distinctKinds.map((entry) => {
+                  const isActive = effectiveKindFilter === entry.kind;
+                  return (
+                    <button
+                      key={entry.kind}
+                      type="button"
+                      data-testid={`batch-digest-filter-${entry.kind}`}
+                      aria-pressed={isActive}
+                      onClick={() => handleSelectKindFilter(entry.kind)}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                      )}
+                    >
+                      {`${entry.label} (${entry.count})`}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          <ul
+            data-testid="batch-digest-list"
+            className="min-w-0 max-w-full space-y-1 text-xs"
+          >
+            {visibleDigest.map((change, index) => (
               <li
-                key={`${change.ticker}-${change.horizon}`}
-                className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-slate-700 dark:text-slate-200"
+                key={`${change.ticker}-${change.horizon}-${change.kind}-${index}`}
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-slate-700 dark:text-slate-200"
               >
                 <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                   {change.kind}
@@ -420,6 +614,22 @@ export function BatchProgress({
               </li>
             ))}
           </ul>
+
+          {filteredDigest.length > DIGEST_PREVIEW_LIMIT ? (
+            <div className="print:hidden flex min-w-0 max-w-full flex-wrap items-center pt-0.5">
+              <button
+                type="button"
+                data-testid="batch-digest-expand-btn"
+                aria-expanded={isDigestExpanded}
+                onClick={handleToggleDigestExpand}
+                className="print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+              >
+                {isDigestExpanded
+                  ? "Show fewer"
+                  : `Show all ${filteredDigest.length}`}
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

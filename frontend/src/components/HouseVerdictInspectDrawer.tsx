@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeftRight,
   Check,
+  CheckCircle2,
   Copy,
   Gavel,
   Layers,
@@ -22,6 +23,7 @@ import {
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   normalizePinnedTicker,
@@ -166,6 +168,26 @@ function asText(value: unknown): string {
 
 function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Canonicalizes US & HKEX tickers for cross-store matching (HKT daily reviewed triage):
+ * trims, uppercases, removes internal whitespace, and zero-pads 1–4 digit HKEX numeric
+ * codes to 4 digits with `.HK` (e.g. `700`, `700.HK`, `00700.HK` -> `0700.HK`;
+ * 5-digit HKEX codes such as `12345.HK` remain 5 digits).
+ */
+export function canonicalizeHouseVerdictTicker(raw: string): string {
+  const normalized = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!normalized) return "";
+  const hkNumericMatch = /^(\d{1,5})(?:\.HK)?$/.exec(normalized);
+  if (hkNumericMatch) {
+    const num = Number.parseInt(hkNumericMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return normalized;
 }
 
 function truncateToNoteLimit(
@@ -498,7 +520,23 @@ export function HouseVerdictInspectDrawer({
   const isClient = useIsClient();
   const pinnedTickers = usePinnedTickers();
   const portfolioState = usePortfolioState();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const normalizedTicker = ticker ? ticker.trim().toUpperCase() : "";
+  const canonicalTicker = React.useMemo(
+    () => canonicalizeHouseVerdictTicker(normalizedTicker),
+    [normalizedTicker],
+  );
+  const matchingReviewedKeys = React.useMemo(() => {
+    if (!canonicalTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalizeHouseVerdictTicker(raw) === canonicalTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, canonicalTicker]);
+  const isReviewedToday = matchingReviewedKeys.length > 0;
   const resolvedVerdictId =
     typeof verdictId === "number" && Number.isFinite(verdictId)
       ? verdictId
@@ -656,6 +694,19 @@ export function HouseVerdictInspectDrawer({
     if (!verdict || !normalizedTicker) return;
     togglePinnedTicker(normalizedTicker);
     playDeskSound("tick");
+  }
+
+  function handleToggleReviewed() {
+    if (!verdict || !normalizedTicker) return;
+    if (isReviewedToday) {
+      for (const key of matchingReviewedKeys) {
+        toggleReviewed(key);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    toggleReviewed(canonicalTicker || normalizedTicker);
+    playDeskSound("complete");
   }
 
   function handleAskChat() {
@@ -1198,6 +1249,40 @@ export function HouseVerdictInspectDrawer({
               )}
               <span>{isSavedNote ? "Saved" : "Save to Note"}</span>
             </button>
+
+            {normalizedTicker ? (
+              <button
+                type="button"
+                data-testid="house-verdict-reviewed-btn"
+                aria-pressed={isReviewedToday}
+                data-reviewed={isReviewedToday ? "true" : "false"}
+                onClick={handleToggleReviewed}
+                disabled={!verdict || !normalizedTicker}
+                title={
+                  isReviewedToday
+                    ? `${canonicalTicker || normalizedTicker} marked reviewed today (HKT) — click to unmark`
+                    : `Mark ${canonicalTicker || normalizedTicker} reviewed in today's HKT triage`
+                }
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50",
+                  isReviewedToday
+                    ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)]/60",
+                )}
+              >
+                {isReviewedToday ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Reviewed</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Mark Reviewed</span>
+                  </>
+                )}
+              </button>
+            ) : null}
 
             <button
               type="button"

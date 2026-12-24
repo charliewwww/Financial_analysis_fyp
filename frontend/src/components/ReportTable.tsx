@@ -19,7 +19,11 @@ import {
 
 export type ReportTableSortMode = "newest" | "confidence" | "news";
 
-export type ReportValidationFilter = "all" | "verified" | "flagged";
+export type ReportValidationFilter =
+  | "all"
+  | "verified"
+  | "warnings"
+  | "flagged";
 
 export interface FilterReportSummariesOptions {
   validation?: ReportValidationFilter;
@@ -171,11 +175,19 @@ export function buildReportTableMarkdown(
   return lines.join("\n");
 }
 
-type ValidationTone = "emerald" | "rose" | "slate";
+type ValidationTone = "emerald" | "amber" | "rose" | "slate";
 
 function getValidationTone(status: string | null | undefined): ValidationTone {
   const norm = (status ?? "").trim().toLowerCase();
   if (!norm) return "slate";
+  if (
+    norm.includes("warning") ||
+    norm.includes("warn") ||
+    /needs[\s_-]+review/.test(norm) ||
+    norm.includes("caution")
+  ) {
+    return "amber";
+  }
   if (
     norm === "passed" ||
     norm === "verified" ||
@@ -195,6 +207,7 @@ function getValidationTone(status: string | null | undefined): ValidationTone {
  * Non-mutating deterministic filter for sector report summaries.
  * - `validation`:
  *   - `"verified"` matches `getValidationTone(validation_status) === "emerald"`
+ *   - `"warnings"` matches `getValidationTone(validation_status) === "amber"`
  *   - `"flagged"` matches `getValidationTone(validation_status) === "rose"`
  *   - `"all"` (default) matches every report
  * - `query`: case-insensitive substring match against `sector_name`, `sector_id`,
@@ -219,6 +232,7 @@ export function filterReportSummaries(
     if (validation !== "all") {
       const tone = getValidationTone(report.validation_status);
       if (validation === "verified" && tone !== "emerald") return false;
+      if (validation === "warnings" && tone !== "amber") return false;
       if (validation === "flagged" && tone !== "rose") return false;
     }
 
@@ -242,6 +256,9 @@ export function filterReportSummaries(
 function validationPillClass(tone: ValidationTone): string {
   if (tone === "emerald") {
     return "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d281f] dark:text-emerald-300";
+  }
+  if (tone === "amber") {
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/80 dark:bg-[#2a1f0b] dark:text-amber-300";
   }
   if (tone === "rose") {
     return "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-300";
@@ -283,30 +300,40 @@ export function ReportTable({ reports }: ReportTableProps) {
     };
   }, []);
 
-  const { verifiedCount, flaggedCount } = useMemo(() => {
+  const { verifiedCount, warningsCount, flaggedCount } = useMemo(() => {
     let verified = 0;
+    let warnings = 0;
     let flagged = 0;
     for (const report of reports) {
       const tone = getValidationTone(report.validation_status);
       if (tone === "emerald") verified += 1;
+      else if (tone === "amber") warnings += 1;
       else if (tone === "rose") flagged += 1;
     }
-    return { verifiedCount: verified, flaggedCount: flagged };
+    return {
+      verifiedCount: verified,
+      warningsCount: warnings,
+      flaggedCount: flagged,
+    };
   }, [reports]);
 
   const showSearch = reports.length > 1;
   const showValidationFilter =
     reports.length > 1 &&
-    ((verifiedCount > 0 && verifiedCount < reports.length) || flaggedCount > 0);
+    ((verifiedCount > 0 && verifiedCount < reports.length) ||
+      warningsCount > 0 ||
+      flaggedCount > 0);
 
   const effectiveValidationFilter: ReportValidationFilter =
     !showValidationFilter
       ? "all"
       : validationFilter === "verified" && verifiedCount === 0
         ? "all"
-        : validationFilter === "flagged" && flaggedCount === 0
+        : validationFilter === "warnings" && warningsCount === 0
           ? "all"
-          : validationFilter;
+          : validationFilter === "flagged" && flaggedCount === 0
+            ? "all"
+            : validationFilter;
 
   const effectiveSearchQuery = showSearch ? searchQuery : "";
 
@@ -408,6 +435,15 @@ export function ReportTable({ reports }: ReportTableProps) {
             id: "verified" as const,
             label: `Verified (${verifiedCount})`,
             testId: "report-table-filter-verified",
+          },
+        ]
+      : []),
+    ...(warningsCount > 0
+      ? [
+          {
+            id: "warnings" as const,
+            label: `Warnings (${warningsCount})`,
+            testId: "report-table-filter-warnings",
           },
         ]
       : []),
