@@ -1668,7 +1668,10 @@ export default function ProfilePage() {
       </section>
 
       {/* 5. Personal Risk & Broker Defaults Synced to Trade Planner */}
-      <PersonalRiskDefaultsCard />
+      <PersonalRiskDefaultsCard
+        hideMoney={hideAmounts}
+        onToggleHideMoney={handleToggleHideAmounts}
+      />
 
       {/* 6. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
       <DisciplineHeatmapCard />

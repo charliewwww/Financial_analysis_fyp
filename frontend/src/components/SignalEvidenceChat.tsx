@@ -14,6 +14,8 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  Sparkles,
+  X,
 } from "lucide-react";
 
 import { askSignalEvidence } from "@/lib/api";
@@ -168,6 +170,8 @@ interface SignalEvidenceChatProps {
   title?: string;
   decisionContext?: string | null;
   suggestedQuestions?: string[];
+  prefillPrompt?: { id: number; text: string } | null;
+  onClearPrefill?: () => void;
   className?: string;
   compact?: boolean;
   showHeader?: boolean;
@@ -1196,14 +1200,33 @@ export function SignalEvidenceChat({
   title = "Ask this evidence",
   decisionContext,
   suggestedQuestions,
+  prefillPrompt,
+  onClearPrefill,
   className,
   compact = false,
   showHeader = true,
 }: SignalEvidenceChatProps) {
+  const prefillText =
+    prefillPrompt &&
+    typeof prefillPrompt.id === "number" &&
+    Number.isFinite(prefillPrompt.id) &&
+    prefillPrompt.id > 0 &&
+    typeof prefillPrompt.text === "string"
+      ? prefillPrompt.text.trim()
+      : "";
+  const prefillId = prefillText ? prefillPrompt!.id : 0;
+  const draftScope =
+    prefillId > 0 ? `prefill:${prefillId}` : `card:${cardId ?? "none"}`;
+
   const [draftState, setDraftState] = useState<{
-    cardId: number | null | undefined;
+    scope: string;
     value: string;
-  }>({ cardId, value: "" });
+    prefillDismissed: boolean;
+  }>({
+    scope: draftScope,
+    value: prefillId > 0 ? prefillText : "",
+    prefillDismissed: false,
+  });
   const [messageState, setMessageState] = useState<{
     cardId: number | null | undefined;
     items: LocalMessage[];
@@ -1229,7 +1252,17 @@ export function SignalEvidenceChat({
     [activeAngle, suggestedQuestions, ticker],
   );
 
-  const draft = draftState.cardId === cardId ? draftState.value : "";
+  const isCurrentDraftScope = draftState.scope === draftScope;
+  const draft = isCurrentDraftScope
+    ? draftState.value
+    : prefillId > 0
+      ? prefillText
+      : "";
+  const isPrefillDismissed = isCurrentDraftScope
+    ? draftState.prefillDismissed
+    : false;
+  const showPrefillBanner =
+    prefillId > 0 && !isPrefillDismissed && draft.trim().length > 0;
   const messages = useMemo(
     () => (messageState.cardId === cardId ? messageState.items : []),
     [cardId, messageState],
@@ -1300,11 +1333,30 @@ export function SignalEvidenceChat({
     playDeskSound("tick");
   }
 
+  function handleClearPrefill() {
+    if (mutation.isPending) return;
+    setDraftState({
+      scope: draftScope,
+      value: "",
+      prefillDismissed: true,
+    });
+    onClearPrefill?.();
+    playDeskSound("tick");
+  }
+
   function handleClearThread() {
     if (mutation.isPending) return;
     setMessageState({ cardId, items: [] });
     setSuggestionOverride(null);
     setAngleState({ cardId, value: "thesis" });
+    if (prefillId > 0) {
+      setDraftState({
+        scope: draftScope,
+        value: "",
+        prefillDismissed: true,
+      });
+    }
+    onClearPrefill?.();
     mutation.reset();
     playDeskSound("tick");
   }
@@ -1324,7 +1376,14 @@ export function SignalEvidenceChat({
         { id: nextId("user"), role: "user", content: trimmed },
       ],
     }));
-    setDraftState({ cardId, value: "" });
+    setDraftState({
+      scope: draftScope,
+      value: "",
+      prefillDismissed: true,
+    });
+    if (prefillId > 0) {
+      onClearPrefill?.();
+    }
     mutation.mutate({ question: styledQuestion, history });
   }
 
@@ -1563,10 +1622,51 @@ export function SignalEvidenceChat({
         ))}
       </div>
 
-      <form onSubmit={submit} className="mt-3 flex flex-col gap-2 sm:flex-row">
+      {showPrefillBanner ? (
+        <div
+          data-testid="chat-prefill-banner"
+          className="al-print-hide print:hidden mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-[11.5px] font-medium text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Pre-loaded from desk context</span>
+          </span>
+          <button
+            type="button"
+            data-testid="chat-prefill-clear-btn"
+            aria-label="Clear pre-loaded question"
+            disabled={mutation.isPending}
+            onClick={handleClearPrefill}
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)]/55 bg-white px-2 py-0.5 text-[10.5px] font-semibold leading-tight text-[#7c5a00] transition-colors duration-150 active:scale-[0.97]",
+              "hover:bg-[#fdf2d4] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50",
+            )}
+          >
+            <X className="size-3 shrink-0" aria-hidden="true" />
+            <span>Clear</span>
+          </button>
+        </div>
+      ) : null}
+
+      <form
+        onSubmit={submit}
+        className={cn(
+          "flex flex-col gap-2 sm:flex-row",
+          showPrefillBanner ? "mt-2" : "mt-3",
+        )}
+      >
         <input
           value={draft}
-          onChange={(event) => setDraftState({ cardId, value: event.target.value })}
+          onChange={(event) => {
+            const nextValue = event.target.value;
+            setDraftState({
+              scope: draftScope,
+              value: nextValue,
+              prefillDismissed:
+                isPrefillDismissed || nextValue.trim().length === 0,
+            });
+          }}
           disabled={disabled || mutation.isPending}
           className={cn(
             "min-h-10 min-w-0 shrink-0 sm:flex-1 sm:shrink rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 px-3.5 text-sm",

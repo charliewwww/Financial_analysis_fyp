@@ -642,7 +642,17 @@ const SINGLE_NAME_CAP_OPTIONS: ReadonlyArray<{
   { value: 35, label: "35%", tag: "Concentrated" },
 ];
 
-export function PersonalRiskDefaultsCard() {
+export interface PersonalRiskDefaultsCardProps {
+  /** Optional externally synchronized privacy mask (e.g. from `/profile` header `Hide $`). */
+  hideMoney?: boolean;
+  /** Optional toggle callback paired with `hideMoney` to keep page-level `Hide $` in sync. */
+  onToggleHideMoney?: () => void;
+}
+
+export function PersonalRiskDefaultsCard({
+  hideMoney: controlledHideMoney,
+  onToggleHideMoney,
+}: PersonalRiskDefaultsCardProps = {}) {
   const profile = usePersonalRiskProfile();
   const magneticProps = useMagneticPointerProps<HTMLElement>();
 
@@ -650,7 +660,11 @@ export function PersonalRiskDefaultsCard() {
   const [hkDraft, setHkDraft] = useState<string | null>(null);
   const [syncedFlash, setSyncedFlash] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
-  const [hideMoney, setHideMoney] = useState(false);
+  const [localHideMoney, setLocalHideMoney] = useState(false);
+  const hideMoney =
+    typeof controlledHideMoney === "boolean"
+      ? controlledHideMoney
+      : localHideMoney;
   const [customStopInput, setCustomStopInput] = useState<string>("");
   const [hkexLotFilter, setHkexLotFilter] = useState<HkexLotFitFilter>("all");
   const [recoveryR, setRecoveryR] = useState<RecoveryRewardMultiple>(2);
@@ -689,8 +703,12 @@ export function PersonalRiskDefaultsCard() {
   }
 
   function handleToggleHideMoney() {
+    if (onToggleHideMoney) {
+      onToggleHideMoney();
+      return;
+    }
     playDeskSound("tick");
-    setHideMoney((prev) => !prev);
+    setLocalHideMoney((prev) => !prev);
   }
 
   async function handleCopyRiskRules() {

@@ -49,6 +49,7 @@ const MONEY_MASK = "••••";
 const BRIEF_HIDDEN_MONEY = "[Hidden]";
 
 export type RecoverySortMode = "drawdown" | "gap" | "alpha";
+export type RecoveryMarketFilter = "all" | "hkex" | "us";
 
 export interface UnderwaterRecoveryRowInput {
   ticker: string;
@@ -487,6 +488,32 @@ export function sortUnderwaterRecoveryRows<T extends UnderwaterRecoveryRow>(
   return copy;
 }
 
+function isHkexRecoveryRow(
+  row: Pick<UnderwaterRecoveryRow, "currency" | "ticker">,
+): boolean {
+  return (
+    row.currency === "HKD" ||
+    row.ticker.trim().toUpperCase().endsWith(".HK")
+  );
+}
+
+/**
+ * Pure non-mutating dual-market filter for underwater recovery rows:
+ * - `"all"`: shallow copy `[...rows]`
+ * - `"hkex"`: rows where `currency === "HKD"` or ticker ends with `.HK` (case-insensitive)
+ * - `"us"`: rows that are not HKEX
+ */
+export function filterUnderwaterRowsByMarket<T extends UnderwaterRecoveryRow>(
+  rows: readonly T[],
+  filter: RecoveryMarketFilter,
+): T[] {
+  if (filter === "all") return [...rows];
+  if (filter === "hkex") {
+    return rows.filter((row) => isHkexRecoveryRow(row));
+  }
+  return rows.filter((row) => !isHkexRecoveryRow(row));
+}
+
 function isComputedRecoveryRow(
   item: UnderwaterRecoveryRow | UnderwaterRecoveryRowInput,
 ): item is UnderwaterRecoveryRow {
@@ -586,6 +613,33 @@ export function buildRecoveryBreakevenAlertPayload(
 }
 
 /**
+ * Pure deterministic collector of unarmed breakeven alert payloads for a batch
+ * arm action: iterates `rows` in order, skips rows whose ticker is truthy in
+ * `armedMap`, calls `buildRecoveryBreakevenAlertPayload(row)` (preserving
+ * official HKEX Rule 501 tick-snap and US 2dp rounding), and collects non-null
+ * payloads without duplicating deterministic alert IDs.
+ */
+export function collectUnarmedBreakevenPayloads(
+  rows: readonly UnderwaterRecoveryRow[],
+  armedMap: Readonly<Record<string, boolean>> = {},
+): RecoveryBreakevenAlertPayload[] {
+  const payloads: RecoveryBreakevenAlertPayload[] = [];
+  const seenIds = new Set<string>();
+
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    if (typeof row.ticker === "string" && armedMap[row.ticker]) continue;
+    const payload = buildRecoveryBreakevenAlertPayload(row);
+    if (!payload) continue;
+    if (armedMap[payload.ticker] || seenIds.has(payload.id)) continue;
+    seenIds.add(payload.id);
+    payloads.push(payload);
+  }
+
+  return payloads;
+}
+
+/**
  * Builds a concise `<= 200`-character private thesis note capturing drawdown %,
  * required rally %, active target mode (`Halve rebound` vs `Trim 1/3`), exact
  * add shares/lots, and new blended average cost (omitting dollar capital totals
@@ -638,6 +692,7 @@ export function buildUnderwaterRecoveryPlanMarkdown(
   targetGainFraction: number = DEFAULT_HALVE_BREAKEVEN_FRACTION,
   hideMoney: boolean = false,
   sortBy?: RecoverySortMode,
+  marketFilter: RecoveryMarketFilter = "all",
 ): string {
   const safeFraction =
     typeof targetGainFraction === "number" &&
@@ -677,6 +732,13 @@ export function buildUnderwaterRecoveryPlanMarkdown(
         : computed;
   }
 
+  if (marketFilter !== "all") {
+    normalizedRows = filterUnderwaterRowsByMarket(normalizedRows, marketFilter);
+  }
+
+  const marketFilterLabel =
+    marketFilter === "hkex" ? "HKEX" : marketFilter === "us" ? "US" : null;
+
   const lines: string[] = [
     "# MarketPulse Underwater Recovery & Loss-Asymmetry Plan",
     "",
@@ -685,6 +747,9 @@ export function buildUnderwaterRecoveryPlanMarkdown(
   if (normalizedRows.length === 0) {
     lines.push(
       `- **Display Currency:** ${displayCurrency}`,
+      ...(marketFilterLabel
+        ? [`- **Market Filter:** ${marketFilterLabel}`]
+        : []),
       ...(hideMoney
         ? [`- **Privacy Mask:** Enabled (${BRIEF_HIDDEN_MONEY})`]
         : []),
@@ -699,6 +764,9 @@ export function buildUnderwaterRecoveryPlanMarkdown(
 
   lines.push(
     `- **Display Currency:** ${displayCurrency}`,
+    ...(marketFilterLabel
+      ? [`- **Market Filter:** ${marketFilterLabel}`]
+      : []),
     `- **Underwater Positions:** ${normalizedRows.length}`,
     `- **Hard-Stop Coverage:** ${stoppedCount}/${normalizedRows.length} armed${
       unstoppedCount > 0
@@ -787,7 +855,9 @@ export function PortfolioRecoveryStrip({
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
   const [sortMode, setSortMode] = useState<RecoverySortMode>("drawdown");
+  const [marketFilter, setMarketFilter] = useState<RecoveryMarketFilter>("all");
   const [batchArmedDone, setBatchArmedDone] = useState(false);
+  const [batchArmedCount, setBatchArmedCount] = useState<number | null>(null);
   const [savedNoteTickers, setSavedNoteTickers] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -798,6 +868,7 @@ export function PortfolioRecoveryStrip({
     DEFAULT_HALVE_BREAKEVEN_FRACTION,
   );
   const copyTimerRef = useRef<number | null>(null);
+  const batchArmTimerRef = useRef<number | null>(null);
   const saveNoteTimersRef = useRef<Map<string, number>>(new Map());
   const armedTickerTimersRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
@@ -811,6 +882,10 @@ export function PortfolioRecoveryStrip({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (batchArmTimerRef.current !== null) {
+        window.clearTimeout(batchArmTimerRef.current);
+        batchArmTimerRef.current = null;
       }
       for (const timerId of saveTimers.values()) {
         window.clearTimeout(timerId);
@@ -880,6 +955,55 @@ export function PortfolioRecoveryStrip({
     [underwaterRows, sortMode],
   );
 
+  const { hkexCount, usCount } = useMemo(() => {
+    let hk = 0;
+    let us = 0;
+    for (const row of underwaterRows) {
+      if (isHkexRecoveryRow(row)) {
+        hk += 1;
+      } else {
+        us += 1;
+      }
+    }
+    return { hkexCount: hk, usCount: us };
+  }, [underwaterRows]);
+
+  const hasBothMarkets = hkexCount > 0 && usCount > 0;
+  const effectiveMarketFilter: RecoveryMarketFilter = hasBothMarkets
+    ? marketFilter
+    : "all";
+
+  const visibleUnderwaterRows = useMemo(
+    () =>
+      filterUnderwaterRowsByMarket(
+        sortedUnderwaterRows,
+        effectiveMarketFilter,
+      ),
+    [sortedUnderwaterRows, effectiveMarketFilter],
+  );
+
+  const effectiveArmedTickers = useMemo(() => {
+    const map: Record<string, boolean> = { ...armedTickers };
+    for (const rule of levelAlerts) {
+      if (rule.kind === "target" && rule.id.endsWith(":recovery-breakeven")) {
+        const sym = normalizePortfolioTicker(rule.ticker);
+        if (sym) {
+          map[sym] = true;
+        }
+      }
+    }
+    return map;
+  }, [armedTickers, levelAlerts]);
+
+  const unarmedVisiblePayloads = useMemo(
+    () =>
+      collectUnarmedBreakevenPayloads(
+        visibleUnderwaterRows,
+        effectiveArmedTickers,
+      ),
+    [visibleUnderwaterRows, effectiveArmedTickers],
+  );
+
   const unarmedBreakevenEntries = useMemo(() => {
     const entries: Array<{
       row: UnderwaterRecoveryRow;
@@ -931,6 +1055,76 @@ export function PortfolioRecoveryStrip({
     if (nextMode === sortMode) return;
     playDeskSound("tick");
     setSortMode(nextMode);
+  }
+
+  function handleMarketFilterChange(nextFilter: RecoveryMarketFilter) {
+    if (nextFilter === effectiveMarketFilter) return;
+    if (batchArmTimerRef.current !== null) {
+      window.clearTimeout(batchArmTimerRef.current);
+      batchArmTimerRef.current = null;
+    }
+    if (batchArmedCount !== null) {
+      setBatchArmedCount(null);
+    }
+    playDeskSound("tick");
+    setMarketFilter(nextFilter);
+  }
+
+  function handleArmAllVisibleBreakevens() {
+    if (unarmedVisiblePayloads.length === 0) return;
+
+    const newlyArmedTickers: string[] = [];
+    for (const payload of unarmedVisiblePayloads) {
+      const saved = upsertSingleLevelAlert(payload);
+      if (saved) {
+        newlyArmedTickers.push(payload.ticker);
+      }
+    }
+
+    if (newlyArmedTickers.length === 0) return;
+
+    playDeskSound("arm");
+    setBatchArmedCount(newlyArmedTickers.length);
+    if (batchArmTimerRef.current !== null) {
+      window.clearTimeout(batchArmTimerRef.current);
+    }
+    batchArmTimerRef.current = window.setTimeout(() => {
+      batchArmTimerRef.current = null;
+      if (mountedRef.current) {
+        setBatchArmedCount(null);
+      }
+    }, RECOVERY_ARM_BREAKEVEN_FEEDBACK_MS);
+
+    setArmedTickers((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const ticker of newlyArmedTickers) {
+        if (!next[ticker]) {
+          next[ticker] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    for (const ticker of newlyArmedTickers) {
+      const existingTimer = armedTickerTimersRef.current.get(ticker);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      const timerId = window.setTimeout(() => {
+        armedTickerTimersRef.current.delete(ticker);
+        if (mountedRef.current) {
+          setArmedTickers((prev) => {
+            if (!prev[ticker]) return prev;
+            const next = { ...prev };
+            delete next[ticker];
+            return next;
+          });
+        }
+      }, RECOVERY_ARM_BREAKEVEN_FEEDBACK_MS);
+      armedTickerTimersRef.current.set(ticker, timerId);
+    }
   }
 
   function handleArmAllBreakeven() {
@@ -1052,10 +1246,12 @@ export function PortfolioRecoveryStrip({
 
   async function handleCopyRecoveryPlan() {
     const markdown = buildUnderwaterRecoveryPlanMarkdown(
-      sortedUnderwaterRows,
+      visibleUnderwaterRows,
       resolvedDisplayCurrency,
       targetFraction,
       hideMoney,
+      undefined,
+      effectiveMarketFilter,
     );
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
@@ -1274,6 +1470,61 @@ export function PortfolioRecoveryStrip({
           </div>
         </div>
 
+        {hasBothMarkets && (
+          <div
+            data-testid="recovery-market-filter-group"
+            role="group"
+            aria-label="Filter underwater holdings by market"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            <span
+              className="font-semibold"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Market:
+            </span>
+            {(
+              [
+                {
+                  filter: "all" as const,
+                  label: `All (${underwaterRows.length})`,
+                  testId: "recovery-market-all",
+                },
+                {
+                  filter: "hkex" as const,
+                  label: `HKEX (${hkexCount})`,
+                  testId: "recovery-market-hkex",
+                },
+                {
+                  filter: "us" as const,
+                  label: `US (${usCount})`,
+                  testId: "recovery-market-us",
+                },
+              ] as const
+            ).map(({ filter, label, testId }) => {
+              const active = effectiveMarketFilter === filter;
+              return (
+                <button
+                  key={filter}
+                  type="button"
+                  data-testid={testId}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => handleMarketFilterChange(filter)}
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {underwaterRows.length > 1 && (
           <div
             data-testid="recovery-sort-bar"
@@ -1328,11 +1579,50 @@ export function PortfolioRecoveryStrip({
             })}
           </div>
         )}
+
+        {(unarmedVisiblePayloads.length >= 2 || batchArmedCount !== null) && (
+          <button
+            type="button"
+            data-testid="recovery-arm-all-btn"
+            data-armed-batch={batchArmedCount !== null ? "true" : "false"}
+            onClick={handleArmAllVisibleBreakevens}
+            title={
+              batchArmedCount !== null
+                ? `Armed ${batchArmedCount} breakeven exit alerts`
+                : `Arm breakeven exit alerts for all ${unarmedVisiblePayloads.length} visible unarmed underwater holdings`
+            }
+            aria-label={
+              batchArmedCount !== null
+                ? `Armed ${batchArmedCount} breakeven exit alerts`
+                : `Arm breakeven exit alerts for all ${unarmedVisiblePayloads.length} visible unarmed underwater holdings`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              batchArmedCount !== null
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d0] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]",
+            )}
+          >
+            {batchArmedCount !== null ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Armed {batchArmedCount} Breakevens</span>
+              </>
+            ) : (
+              <>
+                <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Arm All Breakevens ({unarmedVisiblePayloads.length})
+                </span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       {/* Per-Holding Recovery Rows */}
       <div className="min-w-0 max-w-full space-y-2.5">
-        {sortedUnderwaterRows.map((row) => {
+        {visibleUnderwaterRows.map((row) => {
           const halvePlan = computeHalveBreakevenPlan({
             shares: row.shares,
             avgCost: row.avgCost,

@@ -29,6 +29,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import { LLM_CREDS_STORAGE_KEY } from "@/lib/llm-creds";
@@ -948,29 +952,43 @@ describe("Profile Commuter Defaults — Hide $ / Show $ Privacy Mask & Masked Pr
     ).toBe("••••");
   });
 
-  it("keeps profile-defaults-privacy-btn state cleanly isolated from PersonalRiskDefaultsCard privacy toggle", async () => {
-    await seedDefaultApiMocks();
-    await renderProfilePage();
+  it("synchronizes profile-defaults-privacy-btn with PersonalRiskDefaultsCard privacy toggle and masks HKEX Fit All amounts in lockstep", async () => {
+    savePersonalRiskProfile({ hkAccountHkd: 100_000 });
+    try {
+      await seedDefaultApiMocks();
+      await renderProfilePage();
 
-    const commuterPrivacyBtn = screen.getByTestId(
-      "profile-defaults-privacy-btn",
-    );
-    const riskProfilePrivacyBtn = screen.getByTestId(
-      "risk-profile-privacy-btn",
-    );
+      const commuterPrivacyBtn = screen.getByTestId(
+        "profile-defaults-privacy-btn",
+      );
+      const riskProfilePrivacyBtn = screen.getByTestId(
+        "risk-profile-privacy-btn",
+      );
+      const fitAllBtn = screen.getByTestId("hkex-lot-fit-all-btn");
 
-    expect(commuterPrivacyBtn).toHaveAttribute("aria-pressed", "false");
-    expect(riskProfilePrivacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(commuterPrivacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(riskProfilePrivacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(fitAllBtn).toHaveTextContent("Set HK$140,000 to Fit All");
 
-    // Enabling commuter defaults Hide $ leaves PersonalRiskDefaultsCard independent
-    fireEvent.click(commuterPrivacyBtn);
-    expect(commuterPrivacyBtn).toHaveAttribute("aria-pressed", "true");
-    expect(riskProfilePrivacyBtn).toHaveAttribute("aria-pressed", "false");
+      // Enabling commuter defaults Hide $ masks PersonalRiskDefaultsCard & Fit All in lockstep
+      fireEvent.click(commuterPrivacyBtn);
+      expect(commuterPrivacyBtn).toHaveAttribute("aria-pressed", "true");
+      expect(riskProfilePrivacyBtn).toHaveAttribute("aria-pressed", "true");
+      expect(fitAllBtn).toHaveTextContent("Set Min Account to Fit All");
+      expect(fitAllBtn.textContent).not.toContain("HK$");
+      expect(fitAllBtn.textContent).not.toContain("$");
+      expect(fitAllBtn.getAttribute("title") ?? "").not.toContain("HK$");
+      expect(fitAllBtn.getAttribute("title") ?? "").not.toContain("$");
 
-    // Enabling PersonalRiskDefaultsCard Hide $ preserves commuter defaults state
-    fireEvent.click(riskProfilePrivacyBtn);
-    expect(commuterPrivacyBtn).toHaveAttribute("aria-pressed", "true");
-    expect(riskProfilePrivacyBtn).toHaveAttribute("aria-pressed", "true");
+      // Toggling PersonalRiskDefaultsCard Show $ restores both cards in lockstep
+      fireEvent.click(riskProfilePrivacyBtn);
+      expect(commuterPrivacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(riskProfilePrivacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(fitAllBtn).toHaveTextContent("Set HK$140,000 to Fit All");
+    } finally {
+      cleanup();
+      resetPersonalRiskProfile();
+    }
   });
 
   it("enforces mobile-safe min-w-0 max-w-full layout classes and zero forbidden glass/blur classes in rendered DOM", async () => {

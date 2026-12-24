@@ -30,6 +30,7 @@ import {
 } from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
 import {
+  normalizeEvidenceChatPrompt,
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
@@ -375,6 +376,10 @@ export function FloatingEvidenceChat() {
   const [routeOverridePathname, setRouteOverridePathname] = useState<string | null>(
     null,
   );
+  const [prefillPrompt, setPrefillPrompt] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
 
   const portfolioState = usePortfolioState();
   const levelAlerts = useLevelAlerts();
@@ -401,6 +406,7 @@ export function FloatingEvidenceChat() {
   const lastSyncedUrlTickerRef = useRef<string | null>(null);
   const copyContextTimerRef = useRef<number | null>(null);
   const copyContextRequestIdRef = useRef(0);
+  const prefillSeqRef = useRef(0);
   const isMountedRef = useRef(true);
 
   function resetCopyContextFeedback() {
@@ -447,6 +453,7 @@ export function FloatingEvidenceChat() {
       if (urlTicker && urlTicker !== lastSyncedUrlTickerRef.current) {
         lastSyncedUrlTickerRef.current = urlTicker;
         resetCopyContextFeedback();
+        setPrefillPrompt(null);
         setTicker(urlTicker);
         setDraftTicker(urlTicker);
         setBuyCheckOpen(false);
@@ -487,6 +494,13 @@ export function FloatingEvidenceChat() {
             ? detail.cardId
             : null,
       });
+      const cleanPrompt = normalizeEvidenceChatPrompt(detail.prompt);
+      if (cleanPrompt) {
+        prefillSeqRef.current += 1;
+        setPrefillPrompt({ id: prefillSeqRef.current, text: cleanPrompt });
+      } else {
+        setPrefillPrompt(null);
+      }
       setOpen(true);
       setMinimized(false);
     }
@@ -504,6 +518,7 @@ export function FloatingEvidenceChat() {
       if (e.key === "Escape") {
         resetCopyContextFeedback();
         setBuyCheckOpen(false);
+        setPrefillPrompt(null);
         setOpen(false);
       }
     }
@@ -819,6 +834,7 @@ export function FloatingEvidenceChat() {
   function closePanel() {
     resetCopyContextFeedback();
     setBuyCheckOpen(false);
+    setPrefillPrompt(null);
     setOpen(false);
   }
 
@@ -828,6 +844,7 @@ export function FloatingEvidenceChat() {
     if (!next) return;
     resetCopyContextFeedback();
     setBuyCheckOpen(false);
+    setPrefillPrompt(null);
     setTicker(next);
     setDraftTicker(next);
     setSelectedCardState({ scope: `ticker:${next}`, cardId: null });
@@ -839,6 +856,7 @@ export function FloatingEvidenceChat() {
     playDeskSound("tick");
     resetCopyContextFeedback();
     setBuyCheckOpen(false);
+    setPrefillPrompt(null);
     if (routeCardId != null) {
       setRouteOverridePathname(pathname);
     } else {
@@ -1460,6 +1478,8 @@ export function FloatingEvidenceChat() {
           cardId={activeCard?.id}
           ticker={displayTicker}
           title={title}
+          prefillPrompt={prefillPrompt}
+          onClearPrefill={() => setPrefillPrompt(null)}
           compact={!expanded}
           showHeader={false}
           className="min-w-0 rounded-none border-0 bg-white p-3.5 shadow-none dark:bg-[#161e2e]"
