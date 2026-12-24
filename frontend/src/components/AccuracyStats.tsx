@@ -39,6 +39,22 @@ export interface AccuracyCalibrationResult {
   tone: AccuracyCalibrationTone;
 }
 
+export type AccuracySignalTypeSortMode = "default" | "accuracy" | "total";
+
+export type AccuracySignalTypeEntry = [
+  string,
+  NonNullable<AccuracyStats["by_signal_type"]>[string],
+];
+
+const SIGNAL_TYPE_SORT_OPTIONS: ReadonlyArray<{
+  value: AccuracySignalTypeSortMode;
+  label: string;
+}> = [
+  { value: "default", label: "Default" },
+  { value: "accuracy", label: "Accuracy %" },
+  { value: "total", label: "Volume" },
+];
+
 interface AccuracyStatsDisplayProps {
   stats: AccuracyStats;
 }
@@ -68,6 +84,78 @@ function formatNullablePct(
 
 function escapeMarkdownCell(value: string): string {
   return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function compareNullableDesc(
+  a: number | null | undefined,
+  b: number | null | undefined,
+): number {
+  const aFinite = isFiniteNumber(a);
+  const bFinite = isFiniteNumber(b);
+  if (aFinite && bFinite) {
+    return b - a;
+  }
+  if (aFinite !== bFinite) {
+    return aFinite ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Deterministically sorts per-signal-type accuracy breakdown entries without
+ * mutating the input array.
+ * - "default": preserves original input order
+ * - "accuracy": descending by accuracy_pct (null/non-finite last), tie-breaking
+ *   by total descending, then original index
+ * - "total": descending by total, tie-breaking by accuracy_pct descending
+ *   (null/non-finite last), then original index
+ */
+export function sortAccuracyBySignalType(
+  entries: readonly AccuracySignalTypeEntry[],
+  sortBy: AccuracySignalTypeSortMode,
+): AccuracySignalTypeEntry[] {
+  if (entries.length === 0 || sortBy === "default") {
+    return entries.slice();
+  }
+
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => {
+      const leftStats = left.entry[1];
+      const rightStats = right.entry[1];
+
+      if (sortBy === "accuracy") {
+        const accuracyDiff = compareNullableDesc(
+          leftStats.accuracy_pct,
+          rightStats.accuracy_pct,
+        );
+        if (accuracyDiff !== 0) return accuracyDiff;
+
+        const totalDiff = compareNullableDesc(
+          leftStats.total,
+          rightStats.total,
+        );
+        if (totalDiff !== 0) return totalDiff;
+
+        return left.index - right.index;
+      }
+
+      const totalDiff = compareNullableDesc(leftStats.total, rightStats.total);
+      if (totalDiff !== 0) return totalDiff;
+
+      const accuracyDiff = compareNullableDesc(
+        leftStats.accuracy_pct,
+        rightStats.accuracy_pct,
+      );
+      if (accuracyDiff !== 0) return accuracyDiff;
+
+      return left.index - right.index;
+    })
+    .map((item) => item.entry);
 }
 
 /**
@@ -124,7 +212,10 @@ export function computeAccuracyCalibrationGrade(
  * Builds a clean institutional Markdown accuracy summary with calibration grade,
  * overall KPI table, and optional per-signal-type accuracy breakdown table.
  */
-export function buildAccuracyStatsMarkdown(stats: AccuracyStats): string {
+export function buildAccuracyStatsMarkdown(
+  stats: AccuracyStats,
+  options?: { sortBy?: AccuracySignalTypeSortMode },
+): string {
   const calibration = computeAccuracyCalibrationGrade(
     stats.direction_accuracy_pct,
     stats.checked,
@@ -145,7 +236,11 @@ export function buildAccuracyStatsMarkdown(stats: AccuracyStats): string {
     `| Unchecked | ${stats.unchecked} | Awaiting price data |`,
   ];
 
-  const byType = Object.entries(stats.by_signal_type ?? {});
+  const sortBy: AccuracySignalTypeSortMode = options?.sortBy ?? "default";
+  const byType = sortAccuracyBySignalType(
+    Object.entries(stats.by_signal_type ?? {}),
+    sortBy,
+  );
   if (byType.length > 0) {
     lines.push(
       "",
@@ -246,6 +341,8 @@ function StatBlock({
 
 export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
   const [copiedStats, setCopiedStats] = useState(false);
+  const [typeSort, setTypeSort] =
+    useState<AccuracySignalTypeSortMode>("default");
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
 
@@ -264,10 +361,23 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
     stats.direction_accuracy_pct,
     stats.checked,
   );
-  const byType = Object.entries(stats.by_signal_type ?? {});
+  const byType = sortAccuracyBySignalType(
+    Object.entries(stats.by_signal_type ?? {}),
+    typeSort,
+  );
+
+  function handleSelectTypeSort(nextSort: AccuracySignalTypeSortMode) {
+    setTypeSort(nextSort);
+    playDeskSound("tick");
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopiedStats(false);
+  }
 
   async function handleCopyStats() {
-    const markdown = buildAccuracyStatsMarkdown(stats);
+    const markdown = buildAccuracyStatsMarkdown(stats, { sortBy: typeSort });
     if (!markdown) return;
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !isMountedRef.current) return;
@@ -416,7 +526,39 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
           className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 dark:bg-[#161e2e]"
         >
           <CardHeader>
-            <CardTitle>By Signal Type</CardTitle>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
+              <CardTitle>By Signal Type</CardTitle>
+              {byType.length > 1 && (
+                <div
+                  data-testid="accuracy-type-sort-bar"
+                  role="group"
+                  aria-label="Sort signal types"
+                  className="print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {SIGNAL_TYPE_SORT_OPTIONS.map((option) => {
+                    const isActive = typeSort === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        data-testid={`accuracy-type-sort-${option.value}`}
+                        aria-pressed={isActive}
+                        data-active={isActive ? "true" : "false"}
+                        onClick={() => handleSelectTypeSort(option.value)}
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="min-w-0 max-w-full">
             <Table>

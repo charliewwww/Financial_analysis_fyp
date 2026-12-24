@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen,
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   FileText,
@@ -21,6 +22,7 @@ import {
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { extractThesis } from "@/lib/parse-analysis";
 import {
@@ -104,6 +106,26 @@ function asText(value: unknown): string {
 
 function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Canonicalizes US & HKEX tickers for cross-store matching (HKT daily reviewed triage):
+ * trims, uppercases, removes internal whitespace, and zero-pads 1–4 digit HKEX numeric
+ * codes to 4 digits with `.HK` (e.g. `700`, `700.HK`, `00700.HK` -> `0700.HK`;
+ * 5-digit HKEX codes such as `12345.HK` remain 5 digits).
+ */
+export function canonicalizeInspectTicker(raw: string): string {
+  const normalized = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!normalized) return "";
+  const hkNumericMatch = /^(\d{1,5})(?:\.HK)?$/.exec(normalized);
+  if (hkNumericMatch) {
+    const num = Number.parseInt(hkNumericMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return normalized;
 }
 
 function truncateToNoteLimit(
@@ -273,6 +295,7 @@ export function SignalQuickInspectDrawer({
   const isClient = useIsClient();
   const open = cardId != null;
   const pinnedTickers = usePinnedTickers();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const [copiedCardId, setCopiedCardId] = React.useState<number | null>(null);
   const [savedNoteCardId, setSavedNoteCardId] = React.useState<number | null>(
     null,
@@ -325,6 +348,26 @@ export function SignalQuickInspectDrawer({
   });
 
   const card = query.data ?? null;
+
+  const normalizedCardTicker =
+    card?.ticker?.trim().toUpperCase().replace(/\s+/g, "") ?? "";
+  const canonicalCardTicker = React.useMemo(
+    () => canonicalizeInspectTicker(normalizedCardTicker),
+    [normalizedCardTicker],
+  );
+
+  const matchingReviewedKeys = React.useMemo(() => {
+    if (!canonicalCardTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalizeInspectTicker(raw) === canonicalCardTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, canonicalCardTicker]);
+
+  const isReviewedToday = matchingReviewedKeys.length > 0;
 
   const extractedLevels = React.useMemo(
     () => (card ? extractPriceLevels(card) : null),
@@ -405,7 +448,6 @@ export function SignalQuickInspectDrawer({
   const evidencePct = card ? normalizeEvidencePct(card.confidence) : null;
   const isCopied = Boolean(card && copiedCardId === card.id);
   const isSavedNote = Boolean(card && savedNoteCardId === card.id);
-  const normalizedCardTicker = card?.ticker?.trim().toUpperCase() ?? "";
   const isPinned =
     Boolean(normalizedCardTicker) &&
     pinnedTickers.includes(normalizePinnedTicker(normalizedCardTicker));
@@ -458,6 +500,19 @@ export function SignalQuickInspectDrawer({
     if (!card || !normalizedCardTicker) return;
     togglePinnedTicker(normalizedCardTicker);
     playDeskSound("tick");
+  }
+
+  function handleToggleReviewed() {
+    if (!card || !normalizedCardTicker) return;
+    if (isReviewedToday) {
+      for (const key of matchingReviewedKeys) {
+        toggleReviewed(key);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    toggleReviewed(canonicalCardTicker || normalizedCardTicker);
+    playDeskSound("complete");
   }
 
   function handleOpenBuyCheck() {
@@ -922,6 +977,40 @@ export function SignalQuickInspectDrawer({
 
             <button
               type="button"
+              data-testid="signal-inspect-reviewed-btn"
+              aria-pressed={isReviewedToday}
+              data-reviewed={isReviewedToday ? "true" : "false"}
+              onClick={handleToggleReviewed}
+              disabled={!card || !normalizedCardTicker}
+              title={
+                isReviewedToday
+                  ? `${normalizedCardTicker} marked reviewed today (HKT) — click to unmark`
+                  : normalizedCardTicker
+                    ? `Mark ${normalizedCardTicker} reviewed in today's HKT triage`
+                    : "Mark reviewed"
+              }
+              className={cn(
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50",
+                isReviewedToday
+                  ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)]/60",
+              )}
+            >
+              {isReviewedToday ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Reviewed</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Mark Reviewed</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               data-testid="signal-inspect-pin-btn"
               aria-pressed={isPinned}
               data-pinned={isPinned ? "true" : "false"}
@@ -976,13 +1065,35 @@ export function SignalQuickInspectDrawer({
             </button>
           </div>
 
-          <Link
-            href={`/signals/${card?.id ?? cardId}`}
-            onClick={handleClose}
-            className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold"
-          >
-            Open Full Memo →
-          </Link>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {card && normalizedCardTicker ? (
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(normalizedCardTicker)}`}
+                data-testid="signal-inspect-open-desk-link"
+                onClick={() => {
+                  playDeskSound("tick");
+                  handleClose();
+                }}
+                title={`Open ${normalizedCardTicker} Decision Desk`}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold",
+                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
+                  "transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)]",
+                  "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                )}
+              >
+                Open Desk →
+              </Link>
+            ) : null}
+
+            <Link
+              href={`/signals/${card?.id ?? cardId}`}
+              onClick={handleClose}
+              className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold"
+            >
+              Open Full Memo →
+            </Link>
+          </div>
         </div>
       </aside>
     </div>,

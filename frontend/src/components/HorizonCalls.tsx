@@ -34,7 +34,21 @@ const ORDER = [
   ["long", "L", "6–12m", "6–12 months"],
 ] as const;
 
+export type HorizonKey = (typeof ORDER)[number][0];
+export type HorizonFocusFilter = "all" | HorizonKey;
+
 const FEEDBACK_RESET_MS = 2000;
+
+export function filterHorizonMap(
+  horizons: HorizonMap | null | undefined,
+  focus: HorizonFocusFilter,
+): HorizonMap | null {
+  if (!horizons) return null;
+  if (focus === "all") return horizons;
+  const call = horizons[focus];
+  if (!call?.stance) return null;
+  return { [focus]: call };
+}
 
 function collapseWhitespace(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -200,22 +214,25 @@ export function HorizonBadges({ horizons }: { horizons?: HorizonMap | null }) {
 }
 
 /**
- * Builds an institutional Markdown table summarizing all active horizons
+ * Builds an institutional Markdown table summarizing active horizons
  * (`5d`, `1–3m`, `6–12m`), stripped of `[SOURCE: ...]` tags and preceded by
- * a title and trajectory callout.
+ * a title and trajectory callout. Optional `focus` restricts output to a
+ * single horizon while keeping `"all"` (default) byte-for-byte identical.
  */
 export function buildHorizonMatrixMarkdown(
   horizons: HorizonMap | null | undefined,
   ticker?: string | null,
+  focus: HorizonFocusFilter = "all",
 ): string {
-  const activeEntries = getActiveHorizonEntries(horizons);
+  const scopedHorizons = filterHorizonMap(horizons, focus);
+  const activeEntries = getActiveHorizonEntries(scopedHorizons);
   if (activeEntries.length === 0) return "";
 
   const cleanTicker = (ticker ?? "").trim().toUpperCase();
   const titleLine = cleanTicker
     ? `# ${cleanTicker} — Multi-Horizon Stance Matrix`
     : "# Multi-Horizon Stance Matrix";
-  const trajectory = deriveTrajectorySummary(horizons);
+  const trajectory = deriveTrajectorySummary(scopedHorizons);
 
   const lines: string[] = [
     titleLine,
@@ -307,6 +324,13 @@ export function HorizonCard({
 }) {
   const cleanTicker = (ticker ?? "").trim();
   const scopeKey = cleanTicker.toUpperCase();
+  const [focusState, setFocusState] = React.useState<{
+    scope: string;
+    focus: HorizonFocusFilter;
+  }>({
+    scope: scopeKey,
+    focus: "all",
+  });
   const [copiedScopeKey, setCopiedScopeKey] = React.useState<string | null>(
     null,
   );
@@ -335,20 +359,43 @@ export function HorizonCard({
   if (!hasHorizonCall(horizons)) return null;
 
   const activeEntries = getActiveHorizonEntries(horizons);
+  const rawFocus: HorizonFocusFilter =
+    focusState.scope === scopeKey ? focusState.focus : "all";
+  const effectiveFocus: HorizonFocusFilter =
+    rawFocus !== "all" &&
+    activeEntries.length >= 2 &&
+    activeEntries.some((entry) => entry.key === rawFocus)
+      ? rawFocus
+      : "all";
+  const visibleEntries =
+    effectiveFocus === "all"
+      ? activeEntries
+      : activeEntries.filter((entry) => entry.key === effectiveFocus);
   const trajectory = deriveTrajectorySummary(horizons);
   const isCopied = copiedScopeKey === scopeKey;
   const isSavedNote = savedNoteScopeKey === scopeKey;
   const gridColsClass =
-    activeEntries.length === 1
+    visibleEntries.length === 1
       ? "md:grid-cols-1"
-      : activeEntries.length === 2
+      : visibleEntries.length === 2
         ? "md:grid-cols-2"
         : "md:grid-cols-3";
+
+  function handleSelectFocus(nextFocus: HorizonFocusFilter) {
+    setFocusState({ scope: scopeKey, focus: nextFocus });
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedScopeKey(null);
+    playDeskSound("tick");
+  }
 
   async function handleCopyHorizons() {
     const markdown = buildHorizonMatrixMarkdown(
       horizons,
       cleanTicker || undefined,
+      effectiveFocus,
     );
     if (!markdown) return;
     let copiedOk = false;
@@ -518,9 +565,62 @@ export function HorizonCard({
         </div>
       ) : null}
 
+      {/* Interactive Horizon Focus Strip (shown when 2+ horizons are active) */}
+      {activeEntries.length >= 2 ? (
+        <div
+          data-testid="horizon-focus-filter"
+          role="group"
+          aria-label="Filter horizon outlook cards"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            data-testid="horizon-filter-all"
+            aria-pressed={effectiveFocus === "all"}
+            onClick={() => handleSelectFocus("all")}
+            title={`Show all ${activeEntries.length} active horizons`}
+            className={cn(
+              "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              effectiveFocus === "all"
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+            )}
+          >
+            {`All (${activeEntries.length})`}
+          </button>
+
+          {activeEntries.map((entry) => {
+            const isActive = effectiveFocus === entry.key;
+            return (
+              <button
+                key={entry.key}
+                type="button"
+                data-testid={`horizon-filter-${entry.key}`}
+                aria-pressed={isActive}
+                onClick={() => handleSelectFocus(entry.key)}
+                title={`Focus ${entry.fullWindow} (${stanceLabel(entry.call.stance)}) horizon`}
+                className={cn(
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                {`${entry.letter} · ${entry.shortWindow}`}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       {/* Connected Horizon Cards */}
-      <div className={cn("grid min-w-0 max-w-full gap-3", gridColsClass)}>
-        {activeEntries.map(({ key, letter, fullWindow, call }) => {
+      <div
+        data-testid="horizon-panels-grid"
+        className={cn("grid min-w-0 max-w-full gap-3", gridColsClass)}
+      >
+        {visibleEntries.map(({ key, letter, fullWindow, call }) => {
           const meta = stanceVisualMeta(call.stance);
           const StanceIcon = meta.icon;
           const cleanWhy = stripCitationTags(call.why);
@@ -531,6 +631,7 @@ export function HorizonCard({
           return (
             <article
               key={key}
+              data-testid={`horizon-panel-${key}`}
               className="relative flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
             >
               {/* Semantic 2px top accent bar */}
