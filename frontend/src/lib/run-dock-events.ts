@@ -49,10 +49,16 @@ export function emitRunProgressStart(params: {
   const tickers = normalizeTickers(params.tickers);
   if (tickers.length === 0) return token;
 
+  const rawCount = params.analystCount;
+  const safeCount =
+    typeof rawCount === "number" && Number.isFinite(rawCount)
+      ? Math.max(1, Math.round(rawCount))
+      : 4;
+
   const detail: RunProgressStartDetail = {
     token,
     tickers,
-    analystCount: Math.max(1, Math.round(params.analystCount ?? 4)),
+    analystCount: safeCount,
     startedAt: Date.now(),
   };
   window.dispatchEvent(new CustomEvent<RunProgressStartDetail>(RUN_STARTED_EVENT, { detail }));
@@ -61,7 +67,7 @@ export function emitRunProgressStart(params: {
 
 /** Clear an optimistic launch if its POST request fails synchronously/fast. */
 export function emitRunProgressFailed(token: string): void {
-  if (typeof window === "undefined" || !token) return;
+  if (typeof window === "undefined" || typeof token !== "string" || !token.trim()) return;
   const detail: RunProgressFailedDetail = { token };
   window.dispatchEvent(new CustomEvent<RunProgressFailedDetail>(RUN_FAILED_EVENT, { detail }));
 }

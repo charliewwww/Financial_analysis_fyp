@@ -13,10 +13,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { InfoHint } from "@/components/primitives/InfoHint";
+import { InfoHint, computeInfoHintCoords } from "@/components/primitives/InfoHint";
 import { Term, resolveTermHref } from "@/components/primitives/Term";
 import { TERMS, type TermDefinition } from "@/lib/terms";
 
@@ -296,6 +296,64 @@ describe("InfoHint", () => {
       "text-[var(--al-on-surface-muted)]",
       "dark:bg-[#161e2e]",
     );
+  });
+
+  it("clamps viewport-aware coordinates inside 390px mobile and flips below near top edge", () => {
+    const leftEdgeMobile = computeInfoHintCoords(
+      { left: 20, top: 200, bottom: 216, width: 16 },
+      390,
+    );
+    expect(leftEdgeMobile.left).toBe(12);
+    expect(leftEdgeMobile.placement).toBe("top");
+    expect(leftEdgeMobile.top).toBe(192);
+
+    const rightEdgeMobile = computeInfoHintCoords(
+      { left: 360, top: 40, bottom: 56, width: 16 },
+      390,
+    );
+    expect(rightEdgeMobile.left).toBe(390 - 224 - 12);
+    expect(rightEdgeMobile.placement).toBe("bottom");
+    expect(rightEdgeMobile.top).toBe(64);
+  });
+
+  it("portals visible normal-case tooltip to document.body on hover/focus with zero duplicate IDs and closes on Escape", () => {
+    render(
+      <div className="overflow-hidden uppercase">
+        <InfoHint
+          label="The board's overall lean across desks."
+          srLabel='What "Posture" means'
+        />
+      </div>,
+    );
+
+    const btn = screen.getByRole("button", { name: 'What "Posture" means' });
+    const describedBy = btn.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+
+    vi.spyOn(btn, "getBoundingClientRect").mockReturnValue({
+      left: 24,
+      top: 180,
+      bottom: 196,
+      right: 40,
+      width: 16,
+      height: 16,
+      x: 24,
+      y: 180,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseEnter(btn);
+
+    const portalTooltip = screen.getByTestId("info-hint-portal-tooltip");
+    expect(portalTooltip.parentElement).toBe(document.body);
+    expect(portalTooltip).toHaveAttribute("id", describedBy);
+    expect(portalTooltip).toHaveClass("normal-case", "tracking-normal", "font-normal");
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    expect(portalTooltip.style.left).toBe("12px");
+
+    fireEvent.keyDown(btn, { key: "Escape" });
+    expect(screen.queryByTestId("info-hint-portal-tooltip")).not.toBeInTheDocument();
+    expect(screen.getByRole("tooltip")).toHaveAttribute("id", describedBy);
   });
 });
 

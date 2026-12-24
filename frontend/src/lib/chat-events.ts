@@ -11,9 +11,13 @@ export interface OpenEvidenceChatDetail {
  */
 export function openEvidenceChat(detail: OpenEvidenceChatDetail): void {
   if (typeof window === "undefined") return;
+  const cleanTicker =
+    typeof detail.ticker === "string" ? detail.ticker.trim().toUpperCase() : "";
+  if (!cleanTicker) return;
+
   window.dispatchEvent(
     new CustomEvent<OpenEvidenceChatDetail>(OPEN_EVIDENCE_CHAT_EVENT, {
-      detail,
+      detail: { ...detail, ticker: cleanTicker },
     }),
   );
 }

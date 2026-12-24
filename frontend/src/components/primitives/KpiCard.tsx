@@ -8,17 +8,26 @@ export interface KpiCardProps {
   /** Right-side adornment: pill, sparkline, etc. */
   adornment?: React.ReactNode;
   className?: string;
+  testId?: string;
 }
 
 /**
  * KpiCard — solid museum-editorial metric tile used on dashboard hero strips
  * (Market Pulse, Today summary, Track Record header).
  */
-export function KpiCard({ label, value, sub, adornment, className }: KpiCardProps) {
+export function KpiCard({
+  label,
+  value,
+  sub,
+  adornment,
+  className,
+  testId,
+}: KpiCardProps) {
   return (
     <div
+      data-testid={testId}
       className={cn(
-        "flex flex-col gap-1 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]",
+        "flex min-w-0 max-w-full flex-col gap-1 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] [--al-surface-card:#ffffff] dark:[--al-surface-card:#161e2e] p-4 shadow-[var(--al-shadow-premium)]",
         className,
       )}
     >
