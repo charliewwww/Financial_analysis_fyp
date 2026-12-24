@@ -992,7 +992,9 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       >;
       expect(evt.detail).toEqual({
         ticker: "0700.HK",
-        prompt: "Give me a 30-second bull vs bear sanity check on 0700.HK",
+        prompt: expect.stringContaining(
+          "Challenge the BULLISH thesis on 0700.HK",
+        ),
       });
     } finally {
       window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);

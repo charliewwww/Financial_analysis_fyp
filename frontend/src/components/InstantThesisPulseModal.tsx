@@ -18,6 +18,8 @@ import {
   Check,
   ClipboardCheck,
   Copy,
+  Eye,
+  EyeOff,
   FileText,
   MessageSquareText,
   NotebookPen,
@@ -33,7 +35,10 @@ import {
   openEvidenceChat,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import {
+  stripCitationTags,
+  stripInlineMarkupAndSourceTags,
+} from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
 import {
@@ -1647,6 +1652,39 @@ export function formatInstantBriefClipboardText(input: {
   return lines.join("\n");
 }
 
+const PULSE_ASK_HEADLINE_MAX_LENGTH = 120;
+
+export function buildPulseAskChatPrompt(input: {
+  ticker: string;
+  consensusSignal?: string | null;
+  headline?: string | null;
+}): string {
+  const rawTicker = typeof input.ticker === "string" ? input.ticker : "";
+  const ticker =
+    canonicalizePulseCompareTicker(rawTicker) ||
+    rawTicker.trim().toUpperCase();
+  if (!ticker) return "";
+
+  const signal = normalizeSignal(input.consensusSignal);
+  const basePrompt = `Challenge the ${signal} thesis on ${ticker}: what single catalyst validates entry today and what invalidation level kills the setup?`;
+
+  const cleanHeadline = stripInlineMarkupAndSourceTags(input.headline ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleanHeadline) {
+    return basePrompt;
+  }
+
+  const boundedHeadline =
+    cleanHeadline.length <= PULSE_ASK_HEADLINE_MAX_LENGTH
+      ? cleanHeadline
+      : `${cleanHeadline.slice(0, PULSE_ASK_HEADLINE_MAX_LENGTH - 1).trimEnd()}…`;
+
+  return `${basePrompt} Context: ${boundedHeadline}`;
+}
+
 function shortDeskLabel(
   agentId: number | null,
   agentNames: Map<number, string> | undefined,
@@ -1702,6 +1740,7 @@ export function InstantThesisPulseModal({
   const [buyCheckTicker, setBuyCheckTicker] = React.useState<string | null>(
     null,
   );
+  const [hideMoney, setHideMoney] = React.useState(false);
   const savedNote = useTickerNote(normalizedTicker);
   const [noteEditorState, setNoteEditorState] = React.useState<{
     ticker: string;
@@ -2082,6 +2121,7 @@ export function InstantThesisPulseModal({
       meanConvictionLabel: meanConviction != null ? `${meanConviction}/5` : "—",
       avgEvidencePct,
       avgEvidenceLabel: avgEvidencePct != null ? `${avgEvidencePct}%` : "—",
+      rawHeadline: stripCitationTags(rawThesis) || null,
       coreThesis:
         stripCitationTags(rawThesis) ||
         "Specialist thesis ready to inspect on the Decision Desk.",
@@ -2258,7 +2298,28 @@ export function InstantThesisPulseModal({
     playDeskSound("tick");
   }, [normalizedTicker, hasBuyCheckSpot]);
 
-  // Wire Escape + ArrowLeft/ArrowRight + R + U + P + B shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
+  const handleAskChat = React.useCallback(() => {
+    if (!normalizedTicker || !brief) return;
+    const prompt = buildPulseAskChatPrompt({
+      ticker: normalizedTicker,
+      consensusSignal: brief.consensusSignal,
+      headline: brief.rawHeadline,
+    });
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: normalizedTicker,
+      prompt,
+    };
+    openEvidenceChat(detail);
+    playDeskSound("tick");
+    handleClose();
+  }, [normalizedTicker, brief, handleClose]);
+
+  const handleToggleHideMoney = React.useCallback(() => {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }, []);
+
+  // Wire Escape + ArrowLeft/ArrowRight + R + U + P + B + C shortcuts while open, pausing whenever BuyRealityCheckModal is on top.
   React.useEffect(() => {
     if (!open || buyCheckOpen) return;
 
@@ -2306,6 +2367,16 @@ export function InstantThesisPulseModal({
         return;
       }
 
+      if (
+        (event.key === "c" || event.key === "C") &&
+        normalizedTicker &&
+        brief
+      ) {
+        event.preventDefault();
+        handleAskChat();
+        return;
+      }
+
       if ((event.key === "r" || event.key === "R") && onToggleReviewed) {
         event.preventDefault();
         handleReviewShortcut();
@@ -2344,10 +2415,12 @@ export function InstantThesisPulseModal({
     buyCheckOpen,
     noteEditorOpen,
     normalizedTicker,
+    brief,
     hasBuyCheckSpot,
     handleClose,
     handleTogglePin,
     handleOpenBuyCheck,
+    handleAskChat,
     canStep,
     handleStep,
     onToggleReviewed,
@@ -3021,16 +3094,6 @@ export function InstantThesisPulseModal({
     }
   }
 
-  function handleAskChat() {
-    if (!normalizedTicker) return;
-    const detail: OpenEvidenceChatDetail & { prompt: string } = {
-      ticker: normalizedTicker,
-      prompt: `Give me a 30-second bull vs bear sanity check on ${normalizedTicker}`,
-    };
-    openEvidenceChat(detail);
-    handleClose();
-  }
-
   function handleTogglePulseAlerts() {
     if (!normalizedTicker) return;
     if (isAlertsArmed) {
@@ -3178,42 +3241,89 @@ export function InstantThesisPulseModal({
                   {marketLabel}
                 </span>
                 {portfolioHolding ? (
-                  <Link
-                    href="/portfolio"
-                    onClick={handleClose}
-                    data-testid="pulse-in-book-pill"
-                    title={
-                      portfolioUnrealized
-                        ? `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}, ${portfolioUnrealized.label} vs spot) — Open Portfolio`
-                        : `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}) — Open Portfolio`
-                    }
-                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-amber-600/40 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
-                  >
-                    <Briefcase
-                      className="size-3 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
-                      aria-hidden="true"
-                    />
-                    <span className="whitespace-nowrap tabular-nums">
-                      In Book · {portfolioHolding.shares.toLocaleString("en-US")} sh
-                    </span>
-                    {portfolioUnrealized ? (
-                      <span
-                        data-testid="pulse-in-book-pnl"
-                        data-pnl-polarity={portfolioUnrealized.polarity}
-                        className={cn(
-                          "whitespace-nowrap font-mono text-[10px] font-bold tabular-nums",
-                          portfolioUnrealized.polarity === "positive"
-                            ? "text-emerald-700 dark:text-emerald-400"
-                            : portfolioUnrealized.polarity === "negative"
-                              ? "text-rose-700 dark:text-rose-400"
-                              : "text-slate-600 dark:text-slate-400",
-                        )}
-                      >
-                        {portfolioUnrealized.label}
+                  <>
+                    <Link
+                      href="/portfolio"
+                      onClick={handleClose}
+                      data-testid="pulse-in-book-pill"
+                      data-masked={hideMoney ? "true" : "false"}
+                      title={
+                        hideMoney
+                          ? portfolioUnrealized
+                            ? `${normalizedTicker} in Personal Portfolio (hidden · ${portfolioUnrealized.label} vs spot) — Open Portfolio`
+                            : `${normalizedTicker} in Personal Portfolio (hidden) — Open Portfolio`
+                          : portfolioUnrealized
+                            ? `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}, ${portfolioUnrealized.label} vs spot) — Open Portfolio`
+                            : `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}) — Open Portfolio`
+                      }
+                      className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-amber-600/40 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+                    >
+                      <Briefcase
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span className="whitespace-nowrap tabular-nums">
+                        {hideMoney
+                          ? "In Book · ••••"
+                          : `In Book · ${portfolioHolding.shares.toLocaleString("en-US")} sh`}
                       </span>
-                    ) : null}
-                  </Link>
+                      {portfolioUnrealized ? (
+                        <span
+                          data-testid="pulse-in-book-pnl"
+                          data-pnl-polarity={portfolioUnrealized.polarity}
+                          className={cn(
+                            "whitespace-nowrap font-mono text-[10px] font-bold tabular-nums",
+                            portfolioUnrealized.polarity === "positive"
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : portfolioUnrealized.polarity === "negative"
+                                ? "text-rose-700 dark:text-rose-400"
+                                : "text-slate-600 dark:text-slate-400",
+                          )}
+                        >
+                          {portfolioUnrealized.label}
+                        </span>
+                      ) : null}
+                    </Link>
+                    <button
+                      type="button"
+                      data-testid="pulse-privacy-toggle-btn"
+                      aria-pressed={hideMoney}
+                      data-active={hideMoney ? "true" : "false"}
+                      aria-label={
+                        hideMoney
+                          ? "Show portfolio shares and cost"
+                          : "Hide portfolio shares and cost"
+                      }
+                      title={
+                        hideMoney
+                          ? "Show portfolio shares and average cost"
+                          : "Hide portfolio shares and average cost"
+                      }
+                      onClick={handleToggleHideMoney}
+                      className={cn(
+                        "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        hideMoney
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                      )}
+                    >
+                      {hideMoney ? (
+                        <>
+                          <Eye className="size-3 shrink-0" aria-hidden="true" />
+                          <span>Show $</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff
+                            className="size-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Hide $</span>
+                        </>
+                      )}
+                    </button>
+                  </>
                 ) : null}
                 <button
                   type="button"
@@ -3707,7 +3817,9 @@ export function InstantThesisPulseModal({
                     e.key === "p" ||
                     e.key === "P" ||
                     e.key === "b" ||
-                    e.key === "B"
+                    e.key === "B" ||
+                    e.key === "c" ||
+                    e.key === "C"
                   ) {
                     e.stopPropagation();
                   }
@@ -4177,8 +4289,11 @@ export function InstantThesisPulseModal({
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             <button
               type="button"
+              data-testid="pulse-ask-chat-btn"
               onClick={handleAskChat}
-              className="al-chip-btn shrink-0"
+              title={`Ask Evidence Chat about ${normalizedTicker} (C)`}
+              aria-label={`Ask Chat about ${normalizedTicker}`}
+              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
             >
               <MessageSquareText
                 className="size-3.5 shrink-0"
@@ -4186,6 +4301,13 @@ export function InstantThesisPulseModal({
                 aria-hidden="true"
               />
               <span>Ask Chat</span>
+              <kbd
+                data-testid="pulse-ask-chat-kbd"
+                aria-hidden="true"
+                className="hidden sm:inline-flex min-w-[1.0625rem] shrink-0 items-center justify-center rounded border border-slate-300/80 bg-white px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]"
+              >
+                C
+              </kbd>
             </button>
 
             {priceLevels?.spot != null ? (

@@ -7,9 +7,11 @@ import {
   Check,
   Copy,
   Download,
+  MessageSquareText,
   NotebookPen,
   Pencil,
   Plus,
+  Scale,
   Search,
   Star,
   Trash2,
@@ -18,6 +20,10 @@ import {
 } from "lucide-react";
 
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker } from "@/lib/market-context";
@@ -197,6 +203,56 @@ export interface PrivateNotebookMarkdownOptions {
   preserveOrder?: boolean;
 }
 
+export interface NotebookComparePair {
+  primary: string;
+  secondary: string;
+  href: string;
+  label: string;
+}
+
+/**
+ * Pure helper building a crisp Evidence Chat stress-test prompt referencing
+ * the user's saved per-ticker thesis note.
+ */
+export function buildNotebookRowAskPrompt(
+  entry: Pick<TickerNoteEntry, "ticker" | "note">,
+): string {
+  const ticker =
+    normalizeNoteTicker(entry.ticker) || entry.ticker.trim().toUpperCase();
+  const trimmedNote = (entry.note ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (!trimmedNote) {
+    return `Stress-test my thesis on ${ticker} — what live evidence supports or invalidates it today?`;
+  }
+  return `Stress-test my thesis note on ${ticker}: "${trimmedNote}" — what live evidence supports or invalidates it today?`;
+}
+
+/**
+ * Pure helper resolving the first 2 distinct visible tickers in `entries` order
+ * into a side-by-side Decision Desk comparison pair, or `null` when fewer than 2
+ * distinct tickers exist.
+ */
+export function resolveNotebookComparePair(
+  entries: readonly Pick<TickerNoteEntry, "ticker">[],
+): NotebookComparePair | null {
+  const distinct: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const sym = normalizeNoteTicker(entry.ticker);
+    if (!sym || seen.has(sym)) continue;
+    seen.add(sym);
+    distinct.push(sym);
+    if (distinct.length === 2) break;
+  }
+  if (distinct.length < 2) return null;
+  const [primary, secondary] = distinct;
+  return {
+    primary,
+    secondary,
+    href: `/tickers?ticker=${encodeURIComponent(primary)}&compare=${encodeURIComponent(secondary)}`,
+    label: `Compare ${primary} vs ${secondary}`,
+  };
+}
+
 /**
  * Pure Markdown exporter producing a Notion / Obsidian / Apple Notes-ready
  * summary of all saved private per-ticker investment thesis notes.
@@ -294,6 +350,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const [editingTicker, setEditingTicker] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [copiedNotebook, setCopiedNotebook] = useState(false);
+  const [copiedRowTicker, setCopiedRowTicker] = useState<string | null>(null);
   const [downloadedNotebook, setDownloadedNotebook] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [blitzTicker, setBlitzTicker] = useState<string | null>(null);
@@ -302,6 +359,8 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const addTextInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
+  const rowCopyTimerRef = useRef<number | null>(null);
+  const rowCopyRequestIdRef = useRef(0);
   const downloadTimerRef = useRef<number | null>(null);
   const clearConfirmTimerRef = useRef<number | null>(null);
 
@@ -309,10 +368,15 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      rowCopyRequestIdRef.current += 1;
       if (typeof window !== "undefined") {
         if (copyTimerRef.current !== null) {
           window.clearTimeout(copyTimerRef.current);
           copyTimerRef.current = null;
+        }
+        if (rowCopyTimerRef.current !== null) {
+          window.clearTimeout(rowCopyTimerRef.current);
+          rowCopyTimerRef.current = null;
         }
         if (downloadTimerRef.current !== null) {
           window.clearTimeout(downloadTimerRef.current);
@@ -467,6 +531,11 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     return out;
   }, [filteredNotes]);
 
+  const notebookComparePair = useMemo(
+    () => resolveNotebookComparePair(filteredNotes),
+    [filteredNotes],
+  );
+
   const normalizedAddPreview = useMemo(
     () => normalizeNoteTicker(addTicker),
     [addTicker],
@@ -582,6 +651,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
       return;
     }
 
+    rowCopyRequestIdRef.current += 1;
     if (typeof window !== "undefined") {
       if (clearConfirmTimerRef.current !== null) {
         window.clearTimeout(clearConfirmTimerRef.current);
@@ -595,11 +665,16 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
+      if (rowCopyTimerRef.current !== null) {
+        window.clearTimeout(rowCopyTimerRef.current);
+        rowCopyTimerRef.current = null;
+      }
     }
     clearTickerNotes();
     playDeskSound("tick");
     setConfirmingClear(false);
     setCopiedNotebook(false);
+    setCopiedRowTicker(null);
     setDownloadedNotebook(false);
     setEditingTicker(null);
     setEditDraft("");
@@ -649,9 +724,63 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         setEditingTicker(null);
         setEditDraft("");
       }
+      if (copiedRowTicker === ticker) {
+        rowCopyRequestIdRef.current += 1;
+        if (rowCopyTimerRef.current !== null && typeof window !== "undefined") {
+          window.clearTimeout(rowCopyTimerRef.current);
+          rowCopyTimerRef.current = null;
+        }
+        setCopiedRowTicker(null);
+      }
     },
-    [editingTicker],
+    [editingTicker, copiedRowTicker],
   );
+
+  const handleCopyRow = useCallback(async (entry: TickerNoteEntry) => {
+    const payload = `[${entry.ticker}] ${entry.note}`;
+    const requestId = ++rowCopyRequestIdRef.current;
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(payload);
+    } catch {
+      copied = false;
+    }
+    if (
+      !copied ||
+      !mountedRef.current ||
+      requestId !== rowCopyRequestIdRef.current
+    ) {
+      return;
+    }
+
+    playDeskSound("complete");
+    setCopiedRowTicker(entry.ticker);
+
+    if (typeof window !== "undefined") {
+      if (rowCopyTimerRef.current !== null) {
+        window.clearTimeout(rowCopyTimerRef.current);
+      }
+      const targetTicker = entry.ticker;
+      rowCopyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedRowTicker((current) =>
+            current === targetTicker ? null : current,
+          );
+        }
+        rowCopyTimerRef.current = null;
+      }, 2000);
+    }
+  }, []);
+
+  const handleAskRowChat = useCallback((entry: TickerNoteEntry) => {
+    const prompt = buildNotebookRowAskPrompt(entry);
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: entry.ticker,
+      prompt,
+    };
+    openEvidenceChat(detail);
+    playDeskSound("tick");
+  }, []);
 
   const handleClearSearch = useCallback(() => {
     setSearchQuery("");
@@ -804,6 +933,23 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   <Zap className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Blitz Noted ({visibleNoteTickers.length})</span>
                 </button>
+              ) : null}
+
+              {notebookComparePair ? (
+                <Link
+                  href={notebookComparePair.href}
+                  data-testid="notebook-compare-top2-btn"
+                  onClick={() => playDeskSound("tick")}
+                  title={`Open side-by-side Decision Desk comparison: ${notebookComparePair.primary} vs ${notebookComparePair.secondary}`}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                >
+                  <Scale
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{notebookComparePair.label}</span>
+                </Link>
               ) : null}
 
               <button
@@ -1172,6 +1318,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
             {filteredNotes.map((entry) => {
               const marketTag = resolveMarketTag(entry.ticker);
               const isEditing = editingTicker === entry.ticker;
+              const isRowCopied = copiedRowTicker === entry.ticker;
               const isInBook = ownedTickerSet.has(
                 normalizeNoteTicker(entry.ticker),
               );
@@ -1235,7 +1382,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                       </time>
                     </div>
 
-                    {/* Right sibling controls: Pin, Edit, Delete, Desk → (zero nested interactive controls) */}
+                    {/* Right sibling controls: Pin, Copy, Ask Chat, Edit, Delete, Desk → (zero nested interactive controls) */}
                     {!isEditing ? (
                       <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                         <button
@@ -1263,6 +1410,56 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                             aria-hidden="true"
                           />
                           <span>{isPinned ? "Pinned" : "Pin"}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`notebook-copy-row-${entry.ticker}`}
+                          aria-label={
+                            isRowCopied
+                              ? `Copied ${entry.ticker} note`
+                              : `Copy ${entry.ticker} note`
+                          }
+                          onClick={() => void handleCopyRow(entry)}
+                          className={cn(
+                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            isRowCopied
+                              ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-200"
+                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          )}
+                        >
+                          {isRowCopied ? (
+                            <>
+                              <Check
+                                className="size-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy
+                                className="size-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`notebook-ask-row-${entry.ticker}`}
+                          aria-label={`Stress-test ${entry.ticker} note in Evidence Chat`}
+                          onClick={() => handleAskRowChat(entry)}
+                          className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] whitespace-nowrap transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                        >
+                          <MessageSquareText
+                            className="size-3 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                          <span>Ask Chat</span>
                         </button>
 
                         <button
