@@ -16,7 +16,9 @@ import {
   FileText,
   Landmark,
   Layers,
+  MessageSquareText,
   Newspaper,
+  Quote,
   Search,
   ShieldCheck,
   Sparkles,
@@ -26,6 +28,7 @@ import {
 
 import type { RagMetadata, SignalSource } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
@@ -50,6 +53,7 @@ export interface CitationDrawerProps {
   activeSourceId?: string | null;
   activeLabel?: string | null;
   ragMetadata?: RagMetadataInput;
+  ticker?: string | null;
 }
 
 export interface ProvenanceSummaryBarProps {
@@ -533,7 +537,76 @@ function hasPageIndexReference(src: RichSource): boolean {
 
 function cleanSingleLine(text: string | null | undefined): string {
   if (!text) return "";
-  return text.replace(/\r?\n+/g, " ").replace(/\s{2,}/g, " ").trim();
+  return text.replace(/\s+/g, " ").trim();
+}
+
+const MAX_ASK_CHAT_QUOTE_CHARS = 180;
+
+/**
+ * Returns `true` strictly when the source carries a non-empty verbatim quote or
+ * summary excerpt, matching the drawer's exact displayed quote/snippet semantics.
+ */
+export function hasSourceQuote(src: RichSource): boolean {
+  const raw = src.quote ?? src.summary ?? "";
+  return typeof raw === "string" && raw.trim().length > 0;
+}
+
+function truncateExcerpt(text: string, maxChars: number): string {
+  const clean = cleanSingleLine(text);
+  if (clean.length <= maxChars) return clean;
+  const rawSlice = clean.slice(0, maxChars - 1);
+  const lastSpace = rawSlice.lastIndexOf(" ");
+  const trimmed =
+    lastSpace >= Math.floor(maxChars * 0.6)
+      ? rawSlice.slice(0, lastSpace).trimEnd()
+      : rawSlice.trimEnd();
+  return `${trimmed}…`;
+}
+
+/**
+ * Formats a crisp, single-line, strictly privacy-safe FloatingEvidenceChat prompt
+ * citing the active source's title, optional ticker, section/page provenance,
+ * domain/date, and a <=180-char verbatim excerpt when available.
+ */
+export function buildCitationAskChatPrompt(
+  src: RichSource,
+  ticker?: string | null,
+): string {
+  const normalizedTicker = cleanSingleLine(ticker).toUpperCase();
+  const domain = cleanSingleLine(src.domain);
+  const published = cleanSingleLine(src.published);
+  const title = cleanSingleLine(src.title) || domain || "Untitled source";
+  const breadcrumbs = parseSectionBreadcrumb(src.section_path)
+    .map((seg) => cleanSingleLine(seg))
+    .filter(Boolean);
+  const hasPage =
+    typeof src.page_number === "number" && Number.isFinite(src.page_number);
+
+  const metaParts: string[] = [];
+  if (breadcrumbs.length > 0) {
+    metaParts.push(breadcrumbs.join(" > "));
+  }
+  if (hasPage) {
+    metaParts.push(`p. ${src.page_number}`);
+  }
+  if (domain && domain !== title) {
+    metaParts.push(domain);
+  }
+  if (published) {
+    metaParts.push(published);
+  }
+  const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(" · ")})` : "";
+
+  const subjectPrefix = normalizedTicker ? `${normalizedTicker} ` : "";
+  const thesisTarget = normalizedTicker ? `${normalizedTicker} thesis` : "thesis";
+
+  const excerptPart = hasSourceQuote(src)
+    ? ` — excerpt: "${truncateExcerpt(src.quote ?? src.summary ?? "", MAX_ASK_CHAT_QUOTE_CHARS)}" —`
+    : "";
+
+  return cleanSingleLine(
+    `Verify this ${subjectPrefix}source: ${title}${metaSuffix}${excerptPart} and explain how this source supports or challenges the ${thesisTarget}.`,
+  );
 }
 
 /**
@@ -722,12 +795,14 @@ export function CitationDrawer({
   activeSourceId,
   activeLabel,
   ragMetadata,
+  ticker,
 }: CitationDrawerProps) {
   const isClient = useIsClient();
   const [searchQuery, setSearchQuery] = React.useState("");
   const [category, setCategory] = React.useState<ProvenanceCategory>("all");
   const [verifiedOnly, setVerifiedOnly] = React.useState(false);
   const [pageIndexOnly, setPageIndexOnly] = React.useState(false);
+  const [hasQuoteOnly, setHasQuoteOnly] = React.useState(false);
   const [sortBy, setSortBy] = React.useState<CitationSortMode>("default");
   const [copiedQuoteKey, setCopiedQuoteKey] = React.useState<string | null>(null);
   const [copiedCardKey, setCopiedCardKey] = React.useState<string | null>(null);
@@ -819,6 +894,16 @@ export function CitationDrawer({
 
   const effectivePageIndexOnly = pageIndexOnly && pageIndexCount > 0;
 
+  const quotedCount = React.useMemo(
+    () => enrichedSources.filter((e) => hasSourceQuote(e.src)).length,
+    [enrichedSources],
+  );
+
+  const hasMixedQuotedSources =
+    quotedCount > 0 && quotedCount < enrichedSources.length;
+
+  const effectiveHasQuoteOnly = hasMixedQuotedSources && hasQuoteOnly;
+
   const categoryCounts = React.useMemo(() => {
     const counts: Record<ProvenanceCategory, number> = {
       all: enrichedSources.length,
@@ -848,6 +933,7 @@ export function CitationDrawer({
       if (category !== "all" && item.category !== category) return false;
       if (verifiedOnly && item.src.verified === false) return false;
       if (effectivePageIndexOnly && !item.hasPageIndex) return false;
+      if (effectiveHasQuoteOnly && !hasSourceQuote(item.src)) return false;
       if (!q) return true;
       const haystack = [
         item.src.title,
@@ -862,13 +948,21 @@ export function CitationDrawer({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [enrichedSources, category, verifiedOnly, effectivePageIndexOnly, searchQuery]);
+  }, [
+    enrichedSources,
+    category,
+    verifiedOnly,
+    effectivePageIndexOnly,
+    effectiveHasQuoteOnly,
+    searchQuery,
+  ]);
 
   const isFilterActive =
     category !== "all" ||
     searchQuery.trim().length > 0 ||
     verifiedOnly ||
-    effectivePageIndexOnly;
+    effectivePageIndexOnly ||
+    effectiveHasQuoteOnly;
 
   const sortedAllSources = React.useMemo(
     () => sortCitationEntries(enrichedSources, sortBy),
@@ -1025,6 +1119,7 @@ export function CitationDrawer({
     const filterLabelParts = [
       activeCategoryLabel,
       effectivePageIndexOnly ? "PageIndex" : undefined,
+      effectiveHasQuoteOnly ? "With Quote" : undefined,
       trimmedSearch ? `Search: "${trimmedSearch}"` : undefined,
     ].filter((part): part is string => Boolean(part));
     const filterLabel =
@@ -1052,6 +1147,18 @@ export function CitationDrawer({
         copyAllTimerRef.current = null;
       }, 1800);
     }
+  }
+
+  function handleAskChatOnSource() {
+    if (!activeEntry) return;
+    const normalizedTicker = (ticker ?? "").trim().toUpperCase();
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: normalizedTicker,
+      prompt: buildCitationAskChatPrompt(activeEntry.src, normalizedTicker),
+    };
+    openEvidenceChat(detail);
+    playDeskSound("tick");
+    onClose();
   }
 
   return createPortal(
@@ -1331,15 +1438,32 @@ export function CitationDrawer({
                 </div>
               )}
 
-              {/* External link button */}
-              {isValidHttpUrl(activeEntry.src.url) && (
-                <div className="mt-3.5 flex items-center justify-end">
+              {/* Action footer: Ask Chat on Source + optional external link */}
+              <div className="mt-3.5 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="citation-ask-chat-btn"
+                  onClick={handleAskChatOnSource}
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold",
+                    "cursor-pointer transition-all duration-150 active:scale-[0.985]",
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                    "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+                    "dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                >
+                  <MessageSquareText className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden="true" />
+                  <span>Ask Chat on Source</span>
+                </button>
+
+                {isValidHttpUrl(activeEntry.src.url) && (
                   <a
                     href={activeEntry.src.url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold",
+                      "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold",
                       "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                       "border-[var(--al-gold)]/45 bg-[var(--al-surface-elevated)] text-[var(--al-gold)]",
                       "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/70",
@@ -1347,10 +1471,10 @@ export function CitationDrawer({
                     )}
                   >
                     <span>Open original source</span>
-                    <ExternalLink className="size-3.5" aria-hidden />
+                    <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
                   </a>
-                </div>
-              )}
+                )}
+              </div>
             </section>
           )}
 
@@ -1504,6 +1628,30 @@ export function CitationDrawer({
                   <span>PageIndex ({pageIndexCount})</span>
                 </button>
               )}
+
+              {hasMixedQuotedSources && (
+                <button
+                  type="button"
+                  data-testid="citation-has-quote-btn"
+                  aria-pressed={effectiveHasQuoteOnly}
+                  data-active={effectiveHasQuoteOnly ? "true" : "false"}
+                  onClick={() => {
+                    setHasQuoteOnly(!effectiveHasQuoteOnly);
+                    playDeskSound("tick");
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                    "cursor-pointer transition-all duration-150 active:scale-[0.985]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    effectiveHasQuoteOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  <Quote className="size-3 shrink-0" aria-hidden="true" />
+                  <span>With Quote ({quotedCount})</span>
+                </button>
+              )}
             </div>
 
             {(filteredSources.length >= 2 || sortBy !== "default") && (
@@ -1562,6 +1710,7 @@ export function CitationDrawer({
                 category !== "all" ||
                 verifiedOnly ||
                 effectivePageIndexOnly ||
+                effectiveHasQuoteOnly ||
                 sortBy !== "default") && (
                 <button
                   type="button"
@@ -1570,6 +1719,7 @@ export function CitationDrawer({
                     setCategory("all");
                     setVerifiedOnly(false);
                     setPageIndexOnly(false);
+                    setHasQuoteOnly(false);
                     setSortBy("default");
                   }}
                   className={cn(

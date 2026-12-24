@@ -18,6 +18,7 @@ import {
   Eye,
   EyeOff,
   ImageDown,
+  MessageSquareText,
   NotebookPen,
   Receipt,
   ShieldAlert,
@@ -40,6 +41,10 @@ import {
   type FeeAdjustedPlanMetrics,
   type TradeFeeEstimate,
 } from "@/lib/broker-fees";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   formatHkexTickSize,
@@ -1943,6 +1948,141 @@ export function buildSingleTradeTicketMarkdown(
   return lines.join("\n");
 }
 
+export interface TradePlanAskChatPromptInput {
+  ticker: string;
+  direction?: "LONG" | "SHORT";
+  consensusSignal: TradeConsensusSignal;
+  plan: ComputedTradePlan;
+  flightCheck: PreTradeFlightCheckResult;
+  gapStress?: SingleTradeGapStressResult | null;
+}
+
+/**
+ * Pure, non-mutating filter for Pre-Trade Flight Check items.
+ * Returns a shallow copy of all checks when `cautionsOnly` is false,
+ * or strictly `status !== "pass"` items in original order when true.
+ */
+export function filterFlightCheckItems<
+  T extends { status: FlightCheckStatus | GuardrailStatus },
+>(checks: readonly T[], cautionsOnly: boolean): T[] {
+  if (!cautionsOnly) {
+    return [...checks];
+  }
+  return checks.filter((check) => check.status !== "pass");
+}
+
+function sanitizePlanPromptFragment(raw: string | null | undefined): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(
+      /[+-]?\s*(?:HK|US|SG|AU|CA|NT)?\$\s*\d[\d,.]*(?:\s*[kmb])?\b/gi,
+      "",
+    )
+    .replace(
+      /[+-]?\s*\b(?:USD|HKD|SGD|AUD|CAD)\s*\d[\d,.]*(?:\s*[kmb])?\b/gi,
+      "",
+    )
+    .replace(
+      /[+-]?\s*\b\d[\d,.]*(?:\s*[kmb])?\s*(?:USD|HKD|SGD|AUD|CAD)\b/gi,
+      "",
+    )
+    .replace(/\b\d[\d,.]*\s*(?:shares?|shs?|board\s+lots?|lots?)\b/gi, "")
+    .replace(/(?:HK|US|SG|AU|CA|NT)?\$/gi, "")
+    .replace(/\(\s*[·,;:+/-]*\s*\)/g, "")
+    .replace(/(?:\s*·\s*){2,}/g, " · ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:)])/g, "$1")
+    .replace(/^[·,;:\s-]+|[·,;:\s-]+$/g, "")
+    .trim();
+}
+
+/**
+ * Builds a concise, strictly privacy-safe Evidence Chat interrogation prompt
+ * citing public trade-plan levels, risk-cap %, optional -5% overnight gap
+ * equity impact %, and active Pre-Trade Flight Check cautions.
+ * Never includes personal account balance, position notional, share/lot counts,
+ * or dollar P&L figures.
+ */
+export function buildTradePlanAskChatPrompt(
+  input: TradePlanAskChatPromptInput,
+): string {
+  const { plan, flightCheck, gapStress } = input;
+  const symbol =
+    input.ticker
+      .replace(/[\r\n]+/g, "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "") || "TICKER";
+  const side: "LONG" | "SHORT" =
+    input.direction ?? (input.consensusSignal === "BEARISH" ? "SHORT" : "LONG");
+  const stance = formatStanceTitle(input.consensusSignal);
+  const rawPrefix =
+    typeof plan.currencyPrefix === "string"
+      ? plan.currencyPrefix.replace(/[\r\n]+/g, "").trim()
+      : "";
+  const p = rawPrefix || (plan.isHk || symbol.endsWith(".HK") ? "HK$" : "$");
+
+  const cleanAnchor = sanitizePlanPromptFragment(plan.anchorLabel) || "Spot";
+  const cleanStopBasis = sanitizePlanPromptFragment(plan.stopBasisLabel);
+
+  const entryClause = `Entry ${fmtPrice(plan.entryPrice, p)} (${cleanAnchor})`;
+
+  let stopClause: string;
+  if (plan.isEntryInvalid) {
+    stopClause = cleanStopBasis
+      ? `Stop ${fmtPrice(plan.stopPrice, p)} (Entry ≤ Stop, ${cleanStopBasis})`
+      : `Stop ${fmtPrice(plan.stopPrice, p)} (Entry ≤ Stop)`;
+  } else {
+    const stopParts: string[] = [];
+    if (Number.isFinite(plan.stopPct) && plan.stopPct > 0) {
+      stopParts.push(`-${Math.abs(plan.stopPct).toFixed(1)}%`);
+    }
+    if (cleanStopBasis) {
+      stopParts.push(cleanStopBasis);
+    }
+    stopClause =
+      stopParts.length > 0
+        ? `Stop ${fmtPrice(plan.stopPrice, p)} (${stopParts.join(", ")})`
+        : `Stop ${fmtPrice(plan.stopPrice, p)}`;
+  }
+
+  const targetClause =
+    !plan.isEntryInvalid && Number.isFinite(plan.rrBase) && plan.rrBase > 0
+      ? `Base ${fmtPrice(plan.baseTarget, p)} · ${plan.rrBase.toFixed(1)}:1 R:R`
+      : `Base ${fmtPrice(plan.baseTarget, p)}`;
+
+  const segments: string[] = [entryClause, stopClause, targetClause];
+
+  if (Number.isFinite(plan.riskPct) && plan.riskPct > 0) {
+    segments.push(`${formatRiskPctText(plan.riskPct)}% risk cap`);
+  }
+
+  if (
+    gapStress != null &&
+    Number.isFinite(gapStress.pct5) &&
+    gapStress.pct5 > 0
+  ) {
+    segments.push(
+      `Overnight -5% gap equity impact -${Math.abs(gapStress.pct5).toFixed(1)}%`,
+    );
+  }
+
+  const cautionLabels = filterFlightCheckItems(flightCheck.checks, true)
+    .map((check) => sanitizePlanPromptFragment(check.label))
+    .filter((label) => label.length > 0);
+  segments.push(
+    cautionLabels.length > 0
+      ? `Flight cautions: ${cautionLabels.join(", ")}`
+      : "All flight checks clear",
+  );
+
+  return `Review my ${symbol} ${side} plan (${stance}): ${segments.join("; ")}. Stress-test the stop placement, thesis invalidation, and cautions before execution.`
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function resolveArmedEntryAlert(
   plan: ComputedTradePlan,
   sma20: number | null,
@@ -2067,6 +2207,10 @@ export function TradeDisciplinePlanner({
     ticker: string;
     anchor: TradeEntryAnchor;
   }>({ ticker, anchor: "spot" });
+  const [flightCautionsState, setFlightCautionsState] = useState<{
+    ticker: string;
+    enabled: boolean;
+  }>(() => ({ ticker: ticker.trim().toUpperCase(), enabled: false }));
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedTicket, setCopiedTicket] = useState(false);
@@ -2100,6 +2244,9 @@ export function TradeDisciplinePlanner({
   );
   const journalEntries = useTradeJournal();
   const normalizedTicker = ticker.trim().toUpperCase();
+  const flightCautionsOnly =
+    flightCautionsState.ticker === normalizedTicker &&
+    flightCautionsState.enabled;
   const effectiveDirection: "LONG" | "SHORT" =
     direction ?? (consensusSignal === "BEARISH" ? "SHORT" : "LONG");
   const tickerAlerts = useMemo(
@@ -2582,6 +2729,17 @@ export function TradeDisciplinePlanner({
 
   if (!plan || !flightCheck) return null;
 
+  const flaggedFlightCount = flightCheck.checks.filter(
+    (check) => check.status !== "pass",
+  ).length;
+  const hasMixedFlightChecks =
+    flaggedFlightCount > 0 && flightCheck.passedCount > 0;
+  const effectiveCautionsOnly = hasMixedFlightChecks && flightCautionsOnly;
+  const visibleFlightChecks = filterFlightCheckItems(
+    flightCheck.checks,
+    effectiveCautionsOnly,
+  );
+
   const hkexTickSize =
     plan.isHk && plan.entryPrice > 0 ? getHkexTickSize(plan.entryPrice) : null;
 
@@ -3023,6 +3181,33 @@ export function TradeDisciplinePlanner({
       }
       saveNoteTimerRef.current = null;
     }, 2000);
+  }
+
+  function handleToggleFlightCautionsOnly() {
+    if (!hasMixedFlightChecks) return;
+    setFlightCautionsState({
+      ticker: normalizedTicker,
+      enabled: !flightCautionsOnly,
+    });
+    playDeskSound("tick");
+  }
+
+  function handleAskChatOnPlan() {
+    if (!plan || !flightCheck || !normalizedTicker) return;
+    const prompt = buildTradePlanAskChatPrompt({
+      ticker: normalizedTicker,
+      direction: effectiveDirection,
+      consensusSignal,
+      plan,
+      flightCheck,
+      gapStress,
+    });
+    if (!prompt) return;
+    openEvidenceChat({
+      ticker: normalizedTicker,
+      prompt,
+    } as OpenEvidenceChatDetail & { prompt: string });
+    playDeskSound("tick");
   }
 
   return (
@@ -4714,30 +4899,55 @@ export function TradeDisciplinePlanner({
                   }
             }
           >
-            <span
-              data-testid="planner-flight-check-verdict"
-              data-verdict={flightCheck.verdict}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
-              style={
-                flightCheck.verdict === "clear"
-                  ? statusPillStyle("pass")
-                  : statusPillStyle("caution")
-              }
-            >
-              {flightCheck.verdict === "clear" ? (
-                <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
-              ) : (
-                <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
-              )}
-              <span className="truncate">
-                {flightCheck.verdict === "clear"
-                  ? `Flight Check: ${flightCheck.passedCount}/${flightCheck.totalCount} Clear`
-                  : `Flight Check: ${flightCheck.passedCount}/${flightCheck.totalCount} · ${flightCheck.cautionCount} Caution`}
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <span
+                data-testid="planner-flight-check-verdict"
+                data-verdict={flightCheck.verdict}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                style={
+                  flightCheck.verdict === "clear"
+                    ? statusPillStyle("pass")
+                    : statusPillStyle("caution")
+                }
+              >
+                {flightCheck.verdict === "clear" ? (
+                  <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  {flightCheck.verdict === "clear"
+                    ? `Flight Check: ${flightCheck.passedCount}/${flightCheck.totalCount} Clear`
+                    : `Flight Check: ${flightCheck.passedCount}/${flightCheck.totalCount} · ${flightCheck.cautionCount} Caution`}
+                </span>
               </span>
-            </span>
+
+              {hasMixedFlightChecks ? (
+                <button
+                  type="button"
+                  data-testid="planner-flight-cautions-btn"
+                  aria-pressed={effectiveCautionsOnly}
+                  data-active={effectiveCautionsOnly ? "true" : "false"}
+                  onClick={handleToggleFlightCautionsOnly}
+                  title={
+                    effectiveCautionsOnly
+                      ? "Show all Pre-Trade Flight Check items"
+                      : `Filter Pre-Trade Flight Check to ${flaggedFlightCount} flagged ${flaggedFlightCount === 1 ? "item" : "items"} only`
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    effectiveCautionsOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:border-slate-600 dark:bg-[#161e2e] dark:text-slate-200",
+                  )}
+                >
+                  <span>{`Cautions Only (${flaggedFlightCount})`}</span>
+                </button>
+              ) : null}
+            </div>
 
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-              {flightCheck.checks.map((check) => {
+              {visibleFlightChecks.map((check) => {
                 const prefix =
                   check.status === "pass"
                     ? "✓"
@@ -4878,6 +5088,21 @@ export function TradeDisciplinePlanner({
                     <span>Save Note</span>
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="planner-ask-chat-btn"
+                onClick={handleAskChatOnPlan}
+                title={`Interrogate ${normalizedTicker || ticker} trade plan levels & flight checks in Evidence Chat (privacy-safe)`}
+                className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <MessageSquareText
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Ask Chat on Plan</span>
               </button>
 
               <button

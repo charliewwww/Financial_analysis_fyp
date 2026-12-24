@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import type * as React from "react";
 import {
   useCallback,
@@ -92,8 +93,37 @@ export interface WorkspaceBackupPayloadStats {
 
 export type WorkspaceStoreInventoryFilter = "all" | "active" | "empty";
 
-export interface WorkspaceStoreInventoryItem {
-  readonly id: string;
+export type WorkspaceStoreInventoryId =
+  | "holdings"
+  | "trade-journal"
+  | "discipline-streak"
+  | "price-alerts"
+  | "risk-rules"
+  | "pinned-ideas"
+  | "private-notebook"
+  | "commute-triage"
+  | "desk-weights";
+
+/**
+ * Direct live destination routes for each of the 9 browser-local workspace
+ * stores shown in the inventory grid.
+ */
+export const WORKSPACE_STORE_ROUTES: Readonly<
+  Record<WorkspaceStoreInventoryId, string>
+> = Object.freeze({
+  holdings: "/portfolio",
+  "trade-journal": "/profile#trade-journal",
+  "discipline-streak": "/profile",
+  "price-alerts": "/tickers",
+  "risk-rules": "/profile",
+  "pinned-ideas": "/",
+  "private-notebook": "/profile#private-notebook",
+  "commute-triage": "/",
+  "desk-weights": "/agents",
+});
+
+export interface WorkspaceStoreInventoryItem<TId extends string = string> {
+  readonly id: TId;
   readonly label: string;
   readonly status: string;
   readonly active: boolean;
@@ -296,6 +326,63 @@ export function buildRedactedWorkspaceBackupSnapshot(
   }
 
   return cloned;
+}
+
+export interface DownloadedRedactedWorkspaceBackup {
+  filename: string;
+  snapshot: WorkspaceBackupSnapshot;
+}
+
+/**
+ * Generates and downloads a privacy-safe, redacted workspace backup file
+ * (`marketpulse-workspace-safe-YYYY-MM-DD.json`) with personal holdings,
+ * share counts, cost bases, idle cash, bankrolls, and trade logs stripped
+ * while preserving research setups, rules, weights, alerts, and tickers.
+ *
+ * Intentionally does NOT overwrite `lastBackupAt`, since redacted share
+ * exports exclude personal financial positions and are not full recovery points.
+ */
+export function downloadRedactedWorkspaceBackupJson(
+  now?: Date,
+): DownloadedRedactedWorkspaceBackup {
+  const safeNow =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const { snapshot } = createWorkspaceBackupSnapshot(safeNow);
+  const redactedSnapshot = buildRedactedWorkspaceBackupSnapshot(snapshot);
+  const dateStamp = safeNow.toISOString().slice(0, 10);
+  const filename = `marketpulse-workspace-safe-${dateStamp}.json`;
+  const json = JSON.stringify(redactedSnapshot, null, 2);
+
+  if (
+    typeof window !== "undefined" &&
+    typeof document !== "undefined" &&
+    document.body &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function"
+  ) {
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      if (link.parentNode) {
+        link.parentNode.removeChild(link);
+      }
+      if (typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(url);
+      }
+    }
+  }
+
+  return {
+    filename,
+    snapshot: redactedSnapshot,
+  };
 }
 
 let cachedCommuteRoutineRaw: string | null | undefined = undefined;
@@ -603,6 +690,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const [copiedJson, setCopiedJson] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedRedacted, setCopiedRedacted] = useState(false);
+  const [savedRedacted, setSavedRedacted] = useState(false);
   const [storeFilter, setStoreFilter] =
     useState<WorkspaceStoreInventoryFilter>("all");
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -616,6 +704,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const copiedTimerRef = useRef<number | null>(null);
   const copiedSummaryTimerRef = useRef<number | null>(null);
   const copiedRedactedTimerRef = useRef<number | null>(null);
+  const savedRedactedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -642,6 +731,13 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       ) {
         window.clearTimeout(copiedRedactedTimerRef.current);
         copiedRedactedTimerRef.current = null;
+      }
+      if (
+        savedRedactedTimerRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
+        window.clearTimeout(savedRedactedTimerRef.current);
+        savedRedactedTimerRef.current = null;
       }
     };
   }, []);
@@ -756,7 +852,9 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
     [pasteDiffPreview],
   );
 
-  const storeInventory = useMemo<readonly WorkspaceStoreInventoryItem[]>(
+  const storeInventory = useMemo<
+    readonly WorkspaceStoreInventoryItem<WorkspaceStoreInventoryId>[]
+  >(
     () => [
       {
         id: "holdings",
@@ -990,6 +1088,27 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
           setCopiedRedacted(false);
         }
         copiedRedactedTimerRef.current = null;
+      }, 2000);
+    }
+  }, [now]);
+
+  const handleDownloadRedactedJson = useCallback(() => {
+    downloadRedactedWorkspaceBackupJson(now);
+    playDeskSound("complete");
+
+    if (!mountedRef.current) return;
+    setRestoreError(null);
+    setSavedRedacted(true);
+
+    if (typeof window !== "undefined") {
+      if (savedRedactedTimerRef.current !== null) {
+        window.clearTimeout(savedRedactedTimerRef.current);
+      }
+      savedRedactedTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setSavedRedacted(false);
+        }
+        savedRedactedTimerRef.current = null;
       }, 2000);
     }
   }, [now]);
@@ -1305,24 +1424,34 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   {store.label}
                 </span>
               </div>
-              <span
-                data-testid={`workspace-store-status-${store.id}`}
-                className={`inline-flex w-fit max-w-full items-center truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                  store.tone === "gold"
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : store.active
-                      ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
-                }`}
-              >
-                {store.status}
-              </span>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                <span
+                  data-testid={`workspace-store-status-${store.id}`}
+                  className={`inline-flex w-fit max-w-full items-center truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                    store.tone === "gold"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : store.active
+                        ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+                  }`}
+                >
+                  {store.status}
+                </span>
+                <Link
+                  href={WORKSPACE_STORE_ROUTES[store.id]}
+                  data-testid={`workspace-store-link-${store.id}`}
+                  aria-label={`Open ${store.label}`}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-[#f5d57a] dark:hover:text-[#fde68a]"
+                >
+                  Open →
+                </Link>
+              </div>
             </div>
           ))}
         </div>
 
-        {/* Action Controls: Export (.json), Copy JSON, Restore (.json) & Paste JSON */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 print:hidden">
+        {/* Action Controls: Export (.json), Copy JSON, Download Safe (.json), Restore (.json) & Paste JSON */}
+        <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
           <button
             type="button"
             data-testid="workspace-backup-export-btn"
@@ -1438,6 +1567,35 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   aria-hidden="true"
                 />
                 <span>Copy Safe Backup</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="workspace-backup-download-redacted-btn"
+            data-saved={savedRedacted ? "true" : "false"}
+            title="Download share-safe .json backup with zero personal balances, holdings, trade logs, or API keys"
+            onClick={handleDownloadRedactedJson}
+            className={
+              savedRedacted
+                ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-600 bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            }
+          >
+            {savedRedacted ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved Safe JSON</span>
+              </>
+            ) : (
+              <>
+                <Download
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Download Safe (.json)</span>
               </>
             )}
           </button>

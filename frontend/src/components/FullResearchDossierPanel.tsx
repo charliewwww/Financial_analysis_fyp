@@ -4282,14 +4282,14 @@ export function FullResearchDossierPanel({
                 >
                   <div
                     className={cn(
-                      "flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2",
+                      "flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between",
                       isCollapsed
                         ? "mb-0 border-b-0 pb-0 print:mb-3 print:border-b print:pb-3"
                         : "mb-3 border-b pb-3",
                     )}
                     style={{ borderColor: "var(--al-outline)" }}
                   >
-                    <div className="min-w-0 max-w-full flex-1">
+                    <div className="w-full min-w-0 max-w-full sm:w-auto sm:flex-1">
                       <div className="al-eyebrow">Section {sectionNumber}</div>
                       <h3 className="mt-0.5 text-lg font-extrabold tracking-tight">
                         <button
