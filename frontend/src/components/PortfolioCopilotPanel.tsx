@@ -268,6 +268,139 @@ function getThesisTagBadgeAppearance(tag: HoldingThesisTag): {
 
 type HoldingsFilter = "all" | "hk" | "us" | "underwater" | "no_stop";
 
+export type PortfolioAction = HoldingPrescriptionAction;
+
+export type HoldingsSortMode =
+  | "priority"
+  | "value"
+  | "worst_pnl"
+  | "best_pnl"
+  | "alpha";
+
+export interface SortablePortfolioHoldingRow {
+  holding: { ticker: string };
+  ticker?: string;
+  action: PortfolioAction;
+  marketValueBase?: number;
+  marketValueUsd?: number;
+  marketValueHkd?: number;
+  weightPct?: number;
+  pnlPct?: number | null;
+  unrealizedPnlPct?: number | null;
+}
+
+const HOLDING_ACTION_PRIORITY: Readonly<Record<PortfolioAction, number>> = {
+  STOP_AT_RISK: 0,
+  TRIM_PROTECT: 1,
+  ADD_PULLBACK: 2,
+  HOLD: 3,
+};
+
+const HOLDINGS_SORT_OPTIONS: ReadonlyArray<{
+  id: HoldingsSortMode;
+  label: string;
+}> = [
+  { id: "priority", label: "Priority" },
+  { id: "value", label: "Largest" },
+  { id: "worst_pnl", label: "Worst %" },
+  { id: "best_pnl", label: "Best %" },
+  { id: "alpha", label: "A–Z" },
+];
+
+function getSortableTicker(row: SortablePortfolioHoldingRow): string {
+  return row.holding.ticker || row.ticker || "";
+}
+
+function getSortableMarketValueBase(row: SortablePortfolioHoldingRow): number {
+  if (
+    typeof row.marketValueBase === "number" &&
+    Number.isFinite(row.marketValueBase)
+  ) {
+    return row.marketValueBase;
+  }
+  if (
+    typeof row.marketValueUsd === "number" &&
+    Number.isFinite(row.marketValueUsd)
+  ) {
+    return row.marketValueUsd;
+  }
+  if (
+    typeof row.marketValueHkd === "number" &&
+    Number.isFinite(row.marketValueHkd)
+  ) {
+    return row.marketValueHkd;
+  }
+  if (typeof row.weightPct === "number" && Number.isFinite(row.weightPct)) {
+    return row.weightPct;
+  }
+  return 0;
+}
+
+function getSortablePnlPct(row: SortablePortfolioHoldingRow): number | null {
+  const raw = row.pnlPct !== undefined ? row.pnlPct : row.unrealizedPnlPct;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
+
+/**
+ * Pure, non-mutating sorter for portfolio holding rows across institutional
+ * triage lenses: action priority, largest position value, worst/best P&L %,
+ * and alphabetical ticker order.
+ */
+export function sortPortfolioHoldingRows<T extends SortablePortfolioHoldingRow>(
+  rows: readonly T[],
+  mode: HoldingsSortMode,
+): T[] {
+  const copy = [...rows];
+  if (copy.length <= 1) return copy;
+
+  copy.sort((a, b) => {
+    switch (mode) {
+      case "priority": {
+        const rankDiff =
+          (HOLDING_ACTION_PRIORITY[a.action] ?? 99) -
+          (HOLDING_ACTION_PRIORITY[b.action] ?? 99);
+        if (rankDiff !== 0) return rankDiff;
+        const valDiff =
+          getSortableMarketValueBase(b) - getSortableMarketValueBase(a);
+        if (valDiff !== 0) return valDiff;
+        return getSortableTicker(a).localeCompare(getSortableTicker(b));
+      }
+
+      case "value": {
+        const valDiff =
+          getSortableMarketValueBase(b) - getSortableMarketValueBase(a);
+        if (valDiff !== 0) return valDiff;
+        return getSortableTicker(a).localeCompare(getSortableTicker(b));
+      }
+
+      case "worst_pnl":
+      case "best_pnl": {
+        const pnlA = getSortablePnlPct(a);
+        const pnlB = getSortablePnlPct(b);
+        if (pnlA === null && pnlB === null) {
+          const valDiff =
+            getSortableMarketValueBase(b) - getSortableMarketValueBase(a);
+          if (valDiff !== 0) return valDiff;
+          return getSortableTicker(a).localeCompare(getSortableTicker(b));
+        }
+        if (pnlA === null) return 1;
+        if (pnlB === null) return -1;
+        const pnlDiff = mode === "worst_pnl" ? pnlA - pnlB : pnlB - pnlA;
+        if (pnlDiff !== 0) return pnlDiff;
+        const valDiff =
+          getSortableMarketValueBase(b) - getSortableMarketValueBase(a);
+        if (valDiff !== 0) return valDiff;
+        return getSortableTicker(a).localeCompare(getSortableTicker(b));
+      }
+
+      case "alpha":
+        return getSortableTicker(a).localeCompare(getSortableTicker(b));
+    }
+  });
+
+  return copy;
+}
+
 export function PortfolioCopilotPanel() {
   const portfolio = usePortfolioState();
   const levelAlerts = useLevelAlerts();
@@ -322,8 +455,9 @@ export function PortfolioCopilotPanel() {
   >(undefined);
   const [draftThesisNote, setDraftThesisNote] = useState("");
 
-  // Holdings quick filter & instant search state
+  // Holdings quick filter, sort & instant search state
   const [holdingsFilter, setHoldingsFilter] = useState<HoldingsFilter>("all");
+  const [holdingsSort, setHoldingsSort] = useState<HoldingsSortMode>("priority");
   const [holdingsSearch, setHoldingsSearch] = useState("");
 
   // Import CSV modal state
@@ -534,6 +668,11 @@ export function PortfolioCopilotPanel() {
     [portfolio, cardsByTicker, liveQuotesByTicker, catalystsByTicker, fxRate],
   );
 
+  const sortedRows = useMemo(
+    () => sortPortfolioHoldingRows(evaluation.rows, holdingsSort),
+    [evaluation.rows, holdingsSort],
+  );
+
   const editingThesisTicker = editingThesis?.ticker ?? null;
 
   // Freeze rendered ticker order while the inline buy-thesis editor is open so
@@ -544,13 +683,13 @@ export function PortfolioCopilotPanel() {
       !frozenRowOrder ||
       frozenRowOrder.length === 0
     ) {
-      return evaluation.rows;
+      return sortedRows;
     }
     const orderIndex = new Map<string, number>();
     frozenRowOrder.forEach((ticker, idx) => {
       orderIndex.set(ticker, idx);
     });
-    return [...evaluation.rows].sort((a, b) => {
+    return [...sortedRows].sort((a, b) => {
       const idxA = orderIndex.get(a.ticker);
       const idxB = orderIndex.get(b.ticker);
       if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
@@ -558,7 +697,7 @@ export function PortfolioCopilotPanel() {
       if (idxB !== undefined) return 1;
       return 0;
     });
-  }, [evaluation.rows, editingThesisTicker, frozenRowOrder]);
+  }, [sortedRows, editingThesisTicker, frozenRowOrder]);
 
   const holdingsFilterCounts = useMemo(() => {
     let hk = 0;
@@ -879,6 +1018,12 @@ export function PortfolioCopilotPanel() {
 
   function handleSelectHoldingsFilter(next: HoldingsFilter) {
     setHoldingsFilter(next);
+    playDeskSound("tick");
+  }
+
+  function handleSelectHoldingsSort(next: HoldingsSortMode) {
+    if (next === holdingsSort) return;
+    setHoldingsSort(next);
     playDeskSound("tick");
   }
 
@@ -2474,6 +2619,40 @@ export function PortfolioCopilotPanel() {
                       </button>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* Holdings Sort Pill Bar */}
+              {evaluation.rows.length >= 2 && (
+                <div
+                  data-testid="portfolio-holdings-sort-bar"
+                  role="group"
+                  aria-label="Sort holdings"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  <span className="mr-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                    Sort
+                  </span>
+                  {HOLDINGS_SORT_OPTIONS.map((opt) => {
+                    const active = holdingsSort === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`portfolio-sort-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => handleSelectHoldingsSort(opt.id)}
+                        className={cn(
+                          "inline-flex max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          active
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 

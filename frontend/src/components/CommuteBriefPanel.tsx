@@ -2817,6 +2817,7 @@ export function CommuteBriefPanel({
   }, [tickerNotes]);
   const {
     reviewedTickers: storeReviewedTickers,
+    toggleReviewed: storeToggleReviewed,
     clearReviewed: storeClearReviewed,
   } = useCommuteReviewed();
   const effectiveReviewedTickers = reviewedTickers ?? storeReviewedTickers;
@@ -3536,6 +3537,65 @@ export function CommuteBriefPanel({
   const isVisibleAllReviewed =
     bucketFilteredRows.length > 0 &&
     visibleReviewedCount >= bucketFilteredRows.length;
+
+  const unreviewedTriageTickers = useMemo(() => {
+    const out: string[] = [];
+    for (const row of bucketFilteredRows) {
+      if (!normalizedReviewed.has(row.ticker)) {
+        out.push(row.ticker);
+      }
+    }
+    return out;
+  }, [bucketFilteredRows, normalizedReviewed]);
+
+  const reviewedTriageTickers = useMemo(() => {
+    const out: string[] = [];
+    for (const row of bucketFilteredRows) {
+      if (normalizedReviewed.has(row.ticker)) {
+        out.push(row.ticker);
+      }
+    }
+    return out;
+  }, [bucketFilteredRows, normalizedReviewed]);
+
+  function handleMarkAllReviewed() {
+    if (unreviewedTriageTickers.length === 0) return;
+    const seen = new Set<string>();
+    for (const ticker of unreviewedTriageTickers) {
+      const sym = ticker.trim().toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      if (!storeReviewedTickers.has(sym)) {
+        storeToggleReviewed(sym);
+      }
+    }
+    setUnreviewedOnly(false);
+    playDeskSound("complete");
+  }
+
+  function handleResetReviewed() {
+    if (reviewedTriageTickers.length === 0) return;
+    const activeReviewedSet = new Set(reviewedTriageTickers);
+    const allReviewedInActiveTriage =
+      normalizedReviewed.size > 0 &&
+      [...normalizedReviewed].every((sym) => activeReviewedSet.has(sym));
+
+    if (allReviewedInActiveTriage && effectiveClearReviewed) {
+      effectiveClearReviewed();
+    } else {
+      const seen = new Set<string>();
+      for (const ticker of reviewedTriageTickers) {
+        const sym = ticker.trim().toUpperCase();
+        if (!sym || seen.has(sym)) continue;
+        seen.add(sym);
+        if (storeReviewedTickers.has(sym)) {
+          storeToggleReviewed(sym);
+        }
+      }
+    }
+    setUnreviewedOnly(false);
+    playDeskSound("tick");
+  }
 
   const readinessSummary = useMemo(
     () =>
@@ -4630,7 +4690,7 @@ export function CommuteBriefPanel({
           aria-label={`Reviewed ${visibleReviewedCount} of ${bucketFilteredRows.length} visible setups`}
           className="al-print-hide border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 print:hidden sm:px-5"
         >
-          <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] leading-4">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-[11px] leading-4">
             <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium tabular-nums text-[var(--al-on-surface-muted)]">
               {isVisibleAllReviewed ? (
                 <Check
@@ -4650,19 +4710,47 @@ export function CommuteBriefPanel({
                 {`Reviewed ${visibleReviewedCount} / ${bucketFilteredRows.length} ${bucketFilteredRows.length === 1 ? "setup" : "setups"}`}
               </span>
             </span>
-            <span
-              data-testid="commute-triage-progress-pct"
-              className="shrink-0 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
-              style={
-                isVisibleAllReviewed
-                  ? { color: "var(--al-green-fg)" }
-                  : undefined
-              }
+            <div
+              data-testid="commute-triage-progress-controls"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
             >
-              {isVisibleAllReviewed
-                ? "100% · All reviewed"
-                : `${visibleReviewedPct}%`}
-            </span>
+              <span
+                data-testid="commute-triage-progress-pct"
+                className="shrink-0 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+                style={
+                  isVisibleAllReviewed
+                    ? { color: "var(--al-green-fg)" }
+                    : undefined
+                }
+              >
+                {isVisibleAllReviewed
+                  ? "100% · All reviewed"
+                  : `${visibleReviewedPct}%`}
+              </span>
+              {unreviewedTriageTickers.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="commute-mark-all-reviewed-btn"
+                  onClick={handleMarkAllReviewed}
+                  title={`Mark ${unreviewedTriageTickers.length} unreviewed ${unreviewedTriageTickers.length === 1 ? "setup" : "setups"} reviewed today`}
+                  className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811] print:hidden"
+                >
+                  Mark All Done
+                </button>
+              ) : null}
+              {visibleReviewedCount > 0 ? (
+                <button
+                  type="button"
+                  data-testid="commute-reset-reviewed-btn"
+                  aria-label="Reset reviewed setups"
+                  onClick={handleResetReviewed}
+                  title={`Clear reviewed state for ${visibleReviewedCount} ${visibleReviewedCount === 1 ? "setup" : "setups"} in this view`}
+                  className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] print:hidden"
+                >
+                  Reset
+                </button>
+              ) : null}
+            </div>
           </div>
           <div
             role="progressbar"

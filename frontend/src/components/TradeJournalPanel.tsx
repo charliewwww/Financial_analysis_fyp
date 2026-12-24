@@ -85,7 +85,18 @@ import { cn } from "@/lib/utils";
 export type JournalFilter = "all" | "active" | "closed" | "skipped";
 export type JournalCurrencyFilter = "all" | "usd" | "hkd";
 export type JournalOutcomeFilter = "all" | "wins" | "losses" | "oversized";
+export type JournalSortMode = "newest" | "best_r" | "worst_r" | "risk_pct";
 type JournalUnifiedCurrency = "hkd" | "usd";
+
+const JOURNAL_SORT_OPTIONS: ReadonlyArray<{
+  id: JournalSortMode;
+  label: string;
+}> = [
+  { id: "newest", label: "Newest" },
+  { id: "best_r", label: "Best +R" },
+  { id: "worst_r", label: "Worst -R" },
+  { id: "risk_pct", label: "Risk %" },
+];
 
 export interface JournalStreakStats {
   closedCount: number;
@@ -1618,6 +1629,84 @@ function lookupLivePrice(
     if (normalizeTicker(k) === sym && Number.isFinite(v)) return v;
   }
   return undefined;
+}
+
+function resolveJournalEntryRMultiple(
+  entry: TradeJournalEntry,
+  livePricesByTicker: ReadonlyMap<string, number>,
+): number | null {
+  const realizedR = computeEntryRealizedR(entry);
+  if (realizedR != null && Number.isFinite(realizedR)) {
+    return realizedR;
+  }
+  if (entry.status === "open") {
+    const livePrice = lookupLivePrice(livePricesByTicker, entry.ticker);
+    const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+    if (livePnl?.rMultiple != null && Number.isFinite(livePnl.rMultiple)) {
+      return livePnl.rMultiple;
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure, non-mutating sort helper for TradeJournalPanel entries.
+ * - "newest": preserves original newest-first order.
+ * - "best_r": descending finite R-multiple; null/non-finite R sink to bottom.
+ * - "worst_r": ascending finite R-multiple; null/non-finite R sink to bottom.
+ * - "risk_pct": descending finite riskPct; non-finite risk sink to bottom.
+ * All ties preserve original newest-first order.
+ */
+export function sortTradeJournalEntries(
+  entries: readonly TradeJournalEntry[],
+  mode: JournalSortMode,
+  resolveRMultiple: (entry: TradeJournalEntry) => number | null,
+): TradeJournalEntry[] {
+  if (mode === "newest" || entries.length <= 1) {
+    return [...entries];
+  }
+
+  const indexed = entries.map((entry, index) => {
+    const rawR =
+      mode === "best_r" || mode === "worst_r"
+        ? resolveRMultiple(entry)
+        : null;
+    const finiteR =
+      typeof rawR === "number" && Number.isFinite(rawR) ? rawR : null;
+    const finiteRisk =
+      typeof entry.riskPct === "number" && Number.isFinite(entry.riskPct)
+        ? entry.riskPct
+        : null;
+    return { entry, index, finiteR, finiteRisk };
+  });
+
+  indexed.sort((a, b) => {
+    if (mode === "best_r") {
+      if (a.finiteR === null && b.finiteR === null) return a.index - b.index;
+      if (a.finiteR === null) return 1;
+      if (b.finiteR === null) return -1;
+      if (b.finiteR !== a.finiteR) return b.finiteR - a.finiteR;
+      return a.index - b.index;
+    }
+
+    if (mode === "worst_r") {
+      if (a.finiteR === null && b.finiteR === null) return a.index - b.index;
+      if (a.finiteR === null) return 1;
+      if (b.finiteR === null) return -1;
+      if (a.finiteR !== b.finiteR) return a.finiteR - b.finiteR;
+      return a.index - b.index;
+    }
+
+    if (a.finiteRisk === null && b.finiteRisk === null) {
+      return a.index - b.index;
+    }
+    if (a.finiteRisk === null) return 1;
+    if (b.finiteRisk === null) return -1;
+    if (b.finiteRisk !== a.finiteRisk) return b.finiteRisk - a.finiteRisk;
+    return a.index - b.index;
+  });
+
+  return indexed.map((item) => item.entry);
 }
 
 function formatEntryOutcomeCell(
@@ -3395,6 +3484,7 @@ export function TradeJournalPanel() {
     useState<JournalCurrencyFilter>("all");
   const [outcomeFilter, setOutcomeFilter] =
     useState<JournalOutcomeFilter>("all");
+  const [sortMode, setSortMode] = useState<JournalSortMode>("newest");
   const [searchQuery, setSearchQuery] = useState("");
   const [unifiedCurrency, setUnifiedCurrency] =
     useState<JournalUnifiedCurrency>("hkd");
@@ -3714,25 +3804,28 @@ export function TradeJournalPanel() {
   const hasSearchOrOutcomeFilter =
     normalizedSearchQuery.length > 0 || outcomeFilter !== "all";
 
-  const visibleEntries = useMemo(
-    () =>
-      currencyScopedEntries.filter(
-        (entry) =>
-          matchesFilter(entry, filter) &&
-          (!effectiveInBookOnly ||
-            heldTickerSet.has(canonicalizeJournalTicker(entry.ticker))) &&
-          matchesOutcomeFilter(entry, outcomeFilter) &&
-          matchesSearchQuery(entry, normalizedSearchQuery),
-      ),
-    [
-      currencyScopedEntries,
-      filter,
-      effectiveInBookOnly,
-      heldTickerSet,
-      outcomeFilter,
-      normalizedSearchQuery,
-    ],
-  );
+  const visibleEntries = useMemo(() => {
+    const filtered = currencyScopedEntries.filter(
+      (entry) =>
+        matchesFilter(entry, filter) &&
+        (!effectiveInBookOnly ||
+          heldTickerSet.has(canonicalizeJournalTicker(entry.ticker))) &&
+        matchesOutcomeFilter(entry, outcomeFilter) &&
+        matchesSearchQuery(entry, normalizedSearchQuery),
+    );
+    return sortTradeJournalEntries(filtered, sortMode, (entry) =>
+      resolveJournalEntryRMultiple(entry, livePricesByTicker),
+    );
+  }, [
+    currencyScopedEntries,
+    filter,
+    effectiveInBookOnly,
+    heldTickerSet,
+    outcomeFilter,
+    normalizedSearchQuery,
+    sortMode,
+    livePricesByTicker,
+  ]);
 
   function handleExportCsv() {
     if (currencyScopedEntries.length === 0) return;
@@ -3892,6 +3985,7 @@ export function TradeJournalPanel() {
     clearUndoBanner();
     setSearchQuery("");
     setOutcomeFilter("all");
+    setSortMode("newest");
     setInBookOnly(false);
     clearTradeJournal();
   }
@@ -3899,6 +3993,12 @@ export function TradeJournalPanel() {
   function handleSelectOutcomeFilter(next: JournalOutcomeFilter) {
     playDeskSound("tick");
     setOutcomeFilter(next);
+  }
+
+  function handleSelectSortMode(next: JournalSortMode) {
+    if (next === sortMode) return;
+    playDeskSound("tick");
+    setSortMode(next);
   }
 
   function handleToggleOversizedFromStreak() {
@@ -4721,6 +4821,40 @@ export function TradeJournalPanel() {
               );
             })}
           </div>
+
+          {currencyScopedEntries.length >= 2 ? (
+            <div
+              data-testid="journal-sort-bar"
+              role="group"
+              aria-label="Sort trade journal entries"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                Sort
+              </span>
+              {JOURNAL_SORT_OPTIONS.map((opt) => {
+                const active = sortMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`journal-sort-${opt.id}`}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    onClick={() => handleSelectSortMode(opt.id)}
+                    className={cn(
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
