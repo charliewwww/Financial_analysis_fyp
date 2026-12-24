@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Award,
+  Calendar,
   Check,
   CheckCircle2,
   Copy,
@@ -172,6 +173,101 @@ export function computeWeeklyDisciplineMomentum(
     delta,
     trend,
     label,
+  };
+}
+
+export interface WeeklyMarketDayGoal {
+  completedThisWeek: number;
+  targetDays: number;
+  pct: number;
+  weekMet: boolean;
+  weekDaysElapsed: number;
+}
+
+const ISO_DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const UTC_MS_PER_DAY = 86_400_000;
+
+function parseUtcDateKeyMs(dateKey: string): number | null {
+  if (!ISO_DATE_KEY_PATTERN.test(dateKey)) return null;
+  const [yStr, mStr, dStr] = dateKey.split("-");
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const ms = Date.UTC(year, month - 1, day);
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+function formatUtcDateKey(utcMs: number): string {
+  const dt = new Date(utcMs);
+  const year = dt.getUTCFullYear();
+  const month = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(dt.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Pure helper computing the Mon–Fri weekly market-day Sleep-Well goal for the
+ * ISO week containing `todayHktKey` (`YYYY-MM-DD`, pure UTC/HKT date-only math
+ * with zero local timezone drift).
+ */
+export function computeWeeklyMarketDayGoal(
+  cells: readonly DisciplineHeatmapCell[],
+  todayHktKey: string,
+): WeeklyMarketDayGoal {
+  const todayUtcMs =
+    parseUtcDateKeyMs(todayHktKey) ??
+    parseUtcDateKeyMs(getDisciplineHktDateKey()) ??
+    Date.UTC(2026, 0, 1);
+
+  const utcDay = new Date(todayUtcMs).getUTCDay();
+  const isoDayOfWeek = utcDay === 0 ? 7 : utcDay;
+  const mondayUtcMs = todayUtcMs - (isoDayOfWeek - 1) * UTC_MS_PER_DAY;
+
+  const completedKeys = new Set<string>();
+  for (const cell of cells) {
+    if (cell.completed === true) {
+      completedKeys.add(cell.dateKey);
+    }
+  }
+
+  let completedThisWeek = 0;
+  for (let offset = 0; offset < 5; offset += 1) {
+    const weekdayKey = formatUtcDateKey(mondayUtcMs + offset * UTC_MS_PER_DAY);
+    if (completedKeys.has(weekdayKey)) {
+      completedThisWeek += 1;
+    }
+  }
+
+  const targetDays = 5;
+  const pct = Math.min(100, Math.round((completedThisWeek / targetDays) * 100));
+  const weekMet = completedThisWeek >= targetDays;
+  const weekDaysElapsed = Math.min(5, isoDayOfWeek);
+
+  return {
+    completedThisWeek,
+    targetDays,
+    pct,
+    weekMet,
+    weekDaysElapsed,
   };
 }
 
@@ -377,6 +473,11 @@ export function DisciplineHeatmapCard({
   );
   const completedLast7Days = momentum.current7d;
 
+  const weeklyGoal = useMemo(
+    () => computeWeeklyMarketDayGoal(summary.cells, summary.todayKey),
+    [summary.cells, summary.todayKey],
+  );
+
   const totalSleepWellDays = useMemo(() => {
     let total = 0;
     for (const [dateKey, record] of Object.entries(history)) {
@@ -531,17 +632,16 @@ export function DisciplineHeatmapCard({
             {!summary.todayCompleted ? (
               <button
                 type="button"
-                data-testid="discipline-quick-checkin-btn"
+                data-testid="heatmap-quick-log-today-btn"
                 onClick={handleQuickCheckIn}
-                title="Log today's 3/3 Sleep-Well discipline check-in"
-                className="al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/55 bg-[color-mix(in_srgb,var(--al-gold)_14%,var(--al-surface-elevated))] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[color-mix(in_srgb,var(--al-gold)_22%,var(--al-surface-elevated))] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                title="Mark today's 3/3 Sleep-Well discipline check-in complete"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
               >
                 <CheckCircle2
                   className="size-3.5 shrink-0"
-                  style={{ color: "var(--al-gold)" }}
                   aria-hidden="true"
                 />
-                <span>Log Today&apos;s Check-In</span>
+                <span>Mark Today Done</span>
               </button>
             ) : null}
 
@@ -701,6 +801,72 @@ export function DisciplineHeatmapCard({
                 format={formatPct}
               />
             </div>
+          </div>
+        </div>
+
+        {/* Compact Weekly Market-Day Goal (Mon–Fri) Progress Strip */}
+        <div
+          data-testid="heatmap-weekly-goal-bar"
+          data-week-met={weeklyGoal.weekMet ? "true" : "false"}
+          className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3.5 py-2.5"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 max-w-full items-center gap-1.5 text-xs">
+              <Calendar
+                className="size-3.5 shrink-0"
+                style={{
+                  color: weeklyGoal.weekMet
+                    ? "var(--al-bullish)"
+                    : "var(--al-gold)",
+                }}
+                aria-hidden="true"
+              />
+              <span className="min-w-0 break-words font-semibold text-[var(--al-on-surface)]">
+                This Week (Mon–Fri) ·{" "}
+                <span className="font-mono tabular-nums">
+                  {weeklyGoal.completedThisWeek} / {weeklyGoal.targetDays}
+                </span>{" "}
+                market days
+              </span>
+            </div>
+
+            {weeklyGoal.weekMet ? (
+              <span
+                data-testid="heatmap-weekly-goal-status"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
+              >
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+                <span>Goal Met</span>
+              </span>
+            ) : (
+              <span
+                data-testid="heatmap-weekly-goal-status"
+                className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]"
+              >
+                {weeklyGoal.targetDays - weeklyGoal.completedThisWeek} left
+              </span>
+            )}
+          </div>
+
+          <div
+            role="progressbar"
+            aria-label="Weekly market-day discipline goal"
+            aria-valuemin={0}
+            aria-valuemax={weeklyGoal.targetDays}
+            aria-valuenow={weeklyGoal.completedThisWeek}
+            aria-valuetext={`${weeklyGoal.completedThisWeek} of ${weeklyGoal.targetDays} market days completed this week`}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+          >
+            <div
+              data-testid="heatmap-weekly-goal-fill"
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{
+                width: `${weeklyGoal.pct}%`,
+                backgroundColor: weeklyGoal.weekMet
+                  ? "var(--al-bullish)"
+                  : "var(--al-gold)",
+              }}
+            />
           </div>
         </div>
 

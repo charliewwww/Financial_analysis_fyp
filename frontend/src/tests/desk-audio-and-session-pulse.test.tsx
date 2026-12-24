@@ -25,6 +25,7 @@ import {
   buildDualMarketScheduleMarkdown,
   computeDualMarketDeskSchedule,
   computeLiveMarketSessionPulse,
+  computeMarketSessionCountdowns,
 } from "@/components/MarketSessionPulseBar";
 import { MobileNav } from "@/components/MobileNav";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
@@ -54,6 +55,7 @@ import {
   getDisciplineHistory,
   recordDailyDisciplineProgress,
 } from "@/lib/discipline-streak-store";
+import { MarketProvider, useMarket } from "@/lib/market-context";
 import * as tearSheet from "@/lib/tear-sheet";
 import {
   armTickerPlanAlerts,
@@ -1552,5 +1554,432 @@ describe("Cycle 117 Track 117C — Global Ritual Check-In & Copy Desk Schedule P
     ).toBeInTheDocument();
     expect(popover.outerHTML).not.toMatch(/\bal-glass\b/);
     expect(popover.outerHTML).not.toContain("backdrop-blur");
+  });
+});
+
+function ActiveMarketProbe() {
+  const { market } = useMarket();
+  return <span data-testid="active-market-probe">{market}</span>;
+}
+
+describe("Cycle 141 Track 141A — Dual-Market Session Countdowns & 1-Click Workspace Switcher", () => {
+  it("computes deterministic HKEX countdowns across pre-open, morning open, lunch break, and afternoon close", () => {
+    // Pre-open > 60m: Mon 2026-06-15 08:15 HKT (00:15 UTC)
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T00:15:00Z"))
+        .hkexCountdown,
+    ).toBe("Opens in 1h 15m");
+
+    // Pre-open < 60m: Mon 2026-06-15 09:05 HKT (01:05 UTC)
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T01:05:00Z"))
+        .hkexCountdown,
+    ).toBe("Opens in 25m");
+
+    // Morning cash > 60m to lunch: Mon 2026-06-15 10:15 HKT (02:15 UTC)
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T02:15:00Z"))
+        .hkexCountdown,
+    ).toBe("Lunch in 1h 45m");
+
+    // Morning cash < 60m to lunch: Mon 2026-06-15 11:20 HKT (03:20 UTC)
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T03:20:00Z"))
+        .hkexCountdown,
+    ).toBe("Lunch in 40m");
+
+    // Midday lunch break boundary (12:00 HKT) & mid-lunch (12:30 HKT)
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T04:00:00Z"))
+        .hkexCountdown,
+    ).toBe("Resumes in 60m");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T04:30:00Z"))
+        .hkexCountdown,
+    ).toBe("Resumes in 30m");
+
+    // Afternoon cash > 60m & < 60m to close
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T06:30:00Z"))
+        .hkexCountdown,
+    ).toBe("Closes in 1h 30m");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T07:25:00Z"))
+        .hkexCountdown,
+    ).toBe("Closes in 35m");
+  });
+
+  it("computes deterministic HKEX post-close (Mon–Thu vs Friday) and weekend countdowns", () => {
+    // Mon 16:00 HKT -> Next open 09:30 HKT
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T08:00:00Z"))
+        .hkexCountdown,
+    ).toBe("Next open 09:30 HKT");
+
+    // Thu 19:30 HKT -> Next open 09:30 HKT
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-18T11:30:00Z"))
+        .hkexCountdown,
+    ).toBe("Next open 09:30 HKT");
+
+    // Fri 16:00 HKT -> Opens Mon 09:30 HKT
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-19T08:00:00Z"))
+        .hkexCountdown,
+    ).toBe("Opens Mon 09:30 HKT");
+
+    // Sat & Sun HKT -> Opens Mon 09:30 HKT
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-13T02:00:00Z"))
+        .hkexCountdown,
+    ).toBe("Opens Mon 09:30 HKT");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-14T07:00:00Z"))
+        .hkexCountdown,
+    ).toBe("Opens Mon 09:30 HKT");
+  });
+
+  it("computes deterministic US ET countdowns across pre-market, cash open (EDT & EST), Mon–Thu post-close, Friday close, and weekend", () => {
+    // Pre-market > 60m & < 60m: Mon 08:00 EDT & 09:00 EDT
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T12:00:00Z"))
+        .usCountdown,
+    ).toBe("Cash open in 1h 30m");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T13:00:00Z"))
+        .usCountdown,
+    ).toBe("Cash open in 30m");
+
+    // Cash open EDT (> 60m & < 60m) and EST winter
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T14:15:00Z"))
+        .usCountdown,
+    ).toBe("Closes in 5h 45m");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-15T19:20:00Z"))
+        .usCountdown,
+    ).toBe("Closes in 40m");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-12-14T15:00:00Z"))
+        .usCountdown,
+    ).toBe("Closes in 6h");
+
+    // Mon–Thu post-close vs Friday post-close
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-18T21:00:00Z"))
+        .usCountdown,
+    ).toBe("Next open 09:30 ET");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-19T20:00:00Z"))
+        .usCountdown,
+    ).toBe("Opens Mon 09:30 ET");
+
+    // Weekend Sat & Sun ET
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-13T16:00:00Z"))
+        .usCountdown,
+    ).toBe("Opens Mon 09:30 ET");
+    expect(
+      computeMarketSessionCountdowns(new Date("2026-06-14T14:00:00Z"))
+        .usCountdown,
+    ).toBe("Opens Mon 09:30 ET");
+  });
+
+  it("renders session-pulse-hkex-countdown and session-pulse-us-countdown pills cleanly inside their respective popover session cards", () => {
+    const { rerender } = render(
+      <MarketProvider>
+        <MarketSessionPulseBar
+          compact
+          now={new Date("2026-06-15T02:15:00Z")}
+        />
+      </MarketProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("live-session-pulse"));
+    const popover = screen.getByTestId("session-clock-popover");
+
+    const hkexRow = within(popover).getByTestId("session-clock-hkex-row");
+    const usRow = within(popover).getByTestId("session-clock-us-row");
+
+    expect(
+      within(hkexRow).getByTestId("session-pulse-hkex-countdown"),
+    ).toHaveTextContent("Lunch in 1h 45m");
+    expect(
+      within(usRow).getByTestId("session-pulse-us-countdown"),
+    ).toHaveTextContent("Opens Mon 09:30 ET");
+
+    // Advance to US cash live evening (22:15 HKT / 10:15 EDT)
+    rerender(
+      <MarketProvider>
+        <MarketSessionPulseBar
+          compact
+          now={new Date("2026-06-15T14:15:00Z")}
+        />
+      </MarketProvider>,
+    );
+
+    expect(
+      within(hkexRow).getByTestId("session-pulse-hkex-countdown"),
+    ).toHaveTextContent("Next open 09:30 HKT");
+    expect(
+      within(usRow).getByTestId("session-pulse-us-countdown"),
+    ).toHaveTextContent("Closes in 5h 45m");
+  });
+
+  it("switches MarketProvider live from us to hk via session-pulse-switch-hk, applies brushed-gold Active Desk styling, fires tick chime, and closes popover", () => {
+    const audio = installMockAudioContext();
+    try {
+      setDeskSoundEnabled(true);
+
+      render(
+        <MarketProvider>
+          <ActiveMarketProbe />
+          <MarketSessionPulseBar
+            compact
+            now={new Date("2026-06-15T02:15:00Z")}
+          />
+        </MarketProvider>,
+      );
+
+      expect(screen.getByTestId("active-market-probe")).toHaveTextContent("us");
+
+      // Open popover (plays 1 "tick" oscillator)
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      expect(audio.oscillators).toHaveLength(1);
+
+      const popover = screen.getByTestId("session-clock-popover");
+      const usBtn = within(popover).getByTestId("session-pulse-switch-us");
+      const hkBtn = within(popover).getByTestId("session-pulse-switch-hk");
+
+      // US starts active with brushed-gold Active Desk badge
+      expect(usBtn).toHaveAttribute("aria-pressed", "true");
+      expect(usBtn).toHaveTextContent("Active Desk");
+      expect(usBtn.className).toContain("border-[var(--al-gold)]");
+      expect(usBtn.className).toContain("bg-[#fef9eb]");
+      expect(usBtn.className).toContain("text-[#7c5a00]");
+      expect(usBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(usBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(usBtn.textContent).not.toContain("✓");
+
+      // HK starts inactive with clickable Switch -> pill
+      expect(hkBtn).toHaveAttribute("aria-pressed", "false");
+      expect(hkBtn).toHaveTextContent("Switch →");
+
+      // 1-click switch to HK -> updates MarketProvider + localStorage, fires tick, closes popover
+      fireEvent.click(hkBtn);
+
+      expect(screen.getByTestId("active-market-probe")).toHaveTextContent("hk");
+      expect(window.localStorage.getItem("marketpulse-market")).toBe("hk");
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(2);
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.25,
+      );
+
+      // Reopen popover -> HK now carries brushed-gold Active Desk badge, US flips to Switch ->
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      const reopened = screen.getByTestId("session-clock-popover");
+      const hkBtnAfter = within(reopened).getByTestId("session-pulse-switch-hk");
+      const usBtnAfter = within(reopened).getByTestId("session-pulse-switch-us");
+
+      expect(hkBtnAfter).toHaveAttribute("aria-pressed", "true");
+      expect(hkBtnAfter).toHaveTextContent("Active Desk");
+      expect(hkBtnAfter.className).toContain("border-[var(--al-gold)]");
+      expect(hkBtnAfter.className).toContain("bg-[#fef9eb]");
+      expect(hkBtnAfter.className).toContain("text-[#7c5a00]");
+      expect(hkBtnAfter.className).toContain("dark:bg-[#241d0c]");
+      expect(hkBtnAfter.className).toContain("dark:text-[#f5d57a]");
+      expect(usBtnAfter).toHaveAttribute("aria-pressed", "false");
+      expect(usBtnAfter).toHaveTextContent("Switch →");
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("switches MarketProvider live from hydrated hk back to us via session-pulse-switch-us, fires tick chime, and closes popover", async () => {
+    const audio = installMockAudioContext();
+    try {
+      window.localStorage.setItem("marketpulse-market", "hk");
+      setDeskSoundEnabled(true);
+
+      render(
+        <MarketProvider>
+          <ActiveMarketProbe />
+          <MarketSessionPulseBar
+            compact
+            now={new Date("2026-06-15T14:15:00Z")}
+          />
+        </MarketProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("active-market-probe")).toHaveTextContent(
+          "hk",
+        );
+      });
+
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      expect(audio.oscillators).toHaveLength(1);
+
+      const popover = screen.getByTestId("session-clock-popover");
+      const hkBtn = within(popover).getByTestId("session-pulse-switch-hk");
+      const usBtn = within(popover).getByTestId("session-pulse-switch-us");
+
+      expect(hkBtn).toHaveAttribute("aria-pressed", "true");
+      expect(hkBtn).toHaveTextContent("Active Desk");
+      expect(usBtn).toHaveAttribute("aria-pressed", "false");
+      expect(usBtn).toHaveTextContent("Switch →");
+
+      fireEvent.click(usBtn);
+
+      expect(screen.getByTestId("active-market-probe")).toHaveTextContent("us");
+      expect(window.localStorage.getItem("marketpulse-market")).toBe("us");
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(2);
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.25,
+      );
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("treats clicking the already-active Active Desk pill as a clean no-op without closing the popover or playing an extra chime", () => {
+    const audio = installMockAudioContext();
+    try {
+      setDeskSoundEnabled(true);
+
+      render(
+        <MarketProvider>
+          <ActiveMarketProbe />
+          <MarketSessionPulseBar
+            compact
+            now={new Date("2026-06-15T02:15:00Z")}
+          />
+        </MarketProvider>,
+      );
+
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      expect(audio.oscillators).toHaveLength(1);
+
+      const usBtn = screen.getByTestId("session-pulse-switch-us");
+      expect(usBtn).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.click(usBtn);
+
+      expect(screen.getByTestId("session-clock-popover")).toBeInTheDocument();
+      expect(screen.getByTestId("active-market-probe")).toHaveTextContent("us");
+      expect(audio.oscillators).toHaveLength(1);
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("stays silent on market switch when desk audio is muted and degrades safely when rendered outside MarketProvider", () => {
+    const audio = installMockAudioContext();
+    try {
+      expect(isDeskSoundEnabled()).toBe(false);
+
+      const providerView = render(
+        <MarketProvider>
+          <ActiveMarketProbe />
+          <MarketSessionPulseBar
+            compact
+            now={new Date("2026-06-15T02:15:00Z")}
+          />
+        </MarketProvider>,
+      );
+
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      fireEvent.click(screen.getByTestId("session-pulse-switch-hk"));
+
+      expect(screen.getByTestId("active-market-probe")).toHaveTextContent("hk");
+      expect(audio.ctorCalls).toBe(0);
+      expect(audio.oscillators).toHaveLength(0);
+      providerView.unmount();
+
+      // Standalone render without MarketProvider must never throw and supports fallback toggling
+      const consoleErrorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      try {
+        render(
+          <MarketSessionPulseBar
+            compact
+            now={new Date("2026-06-15T02:15:00Z")}
+          />,
+        );
+
+        fireEvent.click(screen.getByTestId("live-session-pulse"));
+        expect(
+          screen.getByTestId("session-pulse-hkex-countdown"),
+        ).toHaveTextContent("Lunch in 1h 45m");
+        expect(
+          screen.getByTestId("session-pulse-switch-us"),
+        ).toHaveAttribute("aria-pressed", "true");
+
+        fireEvent.click(screen.getByTestId("session-pulse-switch-hk"));
+        expect(
+          screen.queryByTestId("session-clock-popover"),
+        ).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId("live-session-pulse"));
+        expect(
+          screen.getByTestId("session-pulse-switch-hk"),
+        ).toHaveAttribute("aria-pressed", "true");
+        expect(
+          screen.getByTestId("session-pulse-switch-hk"),
+        ).toHaveTextContent("Active Desk");
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero duplicate checkmarks, and mobile-safe flex-wrap tokens across countdowns and market switchers", () => {
+    render(
+      <MarketProvider>
+        <MarketSessionPulseBar now={new Date("2026-06-15T02:15:00Z")} />
+      </MarketProvider>,
+    );
+
+    // Inspect popover while US is active
+    fireEvent.click(screen.getByTestId("live-session-pulse"));
+    const popoverUs = screen.getByTestId("session-clock-popover");
+    expect(popoverUs.outerHTML).not.toMatch(/\bal-glass\b/);
+    expect(popoverUs.outerHTML).not.toContain("backdrop-blur");
+
+    const hkexRow = within(popoverUs).getByTestId("session-clock-hkex-row");
+    const usRow = within(popoverUs).getByTestId("session-clock-us-row");
+    expect(hkexRow.className).toContain("min-w-0");
+    expect(hkexRow.className).toContain("max-w-full");
+    expect(usRow.className).toContain("min-w-0");
+    expect(usRow.className).toContain("max-w-full");
+    expect(hkexRow.innerHTML).toContain("flex-wrap");
+    expect(usRow.innerHTML).toContain("flex-wrap");
+    expect(
+      within(popoverUs).getByTestId("session-pulse-switch-us").textContent,
+    ).not.toContain("✓");
+    expect(
+      within(popoverUs).getByTestId("session-pulse-switch-hk").textContent,
+    ).not.toContain("✓");
+
+    // Switch to HK and re-verify zero glass/blur in HK active state
+    fireEvent.click(within(popoverUs).getByTestId("session-pulse-switch-hk"));
+    fireEvent.click(screen.getByTestId("live-session-pulse"));
+    const popoverHk = screen.getByTestId("session-clock-popover");
+    expect(popoverHk.outerHTML).not.toMatch(/\bal-glass\b/);
+    expect(popoverHk.outerHTML).not.toContain("backdrop-blur");
+    expect(
+      within(popoverHk).getByTestId("session-pulse-switch-hk"),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 });

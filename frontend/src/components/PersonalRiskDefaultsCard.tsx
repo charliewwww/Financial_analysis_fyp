@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Layers,
   PieChart,
   RotateCcw,
   ShieldCheck,
@@ -163,6 +164,97 @@ export interface SizingCheatSheetResult {
   rows: SizingCheatSheetRow[];
 }
 
+export interface HkexBenchmarkLotSpec {
+  ticker: string;
+  name: string;
+  boardLot: number;
+  refPriceHkd: number;
+}
+
+export const HKEX_BENCHMARK_LOT_SPECS: readonly HkexBenchmarkLotSpec[] = [
+  {
+    ticker: "0700.HK",
+    name: "Tencent 騰訊",
+    boardLot: 100,
+    refPriceHkd: 420,
+  },
+  {
+    ticker: "9988.HK",
+    name: "Alibaba 阿里巴巴",
+    boardLot: 100,
+    refPriceHkd: 90,
+  },
+  {
+    ticker: "1299.HK",
+    name: "AIA 友邦",
+    boardLot: 200,
+    refPriceHkd: 58,
+  },
+  {
+    ticker: "0005.HK",
+    name: "HSBC 滙豐",
+    boardLot: 400,
+    refPriceHkd: 72,
+  },
+] as const;
+
+export interface HkexLotAffordabilityInput {
+  hkAccountHkd: number;
+  maxSingleNameCapPct: number;
+}
+
+export interface HkexLotAffordabilityRow {
+  ticker: string;
+  name: string;
+  boardLot: number;
+  refPriceHkd: number;
+  oneLotCostHkd: number;
+  maxCapHkd: number;
+  oneLotWeightPct: number;
+  maxLotsWithinCap: number;
+  fitsWithinCap: boolean;
+}
+
+/**
+ * Pure HKEX board-lot entry affordability helper across 4 flagship blue-chip
+ * reference benchmarks using official HKEX board-lot sizes.
+ */
+export function computeHkexLotAffordability({
+  hkAccountHkd,
+  maxSingleNameCapPct,
+}: HkexLotAffordabilityInput): HkexLotAffordabilityRow[] {
+  const safeAccount = sanitizePositiveNumber(hkAccountHkd);
+  const safeCapPct = sanitizePositiveNumber(maxSingleNameCapPct);
+  const maxCapHkd = (safeAccount * safeCapPct) / 100;
+
+  return HKEX_BENCHMARK_LOT_SPECS.map((spec) => {
+    const oneLotCostHkd = spec.boardLot * spec.refPriceHkd;
+    const oneLotWeightPct =
+      safeAccount > 0 ? round1((oneLotCostHkd / safeAccount) * 100) : 0;
+    const maxLotsWithinCap =
+      maxCapHkd > 0 && oneLotCostHkd > 0
+        ? Math.floor((maxCapHkd + 1e-9) / oneLotCostHkd)
+        : 0;
+    const fitsWithinCap = maxLotsWithinCap >= 1;
+
+    return {
+      ticker: spec.ticker,
+      name: spec.name,
+      boardLot: spec.boardLot,
+      refPriceHkd: spec.refPriceHkd,
+      oneLotCostHkd,
+      maxCapHkd,
+      oneLotWeightPct,
+      maxLotsWithinCap,
+      fitsWithinCap,
+    };
+  });
+}
+
+function formatHkexMaxLotsLabel(maxLotsWithinCap: number): string {
+  return `Up to ${maxLotsWithinCap.toLocaleString("en-US")} ${maxLotsWithinCap === 1 ? "lot" : "lots"}`;
+}
+
 function sanitizePositiveNumber(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
@@ -278,6 +370,10 @@ export function buildRiskRulesMarkdown(
     maxSingleNameCapPct: profile.maxSingleNameCapPct,
   });
   const drawdownSurvival = computeDrawdownSurvival(profile.defaultRiskPct);
+  const hkexLotRows = computeHkexLotAffordability({
+    hkAccountHkd: profile.hkAccountHkd,
+    maxSingleNameCapPct: profile.maxSingleNameCapPct,
+  });
   const matchedPersona = findMatchingPersona(
     profile.defaultRiskPct,
     profile.maxSingleNameCapPct,
@@ -311,6 +407,17 @@ export function buildRiskRulesMarkdown(
     ),
   ];
 
+  const renderHkexLotTable = (): string[] => [
+    `| Ticker | Board Lot | 1-Lot Cost (Ref) | HK Account % | Cap Check (${hkSheet.maxSingleNameCapPct}% Cap) |`,
+    "| --- | ---: | ---: | ---: | --- |",
+    ...hkexLotRows.map((row) => {
+      const verdict = row.fitsWithinCap
+        ? formatHkexMaxLotsLabel(row.maxLotsWithinCap)
+        : `1 lot > ${hkSheet.maxSingleNameCapPct}% cap`;
+      return `| ${row.ticker} (${row.name}) | ${row.boardLot} sh/lot | ${formatMoney(row.oneLotCostHkd, "HK$")} | ${fmtAllocPct(row.oneLotWeightPct)}% | ${verdict} |`;
+    }),
+  ];
+
   const lines: string[] = [
     "# MarketPulse Personal Risk Rules & Sizing Matrix",
     "",
@@ -337,6 +444,12 @@ export function buildRiskRulesMarkdown(
     `- **Resilience Tier:** ${drawdownSurvival.tierLabel} (${fmtRiskPct(drawdownSurvival.riskPct)}% risk/trade)`,
     "",
     ...renderSurvivalTable(),
+    "",
+    "## HKEX Board-Lot Cap Check (Reference Benchmarks)",
+    "",
+    `- **HKEX Single-Name Cap Budget:** ${formatMoney(hkSheet.maxPositionCapAmount, "HK$")} (${hkSheet.maxSingleNameCapPct}% cap)`,
+    "",
+    ...renderHkexLotTable(),
     "",
     anyClamped
       ? `> **Cap Clamping Note:** Stop-width tiers marked **Cap clamped** are automatically capped at your ${usSheet.maxSingleNameCapPct}% Max Single-Name Cap (${formatMoney(usSheet.maxPositionCapAmount, "$")} US / ${formatMoney(hkSheet.maxPositionCapAmount, "HK$")} HKEX) so tight stop-losses never breach position concentration limits.`
@@ -554,6 +667,11 @@ export function PersonalRiskDefaultsCard() {
     maxSingleNameCapPct: profile.maxSingleNameCapPct,
   });
   const drawdownSurvival = computeDrawdownSurvival(profile.defaultRiskPct);
+  const hkexLotRows = computeHkexLotAffordability({
+    hkAccountHkd: profile.hkAccountHkd,
+    maxSingleNameCapPct: profile.maxSingleNameCapPct,
+  });
+  const hkexFitCount = hkexLotRows.filter((row) => row.fitsWithinCap).length;
   const activePersona = findMatchingPersona(
     profile.defaultRiskPct,
     profile.maxSingleNameCapPct,
@@ -1252,6 +1370,120 @@ export function PersonalRiskDefaultsCard() {
               </div>
             ))}
           </div>
+        </div>
+
+        {/* HKEX Board-Lot Cap Check */}
+        <div
+          data-testid="risk-defaults-hkex-lot-check"
+          aria-label="HKEX board-lot single-name cap check"
+          className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow flex items-center gap-1.5">
+                <Layers
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>HKEX Board-Lot Cap Check</span>
+              </div>
+              <p
+                className="mt-0.5 text-[11px] leading-4"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Flagship HKEX blue-chip 1-lot entry vs. your{" "}
+                {profile.maxSingleNameCapPct}% single-name cap (
+                {hideMoney
+                  ? MASKED_MONEY
+                  : fmtCash(hkSheet.maxPositionCapAmount, "HK$")}{" "}
+                max on HKEX) · reference benchmarks.
+              </p>
+            </div>
+            <span
+              data-testid="hkex-lot-check-summary"
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold leading-none whitespace-nowrap tabular-nums",
+                hkexFitCount === hkexLotRows.length
+                  ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200",
+              )}
+            >
+              {`${hkexFitCount}/${hkexLotRows.length} fit cap`}
+            </span>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {hkexLotRows.map((row) => (
+              <div
+                key={row.ticker}
+                data-testid={`hkex-lot-check-${row.ticker}`}
+                title={
+                  hideMoney
+                    ? `${row.ticker} (${row.name}) · ${row.boardLot} sh/lot · ${fmtAllocPct(row.oneLotWeightPct)}% of HKEX account (${MASKED_MONEY})`
+                    : `${row.ticker} (${row.name}) · ${row.boardLot} sh/lot @ ref ${fmtCash(row.refPriceHkd, "HK$")} = ${fmtCash(row.oneLotCostHkd, "HK$")} (${fmtAllocPct(row.oneLotWeightPct)}% of HKEX account)`
+                }
+                className="min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-outline)] bg-white p-3 dark:bg-[#0f172a]"
+              >
+                <div className="flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-mono text-xs font-bold text-[var(--al-on-surface)]">
+                      {row.ticker}
+                    </span>
+                    <span className="min-w-0 break-words text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                      {row.name}
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                    {`${row.boardLot} sh/lot`}
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 font-mono tabular-nums">
+                    <span
+                      data-testid={`hkex-lot-cost-${row.ticker}`}
+                      className="text-xs font-bold text-[var(--al-on-surface)]"
+                    >
+                      {hideMoney
+                        ? MASKED_MONEY
+                        : fmtCash(row.oneLotCostHkd, "HK$")}
+                    </span>
+                    <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                      {`(${fmtAllocPct(row.oneLotWeightPct)}%)`}
+                    </span>
+                  </div>
+
+                  {row.fitsWithinCap ? (
+                    <span
+                      data-testid={`hkex-lot-verdict-${row.ticker}`}
+                      data-over-cap="false"
+                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      {formatHkexMaxLotsLabel(row.maxLotsWithinCap)}
+                    </span>
+                  ) : (
+                    <span
+                      data-testid={`hkex-lot-verdict-${row.ticker}`}
+                      data-over-cap="true"
+                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200"
+                    >
+                      {`1 lot > ${profile.maxSingleNameCapPct}% cap`}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <p
+            className="text-[11px] leading-4"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {hideMoney
+              ? "Illustrative HKEX blue-chip reference benchmarks for board-lot cap sizing only."
+              : `Reference spot benchmarks (${HKEX_BENCHMARK_LOT_SPECS.map((s) => `${s.ticker} ${fmtCash(s.refPriceHkd, "HK$")}`).join(" · ")}) — illustrative levels for board-lot cap planning.`}
+          </p>
         </div>
 
         {/* Live Max Dollar Risk Summary Strip */}

@@ -12,6 +12,7 @@ import {
   recordDailyDisciplineProgress,
   useDisciplineHistory,
 } from "@/lib/discipline-streak-store";
+import { useMarket, type MarketId } from "@/lib/market-context";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -69,6 +70,11 @@ export interface DualMarketDeskSchedule {
   hkexSession: HkexDeskSessionInfo;
   usSession: UsDeskSessionInfo;
   nextRitual: DeskRitualWindow;
+}
+
+export interface MarketSessionCountdowns {
+  hkexCountdown: string;
+  usCountdown: string;
 }
 
 export interface MarketSessionPulseBarProps {
@@ -144,6 +150,11 @@ const SSR_FALLBACK_SCHEDULE: DualMarketDeskSchedule = {
     detail: "Scan overnight US close & run your Daily Action Queue.",
     href: "/",
   },
+};
+
+const SSR_FALLBACK_COUNTDOWNS: MarketSessionCountdowns = {
+  hkexCountdown: "Next open 09:30 HKT",
+  usCountdown: "Next open 09:30 ET",
 };
 
 interface ZoneClockParts {
@@ -532,6 +543,64 @@ export function computeDualMarketDeskSchedule(
   };
 }
 
+function computeHkexCountdown(hkt: ZoneClockParts): string {
+  if (hkt.weekday === "Sat" || hkt.weekday === "Sun") {
+    return "Opens Mon 09:30 HKT";
+  }
+
+  if (hkt.totalMinutes < HKEX_MORNING_OPEN) {
+    return `Opens in ${formatCountdown(HKEX_MORNING_OPEN - hkt.totalMinutes)}`;
+  }
+
+  if (hkt.totalMinutes < HKEX_LUNCH_START) {
+    return `Lunch in ${formatCountdown(HKEX_LUNCH_START - hkt.totalMinutes)}`;
+  }
+
+  if (hkt.totalMinutes < HKEX_AFTERNOON_OPEN) {
+    const minsRemaining = Math.max(1, HKEX_AFTERNOON_OPEN - hkt.totalMinutes);
+    return `Resumes in ${minsRemaining}m`;
+  }
+
+  if (hkt.totalMinutes < HKEX_CLOSE) {
+    return `Closes in ${formatCountdown(HKEX_CLOSE - hkt.totalMinutes)}`;
+  }
+
+  return hkt.weekday === "Fri" ? "Opens Mon 09:30 HKT" : "Next open 09:30 HKT";
+}
+
+function computeUsCountdown(et: ZoneClockParts): string {
+  if (et.weekday === "Sat" || et.weekday === "Sun") {
+    return "Opens Mon 09:30 ET";
+  }
+
+  if (et.totalMinutes < US_CASH_OPEN_ET) {
+    return `Cash open in ${formatCountdown(US_CASH_OPEN_ET - et.totalMinutes)}`;
+  }
+
+  if (et.totalMinutes < US_CASH_CLOSE_ET) {
+    return `Closes in ${formatCountdown(US_CASH_CLOSE_ET - et.totalMinutes)}`;
+  }
+
+  return et.weekday === "Fri" ? "Opens Mon 09:30 ET" : "Next open 09:30 ET";
+}
+
+/**
+ * Computes crisp, deterministic HKEX (Asia/Hong_Kong) and US (America/New_York)
+ * session countdown labels matching the desk exchange schedules.
+ */
+export function computeMarketSessionCountdowns(
+  now?: Date,
+): MarketSessionCountdowns {
+  const safeDate = toSafeDate(now);
+  const hkt = getZoneClockParts(safeDate, "Asia/Hong_Kong");
+  const et = getZoneClockParts(safeDate, "America/New_York");
+
+  return {
+    hkexCountdown: computeHkexCountdown(hkt),
+    usCountdown: computeUsCountdown(et),
+  };
+}
+
 /**
  * Pure helper formatting the dual-market HKEX / US desk session schedule and
  * next office-worker daily ritual into a crisp Markdown snapshot.
@@ -620,6 +689,232 @@ function getServerPulseClockSnapshot(): null {
   return null;
 }
 
+interface DualExchangeRowsViewProps {
+  schedule: DualMarketDeskSchedule;
+  countdowns: MarketSessionCountdowns;
+  activeMarket: MarketId;
+  onSelectMarket: (target: MarketId) => void;
+}
+
+function DualExchangeRowsView({
+  schedule,
+  countdowns,
+  activeMarket,
+  onSelectMarket,
+}: DualExchangeRowsViewProps) {
+  return (
+    <div className="mb-3 space-y-2">
+      <div
+        data-testid="session-clock-hkex-row"
+        data-status={schedule.hkexSession.status}
+        className={cn(
+          "min-w-0 max-w-full rounded-xl border bg-slate-50 px-3 py-2.5 transition-colors dark:bg-[#1e293b]",
+          activeMarket === "hk"
+            ? "border-[var(--al-gold)]/70"
+            : "border-slate-200 dark:border-slate-700",
+        )}
+      >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
+          <span className="min-w-0 truncate text-xs font-bold text-[var(--al-on-surface)]">
+            HKEX (Cash)
+          </span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none tracking-wide",
+                sessionStatusPillClass(schedule.hkexSession.status),
+              )}
+            >
+              {schedule.hkexSession.status === "live" ? (
+                <span
+                  aria-hidden="true"
+                  className="inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                />
+              ) : null}
+              {schedule.hkexSession.badge}
+            </span>
+            <button
+              type="button"
+              data-testid="session-pulse-switch-hk"
+              aria-pressed={activeMarket === "hk"}
+              title={
+                activeMarket === "hk"
+                  ? "Hong Kong (HKEX) is your active workspace desk"
+                  : "Switch workspace desk to Hong Kong (HKEX)"
+              }
+              onClick={() => onSelectMarket("hk")}
+              className={cn(
+                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                activeMarket === "hk"
+                  ? "cursor-default border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[#7c5a00] dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {activeMarket === "hk" ? "Active Desk" : "Switch →"}
+            </button>
+          </div>
+        </div>
+        <div className="mt-1.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
+          <span className="min-w-0 font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+            {schedule.hkexSession.windows}
+          </span>
+          <span
+            data-testid="session-pulse-hkex-countdown"
+            className="inline-flex max-w-full shrink-0 items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--al-on-surface)] dark:border-slate-600 dark:bg-[#161e2e]"
+          >
+            {countdowns.hkexCountdown}
+          </span>
+        </div>
+        <div className="mt-1 text-[11px] leading-4 text-[var(--al-on-surface)]">
+          {schedule.hkexSession.detail}
+        </div>
+      </div>
+
+      <div
+        data-testid="session-clock-us-row"
+        data-status={schedule.usSession.status}
+        className={cn(
+          "min-w-0 max-w-full rounded-xl border bg-slate-50 px-3 py-2.5 transition-colors dark:bg-[#1e293b]",
+          activeMarket === "us"
+            ? "border-[var(--al-gold)]/70"
+            : "border-slate-200 dark:border-slate-700",
+        )}
+      >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
+          <span className="min-w-0 truncate text-xs font-bold text-[var(--al-on-surface)]">
+            NYSE / NASDAQ
+          </span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none tracking-wide",
+                sessionStatusPillClass(schedule.usSession.status),
+              )}
+            >
+              {schedule.usSession.status === "live" ? (
+                <span
+                  aria-hidden="true"
+                  className="inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                />
+              ) : null}
+              {schedule.usSession.badge}
+            </span>
+            <button
+              type="button"
+              data-testid="session-pulse-switch-us"
+              aria-pressed={activeMarket === "us"}
+              title={
+                activeMarket === "us"
+                  ? "United States (NYSE / NASDAQ) is your active workspace desk"
+                  : "Switch workspace desk to United States (NYSE / NASDAQ)"
+              }
+              onClick={() => onSelectMarket("us")}
+              className={cn(
+                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                activeMarket === "us"
+                  ? "cursor-default border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[#7c5a00] dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {activeMarket === "us" ? "Active Desk" : "Switch →"}
+            </button>
+          </div>
+        </div>
+        <div className="mt-1.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
+          <span className="min-w-0 font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+            {schedule.usSession.windows}
+          </span>
+          <span
+            data-testid="session-pulse-us-countdown"
+            className="inline-flex max-w-full shrink-0 items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--al-on-surface)] dark:border-slate-600 dark:bg-[#161e2e]"
+          >
+            {countdowns.usCountdown}
+          </span>
+        </div>
+        <div className="mt-1 text-[11px] leading-4 text-[var(--al-on-surface)]">
+          {schedule.usSession.detail}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface OptionalMarketExchangeRowsProps {
+  schedule: DualMarketDeskSchedule;
+  countdowns: MarketSessionCountdowns;
+  fallbackMarket: MarketId;
+  onFallbackMarketChange: (target: MarketId) => void;
+  onAfterSwitch: () => void;
+}
+
+function ConnectedDualExchangeRows({
+  schedule,
+  countdowns,
+  onAfterSwitch,
+}: Pick<
+  OptionalMarketExchangeRowsProps,
+  "schedule" | "countdowns" | "onAfterSwitch"
+>) {
+  const { market, setMarket } = useMarket();
+
+  const handleSelectMarket = React.useCallback(
+    (target: MarketId) => {
+      if (target === market) return;
+      setMarket(target);
+      playDeskSound("tick");
+      onAfterSwitch();
+    },
+    [market, setMarket, onAfterSwitch],
+  );
+
+  return (
+    <DualExchangeRowsView
+      schedule={schedule}
+      countdowns={countdowns}
+      activeMarket={market}
+      onSelectMarket={handleSelectMarket}
+    />
+  );
+}
+
+class OptionalMarketExchangeRows extends React.Component<
+  OptionalMarketExchangeRowsProps,
+  { providerMissing: boolean }
+> {
+  state = { providerMissing: false };
+
+  static getDerivedStateFromError(): { providerMissing: boolean } {
+    return { providerMissing: true };
+  }
+
+  private handleFallbackSelect = (target: MarketId) => {
+    if (target === this.props.fallbackMarket) return;
+    this.props.onFallbackMarketChange(target);
+    playDeskSound("tick");
+    this.props.onAfterSwitch();
+  };
+
+  render() {
+    if (this.state.providerMissing) {
+      return (
+        <DualExchangeRowsView
+          schedule={this.props.schedule}
+          countdowns={this.props.countdowns}
+          activeMarket={this.props.fallbackMarket}
+          onSelectMarket={this.handleFallbackSelect}
+        />
+      );
+    }
+    return (
+      <ConnectedDualExchangeRows
+        schedule={this.props.schedule}
+        countdowns={this.props.countdowns}
+        onAfterSwitch={this.props.onAfterSwitch}
+      />
+    );
+  }
+}
+
 /**
  * Interactive real-time HKT + US market session pulse pill for desktop header (`compact`)
  * and mobile navigation drawer (full-width solid surface), opening a portaled solid
@@ -638,6 +933,7 @@ export function MarketSessionPulseBar({
   const disciplineHistory = useDisciplineHistory();
 
   const [open, setOpen] = React.useState(false);
+  const [fallbackMarket, setFallbackMarket] = React.useState<MarketId>("us");
   const [copiedSchedule, setCopiedSchedule] = React.useState(false);
   const [popoverPos, setPopoverPos] = React.useState<{
     top: number;
@@ -680,6 +976,11 @@ export function MarketSessionPulseBar({
   const schedule = React.useMemo<DualMarketDeskSchedule>(() => {
     if (!effectiveDate) return SSR_FALLBACK_SCHEDULE;
     return computeDualMarketDeskSchedule(effectiveDate);
+  }, [effectiveDate]);
+
+  const countdowns = React.useMemo<MarketSessionCountdowns>(() => {
+    if (!effectiveDate) return SSR_FALLBACK_COUNTDOWNS;
+    return computeMarketSessionCountdowns(effectiveDate);
   }, [effectiveDate]);
 
   const todayHktKey = React.useMemo<string | undefined>(
@@ -886,71 +1187,13 @@ export function MarketSessionPulseBar({
             </div>
 
             {/* Dual Exchange Status Rows */}
-            <div className="mb-3 space-y-2">
-              <div
-                data-testid="session-clock-hkex-row"
-                data-status={schedule.hkexSession.status}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700 dark:bg-[#1e293b]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
-                    HKEX (Cash)
-                  </span>
-                  <span
-                    className={cn(
-                      "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none tracking-wide",
-                      sessionStatusPillClass(schedule.hkexSession.status),
-                    )}
-                  >
-                    {schedule.hkexSession.status === "live" ? (
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
-                      />
-                    ) : null}
-                    {schedule.hkexSession.badge}
-                  </span>
-                </div>
-                <div className="mt-1 font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
-                  {schedule.hkexSession.windows}
-                </div>
-                <div className="mt-1 text-[11px] leading-4 text-[var(--al-on-surface)]">
-                  {schedule.hkexSession.detail}
-                </div>
-              </div>
-
-              <div
-                data-testid="session-clock-us-row"
-                data-status={schedule.usSession.status}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700 dark:bg-[#1e293b]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
-                    NYSE / NASDAQ
-                  </span>
-                  <span
-                    className={cn(
-                      "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none tracking-wide",
-                      sessionStatusPillClass(schedule.usSession.status),
-                    )}
-                  >
-                    {schedule.usSession.status === "live" ? (
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
-                      />
-                    ) : null}
-                    {schedule.usSession.badge}
-                  </span>
-                </div>
-                <div className="mt-1 font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
-                  {schedule.usSession.windows}
-                </div>
-                <div className="mt-1 text-[11px] leading-4 text-[var(--al-on-surface)]">
-                  {schedule.usSession.detail}
-                </div>
-              </div>
-            </div>
+            <OptionalMarketExchangeRows
+              schedule={schedule}
+              countdowns={countdowns}
+              fallbackMarket={fallbackMarket}
+              onFallbackMarketChange={setFallbackMarket}
+              onAfterSwitch={closePopover}
+            />
 
             {/* Next Office-Worker Ritual Card */}
             <div

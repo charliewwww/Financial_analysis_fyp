@@ -25,10 +25,13 @@ import {
 } from "@/components/DailyActionQueuePanel";
 import {
   DESK_RISK_PERSONAS,
+  HKEX_BENCHMARK_LOT_SPECS,
   PersonalRiskDefaultsCard,
   buildRiskRulesMarkdown,
   computeDrawdownSurvival,
+  computeHkexLotAffordability,
   computeSizingCheatSheet,
+  type HkexLotAffordabilityRow,
 } from "@/components/PersonalRiskDefaultsCard";
 import {
   PortfolioExposureCard,
@@ -2160,5 +2163,437 @@ describe("Cycle 122 Track 122A — Consecutive-Loss Drawdown Survival & Hide $ P
     expect(syncedBadge).toHaveTextContent("Synced");
     expect(syncedBadge.textContent).not.toContain("✓");
     expect(container.textContent).not.toContain("✓");
+  });
+});
+
+// ── Part 7: Cycle 141 Track 141B — HKEX Board-Lot Cap Check ──────────────────
+
+describe("Cycle 141 Track 141B — HKEX Board-Lot Cap Check", () => {
+  it("exports authentic HKEX_BENCHMARK_LOT_SPECS and computes exact affordability on HK$100K / 20% cap (0700.HK & 0005.HK over cap, 9988.HK 2 lots, 1299.HK 1 lot)", () => {
+    expect(HKEX_BENCHMARK_LOT_SPECS).toEqual([
+      { ticker: "0700.HK", name: "Tencent 騰訊", boardLot: 100, refPriceHkd: 420 },
+      { ticker: "9988.HK", name: "Alibaba 阿里巴巴", boardLot: 100, refPriceHkd: 90 },
+      { ticker: "1299.HK", name: "AIA 友邦", boardLot: 200, refPriceHkd: 58 },
+      { ticker: "0005.HK", name: "HSBC 滙豐", boardLot: 400, refPriceHkd: 72 },
+    ]);
+
+    const rows: HkexLotAffordabilityRow[] = computeHkexLotAffordability({
+      hkAccountHkd: 100_000,
+      maxSingleNameCapPct: 20,
+    });
+
+    expect(rows).toEqual([
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        boardLot: 100,
+        refPriceHkd: 420,
+        oneLotCostHkd: 42_000,
+        maxCapHkd: 20_000,
+        oneLotWeightPct: 42,
+        maxLotsWithinCap: 0,
+        fitsWithinCap: false,
+      },
+      {
+        ticker: "9988.HK",
+        name: "Alibaba 阿里巴巴",
+        boardLot: 100,
+        refPriceHkd: 90,
+        oneLotCostHkd: 9_000,
+        maxCapHkd: 20_000,
+        oneLotWeightPct: 9,
+        maxLotsWithinCap: 2,
+        fitsWithinCap: true,
+      },
+      {
+        ticker: "1299.HK",
+        name: "AIA 友邦",
+        boardLot: 200,
+        refPriceHkd: 58,
+        oneLotCostHkd: 11_600,
+        maxCapHkd: 20_000,
+        oneLotWeightPct: 11.6,
+        maxLotsWithinCap: 1,
+        fitsWithinCap: true,
+      },
+      {
+        ticker: "0005.HK",
+        name: "HSBC 滙豐",
+        boardLot: 400,
+        refPriceHkd: 72,
+        oneLotCostHkd: 28_800,
+        maxCapHkd: 20_000,
+        oneLotWeightPct: 28.8,
+        maxLotsWithinCap: 0,
+        fitsWithinCap: false,
+      },
+    ]);
+  });
+
+  it("computeHkexLotAffordability confirms all 4 HKEX blue chips fit cleanly on HK$250K / 30% cap", () => {
+    const rows = computeHkexLotAffordability({
+      hkAccountHkd: 250_000,
+      maxSingleNameCapPct: 30,
+    });
+
+    expect(rows.every((r) => r.fitsWithinCap)).toBe(true);
+    expect(rows.map((r) => ({
+      ticker: r.ticker,
+      maxCapHkd: r.maxCapHkd,
+      oneLotWeightPct: r.oneLotWeightPct,
+      maxLotsWithinCap: r.maxLotsWithinCap,
+    }))).toEqual([
+      { ticker: "0700.HK", maxCapHkd: 75_000, oneLotWeightPct: 16.8, maxLotsWithinCap: 1 },
+      { ticker: "9988.HK", maxCapHkd: 75_000, oneLotWeightPct: 3.6, maxLotsWithinCap: 8 },
+      { ticker: "1299.HK", maxCapHkd: 75_000, oneLotWeightPct: 4.6, maxLotsWithinCap: 6 },
+      { ticker: "0005.HK", maxCapHkd: 75_000, oneLotWeightPct: 11.5, maxLotsWithinCap: 2 },
+    ]);
+  });
+
+  it("computeHkexLotAffordability calculates exact multi-lot budgets on HK$500K / 35% cap and exact 1-lot cap boundary", () => {
+    const activeRows = computeHkexLotAffordability({
+      hkAccountHkd: 500_000,
+      maxSingleNameCapPct: 35,
+    });
+
+    expect(activeRows.every((r) => r.fitsWithinCap)).toBe(true);
+    expect(activeRows.map((r) => ({
+      ticker: r.ticker,
+      maxCapHkd: r.maxCapHkd,
+      oneLotWeightPct: r.oneLotWeightPct,
+      maxLotsWithinCap: r.maxLotsWithinCap,
+    }))).toEqual([
+      { ticker: "0700.HK", maxCapHkd: 175_000, oneLotWeightPct: 8.4, maxLotsWithinCap: 4 },
+      { ticker: "9988.HK", maxCapHkd: 175_000, oneLotWeightPct: 1.8, maxLotsWithinCap: 19 },
+      { ticker: "1299.HK", maxCapHkd: 175_000, oneLotWeightPct: 2.3, maxLotsWithinCap: 15 },
+      { ticker: "0005.HK", maxCapHkd: 175_000, oneLotWeightPct: 5.8, maxLotsWithinCap: 6 },
+    ]);
+
+    // Exact boundary: HK$210K × 20% = HK$42,000 == 1 lot of 0700.HK
+    const exactBoundary = computeHkexLotAffordability({
+      hkAccountHkd: 210_000,
+      maxSingleNameCapPct: 20,
+    });
+    const tencent = exactBoundary.find((r) => r.ticker === "0700.HK");
+    expect(tencent?.maxCapHkd).toBe(42_000);
+    expect(tencent?.maxLotsWithinCap).toBe(1);
+    expect(tencent?.fitsWithinCap).toBe(true);
+  });
+
+  it("computeHkexLotAffordability safely handles 0, negative, NaN, Infinity account sizes and 0% cap", () => {
+    for (const invalidAccount of [0, -100_000, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const rows = computeHkexLotAffordability({
+        hkAccountHkd: invalidAccount,
+        maxSingleNameCapPct: 20,
+      });
+      expect(rows).toHaveLength(4);
+      for (const row of rows) {
+        expect(row.maxCapHkd).toBe(0);
+        expect(row.oneLotWeightPct).toBe(0);
+        expect(row.maxLotsWithinCap).toBe(0);
+        expect(row.fitsWithinCap).toBe(false);
+        expect(Number.isFinite(row.oneLotCostHkd)).toBe(true);
+      }
+    }
+
+    const zeroCapRows = computeHkexLotAffordability({
+      hkAccountHkd: 250_000,
+      maxSingleNameCapPct: 0,
+    });
+    expect(zeroCapRows.every((r) => r.maxCapHkd === 0 && r.maxLotsWithinCap === 0 && !r.fitsWithinCap)).toBe(
+      true,
+    );
+    expect(zeroCapRows[0]?.oneLotWeightPct).toBe(16.8);
+  });
+
+  it("renders risk-defaults-hkex-lot-check below Drawdown Survival and above Summary Strip with all 4 flagship HKEX tickers", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    const survival = screen.getByTestId("risk-profile-drawdown-survival");
+    const lotCheck = screen.getByTestId("risk-defaults-hkex-lot-check");
+    const summary = screen.getByTestId("risk-profile-summary-strip");
+
+    expect(
+      Boolean(
+        survival.compareDocumentPosition(lotCheck) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        lotCheck.compareDocumentPosition(summary) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Default profile: HK$250K / 30% cap -> HK$75,000 max cap -> all 4 blue chips fit
+    expect(screen.getByTestId("hkex-lot-check-summary")).toHaveTextContent(
+      "4/4 fit cap",
+    );
+
+    const tencent = screen.getByTestId("hkex-lot-check-0700.HK");
+    expect(tencent).toHaveTextContent("0700.HK");
+    expect(tencent).toHaveTextContent("Tencent 騰訊");
+    expect(tencent).toHaveTextContent("100 sh/lot");
+    expect(tencent).toHaveTextContent("HK$42,000");
+    expect(tencent).toHaveTextContent("(16.8%)");
+    expect(tencent).toHaveTextContent("Up to 1 lot");
+    expect(screen.getByTestId("hkex-lot-verdict-0700.HK")).toHaveAttribute(
+      "data-over-cap",
+      "false",
+    );
+
+    const alibaba = screen.getByTestId("hkex-lot-check-9988.HK");
+    expect(alibaba).toHaveTextContent("100 sh/lot");
+    expect(alibaba).toHaveTextContent("HK$9,000");
+    expect(alibaba).toHaveTextContent("(3.6%)");
+    expect(alibaba).toHaveTextContent("Up to 8 lots");
+
+    const aia = screen.getByTestId("hkex-lot-check-1299.HK");
+    expect(aia).toHaveTextContent("200 sh/lot");
+    expect(aia).toHaveTextContent("HK$11,600");
+    expect(aia).toHaveTextContent("(4.6%)");
+    expect(aia).toHaveTextContent("Up to 6 lots");
+
+    const hsbc = screen.getByTestId("hkex-lot-check-0005.HK");
+    expect(hsbc).toHaveTextContent("400 sh/lot");
+    expect(hsbc).toHaveTextContent("HK$28,800");
+    expect(hsbc).toHaveTextContent("(11.5%)");
+    expect(hsbc).toHaveTextContent("Up to 2 lots");
+  });
+
+  it("reacts live when switching Desk Personas (Office-Worker Conservative vs Active Conviction) and editing HKEX account size", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    // Set HK$100k account + Office-Worker Conservative (20% cap -> HK$20,000 max)
+    fireEvent.click(screen.getByTestId("risk-profile-hk-preset-100000"));
+    fireEvent.click(screen.getByTestId("risk-persona-conservative"));
+
+    expect(screen.getByTestId("hkex-lot-check-summary")).toHaveTextContent(
+      "2/4 fit cap",
+    );
+
+    const tencentBadge = screen.getByTestId("hkex-lot-verdict-0700.HK");
+    expect(tencentBadge).toHaveAttribute("data-over-cap", "true");
+    expect(tencentBadge).toHaveTextContent("1 lot > 20% cap");
+    expect(tencentBadge).toHaveClass("bg-amber-50", "text-amber-800");
+    expect(screen.getByTestId("hkex-lot-check-0700.HK")).toHaveTextContent(
+      "(42.0%)",
+    );
+
+    const hsbcBadge = screen.getByTestId("hkex-lot-verdict-0005.HK");
+    expect(hsbcBadge).toHaveAttribute("data-over-cap", "true");
+    expect(hsbcBadge).toHaveTextContent("1 lot > 20% cap");
+    expect(screen.getByTestId("hkex-lot-check-0005.HK")).toHaveTextContent(
+      "(28.8%)",
+    );
+
+    const alibabaBadge = screen.getByTestId("hkex-lot-verdict-9988.HK");
+    expect(alibabaBadge).toHaveAttribute("data-over-cap", "false");
+    expect(alibabaBadge).toHaveTextContent("Up to 2 lots");
+    expect(alibabaBadge).toHaveClass("bg-emerald-50", "text-emerald-700");
+
+    const aiaBadge = screen.getByTestId("hkex-lot-verdict-1299.HK");
+    expect(aiaBadge).toHaveAttribute("data-over-cap", "false");
+    expect(aiaBadge).toHaveTextContent("Up to 1 lot");
+
+    // Switch persona to Active Conviction (35% cap -> HK$35,000 max on HK$100K):
+    // 0005.HK (HK$28,800) now fits 1 lot, while 0700.HK (HK$42,000) remains over cap
+    fireEvent.click(screen.getByTestId("risk-persona-active"));
+    expect(screen.getByTestId("hkex-lot-check-summary")).toHaveTextContent(
+      "3/4 fit cap",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0700.HK")).toHaveAttribute(
+      "data-over-cap",
+      "true",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0700.HK")).toHaveTextContent(
+      "1 lot > 35% cap",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0005.HK")).toHaveAttribute(
+      "data-over-cap",
+      "false",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0005.HK")).toHaveTextContent(
+      "Up to 1 lot",
+    );
+
+    // Edit HKEX account input manually to HK$500,000 -> all 4 fit cleanly
+    const hkInput = screen.getByTestId("risk-profile-hk-account");
+    fireEvent.change(hkInput, { target: { value: "500000" } });
+    fireEvent.blur(hkInput);
+
+    expect(screen.getByTestId("hkex-lot-check-summary")).toHaveTextContent(
+      "4/4 fit cap",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0700.HK")).toHaveAttribute(
+      "data-over-cap",
+      "false",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0700.HK")).toHaveTextContent(
+      "Up to 4 lots",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-9988.HK")).toHaveTextContent(
+      "Up to 19 lots",
+    );
+  });
+
+  it("Hide $ privacy mask masks all HK$ 1-lot costs and reference prices in DOM with •••• while preserving weights and cap verdicts", () => {
+    savePersonalRiskProfile({
+      usAccountUsd: 25_000,
+      hkAccountHkd: 100_000,
+      defaultRiskPct: 0.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "Futu / Moomoo",
+    });
+
+    render(<PersonalRiskDefaultsCard />);
+
+    const lotCheck = screen.getByTestId("risk-defaults-hkex-lot-check");
+    expect(lotCheck).toHaveTextContent("HK$42,000");
+    expect(lotCheck).toHaveTextContent("HK$9,000");
+
+    // Activate Hide $
+    fireEvent.click(screen.getByTestId("risk-profile-privacy-btn"));
+
+    // Zero HK$ or $digit leaks anywhere in text or title attributes
+    expect(lotCheck.textContent).not.toMatch(/\$\d/);
+    expect(lotCheck.textContent).not.toContain("HK$");
+    for (const ticker of ["0700.HK", "9988.HK", "1299.HK", "0005.HK"]) {
+      expect(screen.getByTestId(`hkex-lot-cost-${ticker}`)).toHaveTextContent(
+        "••••",
+      );
+      expect(
+        screen.getByTestId(`hkex-lot-check-${ticker}`).getAttribute("title"),
+      ).not.toMatch(/\$\d/);
+    }
+
+    // Percentage weights, board lots, and verdict badges stay 100% intact
+    expect(screen.getByTestId("hkex-lot-check-0700.HK")).toHaveTextContent(
+      "100 sh/lot",
+    );
+    expect(screen.getByTestId("hkex-lot-check-0700.HK")).toHaveTextContent(
+      "(42.0%)",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0700.HK")).toHaveTextContent(
+      "1 lot > 20% cap",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-9988.HK")).toHaveTextContent(
+      "Up to 2 lots",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-1299.HK")).toHaveTextContent(
+      "Up to 1 lot",
+    );
+    expect(screen.getByTestId("hkex-lot-verdict-0005.HK")).toHaveTextContent(
+      "1 lot > 20% cap",
+    );
+
+    // Turning Hide $ off restores exact HK$ 1-lot costs
+    fireEvent.click(screen.getByTestId("risk-profile-privacy-btn"));
+    expect(screen.getByTestId("hkex-lot-cost-0700.HK")).toHaveTextContent(
+      "HK$42,000",
+    );
+    expect(screen.getByTestId("hkex-lot-cost-0005.HK")).toHaveTextContent(
+      "HK$28,800",
+    );
+  });
+
+  it("buildRiskRulesMarkdown and Copy Risk Rules include HKEX Board-Lot Cap Check and redact every HK$ figure under Hide $", async () => {
+    const profile100k = {
+      usAccountUsd: 25_000,
+      hkAccountHkd: 100_000,
+      defaultRiskPct: 0.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR" as PreferredBroker,
+    };
+
+    // 1. Open Markdown includes exact HK$ 1-lot costs, weights, and cap verdicts
+    const openMd = buildRiskRulesMarkdown(profile100k);
+    expect(openMd).toContain("## HKEX Board-Lot Cap Check (Reference Benchmarks)");
+    expect(openMd).toContain("- **HKEX Single-Name Cap Budget:** HK$20,000 (20% cap)");
+    expect(openMd).toContain(
+      "| 0700.HK (Tencent 騰訊) | 100 sh/lot | HK$42,000 | 42.0% | 1 lot > 20% cap |",
+    );
+    expect(openMd).toContain(
+      "| 9988.HK (Alibaba 阿里巴巴) | 100 sh/lot | HK$9,000 | 9.0% | Up to 2 lots |",
+    );
+    expect(openMd).toContain(
+      "| 1299.HK (AIA 友邦) | 200 sh/lot | HK$11,600 | 11.6% | Up to 1 lot |",
+    );
+    expect(openMd).toContain(
+      "| 0005.HK (HSBC 滙豐) | 400 sh/lot | HK$28,800 | 28.8% | 1 lot > 20% cap |",
+    );
+
+    // 2. Masked Markdown redacts all HK$ amounts with [Hidden] while preserving verdicts
+    const maskedMd = buildRiskRulesMarkdown(profile100k, { hideMoney: true });
+    expect(maskedMd).toContain("- **HKEX Single-Name Cap Budget:** [Hidden] (20% cap)");
+    expect(maskedMd).toContain(
+      "| 0700.HK (Tencent 騰訊) | 100 sh/lot | [Hidden] | 42.0% | 1 lot > 20% cap |",
+    );
+    expect(maskedMd).toContain(
+      "| 9988.HK (Alibaba 阿里巴巴) | 100 sh/lot | [Hidden] | 9.0% | Up to 2 lots |",
+    );
+    expect(maskedMd).toContain(
+      "| 1299.HK (AIA 友邦) | 200 sh/lot | [Hidden] | 11.6% | Up to 1 lot |",
+    );
+    expect(maskedMd).toContain(
+      "| 0005.HK (HSBC 滙豐) | 400 sh/lot | [Hidden] | 28.8% | 1 lot > 20% cap |",
+    );
+    expect(maskedMd).not.toMatch(/\$\d/);
+    for (const cost of ["42,000", "9,000", "11,600", "28,800", "20,000"]) {
+      expect(maskedMd).not.toContain(cost);
+    }
+
+    // 3. Copy Risk Rules button respects active Hide $ state
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    savePersonalRiskProfile(profile100k);
+    render(<PersonalRiskDefaultsCard />);
+    fireEvent.click(screen.getByTestId("risk-profile-privacy-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("risk-profile-copy-btn"));
+      await Promise.resolve();
+    });
+
+    const copied = copySpy.mock.calls[0]?.[0] as string;
+    expect(copied).toContain("## HKEX Board-Lot Cap Check (Reference Benchmarks)");
+    expect(copied).toContain("1 lot > 20% cap");
+    expect(copied).toContain("Up to 2 lots");
+    expect(copied).not.toMatch(/\$\d/);
+    expect(copied).not.toContain("42,000");
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, solid opaque surfaces, and mobile-safe grid/wrapping on HKEX Board-Lot Cap Check", () => {
+    const { container } = render(<PersonalRiskDefaultsCard />);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    const lotCheck = screen.getByTestId("risk-defaults-hkex-lot-check");
+    expect(lotCheck).toHaveClass(
+      "bg-slate-50",
+      "dark:bg-[#1e293b]",
+      "border",
+      "border-[var(--al-outline)]",
+      "rounded-xl",
+      "min-w-0",
+      "max-w-full",
+    );
+    expect(lotCheck.querySelector(".grid-cols-1.sm\\:grid-cols-2")).not.toBeNull();
+
+    for (const ticker of ["0700.HK", "9988.HK", "1299.HK", "0005.HK"]) {
+      const tile = screen.getByTestId(`hkex-lot-check-${ticker}`);
+      expect(tile).toHaveClass(
+        "bg-white",
+        "dark:bg-[#0f172a]",
+        "min-w-0",
+        "max-w-full",
+      );
+      expect(tile.querySelector(".flex-wrap")).not.toBeNull();
+    }
+    expect(lotCheck.textContent).not.toContain("✓");
   });
 });

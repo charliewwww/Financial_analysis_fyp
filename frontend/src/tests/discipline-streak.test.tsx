@@ -1,5 +1,5 @@
 import React from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -7,6 +7,7 @@ import {
   buildDisciplineStreakMarkdown,
   computeDisciplineMilestones,
   computeWeeklyDisciplineMomentum,
+  computeWeeklyMarketDayGoal,
 } from "@/components/DisciplineHeatmapCard";
 import * as deskAudio from "@/lib/desk-audio";
 import {
@@ -573,11 +574,11 @@ describe("DisciplineHeatmapCard UI", () => {
       );
     }
     expect(
-      screen.queryByTestId("discipline-quick-checkin-btn"),
+      screen.queryByTestId("heatmap-quick-log-today-btn"),
     ).not.toBeInTheDocument();
   });
 
-  it("logs today's Sleep-Well check-in in 1 click via discipline-quick-checkin-btn, plays complete sound, updates KPIs/milestones live, and hides once completed", () => {
+  it("logs today's Sleep-Well check-in in 1 click via heatmap-quick-log-today-btn, plays complete sound, updates KPIs/milestones live, and hides once completed", () => {
     // 2 completed days ending yesterday -> today is not yet completed, 1 more night to unlock 3-Day Spark
     recordDailyDisciplineProgress("2026-06-13", 3);
     recordDailyDisciplineProgress("2026-06-14", 3);
@@ -590,8 +591,8 @@ describe("DisciplineHeatmapCard UI", () => {
     expect(card.innerHTML).not.toContain("al-glass");
     expect(card.innerHTML).not.toContain("backdrop-blur");
 
-    const checkInBtn = screen.getByTestId("discipline-quick-checkin-btn");
-    expect(checkInBtn).toHaveTextContent("Log Today's Check-In");
+    const checkInBtn = screen.getByTestId("heatmap-quick-log-today-btn");
+    expect(checkInBtn).toHaveTextContent("Mark Today Done");
     expect(checkInBtn.className).toContain("print:hidden");
     expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("2d");
     expect(screen.getByTestId("discipline-next-milestone")).toHaveTextContent(
@@ -622,7 +623,7 @@ describe("DisciplineHeatmapCard UI", () => {
       "4 more nights to unlock 7-Day Sleep-Well Week",
     );
     expect(
-      screen.queryByTestId("discipline-quick-checkin-btn"),
+      screen.queryByTestId("heatmap-quick-log-today-btn"),
     ).not.toBeInTheDocument();
   });
 });
@@ -1171,7 +1172,7 @@ describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", 
     expect(toggleBtn).toHaveTextContent("Log 3/3");
   });
 
-  it("heatmap-toggle-day-btn toggles Today seamlessly beside Today · HKT and syncs with discipline-quick-checkin-btn", () => {
+  it("heatmap-toggle-day-btn toggles Today seamlessly beside Today · HKT and syncs with heatmap-quick-log-today-btn", () => {
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
@@ -1179,7 +1180,7 @@ describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", 
     const inspector = screen.getByTestId("heatmap-day-inspector");
     expect(inspector).toHaveTextContent("Today · HKT");
     expect(
-      screen.getByTestId("discipline-quick-checkin-btn"),
+      screen.getByTestId("heatmap-quick-log-today-btn"),
     ).toBeInTheDocument();
 
     const toggleBtn = screen.getByTestId("heatmap-toggle-day-btn");
@@ -1197,7 +1198,7 @@ describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", 
       "3",
     );
     expect(
-      screen.queryByTestId("discipline-quick-checkin-btn"),
+      screen.queryByTestId("heatmap-quick-log-today-btn"),
     ).not.toBeInTheDocument();
     expect(toggleBtn).toHaveTextContent("Clear Day");
 
@@ -1210,7 +1211,7 @@ describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", 
       "0",
     );
     expect(
-      screen.getByTestId("discipline-quick-checkin-btn"),
+      screen.getByTestId("heatmap-quick-log-today-btn"),
     ).toBeInTheDocument();
     expect(toggleBtn).toHaveTextContent("Log 3/3");
   });
@@ -1296,5 +1297,416 @@ describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", 
     expect(toggleBtn.parentElement?.className).toContain("flex-wrap");
     expect(toggleBtn.parentElement?.className).toContain("min-w-0");
     expect(toggleBtn.parentElement?.className).toContain("max-w-full");
+  });
+});
+
+describe("Cycle 141C: Weekly Market-Day Goal (Mon–Fri) & 1-Click Mark Today Done", () => {
+  it("computeWeeklyMarketDayGoal scores Monday cleanly (excluding prior week/weekend) and handles cross-year ISO week boundaries", () => {
+    // 2026-12-21 is Monday; prior week Mon–Sun (Dec 14..20) completed should NOT bleed into the new week
+    const priorWeekHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-14": makeRecord(3),
+      "2026-12-15": makeRecord(3),
+      "2026-12-16": makeRecord(3),
+      "2026-12-17": makeRecord(3),
+      "2026-12-18": makeRecord(3),
+      "2026-12-19": makeRecord(3),
+      "2026-12-20": makeRecord(3),
+    };
+    const mondayUnlogged = computeWeeklyMarketDayGoal(
+      computeDisciplineStreak(priorWeekHistory, "2026-12-21").cells,
+      "2026-12-21",
+    );
+    expect(mondayUnlogged).toEqual({
+      completedThisWeek: 0,
+      targetDays: 5,
+      pct: 0,
+      weekMet: false,
+      weekDaysElapsed: 1,
+    });
+
+    const mondayLogged = computeWeeklyMarketDayGoal(
+      computeDisciplineStreak(
+        { ...priorWeekHistory, "2026-12-21": makeRecord(3) },
+        "2026-12-21",
+      ).cells,
+      "2026-12-21",
+    );
+    expect(mondayLogged).toEqual({
+      completedThisWeek: 1,
+      targetDays: 5,
+      pct: 20,
+      weekMet: false,
+      weekDaysElapsed: 1,
+    });
+
+    // Cross-year ISO week: Thursday 2026-01-01 belongs to Mon 2025-12-29 .. Fri 2026-01-02
+    const crossYearHistory: Record<string, DailyDisciplineRecord> = {
+      "2025-12-28": makeRecord(3), // Prior Sunday — excluded
+      "2025-12-29": makeRecord(3), // Mon
+      "2025-12-30": makeRecord(3), // Tue
+      "2025-12-31": makeRecord(3), // Wed
+      "2026-01-01": makeRecord(3), // Thu
+    };
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(crossYearHistory, "2026-01-01").cells,
+        "2026-01-01",
+      ),
+    ).toEqual({
+      completedThisWeek: 4,
+      targetDays: 5,
+      pct: 80,
+      weekMet: false,
+      weekDaysElapsed: 4,
+    });
+  });
+
+  it("computeWeeklyMarketDayGoal scores mid-week Wednesday (partial vs full Mon–Wed) and ignores incomplete 2/3 days", () => {
+    // 2026-12-23 is Wednesday (Mon=21, Tue=22, Wed=23)
+    const partialMidWeek: Record<string, DailyDisciplineRecord> = {
+      "2026-12-21": makeRecord(3),
+      "2026-12-22": makeRecord(2), // Partial — not completed
+      "2026-12-23": makeRecord(3),
+    };
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(partialMidWeek, "2026-12-23").cells,
+        "2026-12-23",
+      ),
+    ).toEqual({
+      completedThisWeek: 2,
+      targetDays: 5,
+      pct: 40,
+      weekMet: false,
+      weekDaysElapsed: 3,
+    });
+
+    const fullMonWed: Record<string, DailyDisciplineRecord> = {
+      "2026-12-21": makeRecord(3),
+      "2026-12-22": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(fullMonWed, "2026-12-23").cells,
+        "2026-12-23",
+      ),
+    ).toEqual({
+      completedThisWeek: 3,
+      targetDays: 5,
+      pct: 60,
+      weekMet: false,
+      weekDaysElapsed: 3,
+    });
+  });
+
+  it("computeWeeklyMarketDayGoal reaches weekMet=true and 100% on Friday 5/5 completion", () => {
+    // 2026-12-25 is Friday (Mon=21..Fri=25)
+    const fullWeekHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-21": makeRecord(3),
+      "2026-12-22": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+      "2026-12-24": makeRecord(3),
+      "2026-12-25": makeRecord(3),
+    };
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(fullWeekHistory, "2026-12-25").cells,
+        "2026-12-25",
+      ),
+    ).toEqual({
+      completedThisWeek: 5,
+      targetDays: 5,
+      pct: 100,
+      weekMet: true,
+      weekDaysElapsed: 5,
+    });
+  });
+
+  it("computeWeeklyMarketDayGoal scores Saturday and Sunday against that week's Mon–Fri without counting Sat/Sun, and handles empty cells", () => {
+    // Mon–Thu completed (4/5), Friday skipped, Saturday & Sunday completed -> still 4/5 (weekMet: false)
+    const weekendHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-21": makeRecord(3), // Mon
+      "2026-12-22": makeRecord(3), // Tue
+      "2026-12-23": makeRecord(3), // Wed
+      "2026-12-24": makeRecord(3), // Thu
+      // Fri 2026-12-25 skipped
+      "2026-12-26": makeRecord(3), // Sat — must NOT count toward 5-weekday goal
+      "2026-12-27": makeRecord(3), // Sun — must NOT count toward 5-weekday goal
+    };
+
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(weekendHistory, "2026-12-26").cells,
+        "2026-12-26",
+      ),
+    ).toEqual({
+      completedThisWeek: 4,
+      targetDays: 5,
+      pct: 80,
+      weekMet: false,
+      weekDaysElapsed: 5,
+    });
+
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(weekendHistory, "2026-12-27").cells,
+        "2026-12-27",
+      ),
+    ).toEqual({
+      completedThisWeek: 4,
+      targetDays: 5,
+      pct: 80,
+      weekMet: false,
+      weekDaysElapsed: 5,
+    });
+
+    // When Mon–Fri are all complete, Sunday still scores 5/5 weekMet: true
+    expect(
+      computeWeeklyMarketDayGoal(
+        computeDisciplineStreak(
+          { ...weekendHistory, "2026-12-25": makeRecord(3) },
+          "2026-12-27",
+        ).cells,
+        "2026-12-27",
+      ),
+    ).toEqual({
+      completedThisWeek: 5,
+      targetDays: 5,
+      pct: 100,
+      weekMet: true,
+      weekDaysElapsed: 5,
+    });
+
+    // Empty cells fallback cleanly
+    expect(computeWeeklyMarketDayGoal([], "2026-12-23")).toEqual({
+      completedThisWeek: 0,
+      targetDays: 5,
+      pct: 0,
+      weekMet: false,
+      weekDaysElapsed: 3,
+    });
+    expect(computeWeeklyMarketDayGoal([], "2026-12-27")).toEqual({
+      completedThisWeek: 0,
+      targetDays: 5,
+      pct: 0,
+      weekMet: false,
+      weekDaysElapsed: 5,
+    });
+  });
+
+  it("renders heatmap-weekly-goal-bar with live progressbar ARIA attributes, brushed-gold fill, and remaining count when below 5/5", () => {
+    // Wed 2026-12-23 with Mon & Tue completed -> 2 / 5 market days (3 left, 40%)
+    recordDailyDisciplineProgress("2026-12-21", 3);
+    recordDailyDisciplineProgress("2026-12-22", 3);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    const bar = screen.getByTestId("heatmap-weekly-goal-bar");
+    expect(bar).toHaveAttribute("data-week-met", "false");
+    expect(bar).toHaveTextContent("This Week (Mon–Fri) · 2 / 5 market days");
+
+    const status = screen.getByTestId("heatmap-weekly-goal-status");
+    expect(status).toHaveTextContent("3 left");
+    expect(status).not.toHaveTextContent("Goal Met");
+
+    const progressbar = within(bar).getByRole("progressbar");
+    expect(progressbar).toHaveAttribute("aria-valuemin", "0");
+    expect(progressbar).toHaveAttribute("aria-valuenow", "2");
+    expect(progressbar).toHaveAttribute("aria-valuemax", "5");
+
+    const fill = screen.getByTestId("heatmap-weekly-goal-fill");
+    expect(fill.style.width).toBe("40%");
+    expect(fill.style.backgroundColor).toBe("var(--al-gold)");
+  });
+
+  it("renders solid emerald Goal Met badge and emerald 100% progress bar on heatmap-weekly-goal-bar at 5/5", () => {
+    for (const day of [
+      "2026-12-21",
+      "2026-12-22",
+      "2026-12-23",
+      "2026-12-24",
+      "2026-12-25",
+    ]) {
+      recordDailyDisciplineProgress(day, 3);
+    }
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-25" />);
+
+    const bar = screen.getByTestId("heatmap-weekly-goal-bar");
+    expect(bar).toHaveAttribute("data-week-met", "true");
+    expect(bar).toHaveTextContent("This Week (Mon–Fri) · 5 / 5 market days");
+
+    const status = screen.getByTestId("heatmap-weekly-goal-status");
+    expect(status).toHaveTextContent("Goal Met");
+    expect(status.textContent).not.toContain("✓");
+    expect(status.querySelectorAll("svg")).toHaveLength(1);
+    expect(status.className).toContain("bg-emerald-50");
+    expect(status.className).toContain("text-emerald-700");
+    expect(status.className).toContain("dark:bg-[#0f2922]");
+    expect(status.className).toContain("dark:text-emerald-300");
+
+    const progressbar = within(bar).getByRole("progressbar");
+    expect(progressbar).toHaveAttribute("aria-valuenow", "5");
+    expect(progressbar).toHaveAttribute("aria-valuemax", "5");
+
+    const fill = screen.getByTestId("heatmap-weekly-goal-fill");
+    expect(fill.style.width).toBe("100%");
+    expect(fill.style.backgroundColor).toBe("var(--al-bullish)");
+  });
+
+  it("advances heatmap-weekly-goal-bar live when clicking heatmap-quick-log-today-btn and when backfilling a missed weekday cell", () => {
+    // Fri 2026-12-25: Mon, Wed, Thu done (3/5); Tue (22) and Fri (25) still open
+    recordDailyDisciplineProgress("2026-12-21", 3);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+    recordDailyDisciplineProgress("2026-12-24", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-25" />);
+
+    const bar = screen.getByTestId("heatmap-weekly-goal-bar");
+    const progressbar = within(bar).getByRole("progressbar");
+    expect(bar).toHaveTextContent("This Week (Mon–Fri) · 3 / 5 market days");
+    expect(screen.getByTestId("heatmap-weekly-goal-status")).toHaveTextContent(
+      "2 left",
+    );
+    expect(progressbar).toHaveAttribute("aria-valuenow", "3");
+
+    // 1. Click Mark Today Done -> logs Friday 2026-12-25 -> jumps live to 4 / 5 (1 left)
+    fireEvent.click(screen.getByTestId("heatmap-quick-log-today-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(bar).toHaveTextContent("This Week (Mon–Fri) · 4 / 5 market days");
+    expect(screen.getByTestId("heatmap-weekly-goal-status")).toHaveTextContent(
+      "1 left",
+    );
+    expect(progressbar).toHaveAttribute("aria-valuenow", "4");
+    expect(screen.getByTestId("heatmap-weekly-goal-fill").style.width).toBe(
+      "80%",
+    );
+    expect(
+      screen.queryByTestId("heatmap-quick-log-today-btn"),
+    ).not.toBeInTheDocument();
+
+    // 2. Backfill missed Tuesday 2026-12-22 via cell inspector -> reaches 5 / 5 Goal Met live!
+    fireEvent.click(screen.getByTestId("heatmap-cell-2026-12-22"));
+    fireEvent.click(screen.getByTestId("heatmap-toggle-day-btn"));
+
+    expect(bar).toHaveAttribute("data-week-met", "true");
+    expect(bar).toHaveTextContent("This Week (Mon–Fri) · 5 / 5 market days");
+    expect(screen.getByTestId("heatmap-weekly-goal-status")).toHaveTextContent(
+      "Goal Met",
+    );
+    expect(progressbar).toHaveAttribute("aria-valuenow", "5");
+    expect(screen.getByTestId("heatmap-weekly-goal-fill").style.width).toBe(
+      "100%",
+    );
+    expect(
+      screen.getByTestId("heatmap-weekly-goal-fill").style.backgroundColor,
+    ).toBe("var(--al-bullish)");
+  });
+
+  it("heatmap-quick-log-today-btn renders brushed-gold CTA when !todayCompleted, logs 3/3 + plays complete, hides when logged, and reappears if today is cleared via backfill", () => {
+    recordDailyDisciplineProgress("2026-12-21", 3);
+    recordDailyDisciplineProgress("2026-12-22", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    const quickBtn = screen.getByTestId("heatmap-quick-log-today-btn");
+    expect(quickBtn).toHaveTextContent("Mark Today Done");
+    expect(quickBtn.textContent).not.toContain("✓");
+    expect(quickBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(quickBtn.className).toContain("al-print-hide");
+    expect(quickBtn.className).toContain("print:hidden");
+    expect(quickBtn.className).toContain("border-[var(--al-gold)]");
+    expect(quickBtn.className).toContain("bg-[#fef9eb]");
+    expect(quickBtn.className).toContain("text-[#7c5a00]");
+    expect(quickBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(quickBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Click Mark Today Done -> records today 3/3, plays complete, increments streak & weekly goal, hides CTA
+    fireEvent.click(quickBtn);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(getDisciplineHistory()["2026-12-23"]).toMatchObject({
+      stepsDone: 3,
+      completed: true,
+    });
+    expect(screen.getByTestId("heatmap-cell-2026-12-23")).toHaveAttribute(
+      "data-level",
+      "3",
+    );
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("3d");
+    expect(screen.getByTestId("heatmap-weekly-goal-bar")).toHaveTextContent(
+      "This Week (Mon–Fri) · 3 / 5 market days",
+    );
+    expect(
+      screen.queryByTestId("heatmap-quick-log-today-btn"),
+    ).not.toBeInTheDocument();
+
+    // Clear Today via inspector backfill toggle -> CTA cleanly reappears & weekly goal decrements
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("heatmap-toggle-day-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("heatmap-cell-2026-12-23")).toHaveAttribute(
+      "data-level",
+      "0",
+    );
+    expect(screen.getByTestId("heatmap-weekly-goal-bar")).toHaveTextContent(
+      "This Week (Mon–Fri) · 2 / 5 market days",
+    );
+    const restoredBtn = screen.getByTestId("heatmap-quick-log-today-btn");
+    expect(restoredBtn).toBeInTheDocument();
+    expect(restoredBtn).toHaveTextContent("Mark Today Done");
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, print:hidden, zero duplicate checkmarks, and mobile-safe wrapping across Cycle 141C surfaces", () => {
+    // 1. Uncompleted Today (< 5/5) state
+    const { rerender } = render(
+      <DisciplineHeatmapCard todayHktKey="2026-12-23" />,
+    );
+
+    const card = screen.getByTestId("discipline-heatmap-card");
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    const goalBar = screen.getByTestId("heatmap-weekly-goal-bar");
+    expect(goalBar.className).toContain("min-w-0");
+    expect(goalBar.className).toContain("max-w-full");
+    expect(goalBar.firstElementChild?.className).toContain("flex-wrap");
+    expect(goalBar.firstElementChild?.className).toContain("min-w-0");
+    expect(goalBar.firstElementChild?.className).toContain("max-w-full");
+
+    const quickBtn = screen.getByTestId("heatmap-quick-log-today-btn");
+    expect(quickBtn.className).toContain("al-print-hide");
+    expect(quickBtn.className).toContain("print:hidden");
+    expect(quickBtn.className).toContain("max-w-full");
+    expect(quickBtn.className).toContain("shrink-0");
+    expect(quickBtn.parentElement?.className).toContain("flex-wrap");
+    expect(quickBtn.textContent).not.toContain("✓");
+
+    // 2. Completed 5/5 Goal Met state -> still zero .al-glass, zero backdrop-blur, zero literal checkmark
+    act(() => {
+      for (const day of [
+        "2026-12-21",
+        "2026-12-22",
+        "2026-12-23",
+        "2026-12-24",
+        "2026-12-25",
+      ]) {
+        recordDailyDisciplineProgress(day, 3);
+      }
+    });
+    rerender(<DisciplineHeatmapCard todayHktKey="2026-12-25" />);
+
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+    const status = screen.getByTestId("heatmap-weekly-goal-status");
+    expect(status).toHaveTextContent("Goal Met");
+    expect(status.textContent).not.toContain("✓");
+    expect(status.querySelectorAll("svg")).toHaveLength(1);
   });
 });
