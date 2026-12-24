@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, BarChart3, Briefcase, Check, CheckCircle2, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Target, XCircle } from "lucide-react";
+import { ArrowRight, BarChart3, Briefcase, Check, CheckCircle2, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Star, Target, XCircle } from "lucide-react";
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
 import type { AccuracyStats, ChiefVerdictAccuracy, ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
@@ -27,6 +27,7 @@ import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { useMarket, marketForTicker, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 import { normalizePortfolioTicker, usePortfolioState } from "@/lib/portfolio-store";
+import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -165,6 +166,7 @@ function buildAccuracyAuditMarkdown(params: {
   outcomeFilter: OutcomeFilter;
   visiblePredictions: Prediction[];
   myBookOnly?: boolean;
+  pinnedOnly?: boolean;
   visibleHouseCalls?: ChiefVerdictRecord[];
 }): string {
   const {
@@ -177,12 +179,29 @@ function buildAccuracyAuditMarkdown(params: {
     outcomeFilter,
     visiblePredictions,
     myBookOnly = false,
+    pinnedOnly = false,
     visibleHouseCalls,
   } = params;
   const marketScopeLabel =
     market === "hk" ? "Hong Kong (HKEX)" : "US Equities (US)";
   const filterLabel = OUTCOME_FILTER_LABELS[outcomeFilter];
-  const scopeHeaderSuffix = myBookOnly ? " · **Scope: My Book Only**" : "";
+  const scopeLabel =
+    myBookOnly && pinnedOnly
+      ? "My Book & Pinned Only"
+      : myBookOnly
+        ? "My Book Only"
+        : pinnedOnly
+          ? "Pinned Only"
+          : "";
+  const scopeHeaderSuffix = scopeLabel ? ` · **Scope: ${scopeLabel}**` : "";
+  const emptyScopePrefix =
+    myBookOnly && pinnedOnly
+      ? "My Book & Pinned "
+      : myBookOnly
+        ? "My Book "
+        : pinnedOnly
+          ? "Pinned "
+          : "";
   const effectiveHouseCalls =
     visibleHouseCalls ??
     (chiefVerdict?.recent ?? []).filter((rec) =>
@@ -216,7 +235,7 @@ function buildAccuracyAuditMarkdown(params: {
     appendHouseCallsMarkdownTable(
       lines,
       effectiveHouseCalls,
-      `- No ${myBookOnly ? "My Book " : ""}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`,
+      `- No ${emptyScopePrefix}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`,
     );
   }
 
@@ -253,7 +272,7 @@ function buildAccuracyAuditMarkdown(params: {
     `- **Avg Citation Rate:** ${fmtPct(ablation?.avg_citation_rate_pct)}`,
   );
 
-  const scopeHeadingSuffix = myBookOnly ? " · Scope: My Book Only" : "";
+  const scopeHeadingSuffix = scopeLabel ? ` · Scope: ${scopeLabel}` : "";
   const shownRowCount = selectedReport
     ? visiblePredictions.length
     : effectiveHouseCalls.length;
@@ -288,11 +307,11 @@ function buildAccuracyAuditMarkdown(params: {
     appendHouseCallsMarkdownTable(
       lines,
       effectiveHouseCalls,
-      `- No ${myBookOnly ? "My Book " : ""}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`,
+      `- No ${emptyScopePrefix}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`,
     );
   } else {
     lines.push(
-      `- No ${myBookOnly ? "My Book " : ""}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions visible for the current filter.`,
+      `- No ${emptyScopePrefix}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions visible for the current filter.`,
     );
   }
 
@@ -378,10 +397,12 @@ function PredictionCard({
   prediction,
   onInspect,
   isInBook = false,
+  isPinned = false,
 }: {
   prediction: Prediction;
   onInspect: (cardId: number, outcomeContext: SignalQuickInspectOutcomeContext) => void;
   isInBook?: boolean;
+  isPinned?: boolean;
 }) {
   const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
   const result =
@@ -423,6 +444,17 @@ function PredictionCard({
               >
                 <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
                 <span>In Book</span>
+              </span>
+            ) : null}
+            {isPinned ? (
+              <span
+                data-testid="accuracy-pinned-badge"
+                data-ticker={normalizeCanonicalTicker(prediction.ticker)}
+                title="Pinned stock idea"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                <Star className="size-2.5 shrink-0 fill-current" aria-hidden="true" />
+                <span>Pinned</span>
               </span>
             ) : null}
           </div>
@@ -846,6 +878,7 @@ function HouseCallRow({
   record,
   onInspect,
   isInBook = false,
+  isPinned = false,
 }: {
   record: ChiefVerdictRecord;
   onInspect: (
@@ -854,6 +887,7 @@ function HouseCallRow({
     outcomeContext: HouseVerdictOutcomeContext,
   ) => void;
   isInBook?: boolean;
+  isPinned?: boolean;
 }) {
   const result =
     record.verdict_correct == null
@@ -883,6 +917,17 @@ function HouseCallRow({
           >
             <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
             <span>In Book</span>
+          </span>
+        ) : null}
+        {isPinned ? (
+          <span
+            data-testid="accuracy-pinned-badge"
+            data-ticker={normalizeCanonicalTicker(record.ticker)}
+            title="Pinned stock idea"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+          >
+            <Star className="size-2.5 shrink-0 fill-current" aria-hidden="true" />
+            <span>Pinned</span>
           </span>
         ) : null}
       </div>
@@ -943,6 +988,9 @@ function OutcomeFilterBar({
   ownedMatchCount,
   myBookOnly,
   onToggleMyBookOnly,
+  pinnedMatchCount,
+  pinnedOnly,
+  onTogglePinnedOnly,
 }: {
   outcomeFilter: OutcomeFilter;
   counts: Record<OutcomeFilter, number>;
@@ -950,6 +998,9 @@ function OutcomeFilterBar({
   ownedMatchCount: number;
   myBookOnly: boolean;
   onToggleMyBookOnly: () => void;
+  pinnedMatchCount: number;
+  pinnedOnly: boolean;
+  onTogglePinnedOnly: () => void;
 }) {
   return (
     <div
@@ -981,34 +1032,62 @@ function OutcomeFilterBar({
         );
       })}
 
+      {ownedMatchCount > 0 || pinnedMatchCount > 0 ? (
+        <span
+          aria-hidden="true"
+          className="hidden h-4 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
+        />
+      ) : null}
+
       {ownedMatchCount > 0 ? (
-        <>
-          <span
+        <button
+          type="button"
+          data-testid="accuracy-my-book-filter-btn"
+          data-active={myBookOnly ? "true" : "false"}
+          aria-pressed={myBookOnly}
+          onClick={onToggleMyBookOnly}
+          title={
+            myBookOnly
+              ? "Show all house calls and report predictions"
+              : `Filter house calls & report predictions to your held positions (${ownedMatchCount})`
+          }
+          className={cn(
+            "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            myBookOnly
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
+          )}
+        >
+          <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+          <span>{`My Book (${ownedMatchCount})`}</span>
+        </button>
+      ) : null}
+
+      {pinnedMatchCount > 0 ? (
+        <button
+          type="button"
+          data-testid="accuracy-pinned-filter-btn"
+          data-active={pinnedOnly ? "true" : "false"}
+          aria-pressed={pinnedOnly}
+          onClick={onTogglePinnedOnly}
+          title={
+            pinnedOnly
+              ? "Show all house calls and report predictions"
+              : `Filter house calls & report predictions to your pinned tickers (${pinnedMatchCount})`
+          }
+          className={cn(
+            "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            pinnedOnly
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
+          )}
+        >
+          <Star
+            className={cn("size-3.5 shrink-0", pinnedOnly && "fill-current")}
             aria-hidden="true"
-            className="hidden h-4 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
           />
-          <button
-            type="button"
-            data-testid="accuracy-my-book-filter-btn"
-            data-active={myBookOnly ? "true" : "false"}
-            aria-pressed={myBookOnly}
-            onClick={onToggleMyBookOnly}
-            title={
-              myBookOnly
-                ? "Show all house calls and report predictions"
-                : `Filter house calls & report predictions to your held positions (${ownedMatchCount})`
-            }
-            className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-              myBookOnly
-                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
-            )}
-          >
-            <Briefcase className="size-3 shrink-0" aria-hidden="true" />
-            <span>{`My Book (${ownedMatchCount})`}</span>
-          </button>
-        </>
+          <span>{`Pinned (${pinnedMatchCount})`}</span>
+        </button>
       ) : null}
     </div>
   );
@@ -1026,6 +1105,10 @@ function HouseCallSection({
   ownedMatchCount,
   myBookOnly,
   onToggleMyBookOnly,
+  pinnedTickerSet,
+  pinnedMatchCount,
+  pinnedOnly,
+  onTogglePinnedOnly,
   onResetFilters,
 }: {
   data: ChiefVerdictAccuracy | undefined;
@@ -1043,6 +1126,10 @@ function HouseCallSection({
   ownedMatchCount: number;
   myBookOnly: boolean;
   onToggleMyBookOnly: () => void;
+  pinnedTickerSet: ReadonlySet<string>;
+  pinnedMatchCount: number;
+  pinnedOnly: boolean;
+  onTogglePinnedOnly: () => void;
   onResetFilters: () => void;
 }) {
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
@@ -1052,27 +1139,33 @@ function HouseCallSection({
   const hitRate = hitRatePct != null ? `${hitRatePct.toFixed(0)}%` : "-";
   const visual = hitRateVisual(hitRatePct);
 
-  const bookScopedRecent = myBookOnly
-    ? data.recent.filter((rec) =>
-        ownedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
-      )
-    : data.recent;
+  let personalScopedRecent = data.recent;
+  if (myBookOnly) {
+    personalScopedRecent = personalScopedRecent.filter((rec) =>
+      ownedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
+    );
+  }
+  if (pinnedOnly) {
+    personalScopedRecent = personalScopedRecent.filter((rec) =>
+      pinnedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
+    );
+  }
 
   let houseHits = 0;
   let houseMisses = 0;
   let housePending = 0;
-  for (const rec of bookScopedRecent) {
+  for (const rec of personalScopedRecent) {
     if (rec.verdict_correct === true) houseHits += 1;
     else if (rec.verdict_correct === false) houseMisses += 1;
     else housePending += 1;
   }
   const houseOutcomeCounts: Record<OutcomeFilter, number> = {
-    all: bookScopedRecent.length,
+    all: personalScopedRecent.length,
     hit: houseHits,
     miss: houseMisses,
     pending: housePending,
   };
-  const visibleRecent = bookScopedRecent.filter((rec) =>
+  const visibleRecent = personalScopedRecent.filter((rec) =>
     matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
   );
 
@@ -1135,21 +1228,26 @@ function HouseCallSection({
               ownedMatchCount={ownedMatchCount}
               myBookOnly={myBookOnly}
               onToggleMyBookOnly={onToggleMyBookOnly}
+              pinnedMatchCount={pinnedMatchCount}
+              pinnedOnly={pinnedOnly}
+              onTogglePinnedOnly={onTogglePinnedOnly}
             />
           ) : null}
 
           {visibleRecent.length > 0 ? (
             <div className="space-y-2">
-              {visibleRecent.map((record) => (
-                <HouseCallRow
-                  key={record.id}
-                  record={record}
-                  onInspect={onInspectHouse}
-                  isInBook={ownedTickerSet.has(
-                    normalizeCanonicalTicker(record.ticker),
-                  )}
-                />
-              ))}
+              {visibleRecent.map((record) => {
+                const canonical = normalizeCanonicalTicker(record.ticker);
+                return (
+                  <HouseCallRow
+                    key={record.id}
+                    record={record}
+                    onInspect={onInspectHouse}
+                    isInBook={ownedTickerSet.has(canonical)}
+                    isPinned={pinnedTickerSet.has(canonical)}
+                  />
+                );
+              })}
             </div>
           ) : (
             <div
@@ -1162,11 +1260,19 @@ function HouseCallSection({
             >
               <div className="min-w-0 space-y-1">
                 <p className="text-sm font-semibold text-[var(--al-on-surface)]">
-                  {myBookOnly
+                  {myBookOnly && pinnedOnly
                     ? outcomeFilter === "all"
-                      ? "No held-book house calls in this view"
-                      : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls for My Book in this view`
-                    : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls in this view`}
+                      ? "No held & pinned house calls in this view"
+                      : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls for My Book & Pinned in this view`
+                    : myBookOnly
+                      ? outcomeFilter === "all"
+                        ? "No held-book house calls in this view"
+                        : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls for My Book in this view`
+                      : pinnedOnly
+                        ? outcomeFilter === "all"
+                          ? "No pinned house calls in this view"
+                          : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls for Pinned in this view`
+                        : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls in this view`}
                 </p>
                 <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                   Switch filters or reset to view all {data.recent.length.toLocaleString("en-US")} recent{" "}
@@ -1200,9 +1306,11 @@ function HouseCallSection({
 export default function AccuracyPage() {
   const { market } = useMarket();
   const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
   const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
   const [myBookFilterMarket, setMyBookFilterMarket] = useState<MarketId | null>(null);
+  const [pinnedFilterMarket, setPinnedFilterMarket] = useState<MarketId | null>(null);
   const [copiedAudit, setCopiedAudit] = useState(false);
   const isMountedRef = useRef(true);
   const copyAuditTimerRef = useRef<number | null>(null);
@@ -1289,45 +1397,96 @@ export default function AccuracyPage() {
   const effectiveMyBookOnly =
     myBookFilterMarket === market && ownedMatchCount > 0;
 
-  const bookScopedPredictions = useMemo(() => {
-    const list = selectedReport?.predictions ?? [];
-    if (!effectiveMyBookOnly) return list;
-    return list.filter((prediction) =>
-      ownedTickerSet.has(normalizeCanonicalTicker(prediction.ticker)),
-    );
-  }, [selectedReport, effectiveMyBookOnly, ownedTickerSet]);
+  const pinnedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const rawTicker of pinnedTickers) {
+      const canonical = normalizeCanonicalTicker(rawTicker);
+      if (canonical) set.add(canonical);
+    }
+    return set;
+  }, [pinnedTickers]);
+
+  const pinnedMatchCount = useMemo(() => {
+    if (pinnedTickerSet.size === 0) return 0;
+    let count = 0;
+    for (const rec of chiefVerdict.data?.recent ?? []) {
+      const canonical = normalizeCanonicalTicker(rec.ticker);
+      if (canonical && pinnedTickerSet.has(canonical)) count += 1;
+    }
+    for (const prediction of selectedReport?.predictions ?? []) {
+      const canonical = normalizeCanonicalTicker(prediction.ticker);
+      if (canonical && pinnedTickerSet.has(canonical)) count += 1;
+    }
+    return count;
+  }, [pinnedTickerSet, chiefVerdict.data?.recent, selectedReport]);
+
+  const pinnedOnly = pinnedFilterMarket === market;
+  const effectivePinnedOnly = pinnedOnly && pinnedMatchCount > 0;
+
+  const personalScopedPredictions = useMemo(() => {
+    let list = selectedReport?.predictions ?? [];
+    if (effectiveMyBookOnly) {
+      list = list.filter((prediction) =>
+        ownedTickerSet.has(normalizeCanonicalTicker(prediction.ticker)),
+      );
+    }
+    if (effectivePinnedOnly) {
+      list = list.filter((prediction) =>
+        pinnedTickerSet.has(normalizeCanonicalTicker(prediction.ticker)),
+      );
+    }
+    return list;
+  }, [
+    selectedReport,
+    effectiveMyBookOnly,
+    ownedTickerSet,
+    effectivePinnedOnly,
+    pinnedTickerSet,
+  ]);
 
   const outcomeCounts = useMemo(() => {
     let hit = 0;
     let miss = 0;
     let pending = 0;
-    for (const prediction of bookScopedPredictions) {
+    for (const prediction of personalScopedPredictions) {
       if (prediction.prediction_correct === true) hit += 1;
       else if (prediction.prediction_correct === false) miss += 1;
       else pending += 1;
     }
-    return { all: bookScopedPredictions.length, hit, miss, pending };
-  }, [bookScopedPredictions]);
+    return { all: personalScopedPredictions.length, hit, miss, pending };
+  }, [personalScopedPredictions]);
 
   const filteredPredictions = useMemo(
     () =>
-      bookScopedPredictions.filter((prediction) =>
+      personalScopedPredictions.filter((prediction) =>
         matchesOutcomeFilter(prediction.prediction_correct, outcomeFilter),
       ),
-    [bookScopedPredictions, outcomeFilter],
+    [personalScopedPredictions, outcomeFilter],
   );
 
   const visibleHouseCalls = useMemo(() => {
-    const recent = chiefVerdict.data?.recent ?? [];
-    const scoped = effectiveMyBookOnly
-      ? recent.filter((rec) =>
-          ownedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
-        )
-      : recent;
+    let scoped = chiefVerdict.data?.recent ?? [];
+    if (effectiveMyBookOnly) {
+      scoped = scoped.filter((rec) =>
+        ownedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
+      );
+    }
+    if (effectivePinnedOnly) {
+      scoped = scoped.filter((rec) =>
+        pinnedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
+      );
+    }
     return scoped.filter((rec) =>
       matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
     );
-  }, [chiefVerdict.data?.recent, effectiveMyBookOnly, ownedTickerSet, outcomeFilter]);
+  }, [
+    chiefVerdict.data?.recent,
+    effectiveMyBookOnly,
+    ownedTickerSet,
+    effectivePinnedOnly,
+    pinnedTickerSet,
+    outcomeFilter,
+  ]);
 
   function handleSelectOutcomeFilter(next: OutcomeFilter) {
     if (next !== outcomeFilter) {
@@ -1342,12 +1501,19 @@ export default function AccuracyPage() {
     setMyBookFilterMarket(effectiveMyBookOnly ? null : market);
   }
 
+  function handleTogglePinnedOnly() {
+    if (pinnedMatchCount === 0 && !effectivePinnedOnly) return;
+    playDeskSound("tick");
+    setPinnedFilterMarket(effectivePinnedOnly ? null : market);
+  }
+
   function handleResetFilters() {
-    if (outcomeFilter !== "all" || effectiveMyBookOnly) {
+    if (outcomeFilter !== "all" || effectiveMyBookOnly || effectivePinnedOnly) {
       playDeskSound("tick");
     }
     setOutcomeFilter("all");
     setMyBookFilterMarket(null);
+    setPinnedFilterMarket(null);
   }
 
   async function handleCopyAudit() {
@@ -1361,6 +1527,7 @@ export default function AccuracyPage() {
       outcomeFilter,
       visiblePredictions: filteredPredictions,
       myBookOnly: effectiveMyBookOnly,
+      pinnedOnly: effectivePinnedOnly,
       visibleHouseCalls,
     });
     playDeskSound("tick");
@@ -1478,6 +1645,17 @@ export default function AccuracyPage() {
                   Scope:
                 </strong>{" "}
                 My Book Only
+              </span>
+            </>
+          ) : null}
+          {effectivePinnedOnly ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span data-testid="accuracy-print-pinned-scope">
+                <strong className="font-semibold text-[var(--al-on-surface)]">
+                  {effectiveMyBookOnly ? "Filter:" : "Scope:"}
+                </strong>{" "}
+                Pinned Only
               </span>
             </>
           ) : null}
@@ -1616,6 +1794,10 @@ export default function AccuracyPage() {
         ownedMatchCount={ownedMatchCount}
         myBookOnly={effectiveMyBookOnly}
         onToggleMyBookOnly={handleToggleMyBookOnly}
+        pinnedTickerSet={pinnedTickerSet}
+        pinnedMatchCount={pinnedMatchCount}
+        pinnedOnly={effectivePinnedOnly}
+        onTogglePinnedOnly={handleTogglePinnedOnly}
         onResetFilters={handleResetFilters}
       />
 
@@ -1651,23 +1833,28 @@ export default function AccuracyPage() {
                 ownedMatchCount={ownedMatchCount}
                 myBookOnly={effectiveMyBookOnly}
                 onToggleMyBookOnly={handleToggleMyBookOnly}
+                pinnedMatchCount={pinnedMatchCount}
+                pinnedOnly={effectivePinnedOnly}
+                onTogglePinnedOnly={handleTogglePinnedOnly}
               />
 
               {filteredPredictions.length > 0 ? (
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {filteredPredictions.map((prediction) => (
-                    <PredictionCard
-                      key={prediction.id}
-                      prediction={prediction}
-                      isInBook={ownedTickerSet.has(
-                        normalizeCanonicalTicker(prediction.ticker),
-                      )}
-                      onInspect={(cardId, outcomeContext) => {
-                        setInspectedHouseVerdict(null);
-                        setInspectedSignal({ cardId, outcomeContext });
-                      }}
-                    />
-                  ))}
+                  {filteredPredictions.map((prediction) => {
+                    const canonical = normalizeCanonicalTicker(prediction.ticker);
+                    return (
+                      <PredictionCard
+                        key={prediction.id}
+                        prediction={prediction}
+                        isInBook={ownedTickerSet.has(canonical)}
+                        isPinned={pinnedTickerSet.has(canonical)}
+                        onInspect={(cardId, outcomeContext) => {
+                          setInspectedHouseVerdict(null);
+                          setInspectedSignal({ cardId, outcomeContext });
+                        }}
+                      />
+                    );
+                  })}
                 </div>
               ) : (
                 <div
@@ -1676,11 +1863,19 @@ export default function AccuracyPage() {
                 >
                   <div className="min-w-0 space-y-1">
                     <p className="text-sm font-semibold text-[var(--al-on-surface)]">
-                      {effectiveMyBookOnly
+                      {effectiveMyBookOnly && effectivePinnedOnly
                         ? outcomeFilter === "all"
-                          ? "No held-book predictions in this report"
-                          : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions for My Book in this report`
-                        : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions in this report`}
+                          ? "No held & pinned predictions in this report"
+                          : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions for My Book & Pinned in this report`
+                        : effectiveMyBookOnly
+                          ? outcomeFilter === "all"
+                            ? "No held-book predictions in this report"
+                            : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions for My Book in this report`
+                          : effectivePinnedOnly
+                            ? outcomeFilter === "all"
+                              ? "No pinned predictions in this report"
+                              : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions for Pinned in this report`
+                            : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions in this report`}
                     </p>
                     <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                       Switch filters or reset to view all {selectedReport.predictions.length.toLocaleString("en-US")} tracked{" "}

@@ -32,6 +32,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  OPEN_EVIDENCE_CHAT_EVENT,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
+import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
@@ -64,6 +73,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/api", () => ({
   fetchReport: (...args: unknown[]) => mockFetchReport(...args),
   fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
+  fetchSignalCard: vi.fn().mockResolvedValue(null),
 }));
 
 const US_SECTOR_REPORT: ReportDetail = {
@@ -270,6 +280,7 @@ function renderWithProviders(ui: React.ReactElement) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearPinnedTickers();
   clearPortfolioState();
   clearTickerNotes();
   mockedParamsId = "1";
@@ -280,6 +291,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearPinnedTickers();
   clearPortfolioState();
   clearTickerNotes();
   vi.useRealTimers();
@@ -1500,5 +1512,429 @@ describe("ReportDetailPage Your Book overlap strip & 1-click Save Takeaway to No
     );
     expect(pageSource).not.toMatch(/\bal-glass\b/);
     expect(pageSource).not.toMatch(/export\s+(?:const|function|type|interface|class)\s+/);
+  });
+});
+
+// ── 7. Cycle 134C: Prediction Row Pin, Blitz Tickers & Ask Chat ──────────────
+
+describe("ReportDetailPage Cycle 134C: Prediction Pin, Blitz Tickers & Ask Chat", () => {
+  it("toggles report-pred-pin-NVDA with solid brushed-gold active pill, star fill, pinned store persistence, and playDeskSound('tick')", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<ReportDetailPage />);
+
+      const pinBtn = await screen.findByTestId("report-pred-pin-NVDA");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).toContain("al-print-hide");
+      expect(pinBtn.className).toContain("print:hidden");
+      expect(pinBtn.className).toContain("whitespace-nowrap");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+
+      // Click to pin
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(pinBtn.className).toContain("bg-[#fef9eb]");
+      expect(pinBtn.className).toContain("text-[#7c5a00]");
+      expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+      const activeStar = pinBtn.querySelector("svg");
+      expect(activeStar?.getAttribute("class")).toContain("fill-current");
+
+      // Click again to unpin
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual([]);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("canonicalizes US lowercase and HKEX unpadded .HK tickers on prediction and parsed-signal pin buttons", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const MIXED_TICKER_REPORT: ReportDetail = {
+        ...US_SECTOR_REPORT,
+        predictions: [
+          {
+            ...US_SECTOR_REPORT.predictions[0],
+            id: 961,
+            ticker: " amd ",
+          },
+          {
+            ...US_SECTOR_REPORT.predictions[0],
+            id: 962,
+            ticker: "700.hk",
+          },
+        ],
+      };
+      mockFetchReport.mockResolvedValue(MIXED_TICKER_REPORT);
+
+      renderWithProviders(<ReportDetailPage />);
+
+      const amdPin = await screen.findByTestId("report-pred-pin-AMD");
+      const hkPin = screen.getByTestId("report-pred-pin-0700.HK");
+
+      fireEvent.click(hkPin);
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+      expect(hkPin).toHaveAttribute("aria-pressed", "true");
+      expect(hkPin).toHaveAttribute("data-pinned", "true");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      fireEvent.click(amdPin);
+      expect(readPinnedTickers()).toEqual(["AMD", "0700.HK"]);
+      expect(amdPin).toHaveAttribute("aria-pressed", "true");
+
+      // Parsed-signal fallback path (predictions: []) also exposes canonical pin buttons
+      cleanup();
+      clearPinnedTickers();
+      mockedParamsId = "3";
+      mockedPathname = "/reports/3";
+      mockFetchReport.mockResolvedValue({ ...HK_SECTOR_REPORT, predictions: [] });
+
+      renderWithProviders(<ReportDetailPage />);
+      const parsedHkPin = await screen.findByTestId("report-pred-pin-0700.HK");
+      const parsedBabaPin = screen.getByTestId("report-pred-pin-9988.HK");
+      fireEvent.click(parsedBabaPin);
+      expect(readPinnedTickers()).toEqual(["9988.HK"]);
+      expect(parsedBabaPin).toHaveAttribute("data-pinned", "true");
+      expect(parsedHkPin).toHaveAttribute("data-pinned", "false");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("reactively syncs report-pred-pin button state when pinned-tickers-store updates externally", async () => {
+    renderWithProviders(<ReportDetailPage />);
+
+    const pinBtn = await screen.findByTestId("report-pred-pin-NVDA");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+
+    act(() => {
+      togglePinnedTicker("NVDA");
+    });
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn.className).toContain("bg-[#fef9eb]");
+
+    act(() => {
+      clearPinnedTickers();
+    });
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+    expect(pinBtn).toHaveTextContent("Pin");
+  });
+
+  it("hides report-detail-blitz-btn when the report has zero prediction/signal tickers", async () => {
+    const ZERO_TICKER_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      predictions: [],
+      analysis: [
+        "## THESIS",
+        "Global semiconductor capex remains resilient across leading-edge fabs.",
+        "",
+        "## KEY DEVELOPMENTS",
+        "Foundry utilization tracked above 90% in Q2.",
+      ].join("\n"),
+    };
+    mockFetchReport.mockResolvedValue(ZERO_TICKER_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    await screen.findByRole("heading", { name: "AI & Semiconductors" });
+    expect(screen.queryByTestId("report-detail-blitz-btn")).toBeNull();
+    expect(screen.getByTestId("report-detail-ask-chat-btn")).toBeInTheDocument();
+  });
+
+  it("deduplicates and canonicalizes tickers across predictions and signal_cards to display exact Blitz Tickers (N) count", async () => {
+    const DEDUP_REPORT = {
+      ...US_SECTOR_REPORT,
+      predictions: [
+        { ...US_SECTOR_REPORT.predictions[0], id: 970, ticker: "NVDA" },
+        { ...US_SECTOR_REPORT.predictions[0], id: 971, ticker: "700.HK" },
+        { ...US_SECTOR_REPORT.predictions[0], id: 972, ticker: "0700.HK" },
+      ],
+      signal_cards: [
+        { id: 501, ticker: "TSM" },
+        { id: 502, ticker: "nvda" },
+      ],
+    } as ReportDetail;
+    mockFetchReport.mockResolvedValue(DEDUP_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const blitzBtn = await screen.findByTestId("report-detail-blitz-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz Tickers (3)");
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("whitespace-nowrap");
+    expect(blitzBtn.className).toContain("tabular-nums");
+    expect(blitzBtn.className).toContain("border-[var(--al-gold)]");
+    expect(blitzBtn.className).toContain("bg-[#fef9eb]");
+    expect(blitzBtn.className).toContain("text-[#7c5a00]");
+    expect(blitzBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(blitzBtn.className).toContain("dark:text-[#f5d57a]");
+  });
+
+  it("launches InstantThesisPulseModal on reportTickers[0] with exact deduplicated tickerQueue, steps cleanly, resets on close, and plays tick audio", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const BLITZ_REPORT = {
+        ...US_SECTOR_REPORT,
+        predictions: [
+          { ...US_SECTOR_REPORT.predictions[0], id: 980, ticker: "NVDA" },
+          { ...US_SECTOR_REPORT.predictions[0], id: 981, ticker: "700.HK" },
+        ],
+        signal_cards: [
+          { id: 601, ticker: "TSM" },
+          { id: 602, ticker: "0700.HK" },
+        ],
+      } as ReportDetail;
+      mockFetchReport.mockResolvedValue(BLITZ_REPORT);
+      mockFetchSignals.mockResolvedValue({
+        items: [
+          {
+            id: 701,
+            ticker: "NVDA",
+            run_id: "r1",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Blackwell rack demand stays supply constrained.",
+            key_catalyst: "Hyperscaler Q3 capex revisions.",
+            key_risk: "Export rule tightening.",
+            confidence: 0.9,
+            signal_type: "fundamental",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            created_at: "2026-06-12T09:00:00Z",
+            status: "active",
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 40,
+      });
+
+      renderWithProviders(<ReportDetailPage />);
+
+      const blitzBtn = await screen.findByTestId("report-detail-blitz-btn");
+      expect(blitzBtn).toHaveTextContent("Blitz Tickers (3)");
+
+      fireEvent.click(blitzBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 3");
+
+      // Step through exact deduplicated queue: NVDA -> 0700.HK -> TSM
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: /next stock in brief/i }),
+      );
+      expect(
+        within(drawer).getByRole("heading", { name: "0700.HK" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("2 / 3");
+
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: /next stock in brief/i }),
+      );
+      expect(
+        within(drawer).getByRole("heading", { name: "TSM" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("3 / 3");
+
+      // Close cleanly and verify reopen resets to reportTickers[0]
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: /close instant brief/i }),
+      );
+      expect(screen.queryByTestId("instant-brief-drawer")).toBeNull();
+
+      fireEvent.click(blitzBtn);
+      const reopened = await screen.findByTestId("instant-brief-drawer");
+      expect(
+        within(reopened).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(reopened).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 3");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("dispatches OPEN_EVIDENCE_CHAT_EVENT with primary canonical ticker context and plays tick audio when clicking Ask Chat", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const dispatched: Array<OpenEvidenceChatDetail & { prompt?: string }> = [];
+    const listener = (evt: Event) => {
+      dispatched.push(
+        (evt as CustomEvent<OpenEvidenceChatDetail & { prompt?: string }>)
+          .detail,
+      );
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+
+    try {
+      renderWithProviders(<ReportDetailPage />);
+
+      const askChatBtn = await screen.findByTestId("report-detail-ask-chat-btn");
+      expect(askChatBtn).toHaveTextContent("Ask Chat");
+      expect(askChatBtn.className).toContain("al-print-hide");
+      expect(askChatBtn.className).toContain("print:hidden");
+      expect(askChatBtn.className).toContain("whitespace-nowrap");
+
+      fireEvent.click(askChatBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].ticker).toBe("NVDA");
+      expect(dispatched[0].cardId).toBe(121);
+      expect(dispatched[0].prompt).toContain("NVDA");
+      expect(dispatched[0].prompt).toContain("AI & Semiconductors");
+
+      // HKEX report normalizes unpadded 700.HK -> 0700.HK cleanly
+      cleanup();
+      dispatched.length = 0;
+      soundSpy.mockClear();
+      mockedParamsId = "3";
+      mockedPathname = "/reports/3";
+      mockFetchReport.mockResolvedValue({
+        ...HK_SECTOR_REPORT,
+        predictions: [
+          { ...HK_SECTOR_REPORT.predictions[0], ticker: "700.HK" },
+        ],
+      });
+
+      renderWithProviders(<ReportDetailPage />);
+      const hkAskChatBtn = await screen.findByTestId(
+        "report-detail-ask-chat-btn",
+      );
+      fireEvent.click(hkAskChatBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].ticker).toBe("0700.HK");
+      expect(dispatched[0].cardId).toBe(215);
+      expect(dispatched[0].prompt).toContain("0700.HK");
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders Ask Chat cleanly on 0-ticker macro reports and dispatches OPEN_EVIDENCE_CHAT_EVENT with valid context", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const dispatched: Array<OpenEvidenceChatDetail & { prompt?: string }> = [];
+    const listener = (evt: Event) => {
+      dispatched.push(
+        (evt as CustomEvent<OpenEvidenceChatDetail & { prompt?: string }>)
+          .detail,
+      );
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+
+    try {
+      const MACRO_REPORT: ReportDetail = {
+        ...HK_SECTOR_REPORT,
+        predictions: [],
+        analysis: [
+          "## THESIS",
+          "Southbound institutional inflows remain supportive across Hong Kong tech.",
+        ].join("\n"),
+      };
+      mockedParamsId = "3";
+      mockedPathname = "/reports/3";
+      mockFetchReport.mockResolvedValue(MACRO_REPORT);
+
+      renderWithProviders(<ReportDetailPage />);
+
+      const askChatBtn = await screen.findByTestId("report-detail-ask-chat-btn");
+      expect(screen.queryByTestId("report-detail-blitz-btn")).toBeNull();
+
+      fireEvent.click(askChatBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].ticker).toBe("0700.HK");
+      expect(dispatched[0].prompt).toContain("HK China Tech");
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces strict default-only Next.js 16 export, zero .al-glass, zero backdrop-blur, print:hidden, and mobile-safe flex-wrap classes", async () => {
+    const pageModule = await import("@/app/reports/[id]/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/reports/[id]/page.tsx"),
+      "utf8",
+    );
+    expect(pageSource).not.toMatch(/\bal-glass\b/);
+    expect(pageSource).not.toMatch(/\bbackdrop-blur/);
+    expect(pageSource).not.toMatch(
+      /export\s+(?:const|function|type|interface|class)\s+/,
+    );
+
+    const { container } = renderWithProviders(<ReportDetailPage />);
+    const blitzBtn = await screen.findByTestId("report-detail-blitz-btn");
+    const askChatBtn = screen.getByTestId("report-detail-ask-chat-btn");
+    const pinBtn = screen.getByTestId("report-pred-pin-NVDA");
+    const masthead = screen.getByRole("region", {
+      name: /sector report tear-sheet masthead/i,
+    });
+    const lensBar = screen.getByRole("region", {
+      name: /evidence provenance lens/i,
+    });
+    const callsSection = screen.getByTestId("report-directional-calls");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    for (const region of [masthead, lensBar, callsSection]) {
+      expect(region.className).not.toContain("backdrop-blur");
+      expect(region.innerHTML).not.toContain("backdrop-blur");
+    }
+
+    const topActionGroup = blitzBtn.parentElement as HTMLElement;
+    expect(topActionGroup.className).toContain("min-w-0");
+    expect(topActionGroup.className).toContain("max-w-full");
+    expect(topActionGroup.className).toContain("flex-wrap");
+    expect(topActionGroup.className).toContain("al-print-hide");
+    expect(topActionGroup.className).toContain("print:hidden");
+
+    for (const control of [blitzBtn, askChatBtn, pinBtn]) {
+      expect(control.className).toContain("al-print-hide");
+      expect(control.className).toContain("print:hidden");
+      expect(control.className).toContain("whitespace-nowrap");
+      expect(control.className).toContain("max-w-full");
+      expect(control.className).not.toContain("backdrop-blur");
+      expect(control.textContent).not.toContain("✓");
+    }
   });
 });

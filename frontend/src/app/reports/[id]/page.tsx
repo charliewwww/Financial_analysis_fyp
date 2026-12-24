@@ -42,16 +42,23 @@ import {
   LineChart,
   LinkIcon,
   Maximize2,
+  MessageSquareText,
   Newspaper,
   NotebookPen,
   Printer,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Star,
   Workflow,
+  Zap,
 } from "lucide-react";
 
 import * as api from "@/lib/api";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   extractSignals,
@@ -69,6 +76,11 @@ import {
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   normalizePortfolioTicker,
   usePortfolioState,
 } from "@/lib/portfolio-store";
@@ -85,6 +97,7 @@ import {
 } from "@/lib/ticker-notes-store";
 import type { Prediction, ReportDetail, Signal, SignalCard } from "@/types/api";
 import { HubSubNav } from "@/components/HubSubNav";
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { ReadingProgressBar } from "@/components/ReadingProgressBar";
 import {
   CitationDrawer,
@@ -1330,7 +1343,7 @@ function EvidenceLensBar({
     <div
       role="region"
       aria-label="Evidence provenance lens"
-      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 backdrop-blur-md"
+      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 pr-0.5">
@@ -1391,6 +1404,54 @@ function EvidenceLensBar({
   );
 }
 
+type ReportDetailWithSignalCards = ReportDetail & {
+  signal_cards?: Array<Partial<SignalCard> & { ticker?: string | null }> | null;
+};
+
+function ReportPredPinButton({
+  ticker,
+  isPinned,
+  onTogglePin,
+}: {
+  ticker: string;
+  isPinned: boolean;
+  onTogglePin: (ticker: string) => void;
+}) {
+  if (!ticker) return null;
+  return (
+    <button
+      type="button"
+      data-testid={`report-pred-pin-${ticker}`}
+      aria-pressed={isPinned}
+      data-pinned={isPinned ? "true" : "false"}
+      onClick={() => onTogglePin(ticker)}
+      title={isPinned ? `Unpin ${ticker} from Stalk` : `Pin ${ticker} to Stalk`}
+      className={cn(
+        "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+        isPinned
+          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d4] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
+      )}
+    >
+      {isPinned ? (
+        <>
+          <Star className="size-3 shrink-0 fill-current" aria-hidden="true" />
+          <span>Pinned</span>
+        </>
+      ) : (
+        <>
+          <Star
+            className="size-3 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <span>Pin</span>
+        </>
+      )}
+    </button>
+  );
+}
+
 function DirectionalCallsTable({
   predictions,
   parsedSignals,
@@ -1400,6 +1461,8 @@ function DirectionalCallsTable({
   richSources,
   activeLens,
   onCitationClick,
+  pinnedTickerSet,
+  onTogglePin,
 }: {
   predictions: Prediction[];
   parsedSignals: ReturnType<typeof extractSignals>;
@@ -1409,6 +1472,8 @@ function DirectionalCallsTable({
   richSources: RichSource[];
   activeLens: ProvenanceCategory;
   onCitationClick: (label: string) => void;
+  pinnedTickerSet: ReadonlySet<string>;
+  onTogglePin: (ticker: string) => void;
 }) {
   const hasPredictions = predictions.length > 0;
   const callCount = hasPredictions ? predictions.length : parsedSignals.length;
@@ -1469,6 +1534,10 @@ function DirectionalCallsTable({
                       : { label: "missed", variant: "red" as PillVariant };
                 const actualChange = prediction.actual_change_1w;
                 const normalizedTicker = prediction.ticker.trim().toUpperCase();
+                const canonicalTicker = canonicalizeReportTicker(prediction.ticker);
+                const isPinned = Boolean(
+                  canonicalTicker && pinnedTickerSet.has(canonicalTicker),
+                );
                 const encodedTicker = encodeURIComponent(prediction.ticker);
                 const deskHref = `/tickers?ticker=${encodedTicker}`;
                 const resolvedCardId =
@@ -1501,7 +1570,7 @@ function DirectionalCallsTable({
                         </Link>
                         <div
                           data-testid={`directional-call-actions-${prediction.ticker}`}
-                          className="al-print-hide flex flex-wrap items-center gap-1 print:hidden"
+                          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1 print:hidden"
                         >
                           <Link
                             href={deskHref}
@@ -1521,6 +1590,11 @@ function DirectionalCallsTable({
                           >
                             Card ↗
                           </Link>
+                          <ReportPredPinButton
+                            ticker={canonicalTicker}
+                            isPinned={isPinned}
+                            onTogglePin={onTogglePin}
+                          />
                         </div>
                       </div>
                     </td>
@@ -1624,6 +1698,10 @@ function DirectionalCallsTable({
               {parsedSignals.map((signal) => {
                 const isHkd = isHkReport || signal.ticker.toUpperCase().endsWith(".HK");
                 const normalizedTicker = signal.ticker.trim().toUpperCase();
+                const canonicalTicker = canonicalizeReportTicker(signal.ticker);
+                const isPinned = Boolean(
+                  canonicalTicker && pinnedTickerSet.has(canonicalTicker),
+                );
                 const spot = pricesByTicker.get(normalizedTicker) ?? null;
                 const encodedTicker = encodeURIComponent(signal.ticker);
                 const deskHref = `/tickers?ticker=${encodedTicker}`;
@@ -1653,7 +1731,7 @@ function DirectionalCallsTable({
                         </Link>
                         <div
                           data-testid={`directional-call-actions-${signal.ticker}`}
-                          className="al-print-hide flex flex-wrap items-center gap-1 print:hidden"
+                          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1 print:hidden"
                         >
                           <Link
                             href={deskHref}
@@ -1673,6 +1751,11 @@ function DirectionalCallsTable({
                           >
                             Card ↗
                           </Link>
+                          <ReportPredPinButton
+                            ticker={canonicalTicker}
+                            isPinned={isPinned}
+                            onTogglePin={onTogglePin}
+                          />
                         </div>
                       </div>
                     </td>
@@ -2074,10 +2157,16 @@ export default function ReportDetailPage() {
   }>({ reportId, idx: 0 });
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
+  const [blitzState, setBlitzState] = useState<{
+    reportId: number;
+    ticker: string;
+    queue: string[];
+  } | null>(null);
   const copyBriefTimerRef = useRef<number | null>(null);
   const saveNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const portfolio = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -2424,6 +2513,125 @@ export default function ReportDetailPage() {
     return "";
   }, [ownedMatches, parsed.parsedSignals, report?.predictions]);
 
+  const pinnedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const raw of pinnedTickers) {
+      const canonical = canonicalizeReportTicker(normalizePinnedTicker(raw));
+      if (canonical) set.add(canonical);
+    }
+    return set;
+  }, [pinnedTickers]);
+
+  const handleTogglePin = useCallback(
+    (rawTicker: string) => {
+      const canonical = canonicalizeReportTicker(
+        normalizePinnedTicker(rawTicker),
+      );
+      if (!canonical) return;
+      const existingRaw = pinnedTickers.find(
+        (item) =>
+          canonicalizeReportTicker(normalizePinnedTicker(item)) === canonical,
+      );
+      if (existingRaw && existingRaw !== canonical) {
+        togglePinnedTicker(existingRaw);
+      } else {
+        togglePinnedTicker(canonical);
+      }
+      playDeskSound("tick");
+    },
+    [pinnedTickers],
+  );
+
+  const reportTickers = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const addTicker = (raw: string | null | undefined) => {
+      const canonical = canonicalizeReportTicker(raw);
+      if (!canonical || seen.has(canonical)) return;
+      seen.add(canonical);
+      ordered.push(canonical);
+    };
+    for (const pred of report?.predictions ?? []) {
+      addTicker(pred.ticker);
+    }
+    const reportSignalCards = (
+      report as ReportDetailWithSignalCards | undefined
+    )?.signal_cards;
+    if (Array.isArray(reportSignalCards)) {
+      for (const card of reportSignalCards) {
+        addTicker(card?.ticker);
+      }
+    }
+    if (ordered.length === 0) {
+      for (const sig of parsed.parsedSignals) {
+        addTicker(sig.ticker);
+      }
+    }
+    return ordered;
+  }, [parsed.parsedSignals, report]);
+
+  const pulseCardsByTicker = useMemo(() => {
+    const map = new Map<string, SignalCard[]>();
+    const seenIds = new Set<number>();
+    const pushCard = (card: SignalCard) => {
+      const canonical = canonicalizeReportTicker(card.ticker);
+      if (!canonical) return;
+      if (typeof card.id === "number" && Number.isFinite(card.id)) {
+        if (seenIds.has(card.id)) return;
+        seenIds.add(card.id);
+      }
+      const normalizedCard =
+        card.ticker === canonical ? card : { ...card, ticker: canonical };
+      const bucket = map.get(canonical);
+      if (bucket) {
+        bucket.push(normalizedCard);
+      } else {
+        map.set(canonical, [normalizedCard]);
+      }
+    };
+    const reportSignalCards = (
+      report as ReportDetailWithSignalCards | undefined
+    )?.signal_cards;
+    if (Array.isArray(reportSignalCards)) {
+      for (const rawCard of reportSignalCards) {
+        if (
+          rawCard &&
+          typeof rawCard.ticker === "string" &&
+          typeof rawCard.id === "number"
+        ) {
+          pushCard(rawCard as SignalCard);
+        }
+      }
+    }
+    for (const card of recentSignals?.items ?? []) {
+      pushCard(card);
+    }
+    return map;
+  }, [recentSignals?.items, report]);
+
+  const activeBlitzState =
+    blitzState && blitzState.reportId === reportId ? blitzState : null;
+  const activeBlitzTicker = activeBlitzState?.ticker ?? null;
+  const activeBlitzQueue = activeBlitzState?.queue ?? reportTickers;
+
+  const handleNavigateBlitzTicker = useCallback(
+    (nextTicker: string) => {
+      const canonical =
+        canonicalizeReportTicker(nextTicker) || nextTicker.trim().toUpperCase();
+      if (!canonical) return;
+      setBlitzState((prev) =>
+        prev && prev.reportId === reportId
+          ? { ...prev, ticker: canonical }
+          : { reportId, ticker: canonical, queue: [...reportTickers] },
+      );
+    },
+    [reportId, reportTickers],
+  );
+
+  const handleCloseBlitz = useCallback(() => {
+    setBlitzState(null);
+  }, []);
+
   const handleCitationClick = useCallback(
     (citeLabel: string) => {
       const matched = resolveCitationEntry(citeLabel, richSources);
@@ -2485,6 +2693,38 @@ export default function ReportDetailPage() {
     setActiveSourceId(src.id ?? null);
     setActiveLabel(src.title || src.domain || null);
     setDrawerOpen(true);
+  }
+
+  function handleBlitzTickers() {
+    if (reportTickers.length === 0) return;
+    const queue = [...reportTickers];
+    playDeskSound("tick");
+    setBlitzState({ reportId, ticker: queue[0], queue });
+  }
+
+  function handleAskChat() {
+    if (!report) return;
+    playDeskSound("tick");
+    const targetTicker =
+      reportTickers[0] ?? (isHkReport ? "0700.HK" : "NVDA");
+    const matchedPrediction = predictions.find(
+      (pred) =>
+        canonicalizeReportTicker(pred.ticker) === targetTicker &&
+        typeof pred.signal_card_id === "number" &&
+        Number.isFinite(pred.signal_card_id),
+    );
+    const cardId =
+      matchedPrediction?.signal_card_id ??
+      latestCardIdByTicker.get(targetTicker) ??
+      null;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: targetTicker,
+      ...(cardId != null ? { cardId } : {}),
+      prompt: reportTickers[0]
+        ? `Interrogate the ${report.sector_name} report (#${report.id}) thesis, directional calls, and key risks for ${targetTicker}.`
+        : `Summarize the ${report.sector_name} report (#${report.id}) executive thesis, key drivers, and risks.`,
+    };
+    openEvidenceChat(detail);
   }
 
   function handleSaveTakeawayToNote() {
@@ -2564,7 +2804,7 @@ export default function ReportDetailPage() {
 
         <div className="space-y-4 p-4 sm:p-5">
           {/* Top bar: Back link + Institutional Tear-Sheet Export Cluster */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
             <Link
               href="/reports"
               className={cn(
@@ -2583,6 +2823,38 @@ export default function ReportDetailPage() {
               aria-label="Export report tear sheet"
               className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
             >
+              {reportTickers.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="report-detail-blitz-btn"
+                  onClick={handleBlitzTickers}
+                  title={`Open 30s Instant Thesis Blitz across ${reportTickers.length} unique report ${reportTickers.length === 1 ? "ticker" : "tickers"}`}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                >
+                  <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Blitz Tickers ({reportTickers.length})</span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                data-testid="report-detail-ask-chat-btn"
+                onClick={handleAskChat}
+                title={
+                  reportTickers[0]
+                    ? `Ask Evidence Chat about ${reportTickers[0]} in this ${report.sector_name} report`
+                    : `Ask Evidence Chat about this ${report.sector_name} report`
+                }
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <MessageSquareText
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Ask Chat</span>
+              </button>
+
               {leadNoteTicker ? (
                 <button
                   type="button"
@@ -2928,6 +3200,8 @@ export default function ReportDetailPage() {
         richSources={richSources}
         activeLens={effectiveLens}
         onCitationClick={handleCitationClick}
+        pinnedTickerSet={pinnedTickerSet}
+        onTogglePin={handleTogglePin}
       />
 
       {/* Technical Snapshot Table */}
@@ -3422,6 +3696,18 @@ export default function ReportDetailPage() {
         activeSourceId={activeSourceId}
         activeLabel={activeLabel}
         ragMetadata={reportRagMetadata}
+      />
+
+      <InstantThesisPulseModal
+        ticker={activeBlitzTicker}
+        cards={
+          activeBlitzTicker
+            ? (pulseCardsByTicker.get(activeBlitzTicker) ?? [])
+            : []
+        }
+        tickerQueue={activeBlitzQueue}
+        onNavigateTicker={handleNavigateBlitzTicker}
+        onClose={handleCloseBlitz}
       />
     </div>
   );

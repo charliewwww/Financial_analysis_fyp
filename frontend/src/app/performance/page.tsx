@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Scale,
   ShieldCheck,
+  Star,
   X,
 } from "lucide-react";
 
@@ -57,6 +58,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import {
   normalizePortfolioTicker,
   usePortfolioState,
@@ -867,6 +869,8 @@ function PerTickerAttribution({
   selectedTicker,
   ownedTickerSet,
   myBookOnly,
+  pinnedTickerSet,
+  pinnedOnly,
   onToggleTicker,
   onClearTicker,
 }: {
@@ -874,6 +878,8 @@ function PerTickerAttribution({
   selectedTicker: string | null;
   ownedTickerSet: ReadonlySet<string>;
   myBookOnly: boolean;
+  pinnedTickerSet: ReadonlySet<string>;
+  pinnedOnly: boolean;
   onToggleTicker: (ticker: string) => void;
   onClearTicker: () => void;
 }) {
@@ -895,6 +901,15 @@ function PerTickerAttribution({
                 className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 My Book · {rows.length}{" "}
+                {rows.length === 1 ? "ticker" : "tickers"}
+              </span>
+            ) : null}
+            {pinnedOnly ? (
+              <span
+                data-testid="ticker-attribution-pinned-badge"
+                className="inline-flex items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                ★ Pinned · {rows.length}{" "}
                 {rows.length === 1 ? "ticker" : "tickers"}
               </span>
             ) : null}
@@ -968,9 +983,9 @@ function PerTickerAttribution({
               selectedTicker != null &&
               normalizeCanonicalTicker(selectedTicker) ===
                 normalizeCanonicalTicker(row.ticker);
-            const isOwned = ownedTickerSet.has(
-              normalizeCanonicalTicker(row.ticker),
-            );
+            const canonicalTicker = normalizeCanonicalTicker(row.ticker);
+            const isOwned = ownedTickerSet.has(canonicalTicker);
+            const isPinned = pinnedTickerSet.has(canonicalTicker);
             const pctValue =
               row.hitRate == null || !Number.isFinite(row.hitRate)
                 ? 0
@@ -1019,6 +1034,14 @@ function PerTickerAttribution({
                           className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         >
                           In Book
+                        </span>
+                      ) : null}
+                      {isPinned ? (
+                        <span
+                          data-testid="perf-pinned-badge"
+                          className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        >
+                          ★ Pinned
                         </span>
                       ) : null}
                       {row.pending > 0 ? (
@@ -1374,6 +1397,7 @@ interface TrackRecordMarkdownInput {
   analyst: string;
   selectedTicker: string | null;
   myBookOnly?: boolean;
+  pinnedOnly?: boolean;
   dateFrom: string;
   dateTo: string;
   visibleCalls: PerformanceCall[];
@@ -1389,6 +1413,7 @@ function buildTrackRecordMarkdown({
   analyst,
   selectedTicker,
   myBookOnly = false,
+  pinnedOnly = false,
   dateFrom,
   dateTo,
   visibleCalls,
@@ -1407,7 +1432,8 @@ function buildTrackRecordMarkdown({
     ? selectedTicker.trim().toUpperCase()
     : null;
 
-  const scopedAttribution = normalizedTicker
+  const isClientScoped = Boolean(normalizedTicker || myBookOnly || pinnedOnly);
+  const scopedAttribution = isClientScoped
     ? aggregateTickerAttribution(visibleCalls)
     : tickerAttributionRows;
   const topScoredTickers = scopedAttribution
@@ -1420,20 +1446,55 @@ function buildTrackRecordMarkdown({
   let avgExcessDisplay: string;
   let pendingTotalDisplay: string;
 
-  if (normalizedTicker) {
-    const tickerRow = scopedAttribution[0] ?? null;
-    const scoredCount = tickerRow?.scored ?? 0;
-    const pendingCount = tickerRow?.pending ?? 0;
+  if (isClientScoped) {
+    let scoredCount = 0;
+    let correctCount = 0;
+    let pendingCount = 0;
+    let returnSum = 0;
+    let returnCount = 0;
+    let excessSum = 0;
+    let excessCount = 0;
+
+    for (const call of visibleCalls) {
+      if (call.correct != null) {
+        scoredCount += 1;
+        if (call.correct) {
+          correctCount += 1;
+        }
+      } else if (call.change_pct == null) {
+        pendingCount += 1;
+      }
+
+      if (
+        typeof call.change_pct === "number" &&
+        Number.isFinite(call.change_pct)
+      ) {
+        returnSum += call.change_pct;
+        returnCount += 1;
+      }
+      if (
+        typeof call.excess_return_pct === "number" &&
+        Number.isFinite(call.excess_return_pct)
+      ) {
+        excessSum += call.excess_return_pct;
+        excessCount += 1;
+      }
+    }
+
     const totalCount = visibleCalls.length;
+    const scopedBenchmark =
+      normalizedTicker && scopedAttribution[0]
+        ? scopedAttribution[0].benchmark
+        : benchmarkSymbol;
     scoredCallsDisplay = String(scoredCount);
     hitRateDisplay =
-      tickerRow?.hitRate != null
-        ? `${pct(tickerRow.hitRate)} (${tickerRow.correct}/${tickerRow.scored})`
+      scoredCount > 0
+        ? `${pct(correctCount / scoredCount)} (${correctCount}/${scoredCount})`
         : "—";
-    avgReturnDisplay = points(tickerRow?.avgReturnPct);
+    avgReturnDisplay = points(returnCount > 0 ? returnSum / returnCount : null);
     avgExcessDisplay =
-      tickerRow?.avgExcessPct != null
-        ? `${points(tickerRow.avgExcessPct)} (vs ${tickerRow.benchmark})`
+      excessCount > 0
+        ? `${points(excessSum / excessCount)} (vs ${scopedBenchmark})`
         : "—";
     pendingTotalDisplay = `${pendingCount} pending / ${totalCount} total`;
   } else {
@@ -1472,8 +1533,12 @@ function buildTrackRecordMarkdown({
   if (trimmedAnalyst) {
     filterMeta.push(`**Analyst:** ${escapeMarkdownCell(trimmedAnalyst)}`);
   }
-  if (myBookOnly) {
+  if (myBookOnly && pinnedOnly) {
+    filterMeta.push("**Scope:** My Book · Pinned Only");
+  } else if (myBookOnly) {
     filterMeta.push("**Scope:** My Book");
+  } else if (pinnedOnly) {
+    filterMeta.push("**Scope:** Pinned Only");
   }
   if (normalizedTicker) {
     filterMeta.push(`**Ticker:** ${escapeMarkdownCell(normalizedTicker)}`);
@@ -1797,12 +1862,15 @@ export default function PerformancePage() {
   const queryClient = useQueryClient();
   const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
   const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
   const [source, setSource] = useState("all");
   const [horizon, setHorizon] = useState("all");
   const [agent, setAgent] = useState<string>(() => readAnalystFromLocation());
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [myBookFilterMarket, setMyBookFilterMarket] =
+    useState<MarketId | null>(null);
+  const [pinnedFilterMarket, setPinnedFilterMarket] =
     useState<MarketId | null>(null);
   const [tickerSelection, setTickerSelection] = useState<{
     market: MarketId;
@@ -1922,10 +1990,44 @@ export default function PerformancePage() {
   const effectiveMyBookOnly =
     myBookFilterMarket === market && ownedCallsCount > 0;
 
+  const pinnedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const rawTicker of pinnedTickers) {
+      const canonical = normalizeCanonicalTicker(rawTicker);
+      if (canonical) set.add(canonical);
+    }
+    return set;
+  }, [pinnedTickers]);
+
+  const { pinnedCallsCount, pinnedTickerMatchCount } = useMemo(() => {
+    const allCalls = reportCalls ?? [];
+    if (pinnedTickerSet.size === 0 || allCalls.length === 0) {
+      return { pinnedCallsCount: 0, pinnedTickerMatchCount: 0 };
+    }
+    let callsMatched = 0;
+    const matchedTickers = new Set<string>();
+    for (const call of allCalls) {
+      const canonical = normalizeCanonicalTicker(call.ticker);
+      if (canonical && pinnedTickerSet.has(canonical)) {
+        callsMatched += 1;
+        matchedTickers.add(canonical);
+      }
+    }
+    return {
+      pinnedCallsCount: callsMatched,
+      pinnedTickerMatchCount: matchedTickers.size,
+    };
+  }, [reportCalls, pinnedTickerSet]);
+
+  const pinnedOnly = pinnedFilterMarket === market;
+  const effectivePinnedOnly = pinnedOnly && pinnedCallsCount > 0;
+
   const effectiveSelectedTicker =
     selectedTicker &&
     (!effectiveMyBookOnly ||
-      ownedTickerSet.has(normalizeCanonicalTicker(selectedTicker)))
+      ownedTickerSet.has(normalizeCanonicalTicker(selectedTicker))) &&
+    (!effectivePinnedOnly ||
+      pinnedTickerSet.has(normalizeCanonicalTicker(selectedTicker)))
       ? selectedTicker
       : null;
 
@@ -1935,25 +2037,51 @@ export default function PerformancePage() {
   );
 
   const visibleTickerAttributionRows = useMemo(() => {
-    if (!effectiveMyBookOnly) return tickerAttributionRows;
-    return tickerAttributionRows.filter((row) =>
-      ownedTickerSet.has(normalizeCanonicalTicker(row.ticker)),
-    );
-  }, [tickerAttributionRows, effectiveMyBookOnly, ownedTickerSet]);
+    if (!effectiveMyBookOnly && !effectivePinnedOnly) {
+      return tickerAttributionRows;
+    }
+    return tickerAttributionRows.filter((row) => {
+      const canonical = normalizeCanonicalTicker(row.ticker);
+      if (effectiveMyBookOnly && !ownedTickerSet.has(canonical)) return false;
+      if (effectivePinnedOnly && !pinnedTickerSet.has(canonical)) return false;
+      return true;
+    });
+  }, [
+    tickerAttributionRows,
+    effectiveMyBookOnly,
+    ownedTickerSet,
+    effectivePinnedOnly,
+    pinnedTickerSet,
+  ]);
 
   const visibleCalls = useMemo(() => {
     const allCalls = reportCalls ?? [];
-    const scopedCalls = effectiveMyBookOnly
-      ? allCalls.filter((call) =>
-          ownedTickerSet.has(normalizeCanonicalTicker(call.ticker)),
-        )
-      : allCalls;
+    const scopedCalls =
+      effectiveMyBookOnly || effectivePinnedOnly
+        ? allCalls.filter((call) => {
+            const canonical = normalizeCanonicalTicker(call.ticker);
+            if (effectiveMyBookOnly && !ownedTickerSet.has(canonical)) {
+              return false;
+            }
+            if (effectivePinnedOnly && !pinnedTickerSet.has(canonical)) {
+              return false;
+            }
+            return true;
+          })
+        : allCalls;
     if (!effectiveSelectedTicker) return scopedCalls;
     const target = normalizeCanonicalTicker(effectiveSelectedTicker);
     return scopedCalls.filter(
       (call) => normalizeCanonicalTicker(call.ticker) === target,
     );
-  }, [reportCalls, effectiveMyBookOnly, ownedTickerSet, effectiveSelectedTicker]);
+  }, [
+    reportCalls,
+    effectiveMyBookOnly,
+    ownedTickerSet,
+    effectivePinnedOnly,
+    pinnedTickerSet,
+    effectiveSelectedTicker,
+  ]);
 
   if (report.isLoading) {
     return (
@@ -1995,6 +2123,20 @@ export default function PerformancePage() {
     }
   };
 
+  const handleTogglePinnedOnly = () => {
+    if (pinnedCallsCount === 0 && !effectivePinnedOnly) return;
+    playDeskSound("tick");
+    const nextActive = !effectivePinnedOnly;
+    setPinnedFilterMarket(nextActive ? market : null);
+    if (
+      nextActive &&
+      selectedTicker &&
+      !pinnedTickerSet.has(normalizeCanonicalTicker(selectedTicker))
+    ) {
+      setTickerSelection(null);
+    }
+  };
+
   const handleToggleTicker = (ticker: string) => {
     playDeskSound("tick");
     const normalized = ticker.trim().toUpperCase();
@@ -2012,6 +2154,7 @@ export default function PerformancePage() {
     setHorizon("all");
     setSource("all");
     setMyBookFilterMarket(null);
+    setPinnedFilterMarket(null);
     setTickerSelection(null);
     setDateFrom("");
     setDateTo("");
@@ -2091,6 +2234,7 @@ export default function PerformancePage() {
       analyst: trimmedAgent,
       selectedTicker: effectiveSelectedTicker,
       myBookOnly: effectiveMyBookOnly,
+      pinnedOnly: effectivePinnedOnly,
       dateFrom,
       dateTo,
       visibleCalls,
@@ -2177,6 +2321,18 @@ export default function PerformancePage() {
       },
     });
   }
+  if (effectivePinnedOnly) {
+    activeFilterChips.push({
+      id: "pinned",
+      label: "Scope",
+      value: `Pinned (${pinnedTickerMatchCount} ${pinnedTickerMatchCount === 1 ? "ticker" : "tickers"})`,
+      ariaLabel: "Remove Pinned filter",
+      onRemove: () => {
+        playDeskSound("tick");
+        setPinnedFilterMarket(null);
+      },
+    });
+  }
   if (effectiveSelectedTicker) {
     activeFilterChips.push({
       id: "ticker",
@@ -2254,12 +2410,16 @@ export default function PerformancePage() {
               </span>
             </>
           ) : null}
-          {effectiveMyBookOnly ? (
+          {effectiveMyBookOnly || effectivePinnedOnly ? (
             <>
               <span aria-hidden="true">·</span>
               <span>
                 <strong className="font-semibold text-[var(--al-on-surface)]">Scope:</strong>{" "}
-                My Book ({ownedCallsCount})
+                {effectiveMyBookOnly && effectivePinnedOnly
+                  ? `My Book (${ownedCallsCount}) · Pinned Only (${pinnedCallsCount})`
+                  : effectiveMyBookOnly
+                    ? `My Book (${ownedCallsCount})`
+                    : `Pinned Only (${pinnedCallsCount})`}
               </span>
             </>
           ) : null}
@@ -2431,7 +2591,7 @@ export default function PerformancePage() {
             ))}
           </div>
 
-          {ownedCallsCount > 0 || effectiveMyBookOnly ? (
+          {ownedCallsCount > 0 || effectiveMyBookOnly || pinnedCallsCount > 0 ? (
             <>
               <span
                 aria-hidden="true"
@@ -2439,30 +2599,62 @@ export default function PerformancePage() {
               />
               <div
                 role="group"
-                aria-label="Filter by personal portfolio"
+                aria-label="Filter by personal portfolio and pinned tickers"
                 className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
               >
-                <button
-                  type="button"
-                  data-testid="performance-my-book-filter-btn"
-                  aria-pressed={effectiveMyBookOnly}
-                  data-active={effectiveMyBookOnly ? "true" : "false"}
-                  onClick={handleToggleMyBookOnly}
-                  title={
-                    effectiveMyBookOnly
-                      ? "Show all track record calls"
-                      : `Filter Track Record to your ${ownedTickerMatchCount} held ${ownedTickerMatchCount === 1 ? "ticker" : "tickers"} (${ownedCallsCount} ${ownedCallsCount === 1 ? "call" : "calls"})`
-                  }
-                  className={cn(
-                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
-                    effectiveMyBookOnly
-                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
-                  )}
-                >
-                  <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{`My Book (${ownedCallsCount})`}</span>
-                </button>
+                {ownedCallsCount > 0 || effectiveMyBookOnly ? (
+                  <button
+                    type="button"
+                    data-testid="performance-my-book-filter-btn"
+                    aria-pressed={effectiveMyBookOnly}
+                    data-active={effectiveMyBookOnly ? "true" : "false"}
+                    onClick={handleToggleMyBookOnly}
+                    title={
+                      effectiveMyBookOnly
+                        ? "Show all track record calls"
+                        : `Filter Track Record to your ${ownedTickerMatchCount} held ${ownedTickerMatchCount === 1 ? "ticker" : "tickers"} (${ownedCallsCount} ${ownedCallsCount === 1 ? "call" : "calls"})`
+                    }
+                    className={cn(
+                      "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                      effectiveMyBookOnly
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{`My Book (${ownedCallsCount})`}</span>
+                  </button>
+                ) : null}
+
+                {pinnedCallsCount > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="perf-filter-pinned"
+                    aria-pressed={effectivePinnedOnly}
+                    data-active={effectivePinnedOnly ? "true" : "false"}
+                    onClick={handleTogglePinnedOnly}
+                    title={
+                      effectivePinnedOnly
+                        ? "Show all track record calls"
+                        : `Filter Track Record to your ${pinnedTickerMatchCount} pinned ${pinnedTickerMatchCount === 1 ? "ticker" : "tickers"} (${pinnedCallsCount} ${pinnedCallsCount === 1 ? "call" : "calls"})`
+                    }
+                    className={cn(
+                      "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                      effectivePinnedOnly
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                    )}
+                  >
+                    <Star
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        effectivePinnedOnly && "fill-current",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>{`Pinned (${pinnedCallsCount})`}</span>
+                  </button>
+                ) : null}
               </div>
             </>
           ) : null}
@@ -2756,6 +2948,8 @@ export default function PerformancePage() {
         selectedTicker={effectiveSelectedTicker}
         ownedTickerSet={ownedTickerSet}
         myBookOnly={effectiveMyBookOnly}
+        pinnedTickerSet={pinnedTickerSet}
+        pinnedOnly={effectivePinnedOnly}
         onToggleTicker={handleToggleTicker}
         onClearTicker={() => setTickerSelection(null)}
       />
@@ -2763,7 +2957,7 @@ export default function PerformancePage() {
       <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg">Recent outcome streak</h2>
-          {effectiveSelectedTicker || effectiveMyBookOnly ? (
+          {effectiveSelectedTicker || effectiveMyBookOnly || effectivePinnedOnly ? (
             <span
               className="tabular-nums text-xs font-medium"
               style={{ color: "var(--al-on-surface-muted)" }}
@@ -2775,7 +2969,14 @@ export default function PerformancePage() {
         <OutcomeStreakRibbon
           calls={visibleCalls}
           activeFilterLabel={
-            effectiveSelectedTicker ?? (effectiveMyBookOnly ? "My Book" : null)
+            effectiveSelectedTicker ??
+            (effectiveMyBookOnly && effectivePinnedOnly
+              ? "My Book · Pinned"
+              : effectiveMyBookOnly
+                ? "My Book"
+                : effectivePinnedOnly
+                  ? "Pinned"
+                  : null)
           }
         />
       </section>
@@ -2801,13 +3002,25 @@ export default function PerformancePage() {
               >
                 {effectiveSelectedTicker} · {visibleCalls.length} of {data.calls.length}
               </span>
-            ) : effectiveMyBookOnly ? (
-              <span
-                data-testid="calls-my-book-badge"
-                className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              >
-                My Book · {visibleCalls.length} of {data.calls.length}
-              </span>
+            ) : effectiveMyBookOnly || effectivePinnedOnly ? (
+              <>
+                {effectiveMyBookOnly ? (
+                  <span
+                    data-testid="calls-my-book-badge"
+                    className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    My Book · {visibleCalls.length} of {data.calls.length}
+                  </span>
+                ) : null}
+                {effectivePinnedOnly ? (
+                  <span
+                    data-testid="calls-pinned-badge"
+                    className="inline-flex items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    ★ Pinned · {visibleCalls.length} of {data.calls.length}
+                  </span>
+                ) : null}
+              </>
             ) : (
               <span
                 className="tabular-nums text-xs"
@@ -2833,9 +3046,9 @@ export default function PerformancePage() {
               const companyLabel =
                 TICKER_COMPANY_LABELS[(call.ticker ?? "").trim().toUpperCase()] ??
                 null;
-              const isOwnedCall = ownedTickerSet.has(
-                normalizeCanonicalTicker(call.ticker),
-              );
+              const canonicalCallTicker = normalizeCanonicalTicker(call.ticker);
+              const isOwnedCall = ownedTickerSet.has(canonicalCallTicker);
+              const isPinnedCall = pinnedTickerSet.has(canonicalCallTicker);
               const signalCardId = call.signal_card_id;
               const identityBlock = (
                 <>
@@ -2849,6 +3062,14 @@ export default function PerformancePage() {
                         className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       >
                         In Book
+                      </span>
+                    ) : null}
+                    {isPinnedCall ? (
+                      <span
+                        data-testid="perf-pinned-badge"
+                        className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      >
+                        ★ Pinned
                       </span>
                     ) : null}
                     {companyLabel ? (

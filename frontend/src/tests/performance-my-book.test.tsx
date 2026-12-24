@@ -1,6 +1,8 @@
 /**
  * Cycle 116 Track 116A — `/performance` My Book Only (N) Track Record Filter
  * & Live `In Book` Micro-Badges on Owned Tickers.
+ * Cycle 134 Track 134B — `/performance` Conditional `★ Pinned (N)` Stalking
+ * Track-Record Filter & `★ Pinned` Micro-Badges.
  */
 
 import fs from "node:fs";
@@ -12,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -20,6 +23,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PerformanceCall, PerformanceReport } from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPinnedTickers,
+  removePinnedTicker,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
 import {
   clearPortfolioState,
   upsertPortfolioHolding,
@@ -255,6 +263,7 @@ function renderPerformancePage() {
 beforeEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
+  clearPinnedTickers();
   window.history.replaceState({}, "", "/performance");
   mockedFetchPerformance.mockReset();
 });
@@ -263,6 +272,7 @@ afterEach(() => {
   cleanup();
   window.localStorage.clear();
   clearPortfolioState();
+  clearPinnedTickers();
   window.history.replaceState({}, "", "/performance");
   vi.restoreAllMocks();
 });
@@ -559,5 +569,549 @@ describe("Cycle 116A: /performance My Book Only filter & In Book micro-badges", 
     expect(myBookBtn.className).toContain("print:hidden");
     expect(myBookBtn.className).not.toContain("al-glass");
     expect(myBookBtn.className).not.toContain("al-chip-btn");
+  });
+});
+
+describe("Cycle 134B: /performance Pinned (N) filter & ★ Pinned micro-badges", () => {
+  it("hides perf-filter-pinned and perf-pinned-badge completely when 0 pinned tickers match evaluated calls", async () => {
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+
+    const { unmount } = renderPerformancePage();
+
+    await screen.findByTestId("ticker-attribution-section");
+    expect(screen.queryByTestId("perf-filter-pinned")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("perf-pinned-badge")).not.toBeInTheDocument();
+    unmount();
+
+    // Pin unrelated tickers (AAPL & HKEX 0700.HK) while active US calls are NVDA, MSFT, LLY
+    togglePinnedTicker("AAPL");
+    togglePinnedTicker("0700.HK");
+
+    renderPerformancePage();
+    await screen.findByTestId("ticker-attribution-section");
+
+    expect(screen.queryByTestId("perf-filter-pinned")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("perf-pinned-badge")).not.toBeInTheDocument();
+  });
+
+  it("appears with exact US call count, inactive solid styling, and renders brushed-gold perf-pinned-badge exclusively on pinned attribution & calls rows", async () => {
+    togglePinnedTicker("nvda");
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+
+    renderPerformancePage();
+
+    const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+    expect(pinnedBtn).toBeInTheDocument();
+    expect(pinnedBtn).toHaveTextContent("Pinned (2)");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedBtn).toHaveAttribute("data-active", "false");
+    expect(pinnedBtn.className).toContain("al-print-hide");
+    expect(pinnedBtn.className).toContain("print:hidden");
+    expect(pinnedBtn.className).toContain("whitespace-nowrap");
+    expect(pinnedBtn.className).toContain("bg-slate-50");
+    expect(pinnedBtn.className).toContain("text-slate-700");
+    expect(pinnedBtn.className).toContain("dark:bg-[#1e293b]");
+    expect(pinnedBtn.className).toContain("dark:text-slate-200");
+
+    const starSvg = pinnedBtn.querySelector("svg");
+    expect(starSvg).not.toBeNull();
+    expect(starSvg?.getAttribute("class") ?? "").not.toContain("fill-current");
+
+    // Attribution row badge appears exclusively on NVDA
+    const nvdaAttrRow = screen.getByTestId("ticker-attribution-row-NVDA");
+    const nvdaAttrBadge = within(nvdaAttrRow).getByTestId("perf-pinned-badge");
+    expect(nvdaAttrBadge).toHaveTextContent("★ Pinned");
+    expect(nvdaAttrBadge.className).toContain("border-[var(--al-gold)]");
+    expect(nvdaAttrBadge.className).toContain("bg-[#fef9eb]");
+    expect(nvdaAttrBadge.className).toContain("text-[#7c5a00]");
+    expect(nvdaAttrBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(nvdaAttrBadge.className).toContain("dark:text-[#f5d57a]");
+
+    expect(
+      within(screen.getByTestId("ticker-attribution-row-MSFT")).queryByTestId(
+        "perf-pinned-badge",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("ticker-attribution-row-LLY")).queryByTestId(
+        "perf-pinned-badge",
+      ),
+    ).not.toBeInTheDocument();
+
+    // Calls ledger renders 2 perf-pinned-badge pills for the 2 NVDA calls
+    const callsSection = screen.getByTestId("scored-calls-section");
+    const callPinnedBadges = within(callsSection).getAllByTestId(
+      "perf-pinned-badge",
+    );
+    expect(callPinnedBadges).toHaveLength(2);
+    for (const badge of callPinnedBadges) {
+      expect(badge).toHaveTextContent("★ Pinned");
+    }
+  });
+
+  it("normalizes short HKEX pins (700.hk -> 0700.HK and 5.hk -> 0005.HK) to match evaluated HKEX calls and filters strictly to pinned HKEX rows", async () => {
+    window.localStorage.setItem("marketpulse-market", "hk");
+    togglePinnedTicker("700.hk");
+    togglePinnedTicker("5.hk");
+
+    mockedFetchPerformance.mockImplementation(async (params) => {
+      if (params?.market === "hk") {
+        return makeReport(HK_SAMPLE_CALLS, "hk");
+      }
+      return makeReport(US_SAMPLE_CALLS, "us");
+    });
+
+    renderPerformancePage();
+
+    const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+    expect(pinnedBtn).toHaveTextContent("Pinned (3)");
+
+    expect(
+      within(screen.getByTestId("ticker-attribution-row-0700.HK")).getByTestId(
+        "perf-pinned-badge",
+      ),
+    ).toHaveTextContent("★ Pinned");
+    expect(
+      within(screen.getByTestId("ticker-attribution-row-0005.HK")).getByTestId(
+        "perf-pinned-badge",
+      ),
+    ).toHaveTextContent("★ Pinned");
+    expect(
+      within(screen.getByTestId("ticker-attribution-row-9988.HK")).queryByTestId(
+        "perf-pinned-badge",
+      ),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(pinnedBtn);
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("ticker-attribution-row-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-0005.HK"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-9988.HK"),
+    ).not.toBeInTheDocument();
+
+    const callsSection = screen.getByTestId("scored-calls-section");
+    expect(
+      within(callsSection).getByTestId("calls-pinned-badge"),
+    ).toHaveTextContent("★ Pinned · 3 of 5");
+    expect(within(callsSection).queryByText("9988.HK")).not.toBeInTheDocument();
+    expect(within(callsSection).getAllByText("0700.HK")).toHaveLength(2);
+    expect(within(callsSection).getAllByText("0005.HK")).toHaveLength(1);
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("3 scored calls");
+  });
+
+  it("toggles brushed-gold active state with filled Star, plays tick sound, and filters Calls Ledger, Per-Ticker Attribution, and PerformanceEquitySimulator", async () => {
+    togglePinnedTicker("NVDA");
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    renderPerformancePage();
+
+    const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("5 scored calls");
+
+    fireEvent.click(pinnedBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinnedBtn).toHaveAttribute("data-active", "true");
+    expect(pinnedBtn.className).toContain("border-[var(--al-gold)]");
+    expect(pinnedBtn.className).toContain("bg-[#fef9eb]");
+    expect(pinnedBtn.className).toContain("text-[#7c5a00]");
+    expect(pinnedBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(pinnedBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(pinnedBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+      "fill-current",
+    );
+
+    // Attribution narrowed strictly to NVDA
+    expect(
+      screen.getByTestId("ticker-attribution-pinned-badge"),
+    ).toHaveTextContent("★ Pinned · 1 ticker");
+    expect(
+      screen.getByTestId("ticker-attribution-row-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-LLY"),
+    ).not.toBeInTheDocument();
+
+    // Calls ledger narrowed strictly to NVDA
+    const callsSection = screen.getByTestId("scored-calls-section");
+    expect(
+      within(callsSection).getByTestId("calls-pinned-badge"),
+    ).toHaveTextContent("★ Pinned · 2 of 5");
+    expect(within(callsSection).getAllByText("NVDA")).toHaveLength(2);
+    expect(within(callsSection).queryByText("MSFT")).not.toBeInTheDocument();
+    expect(within(callsSection).queryByText("LLY")).not.toBeInTheDocument();
+
+    // PerformanceEquitySimulator updates strictly to the 2 pinned NVDA calls
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("2 scored calls");
+
+    // Toggle OFF restores full dataset & inactive styling
+    fireEvent.click(pinnedBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedBtn).toHaveAttribute("data-active", "false");
+    expect(pinnedBtn.className).toContain("bg-slate-50");
+    expect(
+      screen.getByTestId("ticker-attribution-row-MSFT"),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("5 scored calls");
+  });
+
+  it("sits right beside My Book and composes cleanly with My Book, ticker drill-down, and Desk source filters", async () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 410 });
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("LLY");
+
+    const houseCalls: PerformanceCall[] = [
+      makeCall({
+        id: 301,
+        source: "house",
+        ticker: "NVDA",
+        agent_name: "Chief Strategist",
+        direction: "BUY",
+        change_pct: 8.2,
+        excess_return_pct: 5.4,
+        correct: true,
+        created_at: "2026-12-09",
+        signal_card_id: null,
+        verdict_id: 901,
+        market: "us",
+      }),
+      makeCall({
+        id: 302,
+        source: "house",
+        ticker: "NVDA",
+        agent_name: "Chief Strategist",
+        direction: "BUY",
+        change_pct: 3.4,
+        excess_return_pct: 1.7,
+        correct: true,
+        created_at: "2026-12-11",
+        signal_card_id: null,
+        verdict_id: 902,
+        market: "us",
+      }),
+      makeCall({
+        id: 303,
+        source: "house",
+        ticker: "MSFT",
+        agent_name: "Chief Strategist",
+        direction: "BUY",
+        change_pct: 2.1,
+        excess_return_pct: 0.4,
+        correct: true,
+        created_at: "2026-12-12",
+        signal_card_id: null,
+        verdict_id: 903,
+        market: "us",
+      }),
+    ];
+
+    mockedFetchPerformance.mockImplementation(async (params) => {
+      if (params?.source === "house") {
+        return makeReport(houseCalls, "us");
+      }
+      return makeReport(US_SAMPLE_CALLS, "us");
+    });
+
+    renderPerformancePage();
+
+    const myBookBtn = await screen.findByTestId("performance-my-book-filter-btn");
+    const pinnedBtn = screen.getByTestId("perf-filter-pinned");
+
+    // Rendered right beside My Book in the same filter group
+    expect(myBookBtn.nextElementSibling).toBe(pinnedBtn);
+    expect(myBookBtn).toHaveTextContent("My Book (4)");
+    expect(pinnedBtn).toHaveTextContent("Pinned (3)");
+
+    // Select incompatible non-pinned ticker MSFT first, then activate Pinned -> clears MSFT drill-down
+    const msftRow = screen.getByTestId("ticker-attribution-row-MSFT");
+    fireEvent.click(within(msftRow).getByRole("button"));
+    expect(screen.getByTestId("calls-ticker-badge")).toHaveTextContent(
+      "MSFT · 2 of 5",
+    );
+
+    fireEvent.click(pinnedBtn);
+    expect(screen.queryByTestId("calls-ticker-badge")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Compose My Book + Pinned -> intersection leaves only NVDA (held AND pinned)
+    fireEvent.click(myBookBtn);
+    expect(myBookBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByTestId("ticker-attribution-row-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-LLY"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("2 scored calls");
+
+    // Compose with Desk = House -> Pinned count updates to (2) and keeps strictly NVDA house calls
+    const deskGroup = screen.getByRole("group", {
+      name: "Filter by desk source",
+    });
+    fireEvent.click(within(deskGroup).getByRole("button", { name: "House" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("perf-filter-pinned")).toHaveTextContent(
+        "Pinned (2)",
+      );
+    });
+    expect(
+      screen.getByTestId("performance-my-book-filter-btn"),
+    ).toHaveTextContent("My Book (3)");
+    expect(
+      screen.getByTestId("ticker-attribution-row-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("scored-calls-section")).getByTestId(
+        "calls-pinned-badge",
+      ),
+    ).toHaveTextContent("★ Pinned · 2 of 3");
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("2 scored calls");
+  });
+
+  it("auto-clears cleanly with zero stale empty-state trap when pinned tickers are removed live", async () => {
+    togglePinnedTicker("NVDA");
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+
+    renderPerformancePage();
+
+    const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+    fireEvent.click(pinnedBtn);
+    expect(screen.getByTestId("active-filter-chip-pinned")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("ticker-attribution-row-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Remove the last matching pin live -> button hides and full dataset restores automatically
+    act(() => {
+      removePinnedTicker("NVDA");
+    });
+
+    expect(screen.queryByTestId("perf-filter-pinned")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("active-filter-chip-pinned"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("perf-pinned-badge")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-MSFT"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("scored-calls-section")).getByText("5 total"),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("performance-equity-simulator")).getByTestId(
+        "perf-sim-sample-badge",
+      ),
+    ).toHaveTextContent("5 scored calls");
+  });
+
+  it("clears pinnedOnly cleanly via Reset all button and via removable active-filter-chip-pinned", async () => {
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("LLY");
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    renderPerformancePage();
+
+    const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+    fireEvent.click(pinnedBtn);
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Also drill down to NVDA so multiple chips appear in Active Filters banner
+    fireEvent.click(
+      within(screen.getByTestId("ticker-attribution-row-NVDA")).getByRole(
+        "button",
+      ),
+    );
+    expect(screen.getByTestId("active-filter-chip-pinned")).toBeInTheDocument();
+    expect(screen.getByTestId("active-filter-chip-ticker")).toBeInTheDocument();
+
+    // Reset all clears both pinnedOnly and ticker drill-down cleanly
+    fireEvent.click(screen.getByRole("button", { name: /Reset all/i }));
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.queryByTestId("active-filters-banner"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("ticker-attribution-row-MSFT"),
+    ).toBeInTheDocument();
+
+    // Re-activate Pinned and clear via its own active filter chip
+    fireEvent.click(pinnedBtn);
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("active-filter-chip-pinned"));
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByTestId("ticker-attribution-row-MSFT"),
+    ).toBeInTheDocument();
+  });
+
+  it("updates Copy Track Record Markdown and print masthead with Pinned Only scope and strictly visible filtered calls", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    togglePinnedTicker("NVDA");
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+
+    try {
+      renderPerformancePage();
+
+      const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+      const copyBtn = screen.getByTestId("performance-copy-record-btn");
+
+      // Activate Pinned Only -> Copy Track Record narrows to NVDA and adds Pinned Only scope note
+      fireEvent.click(pinnedBtn);
+      expect(screen.getByTestId("performance-print-filters")).toHaveTextContent(
+        "Pinned Only (2)",
+      );
+
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+
+      const pinnedMd = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(pinnedMd).toContain("**Scope:** Pinned Only");
+      expect(pinnedMd).toContain("| Scored Calls | 2 |");
+      expect(pinnedMd).toContain("| Directional Hit Rate | 100.0% (2/2) |");
+      expect(pinnedMd).toContain("| Pending / Total | 0 pending / 2 total |");
+      expect(pinnedMd).toContain("| NVDA | 2 | 100.0% (2/2) |");
+      expect(pinnedMd).not.toContain("| MSFT |");
+      expect(pinnedMd).not.toContain("| LLY |");
+
+      // Toggle Pinned OFF -> Copy Track Record restores full scope without Pinned Only note
+      fireEvent.click(pinnedBtn);
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+      });
+
+      const fullMd = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(fullMd).not.toContain("Pinned Only");
+      expect(fullMd).toContain("| NVDA |");
+      expect(fullMd).toContain("| MSFT |");
+      expect(fullMd).toContain("| LLY |");
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
+
+  it("enforces strict export default ONLY, zero .al-glass, zero backdrop-blur, print:hidden, and mobile-safe flex-wrap invariants", async () => {
+    const pageModule = await import("@/app/performance/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+    expect(typeof pageModule.default).toBe("function");
+
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/performance/page.tsx"),
+      "utf8",
+    );
+    expect(pageSource).not.toMatch(/\bal-glass\b/);
+    expect(pageSource).not.toMatch(/\bbackdrop-blur\b/);
+    expect(pageSource).not.toMatch(
+      /^\s*export\s+(?:const|let|var|function|class|type|interface|enum|\{)/m,
+    );
+
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    togglePinnedTicker("NVDA");
+    mockedFetchPerformance.mockResolvedValue(makeReport(US_SAMPLE_CALLS, "us"));
+
+    const { container } = renderPerformancePage();
+    const pinnedBtn = await screen.findByTestId("perf-filter-pinned");
+    fireEvent.click(pinnedBtn);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector('[class*="backdrop-blur"]')).toBeNull();
+
+    expect(pinnedBtn.className).toContain("al-print-hide");
+    expect(pinnedBtn.className).toContain("print:hidden");
+    expect(pinnedBtn.className).toContain("whitespace-nowrap");
+    expect(pinnedBtn.className).toContain("max-w-full");
+    expect(pinnedBtn.className).toContain("shrink-0");
+    expect(pinnedBtn.className).not.toContain("al-glass");
+    expect(pinnedBtn.className).not.toContain("backdrop-blur");
+    expect(pinnedBtn.className).not.toContain("al-chip-btn");
+
+    const group = pinnedBtn.closest('[role="group"]');
+    expect(group).not.toBeNull();
+    expect(group?.className).toContain("min-w-0");
+    expect(group?.className).toContain("max-w-full");
+    expect(group?.className).toContain("flex-wrap");
+
+    const pinnedBadges = screen.getAllByTestId("perf-pinned-badge");
+    expect(pinnedBadges.length).toBeGreaterThanOrEqual(2);
+    for (const badge of pinnedBadges) {
+      expect(badge.className).not.toContain("al-glass");
+      expect(badge.className).not.toContain("backdrop-blur");
+    }
   });
 });
