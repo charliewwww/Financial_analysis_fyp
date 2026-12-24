@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   AlignCenter,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   BarChart3,
   Bell,
@@ -63,12 +64,14 @@ import {
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
 import {
+  normalizePinnedTicker,
   togglePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
 import {
   normalizePortfolioTicker,
   usePortfolioState,
+  type PortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
   saveTickerNote,
@@ -113,6 +116,10 @@ import type {
   SignalCard,
   SupplyChainImpact,
 } from "@/types/api";
+import {
+  BuyRealityCheckModal,
+  type BuyCheckConsensusSignal,
+} from "@/components/BuyRealityCheckModal";
 import {
   computePulseTradePlanDraft,
   readPulseTradeSizerPrefs,
@@ -379,6 +386,57 @@ function canonicalizeDeskTicker(raw: string): string {
     }
   }
   return normalized;
+}
+
+function normalizeEvidencePct(confidence: number | null | undefined): number | null {
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) return null;
+  if (confidence <= 1) return Math.round(Math.max(0, confidence) * 100);
+  if (confidence <= 10) return Math.round(Math.max(0, confidence) * 10);
+  return Math.round(Math.max(0, Math.min(100, confidence)));
+}
+
+function resolveBuyCheckConsensusSignal(
+  signal: Signal | null | undefined,
+): BuyCheckConsensusSignal {
+  if (signal === "BULLISH" || signal === "BEARISH" || signal === "NEUTRAL") {
+    return signal;
+  }
+  return "NEUTRAL";
+}
+
+function resolveComparePeerTicker(
+  canonicalCardTicker: string,
+  holdings: readonly PortfolioHolding[],
+  pinnedTickers: readonly string[],
+): string | null {
+  if (!canonicalCardTicker) return null;
+
+  for (const holding of holdings) {
+    if (
+      !(
+        typeof holding.shares === "number" &&
+        Number.isFinite(holding.shares) &&
+        holding.shares > 0
+      )
+    ) {
+      continue;
+    }
+    const normalized = normalizePortfolioTicker(holding.ticker);
+    const candidate = normalized ? canonicalizeDeskTicker(normalized) : "";
+    if (candidate && candidate !== canonicalCardTicker) {
+      return candidate;
+    }
+  }
+
+  for (const pinned of pinnedTickers) {
+    const normalized = normalizePinnedTicker(pinned);
+    const candidate = normalized ? canonicalizeDeskTicker(normalized) : "";
+    if (candidate && candidate !== canonicalCardTicker) {
+      return candidate;
+    }
+  }
+
+  return null;
 }
 
 function buildSignalDetailNoteSummary(
@@ -2152,7 +2210,7 @@ function EvidenceLensBar({
     <div
       role="region"
       aria-label="Evidence provenance lens"
-      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 backdrop-blur-md"
+      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 pr-0.5">
@@ -2421,6 +2479,7 @@ export default function SignalDetailPage() {
   const logPlanTimerRef = useRef<number | null>(null);
   const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const saveNoteTimerRef = useRef<number | null>(null);
+  const [buyCheckCardId, setBuyCheckCardId] = useState<number | null>(null);
 
   const allLevelAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
@@ -2564,6 +2623,30 @@ export default function SignalDetailPage() {
   const canonicalTickerKey = useMemo(
     () => (normalizedTicker ? canonicalizeDeskTicker(normalizedTicker) : ""),
     [normalizedTicker],
+  );
+  const canonicalCardTicker = canonicalTickerKey;
+
+  const comparePeerTicker = useMemo(
+    () =>
+      resolveComparePeerTicker(
+        canonicalCardTicker,
+        portfolioState.holdings,
+        pinnedTickers,
+      ),
+    [canonicalCardTicker, portfolioState.holdings, pinnedTickers],
+  );
+
+  const hasBuyCheckSpot =
+    card != null &&
+    priceLevels?.spotPrice != null &&
+    Number.isFinite(priceLevels.spotPrice) &&
+    priceLevels.spotPrice > 0;
+
+  const isBuyCheckOpen = Boolean(
+    buyCheckCardId != null &&
+      card != null &&
+      buyCheckCardId === card.id &&
+      hasBuyCheckSpot,
   );
 
   const ownedHolding = useMemo(() => {
@@ -2882,6 +2965,7 @@ export default function SignalDetailPage() {
 
   const score = confidenceToTen(card.confidence);
   const confidencePct = score == null ? null : Math.round(score * 10);
+  const evidencePct = normalizeEvidencePct(card.confidence);
   const validation = friendlyValidationStatus(card.validation_score);
   const sourceCount = richSources.length;
   const publisherCount = new Set((card.sources ?? []).map(sourceIdentity).filter(Boolean)).size;
@@ -2986,6 +3070,12 @@ export default function SignalDetailPage() {
     if (!normalizedTicker) return;
     togglePinnedTicker(normalizedTicker);
     playDeskSound("tick");
+  }
+
+  function handleOpenBuyCheck() {
+    if (!card || !hasBuyCheckSpot) return;
+    playDeskSound("tick");
+    setBuyCheckCardId(card.id);
   }
 
   function handleSaveToNote() {
@@ -3210,6 +3300,36 @@ export default function SignalDetailPage() {
                 />
                 <span>{isPinned ? "Pinned" : "Pin"}</span>
               </button>
+
+              {hasBuyCheckSpot ? (
+                <button
+                  type="button"
+                  data-testid="signal-detail-buy-check-btn"
+                  onClick={handleOpenBuyCheck}
+                  title={`Run Anti-FOMO Buy Reality Check for ${canonicalCardTicker || card.ticker}`}
+                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910] print:hidden"
+                >
+                  <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Buy Check</span>
+                </button>
+              ) : null}
+
+              {card && canonicalCardTicker && comparePeerTicker ? (
+                <Link
+                  data-testid="signal-detail-compare-link"
+                  href={`/tickers?ticker=${encodeURIComponent(canonicalCardTicker)}&compare=${encodeURIComponent(comparePeerTicker)}`}
+                  onClick={() => playDeskSound("tick")}
+                  title={`Compare ${canonicalCardTicker} side-by-side against ${comparePeerTicker}`}
+                  className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap no-underline print:hidden"
+                >
+                  <ArrowLeftRight
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Compare vs {comparePeerTicker}</span>
+                </Link>
+              ) : null}
 
               <button
                 type="button"
@@ -3492,7 +3612,7 @@ export default function SignalDetailPage() {
         <nav
           data-testid="sibling-desk-stepper"
           aria-label={`Switch analyst desk for ${card.ticker}`}
-          className="al-print-hide flex min-w-0 max-w-full flex-col gap-2 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2.5 backdrop-blur-md sm:flex-row sm:flex-wrap sm:items-center sm:px-3.5 sm:py-2 print:hidden"
+          className="al-print-hide flex min-w-0 max-w-full flex-col gap-2 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:px-3.5 sm:py-2 print:hidden"
         >
           <span className="al-eyebrow shrink-0 whitespace-nowrap pr-0.5">Switch Desk:</span>
           <div
@@ -3810,7 +3930,7 @@ export default function SignalDetailPage() {
       {quickJumpItems.length > 1 ? (
         <nav
           aria-label="Signal detail sections"
-          className="al-no-scrollbar al-scroll-fade-x al-print-hide sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 py-2 pr-8 shadow-sm backdrop-blur-md sm:pr-3 print:hidden"
+          className="al-no-scrollbar al-scroll-fade-x al-print-hide sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2 pr-8 shadow-sm sm:pr-3 print:hidden"
         >
           <span className="al-eyebrow hidden shrink-0 pr-1 sm:inline">Jump to</span>
           {quickJumpItems.map((item) => {
@@ -4335,6 +4455,22 @@ export default function SignalDetailPage() {
         activeLabel={activeLabel}
         ragMetadata={card.rag_metadata}
       />
+
+      {card && priceLevels && hasBuyCheckSpot ? (
+        <BuyRealityCheckModal
+          open={isBuyCheckOpen}
+          onClose={() => setBuyCheckCardId(null)}
+          ticker={card.ticker}
+          spot={priceLevels.spotPrice}
+          sma20={priceLevels.sma20}
+          sma50={priceLevels.sma50}
+          stop={priceLevels.supportPrice ?? priceLevels.invalidationPrice}
+          target={priceLevels.resistancePrice}
+          consensusSignal={resolveBuyCheckConsensusSignal(card.signal)}
+          evidencePct={evidencePct}
+          daysToEarnings={null}
+        />
+      ) : null}
     </div>
   );
 }

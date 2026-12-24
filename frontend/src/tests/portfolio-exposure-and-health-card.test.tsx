@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildPortfolioExposureBriefMarkdown,
+  buildPortfolioExposureNoteSummary,
   computePortfolioExposure,
   PortfolioExposureCard,
   type PortfolioExposureRowInput,
@@ -38,6 +39,11 @@ import {
 } from "@/lib/risk-profile-store";
 import * as shareCardExport from "@/lib/share-card-export";
 import * as tearSheet from "@/lib/tear-sheet";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -103,6 +109,7 @@ beforeEach(() => {
   resetPersonalRiskProfile();
   clearPortfolioState();
   clearAllLevelAlerts();
+  clearTickerNotes();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
     items: [
@@ -223,6 +230,7 @@ afterEach(() => {
   resetPersonalRiskProfile();
   clearPortfolioState();
   clearAllLevelAlerts();
+  clearTickerNotes();
 });
 
 // ── 1. Pure Math: HKEX / US / Cash Split, Concentration >30%, Stop Coverage ─
@@ -1412,5 +1420,511 @@ describe("PortfolioExposureCard integration inside PortfolioCopilotPanel", () =>
       revokeObjectUrlSpy.mockRestore();
       createObjectUrlSpy.mockRestore();
     }
+  });
+});
+
+// ── 4. Cycle 135 Track 135B: Privacy-Safe 1-Click Save Exposure Note ────────
+
+describe("buildPortfolioExposureNoteSummary pure helper", () => {
+  it("formats an over-cap protected US top holding with exact [Exposure] prefix, cap status, market/cash split, stop coverage, and zero dollar/HK$ amounts", () => {
+    const rows: PortfolioExposureRowInput[] = [
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        marketValueUsd: 38_400,
+        marketValueHkd: 298_752,
+        unrealizedPnlPct: 14.5,
+        stopPrice: 132,
+      },
+      {
+        ticker: "MSFT",
+        currency: "USD",
+        marketValueUsd: 22_600,
+        marketValueHkd: 175_828,
+        unrealizedPnlPct: 5.2,
+        stopPrice: 410,
+      },
+      {
+        ticker: "0700.HK",
+        currency: "HKD",
+        marketValueUsd: 16_000,
+        marketValueHkd: 124_480,
+        unrealizedPnlPct: 8.1,
+        stopPrice: 365,
+      },
+      {
+        ticker: "1299.HK",
+        currency: "HKD",
+        marketValueUsd: 8_000,
+        marketValueHkd: 62_240,
+        unrealizedPnlPct: 1.4,
+        stopPrice: null,
+      },
+    ];
+
+    const exposure = computePortfolioExposure({
+      rows,
+      idleCashUsd: 15_000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      maxSingleNameCapPct: 30,
+    });
+
+    const summary = buildPortfolioExposureNoteSummary(exposure);
+    expect(summary).toBe(
+      "[Exposure] NVDA 38.4% (>30% CAP · OVER CAP) · Split HKEX 24% / US 61% / Cash 15% · Stops 3/4 (NVDA protected)",
+    );
+    expect(summary.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(summary).not.toMatch(/[\r\n]/);
+    expect(summary).not.toContain("$");
+    expect(summary).not.toContain("HK$");
+    expect(summary).not.toContain("38,400");
+    expect(summary).not.toContain("100,000");
+  });
+
+  it("handles within-cap HKEX .HK top holdings and flags unprotected top holdings with NO STOP! while leaking zero HK$/USD balances", () => {
+    const withinCapProtectedRows: PortfolioExposureRowInput[] = [
+      {
+        ticker: "0700.HK",
+        currency: "HKD",
+        marketValueUsd: 25_000,
+        marketValueHkd: 194_500,
+        unrealizedPnlPct: 6.4,
+        stopPrice: 365,
+      },
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        marketValueUsd: 25_000,
+        marketValueHkd: 194_500,
+        unrealizedPnlPct: 9.2,
+        stopPrice: 132,
+      },
+      {
+        ticker: "MSFT",
+        currency: "USD",
+        marketValueUsd: 20_000,
+        marketValueHkd: 155_600,
+        unrealizedPnlPct: 3.1,
+        stopPrice: 415,
+      },
+    ];
+
+    const withinCapExposure = computePortfolioExposure({
+      rows: withinCapProtectedRows,
+      idleCashUsd: 0,
+      idleCashHkd: 233_400,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      maxSingleNameCapPct: 30,
+    });
+
+    const withinCapSummary =
+      buildPortfolioExposureNoteSummary(withinCapExposure);
+    expect(withinCapSummary).toContain("[Exposure] 0700.HK 25.0%");
+    expect(withinCapSummary).toContain("within cap");
+    expect(withinCapSummary).not.toContain("OVER CAP");
+    expect(withinCapSummary).toContain("Split HKEX 25% / US 45% / Cash 30%");
+    expect(withinCapSummary).toContain("Stops 3/3 (0700.HK protected)");
+    expect(withinCapSummary).not.toContain("NO STOP!");
+    expect(withinCapSummary).not.toContain("$");
+    expect(withinCapSummary).not.toContain("HK$");
+    expect(withinCapSummary).not.toContain("194,500");
+    expect(withinCapSummary).not.toContain("778,000");
+
+    // Unprotected HKEX top holding over cap
+    const unprotectedRows: PortfolioExposureRowInput[] = [
+      {
+        ticker: "0700.HK",
+        currency: "HKD",
+        marketValueUsd: 42_000,
+        marketValueHkd: 326_760,
+        unrealizedPnlPct: -4.2,
+        stopPrice: null,
+      },
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        marketValueUsd: 28_000,
+        marketValueHkd: 217_840,
+        unrealizedPnlPct: 5.0,
+        stopPrice: 130,
+      },
+    ];
+
+    const unprotectedExposure = computePortfolioExposure({
+      rows: unprotectedRows,
+      idleCashUsd: 30_000,
+      idleCashHkd: 0,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      maxSingleNameCapPct: 30,
+    });
+
+    const unprotectedSummary =
+      buildPortfolioExposureNoteSummary(unprotectedExposure);
+    expect(unprotectedSummary).toContain("[Exposure] 0700.HK 42.0%");
+    expect(unprotectedSummary).toContain("OVER CAP");
+    expect(unprotectedSummary).toContain("Split HKEX 42% / US 28% / Cash 30%");
+    expect(unprotectedSummary).toContain("Stops 1/2 (0700.HK NO STOP!)");
+    expect(unprotectedSummary).not.toContain("$");
+    expect(unprotectedSummary).not.toContain("HK$");
+    expect(unprotectedSummary).not.toContain("326,760");
+  });
+
+  it("returns empty string when maxHolding is null and strictly caps oversized output at 200 chars with clean ellipsis truncation", () => {
+    const emptyExposure = computePortfolioExposure({
+      rows: [],
+      idleCashUsd: 50_000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+    });
+    expect(buildPortfolioExposureNoteSummary(emptyExposure)).toBe("");
+
+    const hugeTicker = `LONG${"X".repeat(160)}`;
+    const oversizedExposure = computePortfolioExposure({
+      rows: [
+        {
+          ticker: hugeTicker,
+          currency: "USD",
+          marketValueUsd: 80_000,
+          marketValueHkd: 622_400,
+          unrealizedPnlPct: 12,
+          stopPrice: null,
+        },
+      ],
+      idleCashUsd: 20_000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      maxSingleNameCapPct: 25,
+    });
+
+    const truncated = buildPortfolioExposureNoteSummary(oversizedExposure);
+    expect(truncated.startsWith("[Exposure] ")).toBe(true);
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).not.toMatch(/[\r\n]/);
+    expect(truncated).not.toContain("$");
+  });
+});
+
+describe("PortfolioExposureCard Save Exposure Note button", () => {
+  const hkTopRows: PortfolioExposureRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      marketValueUsd: 35_000,
+      marketValueHkd: 272_300,
+      unrealizedPnlPct: 11.2,
+      stopPrice: 365,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      marketValueUsd: 25_000,
+      marketValueHkd: 194_500,
+      unrealizedPnlPct: 9.8,
+      stopPrice: 132,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      marketValueUsd: 20_000,
+      marketValueHkd: 155_600,
+      unrealizedPnlPct: 2.4,
+      stopPrice: null,
+    },
+  ];
+
+  const usTopUnprotectedRows: PortfolioExposureRowInput[] = [
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      marketValueUsd: 45_000,
+      marketValueHkd: 350_100,
+      unrealizedPnlPct: 14.0,
+      stopPrice: null,
+    },
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      marketValueUsd: 25_000,
+      marketValueHkd: 194_500,
+      unrealizedPnlPct: 6.1,
+      stopPrice: 365,
+    },
+  ];
+
+  it("hides exposure-save-note-btn when 0 holdings or no valid maxHolding exist, and renders solid non-glass print:hidden Save Note pill when holdings exist", () => {
+    const { rerender, container } = render(
+      <PortfolioExposureCard
+        rows={[]}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={0}
+        unrealizedPnlPct={0}
+      />,
+    );
+    expect(
+      screen.queryByTestId("exposure-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    // Whitespace-only ticker row yields exposure.maxHolding === null
+    rerender(
+      <PortfolioExposureCard
+        rows={[
+          {
+            ticker: "   ",
+            currency: "USD",
+            marketValueUsd: 10_000,
+            marketValueHkd: 77_800,
+            unrealizedPnlPct: 0,
+            stopPrice: null,
+          },
+        ]}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={0}
+        unrealizedPnlPct={0}
+      />,
+    );
+    expect(
+      screen.queryByTestId("exposure-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    // Valid holdings -> solid non-glass pill renders
+    rerender(
+      <PortfolioExposureCard
+        rows={hkTopRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("exposure-save-note-btn");
+    expect(saveBtn).toBeInTheDocument();
+    expect(saveBtn.textContent).toBe("Save Note");
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveClass("al-print-hide", "print:hidden", "whitespace-nowrap");
+    expect(saveBtn.className).not.toContain("al-glass");
+    expect(saveBtn.className).not.toContain("backdrop-blur");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(container.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("saves privacy-safe HKEX .HK exposure note to ticker-notes-store, plays complete sound, flips to single-SVG emerald Saved (no literal ✓), and reverts after 2000ms", () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioExposureCard
+        rows={hkTopRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("exposure-save-note-btn");
+    fireEvent.click(saveBtn);
+
+    // Persisted under canonical HKEX ticker 0700.HK
+    const stored = getTickerNote("0700.HK");
+    expect(stored).not.toBeNull();
+    expect(stored?.ticker).toBe("0700.HK");
+    expect(stored?.note).toBe(
+      "[Exposure] 0700.HK 35.0% (>30% CAP · OVER CAP) · Split HKEX 35% / US 45% / Cash 20% · Stops 2/3 (0700.HK protected)",
+    );
+    expect(stored?.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // Tactile sound cue
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    // Solid emerald confirmation with single Lucide <Check /> SVG and ZERO literal ✓
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+    // Still emerald before 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+
+    // Reverts cleanly at 2000ms
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+    expect(saveBtn.style.backgroundColor).toBe("");
+  });
+
+  it("saves exposure note under canonical US top holding ticker (NVDA) and flags NO STOP! when top holding is unprotected", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioExposureCard
+        rows={usTopUnprotectedRows}
+        idleCashUsd={30_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={5_500}
+        unrealizedPnlPct={7.9}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("exposure-save-note-btn");
+    fireEvent.click(saveBtn);
+
+    const stored = getTickerNote("NVDA");
+    expect(stored).not.toBeNull();
+    expect(stored?.ticker).toBe("NVDA");
+    expect(stored?.note).toContain("[Exposure] NVDA 45.0% (>30% CAP · OVER CAP)");
+    expect(stored?.note).toContain("Split HKEX 25% / US 45% / Cash 30%");
+    expect(stored?.note).toContain("Stops 1/2 (NVDA NO STOP!)");
+    expect(stored?.note).not.toContain("$");
+    expect(stored?.note).not.toContain("45,000");
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+  });
+
+  it("auto-resets Saved state immediately via scoped key when single-name cap preset changes or top holding changes without useEffect setState", () => {
+    vi.useFakeTimers();
+
+    const { rerender } = render(
+      <PortfolioExposureCard
+        rows={hkTopRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("exposure-save-note-btn");
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+
+    // 1. Change single-name cap preset 30% -> 20% -> immediate auto-reset
+    fireEvent.click(screen.getByTestId("exposure-cap-preset-20"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+
+    // Click Save again under 20% cap -> note reflects 20% cap and flips back to Saved
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(getTickerNote("0700.HK")?.note).toContain(">20% CAP · OVER CAP");
+
+    // 2. Rerender with new top holding (NVDA) -> immediate auto-reset
+    rerender(
+      <PortfolioExposureCard
+        rows={usTopUnprotectedRows}
+        idleCashUsd={30_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={5_500}
+        unrealizedPnlPct={7.9}
+      />,
+    );
+    const updatedSaveBtn = screen.getByTestId("exposure-save-note-btn");
+    expect(updatedSaveBtn).toHaveAttribute("data-saved", "false");
+    expect(updatedSaveBtn.textContent).toBe("Save Note");
+  });
+
+  it("stays strictly privacy-safe with zero $/HK$ dollar amounts both when Hide $ (% only) is ON and when toggled OFF", () => {
+    render(
+      <PortfolioExposureCard
+        rows={hkTopRows}
+        idleCashUsd={10_000}
+        idleCashHkd={77_800}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={65_741}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const maskToggle = screen.getByTestId("portfolio-share-mask-toggle");
+    const saveBtn = screen.getByTestId("exposure-save-note-btn");
+
+    // Default Hide $ ON
+    expect(maskToggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(saveBtn);
+    const noteMaskedOn = getTickerNote("0700.HK")?.note ?? "";
+    expect(noteMaskedOn).toContain("[Exposure] 0700.HK 35.0%");
+    expect(noteMaskedOn).not.toContain("$");
+    expect(noteMaskedOn).not.toContain("HK$");
+    expect(noteMaskedOn).not.toContain("272,300");
+
+    // Toggle Hide $ OFF -> saved note remains 100% identical & privacy-safe
+    fireEvent.click(maskToggle);
+    expect(maskToggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(saveBtn);
+    const noteMaskedOff = getTickerNote("0700.HK")?.note ?? "";
+    expect(noteMaskedOff).toBe(noteMaskedOn);
+    expect(noteMaskedOff).not.toContain("$");
+    expect(noteMaskedOff).not.toContain("HK$");
+    expect(noteMaskedOff).not.toContain("272,300");
+    expect(noteMaskedOff).not.toContain("194,500");
+  });
+
+  it("cleans up the 2000ms confirmation timeout on unmount and maintains zero al-glass / zero backdrop-blur / mobile wrap safety on the action bar", () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    const { unmount } = render(
+      <PortfolioExposureCard
+        rows={hkTopRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("exposure-save-note-btn");
+    const actionBar = saveBtn.parentElement;
+    expect(actionBar).not.toBeNull();
+    expect(actionBar?.className).toContain("min-w-0");
+    expect(actionBar?.className).toContain("max-w-full");
+    expect(actionBar?.className).toContain("flex-wrap");
+    expect(actionBar?.className).toContain("print:hidden");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    // Advancing timers past 2000ms after unmount causes zero errors
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
   });
 });

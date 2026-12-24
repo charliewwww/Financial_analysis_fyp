@@ -347,6 +347,22 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "Next Held/Pin · Blitz All · 0.5% Fix · P/B + ⌘K Chips",
   },
   {
+    capability:
+      "Peer Compare Chips, Blitz Shock, Dossier Scenarios & Zero-Blur Drawers",
+    manual: "Manual tabs",
+    genericAi: "No live context",
+    terminal: "Fragmented screens",
+    marketPulse: "Buy Check Winner · Blitz Shock · Scenarios .md",
+  },
+  {
+    capability:
+      "Stalking ★ Pinned Audits, Tear-Sheet Buy/Compare & Exposure Notes",
+    manual: "Manual audit sheets",
+    genericAi: "No pin or book state",
+    terminal: "Enterprise add-on",
+    marketPulse: "★ Pinned (N) · Blitz Tickers · Save Exposure Note",
+  },
+  {
     capability: "Typical Monthly Cost",
     manual: "15–30 hrs/mo",
     genericAi: "$20/mo (unverified)",
@@ -373,6 +389,7 @@ const STARTER_FEATURES: readonly string[] = [
   "Milestone Cycle 120 Executive Suite (2,400+ automated tests · 1,600+ frontend across 82 Vitest files · 813 backend Core/API · 105+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): /performance conditional My Book (N) filter & In Book attribution (performance-my-book.test.tsx), TradeJournalPanel Edge Autopsy Copy Autopsy (.md) & 1-click Apply 0.5% Defensive Cap, FloatingEvidenceChat Noted quick-jump pills, Pin toggle & Open Desk → (floating-evidence-chat.test.tsx), /accuracy conditional My Book (N) filter & In Book badges + scoped Copy Audit (.md), SpendBoard Monthly Desk Pace Presets (10 / 30 / 100 tickers/mo), annualized savings & Copy ROI (.md), MarketSessionPulseBar global 1-click Sleep-Well Ritual Check-In & Copy Schedule (.md), /portfolio Holdings Quick Filter (All / HKEX / US / Underwater / No Stop) & instant search, /settings secret-redacted Copy Desk Diagnostics (.md) (with live 9-store counts) & 1-click Reset UI & Audio Defaults, /observability Waterfall Stage Focus Filters (All / LLM / Slow ≥5s / Errors), Sort Modes & SLA-enriched Telemetry Brief + mobile z-[90] Session Clock layering fix, ScaledEntryTrancheCard Partial-Fill Tranche Simulator (T1 Only / T1+T2 / All Filled) & Save Ladder to Note, WhatIfPriceSimulator Official HKEX Rule 501 -1 / +1 Tick Precision Stepper & Save to Note, PortfolioIncomeCard Monthly Passive-Income Milestone Tracker (Coffee / Bills / Rent / Coast) & Hide $ Privacy Mask, PortfolioRecoveryStrip 1-Click Save to Note & Hide $ Privacy Mask, and ProfileNotebookCard live In Book (N) filter, solid In Book micro-badges & 1-click ★ Pin toggle",
   "Milestone Cycle 125 Executive Suite (2,500+ automated tests · 1,700+ frontend across 82 Vitest files · 813 backend Core/API · 110+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): DailyActionQueuePanel Step 2 Top Setup Cycler (1/3 · Next) & 1-click ★ Pin toggle, PortfolioPaydayDcaCard 12-Month Annualized Payday Pace Strip & Hide $ Privacy Mask, WorkspaceBackupCard Live Pre-Restore Current → Incoming Diff Preview & Copy Inventory (.md), PersonalRiskDefaultsCard Consecutive-Loss Drawdown Survival Calculator (3 / 5 / 10 stops + Sleep-Well resilience tier) & Hide $ Privacy Mask, PortfolioExposureCard On-Screen Bucket Hide $ Mask, conditional Over Cap Only (N) filter & per-holding direct Trim → chips, PortfolioRebalanceCard 1-click Save Ticket to Note & Hide $ Privacy Mask, PerformanceEquitySimulator Collapsible Per-Call Simulated Audit Ledger (latest 12 calls) & Hide $ Privacy Mask, PortfolioSectorBalanceStrip Institutional HHI Eff. Sectors Diversification Pill & Hide $ Privacy Mask, DisciplineHeatmapCard 7-Day Momentum Trend Badge & 1-click Day-Cell Quick Log / Clear Backfill Action, PortfolioCatalystRadar Hide $ Privacy Mask (DOM + Markdown) & conditional 1-click Arm All (N) batch stop-protection, TradeJournalPanel Hide $ Privacy Mask across Open P&L, notional, max risk & Copy Brief (.md) (preserving R-multiples & Edge Autopsy), AgentGallery Regime Sensitivity Matrix 1-click Save to Note & live ★ Pin toggle, BuyRealityCheckModal Hide $ Privacy Mask & Live Broker Fee Reality Preview (0.10% HKEX Stamp Duty & round-trip drag), and TradeDisciplinePlanner Hide $ Privacy Mask & 1-click Save Plan to Note",
   "Milestone Cycle 130 Executive Suite (2,650+ automated tests · 1,850+ frontend across 83 Vitest files · 813 backend Core/API · 115+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): PortfolioCopilotPanel Master 1-Click Hide $ Privacy Mask (all 4 KPI tiles, holdings, idle cash & Copy Plan), PortfolioRiskAllocator Conditional Skip In-Book (N) Filter (In Book badges) & Hide $ Privacy Mask, WhatIfPriceSimulator Hide $ Privacy Mask (gross/net P&L, fees, Copy What-If, Save to Note), /plans mobile 390×844 subtitle pill wrap fix, ScaledEntryTrancheCard Hide $ Privacy Mask (100% Decision Desk execution stack privacy parity), PortfolioStressSimulator Conditional Arm Missing Stops (N) (HKEX Rule 501 tick-snapped -6% stops), 1-click Save Worst-Hit to Note & privacy-aware Copy Stress Report, AppNav Global Armed Alerts Hub Clear Triggered (N) & Dual-Market All / HKEX / US Scope Filter, TickerDeskJumpBar 1-Click Next Held → / Next Pin → Portfolio Cycler, CommuteBriefPanel Conditional Unreviewed (N) Triage Filter & 1-Click Row ★ Pin toggles, MobileNav 1-Click Mobile Search ⌘K Launcher, Dual-Market Alerts Filter & 83rd Vitest suite (mobile-nav-drawer.test.tsx), PinnedIdeasRibbon 1-Click Blitz All (N) Launcher, Conditional Noted (N) Filter & Scoped Compare / Copy List, WatchlistRiskGuard Live Personal Portfolio Overlap Badge (In Book M/N + brief) & 1-Click Cut to 0.5%/trade Heat Ceiling Quick-Fix, DailyActionQueuePanel Hide $ Privacy Mask (Step 1 balances/stress + Copy Brief) & Step 2 1-Click Save Setup to Note, CommandPalette (Cmd+K) Contextual Personal Quick-Filter Chips (Alerts, Notes, Audio) & bilingual Desk Audio action (音效/靜音), and InstantThesisPulseModal (30s Blitz) P (Pin) & B (Buy Check) keyboard accelerators",
+  "Milestone Cycle 135 Executive Suite (2,800+ automated tests · 1,990+ frontend across 83 Vitest files · 813 backend Core/API · 120+ consecutive green push CI cycles · 100.0% Zero-Glass across 25 routes): TickerComparePanel Live Personal Peer Chips & 1-Click Buy Check Winner, /sectors Compare #1 vs Laggard & Save Leader to Note, /supply-chain Blitz Shock (N) & active node ★ Pin, FullResearchDossierPanel ★ Pin & 1-Click Copy Scenarios (.md), ListBoard Unreviewed (N) & Blitz Filtered (N), SignalQuickInspectDrawer ★ Pin, Buy Check & solid zero-blur backdrop, HouseVerdictInspectDrawer ★ Pin, Compare vs <PEER> & zero-blur backdrop, /signals Archive Unreviewed (N) & Blitz Filtered (N), /reports Archive Noted (N) & Blitz Filtered (N), /accuracy & /performance conditional ★ Pinned (N) Stalking Audit Filters + row badges + scoped Markdown exports, /reports/[id] Tear-Sheet Prediction ★ Pin, Blitz Tickers (N), Ask Chat & zero-blur EvidenceLensBar, /signals/[id] Tear-Sheet 1-Click Buy Check & Compare vs <PEER>, and PortfolioExposureCard privacy-safe 1-Click Save Exposure Note",
 ];
 
 const PRO_FEATURES: readonly string[] = [
@@ -392,7 +409,8 @@ const PRO_FEATURES: readonly string[] = [
   "Milestone Cycle 120 Executive Suite (2,400+ automated tests · 1,600+ frontend across 82 Vitest files · 813 backend Core/API · 105+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): /performance conditional My Book (N) filter & In Book attribution (performance-my-book.test.tsx), TradeJournalPanel Edge Autopsy Copy Autopsy (.md) & 1-click Apply 0.5% Defensive Cap, FloatingEvidenceChat Noted quick-jump pills, Pin toggle & Open Desk → (floating-evidence-chat.test.tsx), /accuracy conditional My Book (N) filter & In Book badges + scoped Copy Audit (.md), SpendBoard Monthly Desk Pace Presets (10 / 30 / 100 tickers/mo), annualized savings & Copy ROI (.md), MarketSessionPulseBar global 1-click Sleep-Well Ritual Check-In & Copy Schedule (.md), /portfolio Holdings Quick Filter (All / HKEX / US / Underwater / No Stop) & instant search, /settings secret-redacted Copy Desk Diagnostics (.md) (with live 9-store counts) & 1-click Reset UI & Audio Defaults, /observability Waterfall Stage Focus Filters (All / LLM / Slow ≥5s / Errors), Sort Modes & SLA-enriched Telemetry Brief + mobile z-[90] Session Clock layering fix, ScaledEntryTrancheCard Partial-Fill Tranche Simulator (T1 Only / T1+T2 / All Filled) & Save Ladder to Note, WhatIfPriceSimulator Official HKEX Rule 501 -1 / +1 Tick Precision Stepper & Save to Note, PortfolioIncomeCard Monthly Passive-Income Milestone Tracker (Coffee / Bills / Rent / Coast) & Hide $ Privacy Mask, PortfolioRecoveryStrip 1-Click Save to Note & Hide $ Privacy Mask, and ProfileNotebookCard live In Book (N) filter, solid In Book micro-badges & 1-click ★ Pin toggle",
   "Milestone Cycle 125 Executive Suite (2,500+ automated tests · 1,700+ frontend across 82 Vitest files · 813 backend Core/API · 110+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): DailyActionQueuePanel Step 2 Top Setup Cycler (1/3 · Next) & 1-click ★ Pin toggle, PortfolioPaydayDcaCard 12-Month Annualized Payday Pace Strip & Hide $ Privacy Mask, WorkspaceBackupCard Live Pre-Restore Current → Incoming Diff Preview & Copy Inventory (.md), PersonalRiskDefaultsCard Consecutive-Loss Drawdown Survival Calculator (3 / 5 / 10 stops + Sleep-Well resilience tier) & Hide $ Privacy Mask, PortfolioExposureCard On-Screen Bucket Hide $ Mask, conditional Over Cap Only (N) filter & per-holding direct Trim → chips, PortfolioRebalanceCard 1-click Save Ticket to Note & Hide $ Privacy Mask, PerformanceEquitySimulator Collapsible Per-Call Simulated Audit Ledger (latest 12 calls) & Hide $ Privacy Mask, PortfolioSectorBalanceStrip Institutional HHI Eff. Sectors Diversification Pill & Hide $ Privacy Mask, DisciplineHeatmapCard 7-Day Momentum Trend Badge & 1-click Day-Cell Quick Log / Clear Backfill Action, PortfolioCatalystRadar Hide $ Privacy Mask (DOM + Markdown) & conditional 1-click Arm All (N) batch stop-protection, TradeJournalPanel Hide $ Privacy Mask across Open P&L, notional, max risk & Copy Brief (.md) (preserving R-multiples & Edge Autopsy), AgentGallery Regime Sensitivity Matrix 1-click Save to Note & live ★ Pin toggle, BuyRealityCheckModal Hide $ Privacy Mask & Live Broker Fee Reality Preview (0.10% HKEX Stamp Duty & round-trip drag), and TradeDisciplinePlanner Hide $ Privacy Mask & 1-click Save Plan to Note",
   "Milestone Cycle 130 Executive Suite (2,650+ automated tests · 1,850+ frontend across 83 Vitest files · 813 backend Core/API · 115+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): PortfolioCopilotPanel Master 1-Click Hide $ Privacy Mask (all 4 KPI tiles, holdings, idle cash & Copy Plan), PortfolioRiskAllocator Conditional Skip In-Book (N) Filter (In Book badges) & Hide $ Privacy Mask, WhatIfPriceSimulator Hide $ Privacy Mask (gross/net P&L, fees, Copy What-If, Save to Note), /plans mobile 390×844 subtitle pill wrap fix, ScaledEntryTrancheCard Hide $ Privacy Mask (100% Decision Desk execution stack privacy parity), PortfolioStressSimulator Conditional Arm Missing Stops (N) (HKEX Rule 501 tick-snapped -6% stops), 1-click Save Worst-Hit to Note & privacy-aware Copy Stress Report, AppNav Global Armed Alerts Hub Clear Triggered (N) & Dual-Market All / HKEX / US Scope Filter, TickerDeskJumpBar 1-Click Next Held → / Next Pin → Portfolio Cycler, CommuteBriefPanel Conditional Unreviewed (N) Triage Filter & 1-Click Row ★ Pin toggles, MobileNav 1-Click Mobile Search ⌘K Launcher, Dual-Market Alerts Filter & 83rd Vitest suite (mobile-nav-drawer.test.tsx), PinnedIdeasRibbon 1-Click Blitz All (N) Launcher, Conditional Noted (N) Filter & Scoped Compare / Copy List, WatchlistRiskGuard Live Personal Portfolio Overlap Badge (In Book M/N + brief) & 1-Click Cut to 0.5%/trade Heat Ceiling Quick-Fix, DailyActionQueuePanel Hide $ Privacy Mask (Step 1 balances/stress + Copy Brief) & Step 2 1-Click Save Setup to Note, CommandPalette (Cmd+K) Contextual Personal Quick-Filter Chips (Alerts, Notes, Audio) & bilingual Desk Audio action (音效/靜音), and InstantThesisPulseModal (30s Blitz) P (Pin) & B (Buy Check) keyboard accelerators",
-  "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified · now 2,650+ total)",
+  "Milestone Cycle 135 Executive Suite (2,800+ automated tests · 1,990+ frontend across 83 Vitest files · 813 backend Core/API · 120+ consecutive green push CI cycles · 100.0% Zero-Glass across 25 routes): TickerComparePanel Live Personal Peer Chips & 1-Click Buy Check Winner, /sectors Compare #1 vs Laggard & Save Leader to Note, /supply-chain Blitz Shock (N) & active node ★ Pin, FullResearchDossierPanel ★ Pin & 1-Click Copy Scenarios (.md), ListBoard Unreviewed (N) & Blitz Filtered (N), SignalQuickInspectDrawer ★ Pin, Buy Check & solid zero-blur backdrop, HouseVerdictInspectDrawer ★ Pin, Compare vs <PEER> & zero-blur backdrop, /signals Archive Unreviewed (N) & Blitz Filtered (N), /reports Archive Noted (N) & Blitz Filtered (N), /accuracy & /performance conditional ★ Pinned (N) Stalking Audit Filters + row badges + scoped Markdown exports, /reports/[id] Tear-Sheet Prediction ★ Pin, Blitz Tickers (N), Ask Chat & zero-blur EvidenceLensBar, /signals/[id] Tear-Sheet 1-Click Buy Check & Compare vs <PEER>, and PortfolioExposureCard privacy-safe 1-Click Save Exposure Note",
+  "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified · now 2,800+ total)",
 ];
 
 const DESK_FEATURES: readonly string[] = [
@@ -408,6 +426,7 @@ const DESK_FEATURES: readonly string[] = [
   "Milestone Cycle 120 Institutional Executive Suite (2,400+ automated tests · 1,600+ frontend across 82 Vitest files · 813 backend Core/API · 105+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): /performance conditional My Book (N) filter & In Book attribution (performance-my-book.test.tsx), TradeJournalPanel Edge Autopsy Copy Autopsy (.md) & 1-click Apply 0.5% Defensive Cap, FloatingEvidenceChat Noted quick-jump pills, Pin toggle & Open Desk → (floating-evidence-chat.test.tsx), /accuracy conditional My Book (N) filter & In Book badges + scoped Copy Audit (.md), SpendBoard Monthly Desk Pace Presets (10 / 30 / 100 tickers/mo), annualized savings & Copy ROI (.md), MarketSessionPulseBar global 1-click Sleep-Well Ritual Check-In & Copy Schedule (.md), /portfolio Holdings Quick Filter (All / HKEX / US / Underwater / No Stop) & instant search, /settings secret-redacted Copy Desk Diagnostics (.md) (with live 9-store counts) & 1-click Reset UI & Audio Defaults, /observability Waterfall Stage Focus Filters (All / LLM / Slow ≥5s / Errors), Sort Modes & SLA-enriched Telemetry Brief + mobile z-[90] Session Clock layering fix, ScaledEntryTrancheCard Partial-Fill Tranche Simulator (T1 Only / T1+T2 / All Filled) & Save Ladder to Note, WhatIfPriceSimulator Official HKEX Rule 501 -1 / +1 Tick Precision Stepper & Save to Note, PortfolioIncomeCard Monthly Passive-Income Milestone Tracker (Coffee / Bills / Rent / Coast) & Hide $ Privacy Mask, PortfolioRecoveryStrip 1-Click Save to Note & Hide $ Privacy Mask, and ProfileNotebookCard live In Book (N) filter, solid In Book micro-badges & 1-click ★ Pin toggle",
   "Milestone Cycle 125 Institutional Executive Suite (2,500+ automated tests · 1,700+ frontend across 82 Vitest files · 813 backend Core/API · 110+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): DailyActionQueuePanel Step 2 Top Setup Cycler (1/3 · Next) & 1-click ★ Pin toggle, PortfolioPaydayDcaCard 12-Month Annualized Payday Pace Strip & Hide $ Privacy Mask, WorkspaceBackupCard Live Pre-Restore Current → Incoming Diff Preview & Copy Inventory (.md), PersonalRiskDefaultsCard Consecutive-Loss Drawdown Survival Calculator (3 / 5 / 10 stops + Sleep-Well resilience tier) & Hide $ Privacy Mask, PortfolioExposureCard On-Screen Bucket Hide $ Mask, conditional Over Cap Only (N) filter & per-holding direct Trim → chips, PortfolioRebalanceCard 1-click Save Ticket to Note & Hide $ Privacy Mask, PerformanceEquitySimulator Collapsible Per-Call Simulated Audit Ledger (latest 12 calls) & Hide $ Privacy Mask, PortfolioSectorBalanceStrip Institutional HHI Eff. Sectors Diversification Pill & Hide $ Privacy Mask, DisciplineHeatmapCard 7-Day Momentum Trend Badge & 1-click Day-Cell Quick Log / Clear Backfill Action, PortfolioCatalystRadar Hide $ Privacy Mask (DOM + Markdown) & conditional 1-click Arm All (N) batch stop-protection, TradeJournalPanel Hide $ Privacy Mask across Open P&L, notional, max risk & Copy Brief (.md) (preserving R-multiples & Edge Autopsy), AgentGallery Regime Sensitivity Matrix 1-click Save to Note & live ★ Pin toggle, BuyRealityCheckModal Hide $ Privacy Mask & Live Broker Fee Reality Preview (0.10% HKEX Stamp Duty & round-trip drag), and TradeDisciplinePlanner Hide $ Privacy Mask & 1-click Save Plan to Note",
   "Milestone Cycle 130 Institutional Executive Suite (2,650+ automated tests · 1,850+ frontend across 83 Vitest files · 813 backend Core/API · 115+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): PortfolioCopilotPanel Master 1-Click Hide $ Privacy Mask (all 4 KPI tiles, holdings, idle cash & Copy Plan), PortfolioRiskAllocator Conditional Skip In-Book (N) Filter (In Book badges) & Hide $ Privacy Mask, WhatIfPriceSimulator Hide $ Privacy Mask (gross/net P&L, fees, Copy What-If, Save to Note), /plans mobile 390×844 subtitle pill wrap fix, ScaledEntryTrancheCard Hide $ Privacy Mask (100% Decision Desk execution stack privacy parity), PortfolioStressSimulator Conditional Arm Missing Stops (N) (HKEX Rule 501 tick-snapped -6% stops), 1-click Save Worst-Hit to Note & privacy-aware Copy Stress Report, AppNav Global Armed Alerts Hub Clear Triggered (N) & Dual-Market All / HKEX / US Scope Filter, TickerDeskJumpBar 1-Click Next Held → / Next Pin → Portfolio Cycler, CommuteBriefPanel Conditional Unreviewed (N) Triage Filter & 1-Click Row ★ Pin toggles, MobileNav 1-Click Mobile Search ⌘K Launcher, Dual-Market Alerts Filter & 83rd Vitest suite (mobile-nav-drawer.test.tsx), PinnedIdeasRibbon 1-Click Blitz All (N) Launcher, Conditional Noted (N) Filter & Scoped Compare / Copy List, WatchlistRiskGuard Live Personal Portfolio Overlap Badge (In Book M/N + brief) & 1-Click Cut to 0.5%/trade Heat Ceiling Quick-Fix, DailyActionQueuePanel Hide $ Privacy Mask (Step 1 balances/stress + Copy Brief) & Step 2 1-Click Save Setup to Note, CommandPalette (Cmd+K) Contextual Personal Quick-Filter Chips (Alerts, Notes, Audio) & bilingual Desk Audio action (音效/靜音), and InstantThesisPulseModal (30s Blitz) P (Pin) & B (Buy Check) keyboard accelerators",
+  "Milestone Cycle 135 Institutional Executive Suite (2,800+ automated tests · 1,990+ frontend across 83 Vitest files · 813 backend Core/API · 120+ consecutive green push CI cycles · 100.0% Zero-Glass across 25 routes): TickerComparePanel Live Personal Peer Chips & 1-Click Buy Check Winner, /sectors Compare #1 vs Laggard & Save Leader to Note, /supply-chain Blitz Shock (N) & active node ★ Pin, FullResearchDossierPanel ★ Pin & 1-Click Copy Scenarios (.md), ListBoard Unreviewed (N) & Blitz Filtered (N), SignalQuickInspectDrawer ★ Pin, Buy Check & solid zero-blur backdrop, HouseVerdictInspectDrawer ★ Pin, Compare vs <PEER> & zero-blur backdrop, /signals Archive Unreviewed (N) & Blitz Filtered (N), /reports Archive Noted (N) & Blitz Filtered (N), /accuracy & /performance conditional ★ Pinned (N) Stalking Audit Filters + row badges + scoped Markdown exports, /reports/[id] Tear-Sheet Prediction ★ Pin, Blitz Tickers (N), Ask Chat & zero-blur EvidenceLensBar, /signals/[id] Tear-Sheet 1-Click Buy Check & Compare vs <PEER>, and PortfolioExposureCard privacy-safe 1-Click Save Exposure Note",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
 ];
 
@@ -517,6 +536,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "/portfolio Holdings Quick Filter (All / HKEX / US / Underwater / No Stop) & instant search, PortfolioIncomeCard Monthly Passive-Income Milestone Tracker (Coffee / Bills / Rent / Coast) & Hide $ Privacy Mask, and PortfolioRecoveryStrip 1-Click Save to Note & Hide $ Privacy Mask",
       "PortfolioPaydayDcaCard 12-Month Annualized Payday Pace Strip & Hide $ Privacy Mask, PortfolioExposureCard On-Screen Bucket Hide $ Mask, conditional Over Cap Only (N) filter & per-holding direct Trim → chips, PortfolioRebalanceCard 1-click Save Ticket to Note & Hide $ Privacy Mask, PortfolioSectorBalanceStrip Institutional HHI Eff. Sectors Diversification Pill & Hide $ Privacy Mask, and PortfolioCatalystRadar Hide $ Privacy Mask (DOM + Markdown) & conditional 1-click Arm All (N) batch stop-protection",
       "PortfolioCopilotPanel Master 1-Click Hide $ Privacy Mask (all 4 KPI tiles, holdings, idle cash & Copy Plan), PortfolioRiskAllocator Conditional Skip In-Book (N) Filter (In Book badges) & Hide $ Privacy Mask, PortfolioStressSimulator Conditional Arm Missing Stops (N) (HKEX Rule 501 tick-snapped -6% stops), 1-click Save Worst-Hit to Note & privacy-aware Copy Stress Report, and WatchlistRiskGuard Live Personal Portfolio Overlap Badge (In Book M/N + brief) & 1-Click Cut to 0.5%/trade Heat Ceiling Quick-Fix",
+      "PortfolioExposureCard privacy-safe 1-Click Save Exposure Note, /sectors Compare #1 vs Laggard & Save Leader to Note, and /supply-chain Blitz Shock (N) & active node ★ Pin",
     ],
     ctaText: "Open Portfolio Co-Pilot",
     href: "/portfolio",
@@ -543,6 +563,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "ScaledEntryTrancheCard Partial-Fill Tranche Simulator (T1 Only / T1+T2 / All Filled) & Save Ladder to Note, WhatIfPriceSimulator Official HKEX Rule 501 -1 / +1 Tick Precision Stepper & Save to Note, and FloatingEvidenceChat Noted quick-jump pills, Pin toggle & Open Desk → (floating-evidence-chat.test.tsx)",
       "BuyRealityCheckModal Hide $ Privacy Mask & Live Broker Fee Reality Preview (0.10% HKEX Stamp Duty & round-trip drag), TradeDisciplinePlanner Hide $ Privacy Mask & 1-click Save Plan to Note, and PersonalRiskDefaultsCard Consecutive-Loss Drawdown Survival Calculator (3 / 5 / 10 stops + Sleep-Well resilience tier) & Hide $ Privacy Mask",
       "WhatIfPriceSimulator Hide $ Privacy Mask (gross/net P&L, fees, Copy What-If, Save to Note), ScaledEntryTrancheCard Hide $ Privacy Mask (100% Decision Desk execution stack privacy parity), AppNav Global Armed Alerts Hub Clear Triggered (N) & Dual-Market All / HKEX / US Scope Filter, TickerDeskJumpBar 1-Click Next Held → / Next Pin → Portfolio Cycler, and InstantThesisPulseModal (30s Blitz) P (Pin) & B (Buy Check) keyboard accelerators",
+      "TickerComparePanel Live Personal Peer Chips & 1-Click Buy Check Winner, FullResearchDossierPanel ★ Pin & 1-Click Copy Scenarios (.md), SignalQuickInspectDrawer ★ Pin, Buy Check & solid zero-blur backdrop, HouseVerdictInspectDrawer ★ Pin, Compare vs <PEER> & zero-blur backdrop, and /signals/[id] Tear-Sheet 1-Click Buy Check & Compare vs <PEER>",
     ],
     ctaText: "Run Buy Check on Desk",
     href: "/tickers",
@@ -569,6 +590,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "MarketSessionPulseBar global 1-click Sleep-Well Ritual Check-In & Copy Schedule (.md) + mobile z-[90] Session Clock layering fix, ProfileNotebookCard live In Book (N) filter, solid In Book micro-badges & 1-click ★ Pin toggle, and /settings secret-redacted Copy Desk Diagnostics (.md) (with live 9-store counts) & 1-click Reset UI & Audio Defaults",
       "DailyActionQueuePanel Step 2 Top Setup Cycler (1/3 · Next) & 1-click ★ Pin toggle, DisciplineHeatmapCard 7-Day Momentum Trend Badge & 1-click Day-Cell Quick Log / Clear Backfill Action, and WorkspaceBackupCard Live Pre-Restore Current → Incoming Diff Preview & Copy Inventory (.md)",
       "CommuteBriefPanel Conditional Unreviewed (N) Triage Filter & 1-Click Row ★ Pin toggles, MobileNav 1-Click Mobile Search ⌘K Launcher, Dual-Market Alerts Filter & 83rd Vitest suite (mobile-nav-drawer.test.tsx), PinnedIdeasRibbon 1-Click Blitz All (N) Launcher, Conditional Noted (N) Filter & Scoped Compare / Copy List, DailyActionQueuePanel Hide $ Privacy Mask (Step 1 balances/stress + Copy Brief) & Step 2 1-Click Save Setup to Note, and CommandPalette (Cmd+K) Contextual Personal Quick-Filter Chips (Alerts, Notes, Audio) & bilingual Desk Audio action (音效/靜音)",
+      "ListBoard Unreviewed (N) & Blitz Filtered (N), /signals Archive Unreviewed (N) & Blitz Filtered (N), /reports Archive Noted (N) & Blitz Filtered (N), and /reports/[id] Tear-Sheet Prediction ★ Pin, Blitz Tickers (N), Ask Chat & zero-blur EvidenceLensBar",
     ],
     ctaText: "Inspect 30-Day Heatmap",
     href: "/profile#discipline-heatmap",
@@ -594,6 +616,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "/performance conditional My Book (N) filter & In Book attribution (performance-my-book.test.tsx), TradeJournalPanel Edge Autopsy Copy Autopsy (.md) & 1-click Apply 0.5% Defensive Cap, /accuracy conditional My Book (N) filter & In Book badges + scoped Copy Audit (.md), SpendBoard Monthly Desk Pace Presets (10 / 30 / 100 tickers/mo), annualized savings & Copy ROI (.md), and /observability Waterfall Stage Focus Filters (All / LLM / Slow ≥5s / Errors), Sort Modes & SLA-enriched Telemetry Brief — 2,400+ automated tests (1,600+ frontend across 82 Vitest files + 813 backend Core/API) & 105+ consecutive green CI cycles (Cycles 15–120)",
       "PerformanceEquitySimulator Collapsible Per-Call Simulated Audit Ledger (latest 12 calls) & Hide $ Privacy Mask, TradeJournalPanel Hide $ Privacy Mask across Open P&L, notional, max risk & Copy Brief (.md) (preserving R-multiples & Edge Autopsy), and AgentGallery Regime Sensitivity Matrix 1-click Save to Note & live ★ Pin toggle — 2,500+ automated tests (1,700+ frontend across 82 Vitest files + 813 backend Core/API) & 110+ consecutive green CI cycles (Cycles 15–125)",
       "/plans mobile 390×844 subtitle pill wrap fix & Milestone Cycle 130 Executive Proof Sync across /plans, README.md & Blueprint Section 19 — 2,650+ automated tests (1,850+ frontend across 83 Vitest files + 813 backend Core/API) & 115+ consecutive green CI cycles (Cycles 15–130)",
+      "/accuracy & /performance conditional ★ Pinned (N) Stalking Audit Filters + row badges + scoped Markdown exports & Milestone Cycle 135 Executive Proof Sync across /plans, README.md & Blueprint Section 20 — 2,800+ automated tests (1,990+ frontend across 83 Vitest files + 813 backend Core/API) & 120+ consecutive green push CI cycles (Cycles 15–135)",
     ],
     ctaText: "Open Mistake Autopsy Coach",
     href: "/profile#trade-journal",
@@ -831,6 +854,13 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "- **Cycle 128 (`7c4ce67`) — JumpBar Portfolio Cycler, Commute Unreviewed Triage & MobileNav 83rd Suite:** `TickerDeskJumpBar` 1-Click `Next Held →` / `Next Pin →` Portfolio Cycler; `CommuteBriefPanel` Conditional `Unreviewed (N)` Triage Filter & 1-Click Row `★ Pin` toggles; `MobileNav` 1-Click Mobile `Search ⌘K` Launcher, Dual-Market Alerts Filter & new 83rd Vitest suite (`mobile-nav-drawer.test.tsx`).",
     "- **Cycle 129 (`6ccf46b`) — Pinned Ribbon `Blitz All (N)`, Risk Guard Overlap Fix & Daily Queue Privacy/Notes:** `PinnedIdeasRibbon` 1-Click `Blitz All (N)` Launcher, Conditional `Noted (N)` Filter & Scoped `Compare` / `Copy List`; `WatchlistRiskGuard` Live Personal Portfolio Overlap Badge (`In Book M/N` + brief) & 1-Click `Cut to 0.5%/trade` Heat Ceiling Quick-Fix; `DailyActionQueuePanel` `Hide $` Privacy Mask (Step 1 balances/stress + `Copy Brief`) & Step 2 1-Click `Save Setup to Note`.",
     "- **Milestone Cycle 130 — `Cmd+K` Quick-Filter Chips, `30s` Blitz `P`/`B` Hotkeys & Executive Proof Sync:** `CommandPalette` (`Cmd+K`) Contextual Personal Quick-Filter Chips (`Alerts`, `Notes`, `Audio`) & bilingual `Desk Audio` action (`音效`/`靜音`); `InstantThesisPulseModal` (`30s` Blitz) `P` (Pin) & `B` (Buy Check) keyboard accelerators — crossing **`2,650+` total automated tests (`1,850+` frontend across `83` Vitest files + `813` backend Core/API = `421` Core + `392` API)** & **`115+` consecutive green CI cycles (Cycles 15–130)** with **10 Shareable `1200×630` Retina PNG Cards** (with `Hide $` privacy masking) and **100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js 16 routes**.",
+    "",
+    "## Milestone Cycle 135 Executive Proof (Cycles 131–135)",
+    "- **Cycle 131 (`b5a33c5`) — Peer Compare Chips, Sector Leader Notes & Supply-Chain Shock Blitz:** `TickerComparePanel` Live Personal Peer Chips & 1-Click `Buy Check Winner`; `/sectors` `Compare #1 vs Laggard` & `Save Leader to Note`; `/supply-chain` `Blitz Shock (N)` & active node `★ Pin` (`2,698` tests).",
+    "- **Cycle 132 (`420072b`) — Dossier Scenarios Export, ListBoard Blitz Queue & Zero-Blur Signal Drawer:** `FullResearchDossierPanel` `★ Pin` & 1-Click `Copy Scenarios (.md)`; `ListBoard` `Unreviewed (N)` & `Blitz Filtered (N)`; `SignalQuickInspectDrawer` `★ Pin`, `Buy Check` & solid zero-blur backdrop (`2,724` tests · crossed `1,900+` UI & `2,700+` total!).",
+    "- **Cycle 133 (`7e14155`) — Verdict Drawer Compare Bridge & Archive Blitz Queues:** `HouseVerdictInspectDrawer` `★ Pin`, `Compare vs <PEER>` & zero-blur backdrop; `/signals` Archive `Unreviewed (N)` & `Blitz Filtered (N)`; `/reports` Archive `Noted (N)` & `Blitz Filtered (N)` (`2,751` tests).",
+    "- **Cycle 134 (`14d4f2b` — 120th Consecutive Push CI Cycle!) — Stalking `★ Pinned (N)` Audit Filters & Tear-Sheet `EvidenceLensBar`:** `/accuracy` & `/performance` conditional `★ Pinned (N)` Stalking Audit Filters + row badges + scoped Markdown exports; `/reports/[id]` Tear-Sheet Prediction `★ Pin`, `Blitz Tickers (N)`, `Ask Chat` & zero-blur `EvidenceLensBar` (`2,778` tests).",
+    "- **Milestone Cycle 135 — `/signals/[id]` Buy/Compare Bridges, Exposure Note & Executive Proof Sync:** `/signals/[id]` Tear-Sheet 1-Click `Buy Check` & `Compare vs <PEER>`; `PortfolioExposureCard` privacy-safe 1-Click `Save Exposure Note` — crossing **`2,800+` total automated tests (`1,990+` frontend across `83` Vitest files + `813` backend Core/API = `421` Core + `392` API)** & **`120+` consecutive green push CI cycles (Cycles 15–135)** with **10 Shareable `1200×630` Retina PNG Cards** (with `Hide $` privacy masking), **9-Store cross-device JSON backup with pre-restore diff**, and **100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js 16 routes**.",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
@@ -1611,7 +1641,7 @@ export default function PlansPage() {
               aria-hidden
             />
             <span className="min-w-0 break-words">
-              Milestone Cycle 130 · 2,650+ Tests (1,850+ UI · 83 Suites) · 115+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Backup · 100.0% Zero-Glass (25 Routes)
+              Milestone Cycle 135 · 2,800+ Tests (1,990+ UI · 83 Suites) · 120+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Backup · 100.0% Zero-Glass (25 Routes)
             </span>
           </span>
         </div>
@@ -2286,6 +2316,205 @@ export default function PlansPage() {
               <span>
                 <strong>InstantThesisPulseModal (30s Blitz) P (Pin) &amp; B (Buy Check) keyboard accelerators</strong>{" "}
                 + Executive Proof Sync across /plans, README.md &amp; Blueprint Section 19
+              </span>
+            </li>
+          </ul>
+        </div>
+
+        {/* Milestone Cycle 135 Executive Proof Callout (Solid Opaque Editorial Surface · Zero-Glass) */}
+        <div
+          data-testid="plans-cycle-135-proof"
+          className="min-w-0 max-w-full space-y-4 rounded-2xl border border-[var(--al-gold)]/85 bg-white p-5 shadow-sm dark:bg-[#161e2e]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow">MILESTONE CYCLE 135 · EXECUTIVE PROOF</div>
+              <h3 className="mt-1 text-base font-extrabold text-[var(--al-on-surface)]">
+                Cycles 131–135 Delivery Sync — 2,800+ Automated Tests, 120+ Consecutive Green Push CI Cycles, Stalking Audit Filters &amp; Tear-Sheet Execution Bridges
+              </h3>
+            </div>
+            <span
+              className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)]/50 bg-[var(--al-gold-container)]/35 px-3 py-1 font-mono text-[11px] font-bold tabular-nums"
+              style={{ color: "var(--al-gold)" }}
+            >
+              2,800+ Tests · 120+ Green CI Cycles
+            </span>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Automated Test Ledger</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                2,800+ Tests
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                1,990+ frontend across 83 Vitest files · 813 backend (421 Core · 392 API)
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">CI &amp; Zero-Glass Streak</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                120+ Cycles
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                120+ consecutive green push CI cycles (Cycles 15–135) · 100.0% Zero-Glass across all 25 Next.js routes
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Retina PNG &amp; Suites</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                10 Cards · 83 Suites
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                10 institutional 1200×630 Retina PNG cards (Hide $ privacy) · 9-Store cross-device JSON backup with pre-restore diff
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Executive Delivery</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                Cycles 131–135
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                Zero-blur drawers &amp; EvidenceLensBar · ★ Pinned (N) audits · Tear-Sheet Buy/Compare &amp; Save Exposure Note
+              </p>
+            </div>
+          </div>
+
+          <ul className="grid min-w-0 grid-cols-1 gap-2 border-t border-[var(--al-outline)]/70 pt-3.5 text-xs leading-5 text-[var(--al-on-surface)] md:grid-cols-2">
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 131 (b5a33c5):</strong>{" "}
+                TickerComparePanel Live Personal Peer Chips &amp; 1-Click Buy Check Winner +{" "}
+                <strong>/sectors Compare #1 vs Laggard &amp; Save Leader to Note</strong>
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>/supply-chain Blitz Shock (N) &amp; active node ★ Pin</strong>{" "}
+                connecting shock propagation maps directly into 30s Blitz triage and stalking pins
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 132 (420072b):</strong>{" "}
+                FullResearchDossierPanel ★ Pin &amp; 1-Click Copy Scenarios (.md) +{" "}
+                <strong>ListBoard Unreviewed (N) &amp; Blitz Filtered (N)</strong>{" "}
+                crossing 1,900+ UI &amp; 2,700+ total tests
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>SignalQuickInspectDrawer ★ Pin, Buy Check &amp; solid zero-blur backdrop</strong>{" "}
+                bringing instant anti-FOMO gating and opaque editorial craft to signal inspect drawers
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 133 (7e14155):</strong>{" "}
+                HouseVerdictInspectDrawer ★ Pin, Compare vs &lt;PEER&gt; &amp; zero-blur backdrop for frictionless cross-ticker verdict comparison
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>/signals Archive Unreviewed (N) &amp; Blitz Filtered (N)</strong>{" "}
+                +{" "}
+                <strong>/reports Archive Noted (N) &amp; Blitz Filtered (N)</strong>{" "}
+                unifying rapid filtered Blitz queues across archives
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 134 (14d4f2b — 120th CI!):</strong>{" "}
+                /accuracy &amp; /performance conditional ★ Pinned (N) Stalking Audit Filters + row badges + scoped Markdown exports
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>/reports/[id] Tear-Sheet Prediction ★ Pin, Blitz Tickers (N), Ask Chat</strong>{" "}
+                &amp; zero-blur EvidenceLensBar completing opaque tear-sheet ergonomics
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Milestone Cycle 135 — /signals/[id] Tear-Sheet 1-Click Buy Check &amp; Compare vs &lt;PEER&gt;</strong>{" "}
+                wiring signal detail tear-sheets straight into execution gating and peer comparison
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>PortfolioExposureCard privacy-safe 1-Click Save Exposure Note</strong>{" "}
+                + Executive Proof Sync across /plans, README.md &amp; Blueprint Section 20
               </span>
             </li>
           </ul>

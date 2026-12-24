@@ -28,6 +28,7 @@ import {
 import {
   clearPinnedTickers,
   readPinnedTickers,
+  togglePinnedTicker,
 } from "@/lib/pinned-tickers-store";
 import {
   clearPortfolioState,
@@ -1433,6 +1434,332 @@ describe("SignalDetailPage live desk continuity (In Book pill, Pin toggle, Save 
     for (const control of [pill, pinBtn, saveNoteBtn]) {
       expect(control.className).toContain("min-w-0");
       expect(control.className).toContain("max-w-full");
+      expect(control.parentElement?.className).toContain("flex-wrap");
+      expect(control.parentElement?.className).toContain("min-w-0");
+      expect(control.parentElement?.className).toContain("max-w-full");
+    }
+  });
+});
+
+describe("SignalDetailPage Buy Check modal & Compare vs peer continuity", () => {
+  const HKEX_BUY_CHECK_CARD: RawStateCard = {
+    ...TEAR_SHEET_CARD,
+    id: 135,
+    ticker: "0700.HK",
+    signal: "BULLISH",
+    confidence: 0.84,
+    key_risk: "Invalidated on daily close below HK$386.00 on gaming policy weakness.",
+    horizons: {
+      short: {
+        stance: "BUY",
+        conviction: 4,
+        why: "WeChat video ads accelerate gross margin expansion.",
+        invalidated_if: "Daily close below HK$386.00",
+      },
+    },
+    raw_pipeline_state: {
+      prices: [{ ticker: "0700.HK", price: 418.0, change_1d_pct: 1.9, currency: "HKD" }],
+      technicals: [
+        {
+          ticker: "0700.HK",
+          current_price: 418.0,
+          sma_20: 392.0,
+          sma_50: 375.0,
+          resistance_level: 465.0,
+          rsi_14: 63.1,
+          trend: "Uptrend",
+        },
+      ],
+    },
+    numerical_claims: [],
+  };
+
+  beforeEach(() => {
+    clearPinnedTickers();
+    clearPortfolioState();
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPinnedTickers();
+    clearPortfolioState();
+    window.localStorage.clear();
+  });
+
+  it("hides signal-detail-buy-check-btn when the card has no extractable spot price", async () => {
+    const NO_SPOT_CARD: RawStateCard = {
+      ...TEAR_SHEET_CARD,
+      id: 136,
+      raw_pipeline_state: undefined,
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+      numerical_claims: [],
+      key_risk: "Regulatory uncertainty remains elevated.",
+      horizons: undefined,
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(NO_SPOT_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [NO_SPOT_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    renderPage();
+
+    await screen.findByTestId("executive-summary-matrix");
+    expect(screen.queryByTestId("signal-detail-buy-check-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("buy-reality-check-modal")).not.toBeInTheDocument();
+  });
+
+  it("renders brushed-gold signal-detail-buy-check-btn on US ($196.40) card, plays tick sound, opens BuyRealityCheckModal with wired levels/signal/evidence, and closes cleanly on Escape", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderPage();
+
+      const buyCheckBtn = await screen.findByTestId("signal-detail-buy-check-btn");
+      expect(buyCheckBtn).toHaveAttribute("type", "button");
+      expect(buyCheckBtn).toHaveTextContent("Buy Check");
+      expect(buyCheckBtn.textContent).not.toContain("✓");
+      expect(buyCheckBtn.querySelector("svg")).toBeTruthy();
+      expect(buyCheckBtn.className).toContain("al-print-hide");
+      expect(buyCheckBtn.className).toContain("print:hidden");
+      expect(buyCheckBtn.className).toContain("whitespace-nowrap");
+      expect(buyCheckBtn.className).toContain("border-[var(--al-gold)]");
+      expect(buyCheckBtn.className).toContain("bg-[#fef9eb]");
+      expect(buyCheckBtn.className).toContain("text-[#7c5a00]");
+      expect(buyCheckBtn.className).toContain("hover:bg-[#fdf2d4]");
+      expect(buyCheckBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(buyCheckBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(buyCheckBtn.className).toContain("dark:hover:bg-[#332910]");
+
+      fireEvent.click(buyCheckBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const modal = await screen.findByTestId("buy-reality-check-modal");
+      expect(modal).toHaveTextContent("NVDA");
+      expect(modal).toHaveTextContent("US · USD");
+      expect(modal).toHaveTextContent("Spot $196.40");
+      expect(modal).toHaveTextContent("20d SMA ($188.20)");
+      expect(modal).toHaveTextContent("Stop $182.00 · Target $229.20");
+      expect(modal).toHaveTextContent("BULLISH · 88% ev");
+      expect(within(modal).getByTestId("buy-check-verdict")).toHaveTextContent(
+        "WAIT FOR PULLBACK",
+      );
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByTestId("buy-reality-check-modal")).not.toBeInTheDocument();
+      });
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders signal-detail-buy-check-btn on HKEX (HK$418.00) card and opens HKD board-lot BuyRealityCheckModal with invalidation stop fallback and Escape close", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    mockFetchSignalCard.mockResolvedValueOnce(HKEX_BUY_CHECK_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [HKEX_BUY_CHECK_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    try {
+      renderPage();
+
+      const buyCheckBtn = await screen.findByTestId("signal-detail-buy-check-btn");
+      expect(buyCheckBtn).toHaveTextContent("Buy Check");
+
+      fireEvent.click(buyCheckBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const modal = await screen.findByTestId("buy-reality-check-modal");
+      expect(modal).toHaveTextContent("0700.HK");
+      expect(modal).toHaveTextContent("HKEX · HKD");
+      expect(modal).toHaveTextContent("Spot HK$418.00");
+      expect(modal).toHaveTextContent("20d SMA (HK$392.00)");
+      expect(modal).toHaveTextContent("Stop HK$386.00 · Target HK$465.00");
+      expect(modal).toHaveTextContent("BULLISH · 84% ev");
+      expect(within(modal).getByTestId("buy-check-min-lot-summary")).toHaveTextContent(
+        "1 lot = 100 sh",
+      );
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByTestId("buy-reality-check-modal")).not.toBeInTheDocument();
+      });
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("hides signal-detail-compare-link when user has 0 personal holdings and 0 pinned peers", async () => {
+    renderPage();
+
+    await screen.findByTestId("executive-summary-matrix");
+    expect(screen.queryByTestId("signal-detail-compare-link")).not.toBeInTheDocument();
+  });
+
+  it("hides signal-detail-compare-link when only self-ticker is held or pinned (including HKEX short-code self match)", async () => {
+    upsertPortfolioHolding({ ticker: "nvda", shares: 20, avgCost: 140 });
+    togglePinnedTicker("NVDA");
+
+    const usView = renderPage();
+    await screen.findByTestId("executive-summary-matrix");
+    expect(screen.queryByTestId("signal-detail-compare-link")).not.toBeInTheDocument();
+    usView.unmount();
+
+    // HKEX short code self-exclusion: 700.HK card with 0700.HK holding and 700.hk pin
+    clearPortfolioState();
+    clearPinnedTickers();
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350, currency: "HKD" });
+    togglePinnedTicker("700.hk");
+
+    const HK_SHORT_CARD: RawStateCard = {
+      ...HKEX_BUY_CHECK_CARD,
+      id: 137,
+      ticker: "700.HK",
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(HK_SHORT_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [HK_SHORT_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    renderPage();
+    await screen.findByTestId("executive-summary-matrix");
+    expect(screen.queryByTestId("signal-detail-compare-link")).not.toBeInTheDocument();
+  });
+
+  it("prioritizes held portfolio peer over pinned peer, skips self-holding, normalizes HKEX short code (700.hk -> 0700.HK), and builds exact /tickers?ticker=NVDA&compare=0700.HK URL", async () => {
+    upsertPortfolioHolding({ ticker: "nvda", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "700.hk", shares: 200, avgCost: 352.0, currency: "HKD" });
+    togglePinnedTicker("MSFT");
+
+    renderPage();
+
+    const compareLink = await screen.findByTestId("signal-detail-compare-link");
+    expect(compareLink.tagName).toBe("A");
+    expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+    expect(compareLink).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=0700.HK");
+    expect(compareLink.querySelector("svg")).toBeTruthy();
+    expect(compareLink.className).toContain("al-chip-btn");
+    expect(compareLink.className).toContain("al-print-hide");
+    expect(compareLink.className).toContain("print:hidden");
+    expect(compareLink.className).toContain("max-w-full");
+    expect(compareLink.className).toContain("whitespace-nowrap");
+  });
+
+  it("falls back to pinned peer when no distinct held peer exists, normalizes HKEX short code (700.hk -> 0700.HK), and plays playDeskSound('tick') on click", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 10, avgCost: 140 });
+    togglePinnedTicker("700.hk");
+    togglePinnedTicker("NVDA");
+
+    try {
+      renderPage();
+
+      const compareLink = await screen.findByTestId("signal-detail-compare-link");
+      expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+      expect(compareLink).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=0700.HK");
+
+      fireEvent.click(compareLink);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("updates signal-detail-compare-link reactively from pinned peer to newly held portfolio peer", async () => {
+    togglePinnedTicker("MSFT");
+
+    renderPage();
+
+    const compareLink = await screen.findByTestId("signal-detail-compare-link");
+    expect(compareLink).toHaveTextContent("Compare vs MSFT");
+    expect(compareLink).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=MSFT");
+
+    act(() => {
+      upsertPortfolioHolding({ ticker: "700.hk", shares: 100, avgCost: 390, currency: "HKD" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("signal-detail-compare-link")).toHaveTextContent(
+        "Compare vs 0700.HK",
+      );
+    });
+    expect(screen.getByTestId("signal-detail-compare-link")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+  });
+
+  it("enforces strict Next.js 16 export default ONLY, zero .al-glass, zero backdrop-blur across source and DOM, print:hidden, and mobile-safe wrapping", async () => {
+    const SignalDetailModule = await import("@/app/signals/[id]/page");
+    expect(Object.keys(SignalDetailModule)).toEqual(["default"]);
+
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/signals/[id]/page.tsx"),
+      "utf8",
+    );
+    expect(pageSource).not.toMatch(/\bal-glass\b/);
+    expect(pageSource).not.toMatch(/backdrop-blur/);
+
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 352.0, currency: "HKD" });
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [
+        TEAR_SHEET_CARD,
+        {
+          ...TEAR_SHEET_CARD,
+          id: 78,
+          agent_id: 2,
+          signal: "BULLISH",
+          created_at: "2026-06-12T10:05:00Z",
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 16,
+    });
+
+    const { container } = renderPage();
+
+    const buyCheckBtn = await screen.findByTestId("signal-detail-buy-check-btn");
+    const compareLink = screen.getByTestId("signal-detail-compare-link");
+    const masthead = screen.getByRole("region", { name: /signal tear-sheet masthead/i });
+    const siblingStepper = await screen.findByTestId("sibling-desk-stepper");
+    const evidenceLens = screen.getByRole("region", { name: /evidence provenance lens/i });
+    const quickJumpNav = screen.getByRole("navigation", { name: /signal detail sections/i });
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    for (const surface of [masthead, siblingStepper, evidenceLens, quickJumpNav]) {
+      expect(surface.outerHTML).not.toMatch(/backdrop-blur/);
+      expect(surface.outerHTML).not.toMatch(/\bal-glass\b/);
+    }
+
+    // Opened BuyRealityCheckModal + scrim also stay strictly solid with zero backdrop-blur
+    fireEvent.click(buyCheckBtn);
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    const modalWrapper = modal.parentElement as HTMLElement;
+    expect(modalWrapper.outerHTML).not.toMatch(/backdrop-blur/);
+    expect(modalWrapper.outerHTML).not.toMatch(/\bal-glass\b/);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("buy-reality-check-modal")).not.toBeInTheDocument();
+    });
+
+    for (const control of [buyCheckBtn, compareLink]) {
+      expect(control.className).toContain("al-print-hide");
+      expect(control.className).toContain("print:hidden");
+      expect(control.className).toContain("min-w-0");
+      expect(control.className).toContain("max-w-full");
+      expect(control.className).toContain("whitespace-nowrap");
       expect(control.parentElement?.className).toContain("flex-wrap");
       expect(control.parentElement?.className).toContain("min-w-0");
       expect(control.parentElement?.className).toContain("max-w-full");

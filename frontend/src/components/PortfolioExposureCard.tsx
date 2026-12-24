@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   GitCompareArrows,
+  NotebookPen,
   PieChart,
   Share2,
   ShieldAlert,
@@ -33,6 +34,11 @@ import {
   type PortfolioHealthTopHolding,
 } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  sanitizeTickerNoteText,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export const SINGLE_STOCK_CAP_PCT = 30;
@@ -457,6 +463,69 @@ export function buildPortfolioExposureBriefMarkdown({
   return lines.join("\n");
 }
 
+/**
+ * Builds a concise, privacy-safe single-line note for `exposure.maxHolding`
+ * strictly capped at `TICKER_NOTE_MAX_LENGTH` (200 chars) with clean `…`
+ * truncation. Contains ZERO raw dollar/HK$ balances regardless of whether
+ * `Hide $` is active.
+ */
+export function buildPortfolioExposureNoteSummary(
+  exposure: PortfolioExposureSummary,
+): string {
+  const top = exposure.maxHolding;
+  if (!top) return "";
+
+  const ticker = top.ticker
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toUpperCase();
+  if (!ticker) return "";
+
+  const weightPct = Number.isFinite(top.weightOfTotalPct)
+    ? round1(Math.max(0, top.weightOfTotalPct))
+    : 0;
+  const capPct =
+    typeof exposure.singleStockCapPct === "number" &&
+    Number.isFinite(exposure.singleStockCapPct) &&
+    exposure.singleStockCapPct > 0
+      ? Math.round(exposure.singleStockCapPct)
+      : SINGLE_STOCK_CAP_PCT;
+  const capStatus = top.exceedsCap
+    ? `>${capPct}% CAP · OVER CAP`
+    : `≤${capPct}% cap · within cap`;
+
+  const hkexSplit = Number.isFinite(exposure.hkexPct)
+    ? Math.round(Math.max(0, exposure.hkexPct))
+    : 0;
+  const usSplit = Number.isFinite(exposure.usPct)
+    ? Math.round(Math.max(0, exposure.usPct))
+    : 0;
+  const cashSplit = Number.isFinite(exposure.cashPct)
+    ? Math.round(Math.max(0, exposure.cashPct))
+    : 0;
+
+  const protectedCount = Number.isFinite(exposure.protectedCount)
+    ? Math.max(0, Math.round(exposure.protectedCount))
+    : 0;
+  const totalHoldingsCount = Number.isFinite(exposure.totalHoldingsCount)
+    ? Math.max(0, Math.round(exposure.totalHoldingsCount))
+    : 0;
+  const stopStatus = top.hasStop ? `${ticker} protected` : `${ticker} NO STOP!`;
+
+  const raw = `[Exposure] ${ticker} ${weightPct.toFixed(1)}% (${capStatus}) · Split HKEX ${hkexSplit}% / US ${usSplit}% / Cash ${cashSplit}% · Stops ${protectedCount}/${totalHoldingsCount} (${stopStatus})`
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (raw.length <= TICKER_NOTE_MAX_LENGTH) {
+    return sanitizeTickerNoteText(raw);
+  }
+  return sanitizeTickerNoteText(
+    `${raw.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`,
+  );
+}
+
 export function PortfolioExposureCard({
   rows,
   idleCashUsd,
@@ -485,9 +554,13 @@ export function PortfolioExposureCard({
   );
   const [savedPng, setSavedPng] = useState<boolean>(false);
   const [copiedBrief, setCopiedBrief] = useState<boolean>(false);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
+    null,
+  );
 
   const savedTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const savedNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -501,6 +574,10 @@ export function PortfolioExposureCard({
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
+      }
+      if (savedNoteTimerRef.current !== null) {
+        window.clearTimeout(savedNoteTimerRef.current);
+        savedNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -538,6 +615,12 @@ export function PortfolioExposureCard({
   const visibleHoldings = effectiveOverCapOnly
     ? exposure.overCapHoldings
     : exposure.rankedHoldings;
+  // Scoped confirmation key so changing top holding or cap auto-resets without useEffect setState.
+  const noteScopeKey = exposure.maxHolding
+    ? `${exposure.maxHolding.ticker}:${exposure.singleStockCapPct}`
+    : null;
+  const isNoteSaved =
+    noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
 
   function formatBucketMoney(
     value: number,
@@ -564,6 +647,30 @@ export function PortfolioExposureCard({
   function handleTogglePinBucket(bucket: ExposureBucketKey) {
     setPinnedBucket((prev) => (prev === bucket ? null : bucket));
     playDeskSound("tick");
+  }
+
+  function handleSaveExposureNote() {
+    if (!exposure.maxHolding || !noteScopeKey) return;
+    const summary = buildPortfolioExposureNoteSummary(exposure);
+    if (!summary) return;
+
+    const saved = saveTickerNote(exposure.maxHolding.ticker, summary);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    const capturedScopeKey = noteScopeKey;
+    setSavedNoteScopeKey(capturedScopeKey);
+    if (savedNoteTimerRef.current !== null) {
+      window.clearTimeout(savedNoteTimerRef.current);
+    }
+    savedNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((prev) =>
+          prev === capturedScopeKey ? null : prev,
+        );
+      }
+      savedNoteTimerRef.current = null;
+    }, 2000);
   }
 
   async function handleCopyExposureBrief() {
@@ -826,6 +933,52 @@ export function PortfolioExposureCard({
               </>
             )}
           </button>
+
+          {exposure.maxHolding && (
+            <button
+              type="button"
+              data-testid="exposure-save-note-btn"
+              data-saved={isNoteSaved ? "true" : "false"}
+              onClick={handleSaveExposureNote}
+              title={
+                isNoteSaved
+                  ? `Saved ${exposure.maxHolding.ticker} exposure summary to private ticker note`
+                  : `Save privacy-safe ${exposure.maxHolding.ticker} exposure summary to private ticker note`
+              }
+              aria-label={
+                isNoteSaved
+                  ? `Saved ${exposure.maxHolding.ticker} exposure summary to private ticker note`
+                  : `Save ${exposure.maxHolding.ticker} exposure summary to private ticker note`
+              }
+              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                isNoteSaved
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {isNoteSaved ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save Note</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
