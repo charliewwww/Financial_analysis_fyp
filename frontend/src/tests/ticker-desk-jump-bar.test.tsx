@@ -18,7 +18,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TickerDeskJumpBar } from "@/components/TickerDeskJumpBar";
+import {
+  resolveNextCycledTicker,
+  TickerDeskJumpBar,
+} from "@/components/TickerDeskJumpBar";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import * as deskAudio from "@/lib/desk-audio";
@@ -28,6 +31,10 @@ import {
   upsertSingleLevelAlert,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
 import {
   clearPortfolioState,
   removePortfolioHolding,
@@ -201,6 +208,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   clearPortfolioState();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   mockPush.mockReset();
   const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
     await import("@/components/TickerBoard");
@@ -214,6 +222,7 @@ afterEach(() => {
   vi.clearAllMocks();
   clearPortfolioState();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   window.localStorage.clear();
   document.body.style.overflow = "";
   Object.defineProperty(window, "IntersectionObserver", {
@@ -828,6 +837,228 @@ describe("TickerDeskJumpBar live In Book holding pill and Armed Alerts counter b
     expect(sectionsRow.className).toContain("min-w-0");
     expect(sectionsRow.className).toContain("max-w-full");
     expect(sectionsRow.className).toContain("flex-wrap");
+  });
+});
+
+// ── 1C. Cycle 128A: Pure resolveNextCycledTicker & 1-Click Stock Cycler ──────
+
+describe("resolveNextCycledTicker", () => {
+  it("returns null for an empty list, whitespace-only list, or when only the current ticker is present (including HKEX variants)", () => {
+    expect(resolveNextCycledTicker("NVDA", [])).toBeNull();
+    expect(resolveNextCycledTicker("NVDA", ["", "   "])).toBeNull();
+    expect(resolveNextCycledTicker("NVDA", ["NVDA"])).toBeNull();
+    expect(resolveNextCycledTicker("nvda", [" NVDA ", "nvda"])).toBeNull();
+    expect(
+      resolveNextCycledTicker("0700.HK", ["700.HK", "700", "00700.HK"]),
+    ).toBeNull();
+  });
+
+  it("cycles sequentially through owned tickers and wraps around from the last ticker to the first", () => {
+    const holdings = ["NVDA", "MSFT", "0700.HK"] as const;
+
+    expect(resolveNextCycledTicker("NVDA", holdings)).toEqual({
+      nextTicker: "MSFT",
+      currentIndex: 1,
+      total: 3,
+    });
+    expect(resolveNextCycledTicker("MSFT", holdings)).toEqual({
+      nextTicker: "0700.HK",
+      currentIndex: 2,
+      total: 3,
+    });
+    expect(resolveNextCycledTicker("0700.HK", holdings)).toEqual({
+      nextTicker: "NVDA",
+      currentIndex: 3,
+      total: 3,
+    });
+  });
+
+  it("jumps to the first unique ticker with currentIndex 0 when currentTicker is not in the list", () => {
+    expect(resolveNextCycledTicker("AAPL", ["NVDA", "MSFT"])).toEqual({
+      nextTicker: "NVDA",
+      currentIndex: 0,
+      total: 2,
+    });
+    expect(resolveNextCycledTicker("AAPL", ["700.HK"])).toEqual({
+      nextTicker: "0700.HK",
+      currentIndex: 0,
+      total: 1,
+    });
+  });
+
+  it("canonically deduplicates HKEX variants (700.HK <-> 0700.HK) and case/whitespace duplicates while preserving first-seen order", () => {
+    const mixed = ["700.HK", "0700.HK", " nvda ", "00700.HK", "NVDA", "5.HK"];
+
+    expect(resolveNextCycledTicker("700.HK", mixed)).toEqual({
+      nextTicker: "NVDA",
+      currentIndex: 1,
+      total: 3,
+    });
+    expect(resolveNextCycledTicker("NVDA", mixed)).toEqual({
+      nextTicker: "0005.HK",
+      currentIndex: 2,
+      total: 3,
+    });
+    expect(resolveNextCycledTicker("0005.HK", mixed)).toEqual({
+      nextTicker: "0700.HK",
+      currentIndex: 3,
+      total: 3,
+    });
+  });
+});
+
+describe("TickerDeskJumpBar 1-click portfolio and pinned stock cycler", () => {
+  it("renders jumpbar-next-held-link with exact href, (idx/total) progress counter, and wrap-around when viewing owned holdings", () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 130 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 8, avgCost: 420 });
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+
+    const { rerender } = render(<TickerDeskJumpBar ticker="NVDA" />);
+    const link1 = screen.getByTestId("jumpbar-next-held-link");
+    expect(link1.tagName).toBe("A");
+    expect(link1).toHaveAttribute("href", "/tickers?ticker=MSFT");
+    expect(link1).toHaveTextContent("Next Held: MSFT (1/3)");
+    expect(link1.querySelector("svg")).not.toBeNull();
+    expect(
+      screen.queryByTestId("jumpbar-next-pinned-link"),
+    ).not.toBeInTheDocument();
+
+    // Viewing last holding (canonical HKEX) wraps around to first holding
+    rerender(<TickerDeskJumpBar ticker="0700.HK" />);
+    const link3 = screen.getByTestId("jumpbar-next-held-link");
+    expect(link3).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(link3).toHaveTextContent("Next Held: NVDA (3/3)");
+  });
+
+  it("omits (idx/total) counter when viewing an unowned stock and links directly to the first holding", () => {
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 300,
+      avgCost: 355,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 410 });
+
+    render(<TickerDeskJumpBar ticker="AAPL" />);
+    const link = screen.getByTestId("jumpbar-next-held-link");
+    expect(link).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(link).toHaveTextContent("Next Held: 0700.HK");
+    expect(link.textContent).not.toContain("(");
+  });
+
+  it("hides both cycler links when current ticker is the sole holding (including HKEX alias) and no other pins exist", () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+
+    render(<TickerDeskJumpBar ticker="700.HK" />);
+    expect(
+      screen.queryByTestId("jumpbar-next-held-link"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("jumpbar-next-pinned-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("plays tick audio when clicking jumpbar-next-held-link or jumpbar-next-pinned-link", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 10, avgCost: 135 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 5, avgCost: 425 });
+
+    const { rerender } = render(<TickerDeskJumpBar ticker="NVDA" />);
+    fireEvent.click(screen.getByTestId("jumpbar-next-held-link"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    soundSpy.mockClear();
+    act(() => {
+      clearPortfolioState();
+      togglePinnedTicker("9988.HK");
+      togglePinnedTicker("NVDA");
+    });
+
+    rerender(<TickerDeskJumpBar ticker="NVDA" />);
+    fireEvent.click(screen.getByTestId("jumpbar-next-pinned-link"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+  });
+
+  it("falls back to jumpbar-next-pinned-link when no other holdings exist, showing (idx/total) when current ticker is pinned and omitting it when unpinned", () => {
+    // togglePinnedTicker prepends newest first -> ["MSFT", "9988.HK"]
+    togglePinnedTicker("9988.HK");
+    togglePinnedTicker("MSFT");
+
+    const { rerender } = render(<TickerDeskJumpBar ticker="MSFT" />);
+    const pinnedLink = screen.getByTestId("jumpbar-next-pinned-link");
+    expect(pinnedLink.tagName).toBe("A");
+    expect(pinnedLink).toHaveAttribute("href", "/tickers?ticker=9988.HK");
+    expect(pinnedLink).toHaveTextContent("Next Pin: 9988.HK (1/2)");
+    expect(pinnedLink.querySelector("svg")).not.toBeNull();
+    expect(
+      screen.queryByTestId("jumpbar-next-held-link"),
+    ).not.toBeInTheDocument();
+
+    // Wrap-around on last pinned ticker
+    rerender(<TickerDeskJumpBar ticker="9988.HK" />);
+    expect(screen.getByTestId("jumpbar-next-pinned-link")).toHaveTextContent(
+      "Next Pin: MSFT (2/2)",
+    );
+
+    // Viewing an unpinned stock omits (idx/total) and jumps to first pin
+    rerender(<TickerDeskJumpBar ticker="NVDA" />);
+    const unpinnedLink = screen.getByTestId("jumpbar-next-pinned-link");
+    expect(unpinnedLink).toHaveAttribute("href", "/tickers?ticker=MSFT");
+    expect(unpinnedLink).toHaveTextContent("Next Pin: MSFT");
+    expect(unpinnedLink.textContent).not.toContain("(");
+  });
+
+  it("prioritizes Next Held over Next Pin when both exist and enforces solid non-glass editorial styling with mobile-safe classes", () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 20, avgCost: 132 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 12, avgCost: 418 });
+    togglePinnedTicker("AAPL");
+    togglePinnedTicker("NVDA");
+
+    render(<TickerDeskJumpBar ticker="NVDA" onOpenBuyCheck={vi.fn()} />);
+
+    const bar = screen.getByTestId("ticker-desk-jump-bar");
+    const sectionsRow = screen.getByTestId("jump-bar-sections-row");
+    const heldLink = within(sectionsRow).getByTestId("jumpbar-next-held-link");
+
+    expect(heldLink).toHaveTextContent("Next Held: MSFT (1/2)");
+    expect(heldLink).toHaveAttribute("href", "/tickers?ticker=MSFT");
+    expect(
+      screen.queryByTestId("jumpbar-next-pinned-link"),
+    ).not.toBeInTheDocument();
+
+    // Solid non-glass editorial palette + print hide + mobile-safe classes
+    expect(heldLink.className).toContain("al-print-hide");
+    expect(heldLink.className).toContain("print:hidden");
+    expect(heldLink.className).toContain("bg-slate-50");
+    expect(heldLink.className).toContain("dark:bg-[#0f172a]");
+    expect(heldLink.className).toContain("border-slate-200");
+    expect(heldLink.className).toContain("dark:border-slate-700");
+    expect(heldLink.className).toContain("min-w-0");
+    expect(heldLink.className).toContain("max-w-full");
+    expect(heldLink.className).toContain("whitespace-nowrap");
+    expect(heldLink.className).toContain("tabular-nums");
+    expect(heldLink.className).not.toContain("al-glass");
+    expect(heldLink.className).not.toContain("backdrop-blur");
+    expect(heldLink.className).not.toContain("al-chip-btn");
+
+    // Zero .al-glass / backdrop-blur / nested interactive elements across the entire bar
+    expect(bar.innerHTML).not.toContain("al-glass");
+    expect(bar.innerHTML).not.toContain("backdrop-blur");
+    expect(bar.querySelectorAll("a a")).toHaveLength(0);
+    expect(bar.querySelectorAll("a button")).toHaveLength(0);
+    expect(bar.querySelectorAll("button a")).toHaveLength(0);
+    expect(bar.querySelectorAll("button button")).toHaveLength(0);
   });
 });
 

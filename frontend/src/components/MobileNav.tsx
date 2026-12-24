@@ -4,7 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, Copy, Menu, Volume2, VolumeX, X } from "lucide-react";
+import { Bell, Copy, Menu, Search, Volume2, VolumeX, X } from "lucide-react";
 
 import {
   HUB_NAV_LINKS,
@@ -31,8 +31,15 @@ import {
   evaluateLevelAlerts,
   removeLevelAlert,
   useLevelAlerts,
+  type LevelAlertsEvaluation,
 } from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+
+type AlertMarketFilter = "all" | "hk" | "us";
+
+function isHkAlertTicker(ticker: string): boolean {
+  return ticker.trim().toUpperCase().endsWith(".HK");
+}
 
 function copyWithFocusedTextareaFallback(text: string): boolean {
   if (typeof document === "undefined" || !text) return false;
@@ -72,9 +79,16 @@ export function MobileNav() {
     () => new Map(),
   );
   const [alertsCopied, setAlertsCopied] = React.useState(false);
+  const [marketFilter, setMarketFilter] =
+    React.useState<AlertMarketFilter>("all");
   const copyAlertsTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
   const open = openedPath === pathname;
+
+  const closeDrawer = React.useCallback(() => {
+    setOpenedPath(null);
+    setMarketFilter("all");
+  }, []);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -97,6 +111,23 @@ export function MobileNav() {
       playDeskSound("tick");
     }
   }, []);
+
+  const handleOpenSearch = React.useCallback(() => {
+    playDeskSound("tick");
+    closeDrawer();
+    if (typeof document !== "undefined") {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "k",
+          ctrlKey: true,
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  }, [closeDrawer]);
+
   const portfolioBadgeLabel =
     portfolioHoldingsCount > 99 ? "99+" : String(portfolioHoldingsCount);
   const evaluatedAlerts = React.useMemo(
@@ -104,14 +135,46 @@ export function MobileNav() {
     [alerts, spotByTicker],
   );
   const alertMarketsKey = React.useMemo(() => {
-    const hasHk = alerts.some((rule) =>
-      rule.ticker.trim().toUpperCase().endsWith(".HK"),
-    );
-    const hasUs = alerts.some(
-      (rule) => !rule.ticker.trim().toUpperCase().endsWith(".HK"),
-    );
+    const hasHk = alerts.some((rule) => isHkAlertTicker(rule.ticker));
+    const hasUs = alerts.some((rule) => !isHkAlertTicker(rule.ticker));
     return `${hasUs ? "us" : ""}:${hasHk ? "hk" : ""}`;
   }, [alerts]);
+  const { hkAlertCount, usAlertCount } = React.useMemo(() => {
+    let hk = 0;
+    let us = 0;
+    for (const item of evaluatedAlerts.items) {
+      if (isHkAlertTicker(item.ticker)) {
+        hk += 1;
+      } else {
+        us += 1;
+      }
+    }
+    return { hkAlertCount: hk, usAlertCount: us };
+  }, [evaluatedAlerts.items]);
+  const showMarketFilter = hkAlertCount > 0 && usAlertCount > 0;
+  const effectiveMarketFilter: AlertMarketFilter = showMarketFilter
+    ? marketFilter
+    : "all";
+  const marketScopedAlerts = React.useMemo<LevelAlertsEvaluation>(() => {
+    if (effectiveMarketFilter === "all") return evaluatedAlerts;
+    const items = evaluatedAlerts.items.filter((item) =>
+      effectiveMarketFilter === "hk"
+        ? isHkAlertTicker(item.ticker)
+        : !isHkAlertTicker(item.ticker),
+    );
+    let triggeredCount = 0;
+    let approachingCount = 0;
+    for (const item of items) {
+      if (item.status === "triggered") triggeredCount += 1;
+      else if (item.status === "approaching") approachingCount += 1;
+    }
+    return {
+      items,
+      triggeredCount,
+      approachingCount,
+      totalCount: items.length,
+    };
+  }, [evaluatedAlerts, effectiveMarketFilter]);
   const badgeCountLabel =
     evaluatedAlerts.totalCount > 9 ? "9+" : String(evaluatedAlerts.totalCount);
   const alertsSummaryText =
@@ -125,9 +188,24 @@ export function MobileNav() {
     ? `/tickers?ticker=${encodeURIComponent(primaryAlertTicker)}#trade-discipline-planner`
     : "/tickers#trade-discipline-planner";
 
+  const handleSelectMarketFilter = React.useCallback(
+    (next: AlertMarketFilter) => {
+      setMarketFilter(next);
+      if (next !== effectiveMarketFilter) {
+        setAlertsCopied(false);
+        if (copyAlertsTimerRef.current != null) {
+          window.clearTimeout(copyAlertsTimerRef.current);
+          copyAlertsTimerRef.current = null;
+        }
+        playDeskSound("tick");
+      }
+    },
+    [effectiveMarketFilter],
+  );
+
   const handleCopyAlerts = React.useCallback(async () => {
-    if (alerts.length === 0) return;
-    const markdown = buildLevelAlertsChecklistMarkdown(evaluatedAlerts);
+    if (marketScopedAlerts.items.length === 0) return;
+    const markdown = buildLevelAlertsChecklistMarkdown(marketScopedAlerts);
     if (!markdown) return;
 
     let copied = false;
@@ -152,15 +230,28 @@ export function MobileNav() {
       }
       copyAlertsTimerRef.current = null;
     }, 2000);
-  }, [alerts.length, evaluatedAlerts]);
+  }, [marketScopedAlerts]);
 
   const handleClearTriggeredAlerts = React.useCallback(() => {
     const triggered = evaluatedAlerts.items.filter(
       (alert) => alert.status === "triggered",
     );
     if (triggered.length === 0) return;
+    const triggeredIds = new Set(triggered.map((alert) => alert.id));
     for (const alert of triggered) {
       removeLevelAlert(alert.id);
+    }
+    const remaining = evaluatedAlerts.items.filter(
+      (alert) => !triggeredIds.has(alert.id),
+    );
+    const remainingHasHk = remaining.some((alert) =>
+      isHkAlertTicker(alert.ticker),
+    );
+    const remainingHasUs = remaining.some(
+      (alert) => !isHkAlertTicker(alert.ticker),
+    );
+    if (!remainingHasHk || !remainingHasUs) {
+      setMarketFilter("all");
     }
     setAlertsCopied(false);
     if (copyAlertsTimerRef.current != null) {
@@ -169,10 +260,44 @@ export function MobileNav() {
     }
   }, [evaluatedAlerts.items]);
 
+  const handleDismissAlert = React.useCallback(
+    (alertId: string) => {
+      removeLevelAlert(alertId);
+      const remaining = evaluatedAlerts.items.filter(
+        (item) => item.id !== alertId,
+      );
+      const remainingHasHk = remaining.some((item) =>
+        isHkAlertTicker(item.ticker),
+      );
+      const remainingHasUs = remaining.some(
+        (item) => !isHkAlertTicker(item.ticker),
+      );
+      if (!remainingHasHk || !remainingHasUs) {
+        setMarketFilter("all");
+      }
+      setAlertsCopied(false);
+      if (copyAlertsTimerRef.current != null) {
+        window.clearTimeout(copyAlertsTimerRef.current);
+        copyAlertsTimerRef.current = null;
+      }
+    },
+    [evaluatedAlerts.items],
+  );
+
+  const handleClearAllAlerts = React.useCallback(() => {
+    clearAllLevelAlerts();
+    setMarketFilter("all");
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+  }, []);
+
   React.useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpenedPath(null);
+      if (e.key === "Escape") closeDrawer();
     }
     document.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
@@ -181,7 +306,7 @@ export function MobileNav() {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [open]);
+  }, [open, closeDrawer]);
 
   // Lightweight guarded live-quote fetch ONLY when the mobile drawer is open AND alerts are armed.
   React.useEffect(() => {
@@ -236,7 +361,10 @@ export function MobileNav() {
             ? `Open navigation menu (${evaluatedAlerts.totalCount} price alert${evaluatedAlerts.totalCount === 1 ? "" : "s"} armed)`
             : "Open navigation menu"
         }
-        onClick={() => setOpenedPath(pathname)}
+        onClick={() => {
+          setMarketFilter("all");
+          setOpenedPath(pathname);
+        }}
         className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/70 transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:bg-muted/50 active:scale-95"
       >
         <Menu className="size-5" aria-hidden />
@@ -264,7 +392,7 @@ export function MobileNav() {
               type="button"
               aria-label="Close navigation menu"
               className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
-              onClick={() => setOpenedPath(null)}
+              onClick={closeDrawer}
             />
             <nav
               id="mobile-nav-drawer"
@@ -278,15 +406,37 @@ export function MobileNav() {
                 <button
                   type="button"
                   aria-label="Close navigation menu"
-                  onClick={() => setOpenedPath(null)}
+                  onClick={closeDrawer}
                   className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border transition-all hover:border-[var(--al-gold)]/50 hover:bg-muted/50 active:scale-95"
                 >
                   <X className="size-5" aria-hidden />
                 </button>
               </div>
 
-              {/* Live HKT Market Session Pulse & Opt-In Desk Audio Controls */}
+              {/* Quick Command Search, Live HKT Market Session Pulse & Opt-In Desk Audio Controls */}
               <div className="mb-2 flex min-w-0 flex-col gap-1.5 border-b border-slate-200 pb-3 dark:border-slate-700">
+                <button
+                  type="button"
+                  data-testid="mobile-nav-search-btn"
+                  title="Search stocks, notes, alerts (⌘K)"
+                  onClick={handleOpenSearch}
+                  className="flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.99] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Search
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden
+                    />
+                    <span className="truncate">Search stocks, notes, alerts…</span>
+                  </span>
+                  <kbd
+                    aria-hidden="true"
+                    className="shrink-0 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]"
+                  >
+                    ⌘K
+                  </kbd>
+                </button>
                 <MarketSessionPulseBar />
                 <button
                   type="button"
@@ -388,7 +538,7 @@ export function MobileNav() {
                       <Link
                         href="/portfolio"
                         data-testid="mobile-nav-alerts-portfolio-jump"
-                        onClick={() => setOpenedPath(null)}
+                        onClick={closeDrawer}
                         className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60"
                       >
                         Portfolio →
@@ -396,7 +546,7 @@ export function MobileNav() {
                       <Link
                         href={alertsTradePlanHref}
                         data-testid="mobile-nav-alerts-trade-plan-jump"
-                        onClick={() => setOpenedPath(null)}
+                        onClick={closeDrawer}
                         className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60"
                       >
                         Trade Plan →
@@ -419,7 +569,7 @@ export function MobileNav() {
                       href={item.href}
                       data-testid={item.mobileTestId}
                       aria-current={active ? "page" : undefined}
-                      onClick={() => setOpenedPath(null)}
+                      onClick={closeDrawer}
                       className={
                         active
                           ? "flex min-w-0 items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2.5 text-foreground shadow-2xs"
@@ -496,7 +646,13 @@ export function MobileNav() {
                             ? "Copied armed price level alerts"
                             : "Copy armed price level alerts"
                         }
-                        title="Copy broker-ready Markdown checklist of armed alerts"
+                        title={
+                          effectiveMarketFilter === "hk"
+                            ? "Copy HKEX armed alerts Markdown checklist"
+                            : effectiveMarketFilter === "us"
+                              ? "Copy US armed alerts Markdown checklist"
+                              : "Copy broker-ready Markdown checklist of armed alerts"
+                        }
                         onClick={() => void handleCopyAlerts()}
                         className="al-chip-btn shrink-0 whitespace-nowrap bg-slate-50 px-2 py-0.5 text-[11px] text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b]"
                         style={
@@ -533,14 +689,7 @@ export function MobileNav() {
                       <button
                         type="button"
                         data-testid="mobile-nav-alerts-clear-all"
-                        onClick={() => {
-                          clearAllLevelAlerts();
-                          setAlertsCopied(false);
-                          if (copyAlertsTimerRef.current != null) {
-                            window.clearTimeout(copyAlertsTimerRef.current);
-                            copyAlertsTimerRef.current = null;
-                          }
-                        }}
+                        onClick={handleClearAllAlerts}
                         className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-800"
                       >
                         Clear all
@@ -548,11 +697,58 @@ export function MobileNav() {
                     </div>
                   </div>
 
+                  {showMarketFilter ? (
+                    <div
+                      data-testid="mobile-nav-alerts-market-filter"
+                      role="group"
+                      aria-label="Filter alerts by market"
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1 px-1 pb-2"
+                    >
+                      {(
+                        [
+                          {
+                            id: "all",
+                            label: `All (${evaluatedAlerts.totalCount})`,
+                            testId: "mobile-nav-alerts-market-all",
+                          },
+                          {
+                            id: "hk",
+                            label: `HKEX (${hkAlertCount})`,
+                            testId: "mobile-nav-alerts-market-hk",
+                          },
+                          {
+                            id: "us",
+                            label: `US (${usAlertCount})`,
+                            testId: "mobile-nav-alerts-market-us",
+                          },
+                        ] as const
+                      ).map((chip) => {
+                        const isActive = effectiveMarketFilter === chip.id;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            data-testid={chip.testId}
+                            aria-pressed={isActive}
+                            onClick={() => handleSelectMarketFilter(chip.id)}
+                            className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                              isActive
+                                ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
                   <ul
                     aria-label="Armed price level alerts"
                     className="max-h-56 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 dark:divide-slate-700 dark:border-slate-700 dark:bg-[#1e293b]"
                   >
-                    {evaluatedAlerts.items.map((alert) => {
+                    {marketScopedAlerts.items.map((alert) => {
                       const statusMeta = alertStatusMeta(alert);
                       const kindLabel = alertKindLabel(alert.kind);
                       const dirSymbol = alert.direction === "below" ? "≤" : "≥";
@@ -566,7 +762,7 @@ export function MobileNav() {
                             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                               <Link
                                 href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
-                                onClick={() => setOpenedPath(null)}
+                                onClick={closeDrawer}
                                 className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
                               >
                                 {alert.ticker}
@@ -593,7 +789,7 @@ export function MobileNav() {
                                 data-testid={`mobile-nav-alert-plan-link-${alert.id}`}
                                 aria-label={`Open ${alert.ticker} Trade Plan`}
                                 title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
-                                onClick={() => setOpenedPath(null)}
+                                onClick={closeDrawer}
                                 className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                               >
                                 Plan →
@@ -613,7 +809,7 @@ export function MobileNav() {
                               type="button"
                               data-testid={`mobile-nav-alert-dismiss-${alert.id}`}
                               aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
-                              onClick={() => removeLevelAlert(alert.id)}
+                              onClick={() => handleDismissAlert(alert.id)}
                               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                             >
                               <X className="size-3.5" aria-hidden />
@@ -646,7 +842,7 @@ export function MobileNav() {
                         <Link
                           href={item.href}
                           aria-current={active ? "page" : undefined}
-                          onClick={() => setOpenedPath(null)}
+                          onClick={closeDrawer}
                           className={
                             active
                               ? "flex items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2 text-foreground shadow-2xs"

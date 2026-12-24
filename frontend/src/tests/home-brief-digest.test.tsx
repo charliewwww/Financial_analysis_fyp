@@ -26,6 +26,10 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
+import {
+  COMMUTE_REVIEWED_CHANGED_EVENT,
+  getCommuteReviewedStorageKey,
+} from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
@@ -36,6 +40,11 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
 import {
   clearPortfolioState,
   upsertPortfolioHolding,
@@ -252,6 +261,7 @@ beforeEach(() => {
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   clearPortfolioState();
   clearTickerNotes();
   clearTradeJournal();
@@ -265,6 +275,7 @@ afterEach(() => {
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   clearPortfolioState();
   clearTickerNotes();
   clearTradeJournal();
@@ -6059,5 +6070,507 @@ describe("Cycle 106 Track 106C — CommuteBriefPanel Personal In Book & Note Ove
     const checkBadge = within(nvdaRow).getByTestId("commute-reviewed-check");
     expect(checkBadge.textContent?.trim()).toBe("✓");
     expect(checkBadge.querySelector("svg")).toBeNull();
+  });
+});
+
+describe("Cycle 128 Track 128B — CommuteBriefPanel Unreviewed Triage Filter & 1-Click Row Pin Toggle", () => {
+  function buildTrack128BCards(): SignalCard[] {
+    return buildCrossMarketCards().map((card) => ({
+      ...card,
+      price_snapshot: [
+        {
+          ticker: card.ticker,
+          price: 100,
+          currency: card.ticker.endsWith(".HK") ? "HKD" : "USD",
+        },
+      ],
+      technical_snapshot: [
+        {
+          ticker: card.ticker,
+          current_price: 100,
+          support_level: 92,
+          resistance_level: 118,
+        },
+      ],
+    }));
+  }
+
+  it("hides commute-unreviewed-filter-btn at 0% and 100% reviewed and renders accurate Unreviewed (N) count when partially triaged", () => {
+    const cards = buildTrack128BCards();
+    const view = render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set()}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    expect(
+      within(panel).queryByTestId("commute-unreviewed-filter-btn"),
+    ).not.toBeInTheDocument();
+
+    // 2 of 6 rows reviewed -> Unreviewed (4) appears cleanly
+    view.rerender(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA", "0700.HK"])}
+      />,
+    );
+    const unreviewedBtn = within(panel).getByTestId(
+      "commute-unreviewed-filter-btn",
+    );
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (4)");
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(unreviewedBtn).toHaveAttribute("data-active", "false");
+    expect(unreviewedBtn).toHaveClass("print:hidden");
+    expect(unreviewedBtn.className).toContain("bg-white");
+    expect(unreviewedBtn.className).toContain("dark:bg-[#161e2e]");
+
+    // 6 of 6 rows reviewed (100%) -> Unreviewed filter disappears cleanly
+    view.rerender(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={
+          new Set(["NVDA", "MSFT", "LLY", "0700.HK", "9988.HK", "1299.HK"])
+        }
+      />,
+    );
+    expect(
+      within(panel).queryByTestId("commute-unreviewed-filter-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("toggles commute-unreviewed-filter-btn ON/OFF, filters out reviewed rows, applies brushed-gold active styling, and plays tick desk audio", () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    try {
+      const cards = buildTrack128BCards();
+      render(
+        <CommuteBriefPanel
+          cards={cards}
+          activeMarket="us"
+          reviewedTickers={new Set(["NVDA", "0700.HK"])}
+        />,
+      );
+
+      const panel = screen.getByTestId("commute-brief-panel");
+      const btn = within(panel).getByTestId("commute-unreviewed-filter-btn");
+      expect(btn).toHaveTextContent("Unreviewed (4)");
+
+      // Toggle ON -> filters out NVDA & 0700.HK, applies Light & Dark brushed-gold active pill classes, plays tick
+      fireEvent.click(btn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn).toHaveAttribute("aria-pressed", "true");
+      expect(btn).toHaveAttribute("data-active", "true");
+      expect(btn.className).toContain("border-[var(--al-gold)]");
+      expect(btn.className).toContain("bg-[#fef9eb]");
+      expect(btn.className).toContain("text-[#7c5a00]");
+      expect(btn.className).toContain("dark:bg-[#241d0c]");
+      expect(btn.className).toContain("dark:text-[#f5d57a]");
+
+      expect(
+        within(panel).queryByTestId("commute-row-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(panel).queryByTestId("commute-row-0700.HK"),
+      ).not.toBeInTheDocument();
+      expect(within(panel).getByTestId("commute-row-MSFT")).toBeInTheDocument();
+      expect(within(panel).getByTestId("commute-row-LLY")).toBeInTheDocument();
+      expect(
+        within(panel).getByTestId("commute-row-9988.HK"),
+      ).toBeInTheDocument();
+      expect(
+        within(panel).getByTestId("commute-row-1299.HK"),
+      ).toBeInTheDocument();
+
+      // Toggle OFF -> plays tick and restores reviewed rows cleanly
+      soundSpy.mockClear();
+      fireEvent.click(btn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+      expect(btn).toHaveAttribute("data-active", "false");
+      expect(within(panel).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+      expect(
+        within(panel).getByTestId("commute-row-0700.HK"),
+      ).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("composes commute-unreviewed-filter-btn cleanly with triage bucket tabs and My Book & Notes and offers clean recovery when a bucket is 100% reviewed", () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 12,
+      avgCost: 130,
+      currency: "USD",
+    });
+    saveTickerNote("1299.HK", "Track HKEX NBV momentum");
+
+    const cards = buildTrack128BCards();
+    render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA", "LLY"])}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    const triageGroup = within(panel).getByRole("group", {
+      name: /action triage buckets/i,
+    });
+
+    // Enable Unreviewed (4)
+    fireEvent.click(
+      within(panel).getByTestId("commute-unreviewed-filter-btn"),
+    );
+
+    // Compose with Action / Review -> hides reviewed NVDA (action) and LLY (watch); shows unreviewed Action rows
+    fireEvent.click(
+      within(triageGroup).getByRole("button", { name: /Action \/ Review/i }),
+    );
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-row-LLY"),
+    ).not.toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-MSFT")).toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-row-0700.HK"),
+    ).toBeInTheDocument();
+
+    // Compose with My Book & Notes -> NVDA is owned+reviewed (hidden), 1299.HK is noted+unreviewed (visible)
+    fireEvent.click(within(panel).getByTestId("commute-filter-personal"));
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-row-1299.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-row-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Compose with Watch Levels where the only Watch row (LLY) is reviewed -> calm empty state + Show Reviewed Too recovery
+    fireEvent.click(
+      within(triageGroup).getByRole("button", { name: /Watch Levels/i }),
+    );
+    expect(within(panel).getByTestId("commute-empty-state")).toHaveTextContent(
+      "All setups in this bucket have been reviewed today.",
+    );
+    fireEvent.click(
+      within(panel).getByTestId("commute-unreviewed-show-all-btn"),
+    );
+    expect(within(panel).getByTestId("commute-row-LLY")).toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-unreviewed-filter-btn"),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("recalculates Unreviewed (N) across US Only vs US + HKEX scopes and auto-resets cleanly when scope hits 100% reviewed", () => {
+    const cards = buildTrack128BCards();
+    render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA", "MSFT", "LLY"])}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    // Combined scope: 3 US reviewed, 3 HKEX unreviewed -> Unreviewed (3)
+    const btn = within(panel).getByTestId("commute-unreviewed-filter-btn");
+    expect(btn).toHaveTextContent("Unreviewed (3)");
+
+    fireEvent.click(btn);
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-row-0700.HK"),
+    ).toBeInTheDocument();
+
+    // Switch to US Only -> all 3 US rows are reviewed (100%) -> Unreviewed button disappears and all 3 US rows render
+    fireEvent.click(within(panel).getByTestId("commute-scope-active"));
+    expect(
+      within(panel).queryByTestId("commute-unreviewed-filter-btn"),
+    ).not.toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-MSFT")).toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-LLY")).toBeInTheDocument();
+  });
+
+  it("auto-resets commute-unreviewed-filter-btn cleanly when reviewed state clears to 0% or reaches 100% (both prop-driven and live Reset store flow)", () => {
+    const cards = buildTrack128BCards();
+    const view = render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA"])}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    fireEvent.click(
+      within(panel).getByTestId("commute-unreviewed-filter-btn"),
+    );
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Clearing reviewedTickers to 0% auto-resets derived filter & restores all 6 rows cleanly
+    view.rerender(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set()}
+      />,
+    );
+    expect(
+      within(panel).queryByTestId("commute-unreviewed-filter-btn"),
+    ).not.toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+
+    // Reaching 100% reviewed while filter active auto-resets & shows all 6 rows cleanly
+    view.rerender(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA"])}
+      />,
+    );
+    const btnAgain = within(panel).getByTestId("commute-unreviewed-filter-btn");
+    if (btnAgain.getAttribute("aria-pressed") !== "true") {
+      fireEvent.click(btnAgain);
+    }
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+
+    view.rerender(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={
+          new Set(["NVDA", "MSFT", "LLY", "0700.HK", "9988.HK", "1299.HK"])
+        }
+      />,
+    );
+    expect(
+      within(panel).queryByTestId("commute-unreviewed-filter-btn"),
+    ).not.toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    view.unmount();
+
+    // Live useCommuteReviewed store flow + Reset button
+    const storageKey = getCommuteReviewedStorageKey();
+    window.localStorage.setItem(storageKey, JSON.stringify(["NVDA"]));
+    window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+    const storePanel = screen.getByTestId("commute-brief-panel");
+    const storeUnreviewedBtn = within(storePanel).getByTestId(
+      "commute-unreviewed-filter-btn",
+    );
+    expect(storeUnreviewedBtn).toHaveTextContent("Unreviewed (5)");
+    fireEvent.click(storeUnreviewedBtn);
+    expect(
+      within(storePanel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+
+    const summary = within(storePanel).getByTestId("commute-reviewed-summary");
+    fireEvent.click(within(summary).getByRole("button", { name: "Reset" }));
+
+    expect(
+      within(storePanel).queryByTestId("commute-unreviewed-filter-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(storePanel).getByTestId("commute-row-NVDA"),
+    ).toBeInTheDocument();
+
+    // After Reset, reviewing a new ticker starts with Unreviewed filter OFF
+    act(() => {
+      window.localStorage.setItem(storageKey, JSON.stringify(["MSFT"]));
+      window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+    });
+    expect(
+      within(storePanel).getByTestId("commute-unreviewed-filter-btn"),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("toggles US and HKEX rows into pinned-tickers-store via commute-row-pin-{ticker} with brushed-gold active styling, filled Star, aria-pressed, and tick sound", () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    try {
+      const cards = buildTrack128BCards();
+      render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+      const panel = screen.getByTestId("commute-brief-panel");
+      const nvdaPinBtn = within(panel).getByTestId("commute-row-pin-NVDA");
+      const hkPinBtn = within(panel).getByTestId("commute-row-pin-0700.HK");
+
+      // Initial unpinned state
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(nvdaPinBtn).toHaveAttribute("data-pinned", "false");
+      expect(nvdaPinBtn).toHaveAttribute("aria-label", "Pin NVDA");
+      expect(nvdaPinBtn).toHaveTextContent("Pin");
+      expect(nvdaPinBtn).toHaveClass("print:hidden");
+      expect(nvdaPinBtn.className).toContain("bg-white");
+      expect(nvdaPinBtn.className).toContain("dark:bg-[#161e2e]");
+      const nvdaStarBefore = nvdaPinBtn.querySelector("svg");
+      expect(nvdaStarBefore).not.toBeNull();
+      expect(nvdaStarBefore?.getAttribute("class") ?? "").not.toContain(
+        "fill-current",
+      );
+
+      // Pin NVDA (US)
+      fireEvent.click(nvdaPinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(nvdaPinBtn).toHaveAttribute("data-pinned", "true");
+      expect(nvdaPinBtn).toHaveAttribute("aria-label", "Unpin NVDA");
+      expect(nvdaPinBtn).toHaveTextContent("Pinned");
+      expect(nvdaPinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(nvdaPinBtn.className).toContain("bg-[#fef9eb]");
+      expect(nvdaPinBtn.className).toContain("text-[#7c5a00]");
+      expect(nvdaPinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(nvdaPinBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(
+        nvdaPinBtn.querySelector("svg")?.getAttribute("class") ?? "",
+      ).toContain("fill-current");
+
+      // Pin 0700.HK (HKEX)
+      soundSpy.mockClear();
+      fireEvent.click(hkPinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["0700.HK", "NVDA"]);
+      expect(hkPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(hkPinBtn).toHaveAttribute("data-pinned", "true");
+      expect(hkPinBtn).toHaveAttribute("aria-label", "Unpin 0700.HK");
+      expect(hkPinBtn).toHaveTextContent("Pinned");
+      expect(
+        hkPinBtn.querySelector("svg")?.getAttribute("class") ?? "",
+      ).toContain("fill-current");
+
+      // Unpin NVDA
+      soundSpy.mockClear();
+      fireEvent.click(nvdaPinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(nvdaPinBtn).toHaveAttribute("data-pinned", "false");
+      expect(nvdaPinBtn).toHaveAttribute("aria-label", "Pin NVDA");
+      expect(nvdaPinBtn).toHaveTextContent("Pin");
+      expect(
+        nvdaPinBtn.querySelector("svg")?.getAttribute("class") ?? "",
+      ).not.toContain("fill-current");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("syncs commute-row-pin-{ticker} live across external togglePinnedTicker and clearPinnedTickers updates including canonical HKEX codes", () => {
+    const cards = buildTrack128BCards();
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    const msftPinBtn = within(panel).getByTestId("commute-row-pin-MSFT");
+    const hkPinBtn = within(panel).getByTestId("commute-row-pin-0700.HK");
+
+    expect(msftPinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkPinBtn).toHaveAttribute("aria-pressed", "false");
+
+    // External store updates (including unpadded HKEX shorthand "700") reflect live
+    act(() => {
+      togglePinnedTicker("MSFT");
+      togglePinnedTicker("700");
+    });
+
+    expect(msftPinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(msftPinBtn).toHaveAttribute("data-pinned", "true");
+    expect(msftPinBtn).toHaveTextContent("Pinned");
+    expect(hkPinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hkPinBtn).toHaveAttribute("data-pinned", "true");
+    expect(hkPinBtn).toHaveTextContent("Pinned");
+
+    // Clicking Unpin on 0700.HK cleanly removes the canonical match ("700") from storage
+    fireEvent.click(hkPinBtn);
+    expect(readPinnedTickers()).toEqual(["MSFT"]);
+    expect(hkPinBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Clearing store reverts MSFT live
+    act(() => {
+      clearPinnedTickers();
+    });
+    expect(msftPinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(msftPinBtn).toHaveAttribute("data-pinned", "false");
+  });
+
+  it("clicks commute-row-pin-{ticker} without triggering nested link navigation or onQuickBrief and preserves zero nested interactive elements", () => {
+    const onQuickBrief = vi.fn();
+    const cards = buildTrack128BCards();
+    render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        onQuickBrief={onQuickBrief}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    const pinBtn = within(panel).getByTestId("commute-row-pin-NVDA");
+
+    fireEvent.click(pinBtn);
+    expect(readPinnedTickers()).toEqual(["NVDA"]);
+    expect(onQuickBrief).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Ensure button is never inside a link and contains no link
+    expect(pinBtn.closest("a")).toBeNull();
+    expect(panel.querySelectorAll("a button, button a")).toHaveLength(0);
+  });
+
+  it("enforces strict UI craft standards across Unreviewed filter and Pin controls (print:hidden, zero al-glass, zero backdrop-blur, zero duplicate checkmarks, mobile max-w-full safety)", () => {
+    const cards = buildTrack128BCards();
+    togglePinnedTicker("MSFT");
+    render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA"])}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    const unreviewedBtn = within(panel).getByTestId(
+      "commute-unreviewed-filter-btn",
+    );
+    fireEvent.click(unreviewedBtn);
+
+    const msftPinBtn = within(panel).getByTestId("commute-row-pin-MSFT");
+
+    // Print safety & responsive bounds
+    expect(unreviewedBtn).toHaveClass("print:hidden");
+    expect(unreviewedBtn).toHaveClass("al-print-hide");
+    expect(unreviewedBtn).toHaveClass("max-w-full");
+    expect(msftPinBtn).toHaveClass("print:hidden");
+    expect(msftPinBtn).toHaveClass("al-print-hide");
+    expect(msftPinBtn).toHaveClass("max-w-full");
+
+    // Zero .al-glass, zero backdrop-blur, zero .al-chip-btn on brushed-gold pills
+    expect(panel.innerHTML).not.toContain("al-glass");
+    expect(panel.innerHTML).not.toContain("backdrop-blur");
+    expect(unreviewedBtn.className).not.toContain("al-chip-btn");
+    expect(msftPinBtn.className).not.toContain("al-chip-btn");
   });
 });

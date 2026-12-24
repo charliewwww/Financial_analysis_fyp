@@ -4,6 +4,7 @@ import Link from "next/link";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import {
+  ArrowRight,
   BellRing,
   MessageSquareText,
   NotebookPen,
@@ -49,6 +50,55 @@ function normalizeDeskTickerKey(raw: string): string {
   }
   return normalized;
 }
+
+export interface NextCycledTickerResult {
+  nextTicker: string;
+  currentIndex: number;
+  total: number;
+}
+
+/**
+ * Resolves the next ticker in an ordered cycle (portfolio holdings or pinned tickers),
+ * canonically deduplicating US and HKEX variants via `normalizeDeskTickerKey`.
+ * Returns `null` when fewer than one symbol distinct from `currentTicker` exists.
+ */
+export function resolveNextCycledTicker(
+  currentTicker: string,
+  orderedTickers: readonly string[],
+): NextCycledTickerResult | null {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+
+  for (const raw of orderedTickers) {
+    const canonical = normalizeDeskTickerKey(raw);
+    if (!canonical || seen.has(canonical)) continue;
+    seen.add(canonical);
+    unique.push(canonical);
+  }
+
+  if (unique.length === 0) return null;
+
+  const currentKey = normalizeDeskTickerKey(currentTicker);
+  const idx = currentKey ? unique.indexOf(currentKey) : -1;
+
+  if (idx !== -1) {
+    if (unique.length < 2) return null;
+    return {
+      nextTicker: unique[(idx + 1) % unique.length],
+      currentIndex: idx + 1,
+      total: unique.length,
+    };
+  }
+
+  return {
+    nextTicker: unique[0],
+    currentIndex: 0,
+    total: unique.length,
+  };
+}
+
+const CYCLER_PILL_CLASS =
+  "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full whitespace-nowrap items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]";
 
 const QUICK_NOTE_SNIPPETS = [
   "Wait for pullback",
@@ -195,6 +245,22 @@ export function TickerDeskJumpBar({
     }
     return count;
   }, [levelAlerts, canonicalTickerKey]);
+
+  const nextHeld = React.useMemo(
+    () =>
+      resolveNextCycledTicker(
+        normalizedTicker,
+        portfolioState.holdings
+          .filter((h) => Number.isFinite(h.shares) && h.shares > 0)
+          .map((h) => h.ticker),
+      ),
+    [normalizedTicker, portfolioState.holdings],
+  );
+
+  const nextPinned = React.useMemo(
+    () => resolveNextCycledTicker(normalizedTicker, pinnedTickers),
+    [normalizedTicker, pinnedTickers],
+  );
 
   const [openNoteForTicker, setOpenNoteForTicker] = React.useState<
     string | null
@@ -563,6 +629,54 @@ export function TickerDeskJumpBar({
                 {armedAlertCount} {armedAlertCount === 1 ? "Alert" : "Alerts"}
               </span>
             </button>
+          ) : null}
+
+          {nextHeld !== null ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(nextHeld.nextTicker)}`}
+              data-testid="jumpbar-next-held-link"
+              onClick={() => playDeskSound("tick")}
+              title={
+                nextHeld.currentIndex > 0
+                  ? `Cycle to next held holding ${nextHeld.nextTicker} (${nextHeld.currentIndex}/${nextHeld.total})`
+                  : `Jump to held holding ${nextHeld.nextTicker}`
+              }
+              className={CYCLER_PILL_CLASS}
+            >
+              <span>{`Next Held: ${nextHeld.nextTicker}`}</span>
+              {nextHeld.currentIndex > 0 ? (
+                <>
+                  {" "}
+                  <span className="text-[var(--al-on-surface-muted)]">
+                    {`(${nextHeld.currentIndex}/${nextHeld.total})`}
+                  </span>
+                </>
+              ) : null}
+              <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
+            </Link>
+          ) : nextPinned !== null ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(nextPinned.nextTicker)}`}
+              data-testid="jumpbar-next-pinned-link"
+              onClick={() => playDeskSound("tick")}
+              title={
+                nextPinned.currentIndex > 0
+                  ? `Cycle to next pinned ticker ${nextPinned.nextTicker} (${nextPinned.currentIndex}/${nextPinned.total})`
+                  : `Jump to pinned ticker ${nextPinned.nextTicker}`
+              }
+              className={CYCLER_PILL_CLASS}
+            >
+              <span>{`Next Pin: ${nextPinned.nextTicker}`}</span>
+              {nextPinned.currentIndex > 0 ? (
+                <>
+                  {" "}
+                  <span className="text-[var(--al-on-surface-muted)]">
+                    {`(${nextPinned.currentIndex}/${nextPinned.total})`}
+                  </span>
+                </>
+              ) : null}
+              <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
+            </Link>
           ) : null}
 
           <div

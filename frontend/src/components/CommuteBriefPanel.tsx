@@ -44,6 +44,11 @@ import { playDeskSound } from "@/lib/desk-audio";
 import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
 import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   normalizePortfolioTicker,
   usePortfolioState,
   type PortfolioHolding,
@@ -2707,6 +2712,20 @@ function lookupRowNote(
   return null;
 }
 
+function canonicalPinnedTickerKey(ticker: string): string {
+  const sym = normalizePinnedTicker(ticker);
+  if (!sym) return "";
+  const hkMatch = sym.match(/^0*(\d{1,5})(?:\.HK)?$/);
+  if (hkMatch) {
+    const num = Number.parseInt(hkMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return sym;
+}
+
 export function CommuteBriefPanel({
   cards,
   activeMarket,
@@ -2719,6 +2738,7 @@ export function CommuteBriefPanel({
   now,
 }: CommuteBriefPanelProps) {
   const [activeFilter, setActiveFilter] = useState<TriageFilter>("all");
+  const [unreviewedOnly, setUnreviewedOnly] = useState(false);
   const [marketScope, setMarketScope] =
     useState<CommuteMarketScope>("combined");
   const [copied, setCopied] = useState(false);
@@ -2762,6 +2782,17 @@ export function CommuteBriefPanel({
   const journalEntries = useTradeJournal();
   const portfolioState = usePortfolioState();
   const tickerNotes = useTickerNotes();
+  const pinnedTickers = usePinnedTickers();
+  const pinnedByCanonicalKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const symbol of pinnedTickers) {
+      const canonical = canonicalPinnedTickerKey(symbol);
+      if (canonical && !map.has(canonical)) {
+        map.set(canonical, symbol);
+      }
+    }
+    return map;
+  }, [pinnedTickers]);
   const holdingsByTicker = useMemo(() => {
     const map = new Map<string, PortfolioHolding>();
     for (const holding of portfolioState.holdings) {
@@ -3394,7 +3425,31 @@ export function CommuteBriefPanel({
       ? "all"
       : activeFilter;
 
-  const visibleRows = useMemo(() => {
+  const normalizedReviewed = useMemo(() => {
+    const out = new Set<string>();
+    if (!effectiveReviewedTickers) return out;
+    for (const sym of effectiveReviewedTickers) {
+      const cleaned = sym.trim().toUpperCase();
+      if (cleaned) out.add(cleaned);
+    }
+    return out;
+  }, [effectiveReviewedTickers]);
+
+  const reviewedCount = useMemo(() => {
+    if (normalizedReviewed.size === 0 || rows.length === 0) return 0;
+    let count = 0;
+    for (const row of rows) {
+      if (normalizedReviewed.has(row.ticker)) count += 1;
+    }
+    return count;
+  }, [rows, normalizedReviewed]);
+
+  const unreviewedCount = Math.max(0, rows.length - reviewedCount);
+  const showUnreviewedFilter =
+    !isLoading && reviewedCount > 0 && unreviewedCount > 0;
+  const effectiveUnreviewedOnly = unreviewedOnly && showUnreviewedFilter;
+
+  const bucketFilteredRows = useMemo(() => {
     if (effectiveFilter === "all") return rows;
     if (effectiveFilter === "gaps") {
       return rows.filter(
@@ -3418,6 +3473,13 @@ export function CommuteBriefPanel({
     holdingsByTicker,
     notesByTicker,
   ]);
+
+  const visibleRows = useMemo(() => {
+    if (!effectiveUnreviewedOnly) return bucketFilteredRows;
+    return bucketFilteredRows.filter(
+      (row) => !normalizedReviewed.has(row.ticker),
+    );
+  }, [bucketFilteredRows, effectiveUnreviewedOnly, normalizedReviewed]);
 
   const visibleTickerQueue = useMemo(
     () => visibleRows.map((row) => row.ticker),
@@ -3456,40 +3518,24 @@ export function CommuteBriefPanel({
     eligibleAlertTargets.length > 0 &&
     armedEligibleCount === eligibleAlertTargets.length;
 
-  const normalizedReviewed = useMemo(() => {
-    const out = new Set<string>();
-    if (!effectiveReviewedTickers) return out;
-    for (const sym of effectiveReviewedTickers) {
-      const cleaned = sym.trim().toUpperCase();
-      if (cleaned) out.add(cleaned);
-    }
-    return out;
-  }, [effectiveReviewedTickers]);
-
-  const reviewedCount = useMemo(() => {
-    if (normalizedReviewed.size === 0 || rows.length === 0) return 0;
-    let count = 0;
-    for (const row of rows) {
-      if (normalizedReviewed.has(row.ticker)) count += 1;
-    }
-    return count;
-  }, [rows, normalizedReviewed]);
-
   const visibleReviewedCount = useMemo(() => {
-    if (normalizedReviewed.size === 0 || visibleRows.length === 0) return 0;
+    if (normalizedReviewed.size === 0 || bucketFilteredRows.length === 0) {
+      return 0;
+    }
     let count = 0;
-    for (const row of visibleRows) {
+    for (const row of bucketFilteredRows) {
       if (normalizedReviewed.has(row.ticker)) count += 1;
     }
     return count;
-  }, [visibleRows, normalizedReviewed]);
+  }, [bucketFilteredRows, normalizedReviewed]);
 
   const visibleReviewedPct =
-    visibleRows.length > 0
-      ? Math.round((visibleReviewedCount / visibleRows.length) * 100)
+    bucketFilteredRows.length > 0
+      ? Math.round((visibleReviewedCount / bucketFilteredRows.length) * 100)
       : 0;
   const isVisibleAllReviewed =
-    visibleRows.length > 0 && visibleReviewedCount >= visibleRows.length;
+    bucketFilteredRows.length > 0 &&
+    visibleReviewedCount >= bucketFilteredRows.length;
 
   const readinessSummary = useMemo(
     () =>
@@ -3598,7 +3644,7 @@ export function CommuteBriefPanel({
       : activeMarket === "hk"
         ? "Hong Kong (HKEX)"
         : "US Equities";
-  const printFilterLabel =
+  const basePrintFilterLabel =
     effectiveFilter === "all"
       ? null
       : effectiveFilter === "gaps"
@@ -3606,6 +3652,11 @@ export function CommuteBriefPanel({
         : effectiveFilter === "personal"
           ? PERSONAL_FILTER_META.label
           : TRIAGE_META[effectiveFilter].label;
+  const printFilterLabel = effectiveUnreviewedOnly
+    ? basePrintFilterLabel
+      ? `${basePrintFilterLabel} · Unreviewed`
+      : "Unreviewed"
+    : basePrintFilterLabel;
 
   function handlePrintSheet() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
@@ -3716,8 +3767,9 @@ export function CommuteBriefPanel({
       ignoreCount: counts.ignore,
       gapCount,
       reviewedCount:
-        visibleRows.length > 0 ? visibleReviewedCount : reviewedCount,
-      totalCount: visibleRows.length > 0 ? visibleRows.length : rows.length,
+        bucketFilteredRows.length > 0 ? visibleReviewedCount : reviewedCount,
+      totalCount:
+        bucketFilteredRows.length > 0 ? bucketFilteredRows.length : rows.length,
       rows: topSetupRows,
       now: exportDate,
     });
@@ -4503,6 +4555,34 @@ export function CommuteBriefPanel({
               </span>
             </button>
           ) : null}
+          {showUnreviewedFilter ? (
+            <button
+              type="button"
+              data-testid="commute-unreviewed-filter-btn"
+              data-active={effectiveUnreviewedOnly ? "true" : "false"}
+              aria-pressed={effectiveUnreviewedOnly}
+              title={
+                effectiveUnreviewedOnly
+                  ? "Showing unreviewed setups only — click to show reviewed setups too"
+                  : `Hide ${reviewedCount} reviewed ${reviewedCount === 1 ? "setup" : "setups"} and focus on ${unreviewedCount} unreviewed`
+              }
+              onClick={() => {
+                playDeskSound("tick");
+                setUnreviewedOnly(!effectiveUnreviewedOnly);
+              }}
+              className={cn(
+                "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                effectiveUnreviewedOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#1e293b] dark:hover:text-white",
+              )}
+            >
+              <span>Unreviewed</span>{" "}
+              <span className="font-mono text-[11px] tabular-nums">
+                ({unreviewedCount})
+              </span>
+            </button>
+          ) : null}
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
@@ -4526,7 +4606,10 @@ export function CommuteBriefPanel({
               {effectiveClearReviewed ? (
                 <button
                   type="button"
-                  onClick={effectiveClearReviewed}
+                  onClick={() => {
+                    setUnreviewedOnly(false);
+                    effectiveClearReviewed();
+                  }}
                   className="cursor-pointer font-sans text-[10px] font-semibold text-[var(--al-on-surface-muted)] underline decoration-[var(--al-outline)] underline-offset-2 transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                 >
                   Reset
@@ -4538,13 +4621,13 @@ export function CommuteBriefPanel({
       </div>
 
       {/* Ambient HKT Reviewed Triage Progress Hairline */}
-      {!isLoading && visibleRows.length > 0 ? (
+      {!isLoading && bucketFilteredRows.length > 0 ? (
         <div
           data-testid="commute-triage-progress"
           data-complete={isVisibleAllReviewed ? "true" : "false"}
           data-reviewed-count={visibleReviewedCount}
-          data-total-count={visibleRows.length}
-          aria-label={`Reviewed ${visibleReviewedCount} of ${visibleRows.length} visible setups`}
+          data-total-count={bucketFilteredRows.length}
+          aria-label={`Reviewed ${visibleReviewedCount} of ${bucketFilteredRows.length} visible setups`}
           className="al-print-hide border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 print:hidden sm:px-5"
         >
           <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] leading-4">
@@ -4564,7 +4647,7 @@ export function CommuteBriefPanel({
                     : undefined
                 }
               >
-                {`Reviewed ${visibleReviewedCount} / ${visibleRows.length} ${visibleRows.length === 1 ? "setup" : "setups"}`}
+                {`Reviewed ${visibleReviewedCount} / ${bucketFilteredRows.length} ${bucketFilteredRows.length === 1 ? "setup" : "setups"}`}
               </span>
             </span>
             <span
@@ -4585,7 +4668,7 @@ export function CommuteBriefPanel({
             role="progressbar"
             aria-label="Commute brief triage progress"
             aria-valuemin={0}
-            aria-valuemax={visibleRows.length}
+            aria-valuemax={bucketFilteredRows.length}
             aria-valuenow={visibleReviewedCount}
             className="mt-1.5 h-[2px] w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
           >
@@ -4739,7 +4822,7 @@ export function CommuteBriefPanel({
             {/* Desktop institutional tear-sheet column header */}
             <div
               aria-hidden="true"
-              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3"
+              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(120px,1.1fr)_88px_84px_56px_minmax(0,1.65fr)_252px] md:items-center md:gap-3 lg:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.8fr)_284px]"
             >
               <span>Stock</span>
               <span>Signal</span>
@@ -4758,6 +4841,11 @@ export function CommuteBriefPanel({
               {visibleRows.map((row, idx) => {
                 const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
                 const isReviewed = normalizedReviewed.has(row.ticker);
+                const matchedPinnedSymbol =
+                  pinnedByCanonicalKey.get(
+                    canonicalPinnedTickerKey(row.ticker),
+                  ) ?? null;
+                const isPinned = matchedPinnedSymbol !== null;
                 const rowHolding = lookupRowHolding(
                   row.ticker,
                   holdingsByTicker,
@@ -4791,7 +4879,7 @@ export function CommuteBriefPanel({
                     style={
                       { "--stagger-idx": staggerIdx } as CSSProperties
                     }
-                    className="al-print-block al-stagger-in grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
+                    className="al-print-block al-stagger-in grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(120px,1.1fr)_88px_84px_56px_minmax(0,1.65fr)_252px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)] lg:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.8fr)_284px]"
                   >
                     {/* Stock */}
                     <div className="min-w-0">
@@ -5042,7 +5130,45 @@ export function CommuteBriefPanel({
                     </div>
 
                     {/* Action */}
-                    <div className="al-print-hide col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 print:hidden md:col-span-1 md:flex-nowrap md:justify-end md:gap-1.5 md:border-t-0 md:pt-0">
+                    <div className="al-print-hide col-span-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 print:hidden md:col-span-1 md:justify-end md:gap-1.5 md:border-t-0 md:pt-0 lg:flex-nowrap">
+                      <button
+                        type="button"
+                        data-testid={`commute-row-pin-${row.ticker}`}
+                        aria-pressed={isPinned}
+                        data-pinned={isPinned ? "true" : "false"}
+                        aria-label={
+                          isPinned
+                            ? `Unpin ${row.ticker}`
+                            : `Pin ${row.ticker}`
+                        }
+                        title={
+                          isPinned
+                            ? `Unpin ${row.ticker} from Pinned Ideas`
+                            : `Pin ${row.ticker} to Pinned Ideas`
+                        }
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          togglePinnedTicker(
+                            matchedPinnedSymbol ?? row.ticker,
+                          );
+                          playDeskSound("tick");
+                        }}
+                        className={cn(
+                          "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                          isPinned
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#1e293b] dark:hover:text-white",
+                        )}
+                      >
+                        <Star
+                          className={cn(
+                            "size-3.5 shrink-0",
+                            isPinned && "fill-current",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span>{isPinned ? "Pinned" : "Pin"}</span>
+                      </button>
                       {onQuickBrief ? (
                         <button
                           type="button"
@@ -5103,19 +5229,33 @@ export function CommuteBriefPanel({
             className="flex min-w-0 max-w-full flex-col items-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]"
           >
             <p>
-              {effectiveFilter === "all"
-                ? marketScope === "active" && allRows.length > 0
-                  ? `No covered ${marketLabel} signals yet — switch to US + HKEX or refresh your watchlist.`
-                  : "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
-                : effectiveFilter === "gaps"
-                  ? marketScope === "active"
-                    ? `No ≥3.0% gap movers in ${marketLabel} right now.`
-                    : GAPS_FILTER_META.emptyCopy
-                  : effectiveFilter === "personal"
-                    ? PERSONAL_FILTER_META.emptyCopy
-                    : TRIAGE_META[effectiveFilter].emptyCopy}
+              {effectiveUnreviewedOnly
+                ? "All setups in this bucket have been reviewed today."
+                : effectiveFilter === "all"
+                  ? marketScope === "active" && allRows.length > 0
+                    ? `No covered ${marketLabel} signals yet — switch to US + HKEX or refresh your watchlist.`
+                    : "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
+                  : effectiveFilter === "gaps"
+                    ? marketScope === "active"
+                      ? `No ≥3.0% gap movers in ${marketLabel} right now.`
+                      : GAPS_FILTER_META.emptyCopy
+                    : effectiveFilter === "personal"
+                      ? PERSONAL_FILTER_META.emptyCopy
+                      : TRIAGE_META[effectiveFilter].emptyCopy}
             </p>
-            {effectiveFilter === "gaps" ? (
+            {effectiveUnreviewedOnly ? (
+              <button
+                type="button"
+                data-testid="commute-unreviewed-show-all-btn"
+                onClick={() => {
+                  playDeskSound("tick");
+                  setUnreviewedOnly(false);
+                }}
+                className="al-chip-btn max-w-full cursor-pointer whitespace-nowrap px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                Show Reviewed Too
+              </button>
+            ) : effectiveFilter === "gaps" ? (
               <button
                 type="button"
                 data-testid="commute-gaps-show-all-btn"
