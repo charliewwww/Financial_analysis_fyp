@@ -39,6 +39,7 @@ import {
 } from "@/lib/pinned-tickers-store";
 import {
   clearTickerNotes,
+  removeTickerNote,
   saveTickerNote,
 } from "@/lib/ticker-notes-store";
 import type { MarketSectorCatalogResponse } from "@/lib/api";
@@ -1021,5 +1022,561 @@ describe("ReportsPage Institutional Memo Library Upgrade", () => {
       "utf8",
     );
     expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+  });
+
+  it("hides reports-filter-noted when 0 noted reports match loaded sectors and shows accurate report counts across US/HKEX scopes", async () => {
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    await screen.findByTestId("report-row-brief-101-NVDA");
+
+    // 0 notes -> personal filter bar and Noted pill stay hidden
+    expect(
+      screen.queryByTestId("reports-filter-noted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("reports-personal-filters"),
+    ).not.toBeInTheDocument();
+
+    // Note on a ticker not covered by any loaded report -> still hidden
+    act(() => {
+      saveTickerNote("AAPL", "Unrelated note outside loaded report sectors.");
+    });
+    expect(
+      screen.queryByTestId("reports-filter-noted"),
+    ).not.toBeInTheDocument();
+
+    // Two notes in the SAME US report (NVDA + TSM -> Report 101 counted once) + lowercase bare HKEX ticker (700.hk -> 0700.HK in Report 201)
+    act(() => {
+      saveTickerNote("nvda", "CoWoS bottleneck easing through H2.");
+      saveTickerNote("TSM", "2nm yield ramp progressing on schedule.");
+      saveTickerNote("700.hk", "WeChat video ad monetization tailwind.");
+    });
+
+    const personalFilters = await screen.findByTestId(
+      "reports-personal-filters",
+    );
+    const notedBtn = within(personalFilters).getByTestId(
+      "reports-filter-noted",
+    );
+    expect(notedBtn).toHaveTextContent("Noted (1)");
+    expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(notedBtn).toHaveAttribute("data-active", "false");
+    expect(notedBtn.className).toContain("print:hidden");
+    expect(notedBtn.className).toContain("border-[var(--al-outline)]");
+    expect(notedBtn.className).toContain("bg-slate-50");
+    expect(notedBtn.className).toContain("text-slate-700");
+    expect(notedBtn.className).toContain("dark:bg-[#1e293b]");
+    expect(notedBtn.className).toContain("dark:text-slate-200");
+
+    // Switch to All scope -> counts both US Report 101 and HKEX Report 201
+    fireEvent.click(screen.getByTestId("reports-scope-all"));
+    await waitFor(() => {
+      expect(screen.getByTestId("reports-filter-noted")).toHaveTextContent(
+        "Noted (2)",
+      );
+    });
+
+    // Switch to HKEX scope -> matches 0700.HK via normalizeNoteTicker("700.hk")
+    fireEvent.click(screen.getByTestId("reports-scope-hk"));
+    await waitFor(() => {
+      expect(screen.getByTestId("reports-filter-noted")).toHaveTextContent(
+        "Noted (1)",
+      );
+    });
+  });
+
+  it("toggles reports-filter-noted with brushed-gold active styling, filters reports cleanly, plays desk tick, and syncs print masthead", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    saveTickerNote("NVDA", "Track gross margin cadence after Blackwell ramp.");
+
+    try {
+      const { default: ReportsPage } = await import("@/app/reports/page");
+      renderReportsPage(<ReportsPage />);
+
+      await screen.findByTestId("report-row-brief-101-NVDA");
+      const notedBtn = screen.getByTestId("reports-filter-noted");
+      expect(notedBtn).toHaveTextContent("Noted (1)");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(notedBtn).toHaveAttribute("data-active", "false");
+
+      // Activate Noted filter
+      soundSpy.mockClear();
+      fireEvent.click(notedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(notedBtn).toHaveAttribute("data-active", "true");
+      expect(notedBtn.className).toContain("border-[var(--al-gold)]");
+      expect(notedBtn.className).toContain("bg-[#fef9eb]");
+      expect(notedBtn.className).toContain("text-[#7c5a00]");
+      expect(notedBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(notedBtn.className).toContain("dark:text-[#f5d57a]");
+
+      expect(
+        screen.getByRole("link", { name: /AI & Semiconductors/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /Cloud & Software/i }),
+      ).not.toBeInTheDocument();
+
+      const masthead = screen.getByTestId("reports-print-masthead");
+      expect(masthead).toHaveTextContent("Noted");
+      expect(masthead).toHaveTextContent("Visible: 1 report");
+
+      // Toggle off -> restores full list
+      soundSpy.mockClear();
+      fireEvent.click(notedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(notedBtn).toHaveAttribute("data-active", "false");
+      expect(
+        screen.getByRole("link", { name: /Cloud & Software/i }),
+      ).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("composes reports-filter-noted with In Book, Pinned, validation, and search filters, and resets all filters via Reset Filters", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const api = await import("@/lib/api");
+
+    const mixedUsReports: ReportSummary[] = [
+      makeReport({
+        id: 101,
+        sector_id: "ai_semiconductors",
+        sector_name: "AI & Semiconductors",
+        validation_status: "PASSED",
+      }),
+      makeReport({
+        id: 102,
+        sector_id: "cloud_software",
+        sector_name: "Cloud & Software",
+        validation_status: "PASSED (1 warning)",
+      }),
+    ];
+
+    vi.mocked(api.fetchReports).mockResolvedValue({
+      items: mixedUsReports,
+      total: mixedUsReports.length,
+      page: 1,
+      page_size: 15,
+    });
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 130,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 5,
+      avgCost: 410,
+      currency: "USD",
+    });
+    togglePinnedTicker("MSFT");
+    saveTickerNote("NVDA", "Watch CoWoS supply allocation.");
+    saveTickerNote("MSFT", "Monitor Azure AI capacity guide.");
+
+    try {
+      const { default: ReportsPage } = await import("@/app/reports/page");
+      renderReportsPage(<ReportsPage />);
+
+      await screen.findByTestId("report-row-brief-101-NVDA");
+
+      const inBookBtn = screen.getByTestId("reports-filter-in-book");
+      const pinnedBtn = screen.getByTestId("reports-filter-pinned");
+      const notedBtn = screen.getByTestId("reports-filter-noted");
+
+      expect(inBookBtn).toHaveTextContent("In Book (2)");
+      expect(pinnedBtn).toHaveTextContent("★ Pinned (1)");
+      expect(notedBtn).toHaveTextContent("Noted (2)");
+
+      // Compose In Book + Noted -> both US reports remain
+      fireEvent.click(inBookBtn);
+      fireEvent.click(notedBtn);
+      expect(
+        screen.getByRole("link", { name: /AI & Semiconductors/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: /Cloud & Software/i }),
+      ).toBeInTheDocument();
+
+      // Add Pinned + Warnings + Search -> isolates Cloud & Software
+      fireEvent.click(pinnedBtn);
+      const validationGroup = screen.getByRole("group", {
+        name: /filter reports by validation status/i,
+      });
+      fireEvent.click(
+        within(validationGroup).getByRole("button", { name: /warnings/i }),
+      );
+      const searchInput = screen.getByPlaceholderText(
+        "Search archived memos by sector...",
+      );
+      fireEvent.change(searchInput, { target: { value: "Cloud" } });
+
+      expect(
+        screen.getByRole("link", { name: /Cloud & Software/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /AI & Semiconductors/i }),
+      ).not.toBeInTheDocument();
+
+      // Switch validation to Passed -> empty intersection with Reset Filters CTA
+      fireEvent.click(
+        within(validationGroup).getByRole("button", { name: /passed/i }),
+      );
+      expect(
+        screen.queryByRole("link", { name: /Cloud & Software/i }),
+      ).not.toBeInTheDocument();
+
+      const resetBtn = screen.getByTestId("reports-reset-filters-btn");
+      expect(resetBtn).toHaveTextContent("Reset Filters");
+
+      soundSpy.mockClear();
+      fireEvent.click(resetBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(searchInput).toHaveValue("");
+      expect(
+        screen.getByRole("link", { name: /AI & Semiconductors/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: /Cloud & Software/i }),
+      ).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("auto-clears effectiveNotedOnly cleanly when notes are removed or scope changes to 0 noted reports", async () => {
+    saveTickerNote("NVDA", "Hold core position into earnings.");
+
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    await screen.findByTestId("report-row-brief-101-NVDA");
+    const notedBtn = screen.getByTestId("reports-filter-noted");
+    fireEvent.click(notedBtn);
+
+    expect(notedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("link", { name: /AI & Semiconductors/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /Cloud & Software/i }),
+    ).not.toBeInTheDocument();
+
+    // Switching to HKEX (0 noted HK reports) auto-clears effectiveNotedOnly so HK report displays cleanly
+    fireEvent.click(screen.getByTestId("reports-scope-hk"));
+    expect(
+      await screen.findByRole("link", {
+        name: /HK Internet & Hang Seng TECH/i,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("reports-filter-noted"),
+    ).not.toBeInTheDocument();
+
+    // Switch back to US and remove the NVDA note live -> auto-clears Noted filter and restores all US reports
+    fireEvent.click(screen.getByTestId("reports-scope-us"));
+    await screen.findByTestId("reports-filter-noted");
+    expect(
+      screen.queryByRole("link", { name: /Cloud & Software/i }),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      removeTickerNote("NVDA");
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("reports-filter-noted"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("link", { name: /AI & Semiconductors/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Cloud & Software/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("dynamically updates Blitz Filtered (N) unique covered ticker count across overlapping reports and active filters", async () => {
+    const api = await import("@/lib/api");
+    const overlappingUsReports: ReportSummary[] = [
+      makeReport({
+        id: 101,
+        sector_id: "ai_semiconductors",
+        sector_name: "AI & Semiconductors",
+      }),
+      makeReport({
+        id: 103,
+        sector_id: "us_technology",
+        sector_name: "US Technology",
+      }),
+      makeReport({
+        id: 102,
+        sector_id: "cloud_software",
+        sector_name: "Cloud & Software",
+      }),
+    ];
+
+    vi.mocked(api.fetchReports).mockImplementation(async (params) => {
+      if (params?.market === "hk") {
+        return {
+          items: HK_REPORTS,
+          total: HK_REPORTS.length,
+          page: 1,
+          page_size: 15,
+        };
+      }
+      return {
+        items: overlappingUsReports,
+        total: overlappingUsReports.length,
+        page: 1,
+        page_size: 15,
+      };
+    });
+
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    await screen.findByTestId("report-row-brief-101-NVDA");
+    await screen.findByTestId("report-row-brief-103-NVDA");
+
+    // Report 101: [NVDA, INTC, TSM], Report 103: [NVDA, MSFT, AMD], Report 102: [MSFT]
+    // Unique ordered covered tickers = [NVDA, INTC, TSM, MSFT, AMD] -> 5 (deduplicating NVDA & MSFT!)
+    const blitzBtn = screen.getByTestId("reports-blitz-filtered-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz Filtered (5)");
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("border-[var(--al-gold)]");
+    expect(blitzBtn.className).toContain("bg-[#fef9eb]");
+    expect(blitzBtn.className).toContain("text-[#7c5a00]");
+    expect(blitzBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(blitzBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Narrow with Noted filter on MSFT (matches Report 103 [NVDA, MSFT, AMD] + Report 102 [MSFT] -> 3 unique)
+    act(() => {
+      saveTickerNote("MSFT", "Enterprise copilot seats expanding.");
+    });
+    fireEvent.click(await screen.findByTestId("reports-filter-noted"));
+    expect(screen.getByTestId("reports-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (3)",
+    );
+
+    // Narrow further with search "Cloud" -> matches only Report 102 [MSFT] -> 1 unique
+    const searchInput = screen.getByPlaceholderText(
+      "Search archived memos by sector...",
+    );
+    fireEvent.change(searchInput, { target: { value: "Cloud" } });
+    expect(screen.getByTestId("reports-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (1)",
+    );
+
+    // Clear search and switch to HKEX -> matches Report 201 [0700.HK, 9988.HK] -> 2 unique
+    fireEvent.change(searchInput, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("reports-scope-hk"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("reports-blitz-filtered-btn"),
+      ).toHaveTextContent("Blitz Filtered (2)");
+    });
+  });
+
+  it("hides reports-blitz-filtered-btn when 0 covered tickers match filteredItems", async () => {
+    const api = await import("@/lib/api");
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    await screen.findByTestId("report-row-brief-101-NVDA");
+    expect(screen.getByTestId("reports-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (4)",
+    );
+
+    // 1. Search yielding 0 visible reports hides the Blitz Filtered button
+    const searchInput = screen.getByPlaceholderText(
+      "Search archived memos by sector...",
+    );
+    fireEvent.change(searchInput, { target: { value: "NoMatchingSector" } });
+    expect(
+      screen.queryByTestId("reports-blitz-filtered-btn"),
+    ).not.toBeInTheDocument();
+
+    // 2. Visible reports with zero live desk signal coverage also hide the Blitz Filtered button
+    cleanup();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    renderReportsPage(<ReportsPage />);
+    expect(
+      await screen.findByRole("link", { name: /AI & Semiconductors/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("reports-blitz-filtered-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("launches InstantThesisPulseModal on filteredCoveredTickers[0] with exact filtered tickerQueue, steps only through those tickers, and plays desk tick", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    saveTickerNote("NVDA", "US semiconductor leader.");
+    saveTickerNote("0700.HK", "HKEX internet bellwether.");
+
+    try {
+      const { default: ReportsPage } = await import("@/app/reports/page");
+      renderReportsPage(<ReportsPage />);
+
+      await screen.findByTestId("report-row-brief-101-NVDA");
+
+      // Switch to All scope and filter to Noted (2): Report 101 [NVDA, INTC, TSM] + Report 201 [0700.HK, 9988.HK] (excludes MSFT!)
+      fireEvent.click(screen.getByTestId("reports-scope-all"));
+      await screen.findByTestId("report-row-brief-201-0700.HK");
+      fireEvent.click(screen.getByTestId("reports-filter-noted"));
+
+      const blitzBtn = screen.getByTestId("reports-blitz-filtered-btn");
+      expect(blitzBtn).toHaveTextContent("Blitz Filtered (5)");
+
+      soundSpy.mockClear();
+      fireEvent.click(blitzBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      const expectedQueue = ["NVDA", "INTC", "TSM", "0700.HK", "9988.HK"];
+
+      for (let idx = 0; idx < expectedQueue.length; idx += 1) {
+        const ticker = expectedQueue[idx];
+        await waitFor(() => {
+          expect(
+            within(drawer).getByRole("heading", { name: ticker }),
+          ).toBeInTheDocument();
+        });
+        expect(
+          within(drawer).getByTestId("instant-brief-stepper-position"),
+        ).toHaveTextContent(`${idx + 1} / 5`);
+
+        fireEvent.keyDown(document, { key: "ArrowRight" });
+      }
+
+      // Wraps back to filteredCoveredTickers[0] (NVDA) without ever visiting MSFT
+      await waitFor(() => {
+        expect(
+          within(drawer).getByRole("heading", { name: "NVDA" }),
+        ).toBeInTheDocument();
+      });
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 5");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("snapshots the Blitz queue while open and resets cleanly on modal close or row-level 30s click", async () => {
+    saveTickerNote("NVDA", "Core AI compute holding.");
+
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    await screen.findByTestId("report-row-brief-101-NVDA");
+    fireEvent.click(screen.getByTestId("reports-filter-noted"));
+    expect(screen.getByTestId("reports-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (3)",
+    );
+
+    // Launch Blitz on the 3-ticker filtered snapshot [NVDA, INTC, TSM]
+    fireEvent.click(screen.getByTestId("reports-blitz-filtered-btn"));
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 3");
+
+    // Removing the note while modal is open widens underlying filteredItems to 4 tickers,
+    // but the active Blitz session remains locked to its 3-ticker snapshot
+    act(() => {
+      removeTickerNote("NVDA");
+    });
+    expect(screen.getByTestId("reports-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (4)",
+    );
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 3");
+
+    // Close modal -> resets snapshot queue cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("instant-brief-drawer"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Row-level 30s click now uses the live 4-ticker queue (starting at MSFT -> 4 / 4)
+    const msftPill = await screen.findByTestId("report-row-brief-102-MSFT");
+    fireEvent.click(msftPill);
+
+    const reopenedDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(reopenedDrawer).getByRole("heading", { name: "MSFT" }),
+    ).toBeInTheDocument();
+    expect(
+      within(reopenedDrawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("4 / 4");
+  });
+
+  it("enforces zero useEffect setState, zero backdrop-blur/.al-glass, print:hidden, and mobile-safe flex-wrap classes on Noted & Blitz Filtered controls", async () => {
+    const reportsModule = await import("@/app/reports/page");
+    expect(Object.keys(reportsModule)).toEqual(["default"]);
+
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../app/reports/page.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+
+    // Verify no useEffect block calls a React setState setter
+    const useEffectBlocks = source.match(/useEffect\s*\([\s\S]*?\}\s*,/g) ?? [];
+    for (const block of useEffectBlocks) {
+      expect(block).not.toMatch(/\bset[A-Z]\w*\s*\(/);
+    }
+
+    saveTickerNote("NVDA", "Mobile-safe toolbar check.");
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    const { container } = renderReportsPage(<ReportsPage />);
+
+    await screen.findByTestId("report-row-brief-101-NVDA");
+
+    const personalFilters = screen.getByTestId("reports-personal-filters");
+    expect(personalFilters.className).toContain("min-w-0");
+    expect(personalFilters.className).toContain("max-w-full");
+    expect(personalFilters.className).toContain("flex-wrap");
+    expect(personalFilters.className).toContain("print:hidden");
+
+    const notedBtn = screen.getByTestId("reports-filter-noted");
+    expect(notedBtn.className).toContain("print:hidden");
+    expect(notedBtn.className).toContain("max-w-full");
+    expect(notedBtn.className).toContain("shrink-0");
+    expect(notedBtn.className).not.toContain("al-glass");
+    expect(notedBtn.className).not.toContain("backdrop-blur");
+
+    const blitzBtn = screen.getByTestId("reports-blitz-filtered-btn");
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("max-w-full");
+    expect(blitzBtn.className).toContain("shrink-0");
+    expect(blitzBtn.className).not.toContain("al-glass");
+    expect(blitzBtn.className).not.toContain("backdrop-blur");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector('[class*="backdrop-blur"]')).toBeNull();
   });
 });

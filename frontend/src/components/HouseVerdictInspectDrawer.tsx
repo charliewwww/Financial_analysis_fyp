@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowLeftRight,
   Check,
   Copy,
   Gavel,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Scale,
   ShieldAlert,
+  Star,
   X,
 } from "lucide-react";
 
@@ -21,6 +23,16 @@ import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   saveTickerNote,
@@ -434,6 +446,49 @@ export function buildHouseVerdictNoteSummary(
   return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
 }
 
+function resolveComparePeerTicker(
+  normalizedTicker: string,
+  holdings: readonly PortfolioHolding[],
+  pinnedTickers: readonly string[],
+): string | null {
+  if (!normalizedTicker) return null;
+  const selfPortfolioKey = normalizePortfolioTicker(normalizedTicker);
+  const selfPinnedKey = normalizePinnedTicker(normalizedTicker);
+
+  for (const holding of holdings) {
+    if (
+      !(
+        typeof holding.shares === "number" &&
+        Number.isFinite(holding.shares) &&
+        holding.shares > 0
+      )
+    ) {
+      continue;
+    }
+    const candidate = normalizePortfolioTicker(holding.ticker);
+    if (
+      candidate &&
+      candidate !== selfPortfolioKey &&
+      candidate !== selfPinnedKey
+    ) {
+      return candidate;
+    }
+  }
+
+  for (const pinned of pinnedTickers) {
+    const candidate = normalizePinnedTicker(pinned);
+    if (
+      candidate &&
+      candidate !== selfPinnedKey &&
+      candidate !== selfPortfolioKey
+    ) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
 export function HouseVerdictInspectDrawer({
   ticker,
   verdictId = null,
@@ -441,12 +496,22 @@ export function HouseVerdictInspectDrawer({
   outcomeContext = null,
 }: HouseVerdictInspectDrawerProps) {
   const isClient = useIsClient();
+  const pinnedTickers = usePinnedTickers();
+  const portfolioState = usePortfolioState();
   const normalizedTicker = ticker ? ticker.trim().toUpperCase() : "";
   const resolvedVerdictId =
     typeof verdictId === "number" && Number.isFinite(verdictId)
       ? verdictId
       : null;
   const open = normalizedTicker.length > 0;
+  const isPinned =
+    Boolean(normalizedTicker) &&
+    pinnedTickers.includes(normalizePinnedTicker(normalizedTicker));
+  const comparePeerTicker = resolveComparePeerTicker(
+    normalizedTicker,
+    portfolioState.holdings,
+    pinnedTickers,
+  );
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
   const [savedNoteKey, setSavedNoteKey] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<number | null>(null);
@@ -587,6 +652,12 @@ export function HouseVerdictInspectDrawer({
     }, 1800);
   }
 
+  function handleTogglePin() {
+    if (!verdict || !normalizedTicker) return;
+    togglePinnedTicker(normalizedTicker);
+    playDeskSound("tick");
+  }
+
   function handleAskChat() {
     if (!normalizedTicker) return;
     openEvidenceChat({ ticker: normalizedTicker });
@@ -594,7 +665,7 @@ export function HouseVerdictInspectDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-sm dark:bg-black/65"
+      className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -1079,7 +1150,10 @@ export function HouseVerdictInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+        <div
+          data-testid="house-verdict-footer"
+          className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5"
+        >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1124,6 +1198,53 @@ export function HouseVerdictInspectDrawer({
               )}
               <span>{isSavedNote ? "Saved" : "Save to Note"}</span>
             </button>
+
+            <button
+              type="button"
+              data-testid="house-verdict-pin-btn"
+              aria-pressed={isPinned}
+              data-pinned={isPinned ? "true" : "false"}
+              onClick={handleTogglePin}
+              disabled={!verdict || !normalizedTicker}
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                isPinned &&
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {isPinned ? (
+                <Star
+                  className="size-3.5 shrink-0 fill-current"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Star
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{isPinned ? "Pinned" : "Pin"}</span>
+            </button>
+
+            {verdict && normalizedTicker && comparePeerTicker ? (
+              <Link
+                data-testid="house-verdict-compare-link"
+                href={`/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeerTicker)}`}
+                onClick={() => {
+                  playDeskSound("tick");
+                  onClose();
+                }}
+                className="al-chip-btn max-w-full whitespace-nowrap"
+              >
+                <ArrowLeftRight
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Compare vs {comparePeerTicker}</span>
+              </Link>
+            ) : null}
 
             <button
               type="button"

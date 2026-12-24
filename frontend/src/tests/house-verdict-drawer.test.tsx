@@ -35,6 +35,16 @@ import {
 } from "@/lib/chat-events";
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  clearPinnedTickers,
+  isTickerPinned,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
   clearTickerNotes,
   getTickerNote,
   TICKER_NOTE_MAX_LENGTH,
@@ -276,6 +286,8 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   clearTickerNotes();
+  clearPinnedTickers();
+  clearPortfolioState();
   document.body.style.overflow = "";
   mockedPathname = "/performance";
   globalThis.fetch = vi
@@ -286,6 +298,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearTickerNotes();
+  clearPinnedTickers();
+  clearPortfolioState();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   document.body.style.overflow = "";
@@ -794,6 +808,343 @@ describe("HouseVerdictInspectDrawer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("toggles US ticker Pin ↔ Pinned via house-verdict-pin-btn with aria-pressed, brushed-gold active classes, zero duplicate checkmarks, and playDeskSound('tick')", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const pinBtn = within(dialog).getByTestId("house-verdict-pin-btn");
+    expect(pinBtn).toBeEnabled();
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+    expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+    expect(pinBtn.querySelector("svg")?.getAttribute("class") ?? "").not.toContain(
+      "fill-current",
+    );
+    expect(isTickerPinned("NVDA")).toBe(false);
+
+    fireEvent.click(pinBtn);
+
+    expect(isTickerPinned("NVDA")).toBe(true);
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn.textContent).not.toContain("✓");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+    expect(pinBtn.className).toContain("bg-[#fef9eb]");
+    expect(pinBtn.className).toContain("text-[#7c5a00]");
+    expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(pinBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+      "fill-current",
+    );
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    fireEvent.click(pinBtn);
+
+    expect(isTickerPinned("NVDA")).toBe(false);
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+    expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+  });
+
+  it("normalizes HKEX .HK ticker when pinning from house-verdict-pin-btn", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict({ ticker: "0700.HK" }),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker=" 0700.hk "
+        verdictId={88}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const pinBtn = within(dialog).getByTestId("house-verdict-pin-btn");
+    fireEvent.click(pinBtn);
+
+    expect(readPinnedTickers()).toEqual(["0700.HK"]);
+    expect(isTickerPinned("0700.HK")).toBe(true);
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+  });
+
+  it("syncs house-verdict-pin-btn live when pinned-tickers-store updates externally", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const pinBtn = within(dialog).getByTestId("house-verdict-pin-btn");
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+    act(() => {
+      togglePinnedTicker("nvda");
+    });
+
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+
+    act(() => {
+      togglePinnedTicker("NVDA");
+    });
+
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+  });
+
+  it("disables house-verdict-pin-btn and hides house-verdict-compare-link when stored verdict fails to load", async () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+    });
+    vi.mocked(api.fetchStoredChiefVerdict).mockRejectedValue(
+      new Error("No stored house verdict found."),
+    );
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="MSFT"
+        verdictId={77}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-fallback");
+
+    expect(
+      within(dialog).getByTestId("house-verdict-pin-btn"),
+    ).toBeDisabled();
+    expect(
+      within(dialog).queryByTestId("house-verdict-compare-link"),
+    ).toBeNull();
+  });
+
+  it("hides house-verdict-compare-link when user has 0 personal peers", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    expect(
+      within(dialog).queryByTestId("house-verdict-compare-link"),
+    ).toBeNull();
+  });
+
+  it("hides house-verdict-compare-link when only normalizedTicker is held or pinned (no self-compare)", async () => {
+    upsertPortfolioHolding({
+      ticker: "nvda",
+      shares: 15,
+      avgCost: 136.5,
+    });
+    togglePinnedTicker("nvda");
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    expect(
+      within(dialog).queryByTestId("house-verdict-compare-link"),
+    ).toBeNull();
+    expect(
+      within(dialog).getByTestId("house-verdict-pin-btn"),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("prioritizes held portfolio peer over pinned peer, skips self-holding, and builds exact /tickers?ticker=NVDA&compare=0700.HK URL", async () => {
+    upsertPortfolioHolding({
+      ticker: "nvda",
+      shares: 15,
+      avgCost: 136.5,
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.hk",
+      shares: 200,
+      avgCost: 352,
+    });
+    togglePinnedTicker("MSFT");
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const compareLink = within(dialog).getByTestId("house-verdict-compare-link");
+    expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+    expect(compareLink.className).toContain("al-chip-btn");
+    expect(compareLink.className).toContain("max-w-full");
+    expect(compareLink.className).toContain("whitespace-nowrap");
+  });
+
+  it("falls back to pinned peer when no distinct portfolio holding exists, plays tick sound, and calls onClose on click", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 140,
+    });
+    togglePinnedTicker("0700.hk");
+    togglePinnedTicker("NVDA");
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const onClose = vi.fn();
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={onClose}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const compareLink = within(dialog).getByTestId("house-verdict-compare-link");
+    expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+
+    fireEvent.click(compareLink);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur across backdrop and drawer, and mobile-safe flex-wrap footer", async () => {
+    togglePinnedTicker("0700.HK");
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+
+    renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const backdrop = dialog.parentElement as HTMLElement;
+    expect(backdrop).not.toBeNull();
+    expect(backdrop.className).not.toContain("al-glass");
+    expect(backdrop.querySelector(".al-glass")).toBeNull();
+    expect(backdrop.outerHTML).not.toMatch(/backdrop-blur/);
+
+    const footer = within(dialog).getByTestId("house-verdict-footer");
+    expect(footer.className).toContain("min-w-0");
+    expect(footer.className).toContain("max-w-full");
+    expect(footer.className).toContain("flex-wrap");
+
+    const pinBtn = within(footer).getByTestId("house-verdict-pin-btn");
+    const compareLink = within(footer).getByTestId("house-verdict-compare-link");
+    expect(pinBtn.className).toContain("max-w-full");
+    expect(pinBtn.className).toContain("whitespace-nowrap");
+    expect(compareLink.className).toContain("max-w-full");
+    expect(compareLink.className).toContain("whitespace-nowrap");
   });
 });
 

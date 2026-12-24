@@ -929,7 +929,7 @@ function SignalQuickInspectDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end overflow-hidden bg-black/45 backdrop-blur-sm dark:bg-black/65"
+      className="fixed inset-0 z-50 flex justify-end overflow-hidden bg-black/45 dark:bg-black/65"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -1292,8 +1292,10 @@ export default function SignalsPage() {
   const [sortBy, setSortBy] = useState<SortMode>("newest");
   const [latestPerTicker, setLatestPerTicker] = useState(false);
   const [personalFilter, setPersonalFilter] = useState<PersonalFilter>("all");
+  const [unreviewedOnly, setUnreviewedOnly] = useState(false);
   const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(null);
+  const [blitzQueueOverride, setBlitzQueueOverride] = useState<string[] | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [copiedLedger, setCopiedLedger] = useState(false);
   const copyLedgerTimerRef = useRef<number | null>(null);
@@ -1341,6 +1343,15 @@ export default function SignalsPage() {
     }
     return map;
   }, [tickerNotes]);
+
+  const reviewedCanonicalSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const sym of reviewedTickers) {
+      const key = canonicalizeSignalTicker(sym);
+      if (key) set.add(key);
+    }
+    return set;
+  }, [reviewedTickers]);
 
   useEffect(() => {
     return () => {
@@ -1535,6 +1546,17 @@ export default function SignalsPage() {
     return count;
   }, [baseItems, notesByCanonicalTicker]);
 
+  const unreviewedSignalCount = useMemo(() => {
+    let count = 0;
+    for (const card of baseItems) {
+      const key = canonicalizeSignalTicker(card.ticker);
+      if (!key || !reviewedCanonicalSet.has(key)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [baseItems, reviewedCanonicalSet]);
+
   const effectivePersonalFilter: PersonalFilter =
     personalFilter === "in_book" && inBookCount === 0
       ? "all"
@@ -1544,39 +1566,49 @@ export default function SignalsPage() {
           ? "all"
           : personalFilter;
 
+  const effectiveUnreviewedOnly = unreviewedOnly && unreviewedSignalCount > 0;
+
   const displayedItems = useMemo(() => {
+    let items = baseItems;
     if (effectivePersonalFilter === "in_book") {
-      return baseItems.filter((card) => {
+      items = items.filter((card) => {
         const key = canonicalizeSignalTicker(card.ticker);
         return Boolean(key && holdingsByCanonicalTicker.has(key));
       });
-    }
-    if (effectivePersonalFilter === "pinned") {
-      return baseItems.filter((card) => {
+    } else if (effectivePersonalFilter === "pinned") {
+      items = items.filter((card) => {
         const key = canonicalizeSignalTicker(card.ticker);
         return Boolean(key && pinnedCanonicalSet.has(key));
       });
-    }
-    if (effectivePersonalFilter === "noted") {
-      return baseItems.filter((card) => {
+    } else if (effectivePersonalFilter === "noted") {
+      items = items.filter((card) => {
         const key = canonicalizeSignalTicker(card.ticker);
         return Boolean(key && notesByCanonicalTicker.has(key));
       });
     }
-    return baseItems;
+    if (effectiveUnreviewedOnly) {
+      items = items.filter((card) => {
+        const key = canonicalizeSignalTicker(card.ticker);
+        return !key || !reviewedCanonicalSet.has(key);
+      });
+    }
+    return items;
   }, [
     baseItems,
     effectivePersonalFilter,
+    effectiveUnreviewedOnly,
     holdingsByCanonicalTicker,
     pinnedCanonicalSet,
     notesByCanonicalTicker,
+    reviewedCanonicalSet,
   ]);
 
-  const visibleUniqueTickers = useMemo(() => {
+  const displayedUniqueTickers = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
     for (const card of displayedItems) {
-      const sym = card.ticker.trim().toUpperCase();
+      const sym =
+        canonicalizeSignalTicker(card.ticker) || card.ticker.trim().toUpperCase();
       if (!sym || seen.has(sym)) continue;
       seen.add(sym);
       out.push(sym);
@@ -1636,7 +1668,7 @@ export default function SignalsPage() {
     ? isLoading
       ? "— latest tickers"
       : `${displayedItems.length} ${displayedItems.length === 1 ? "latest ticker" : "latest tickers"}`
-    : effectivePersonalFilter !== "all"
+    : effectivePersonalFilter !== "all" || effectiveUnreviewedOnly
       ? `${displayedItems.length} ${displayedItems.length === 1 ? "card" : "cards"}`
       : data?.total == null
         ? "— cards"
@@ -1647,11 +1679,16 @@ export default function SignalsPage() {
       signal ? signal.toLowerCase() : null,
       latestPerTicker ? "latest/ticker" : null,
       personalFilterLabel ? personalFilterLabel.toLowerCase() : null,
+      effectiveUnreviewedOnly ? "unreviewed" : null,
     ]
       .filter(Boolean)
       .join(" / ") || "All signals";
   const hasFilters = Boolean(
-    ticker || signal || latestPerTicker || effectivePersonalFilter !== "all",
+    ticker ||
+      signal ||
+      latestPerTicker ||
+      effectivePersonalFilter !== "all" ||
+      effectiveUnreviewedOnly,
   );
   const printDateStamp = new Date().toISOString().slice(0, 10);
   const printScopeLabel = formatPrintScopeLabel(activeScope);
@@ -1663,6 +1700,7 @@ export default function SignalsPage() {
       ticker.trim() ? `Ticker ${ticker.trim()}` : null,
       latestPerTicker ? "Latest per ticker" : null,
       personalFilterLabel,
+      effectiveUnreviewedOnly ? "Unreviewed" : null,
     ]
       .filter(Boolean)
       .join(" · ") || "All signals";
@@ -1673,6 +1711,7 @@ export default function SignalsPage() {
     setSignal("");
     setLatestPerTicker(false);
     setPersonalFilter("all");
+    setUnreviewedOnly(false);
     setPage(1);
   }
 
@@ -1706,6 +1745,7 @@ export default function SignalsPage() {
 
   const handleQuickInspect = useCallback((card: SignalCard) => {
     setActiveBriefTicker(null);
+    setBlitzQueueOverride(null);
     setInspectedCardId(card.id);
   }, []);
 
@@ -1714,10 +1754,25 @@ export default function SignalsPage() {
   }, []);
 
   const handleOpenQuickBrief = useCallback((rawTicker: string) => {
-    const sym = rawTicker.trim().toUpperCase();
+    const sym =
+      canonicalizeSignalTicker(rawTicker) || rawTicker.trim().toUpperCase();
     if (!sym) return;
     setInspectedCardId(null);
+    setBlitzQueueOverride(null);
     setActiveBriefTicker(sym);
+  }, []);
+
+  const handleBlitzFiltered = useCallback(() => {
+    if (displayedUniqueTickers.length === 0) return;
+    playDeskSound("tick");
+    setInspectedCardId(null);
+    setBlitzQueueOverride([...displayedUniqueTickers]);
+    setActiveBriefTicker(displayedUniqueTickers[0]);
+  }, [displayedUniqueTickers]);
+
+  const handleCloseBriefModal = useCallback(() => {
+    setActiveBriefTicker(null);
+    setBlitzQueueOverride(null);
   }, []);
 
   function handlePrintSignals() {
@@ -2289,6 +2344,29 @@ export default function SignalsPage() {
             </button>
           ) : null}
 
+          {unreviewedSignalCount > 0 ? (
+            <button
+              type="button"
+              data-testid="signals-filter-unreviewed"
+              aria-pressed={effectiveUnreviewedOnly}
+              data-active={effectiveUnreviewedOnly ? "true" : "false"}
+              title="Show only signal cards for tickers not yet reviewed today"
+              onClick={() => {
+                playDeskSound("tick");
+                setUnreviewedOnly((prev) => !(prev && unreviewedSignalCount > 0));
+              }}
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                effectiveUnreviewedOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+              )}
+            >
+              <Eye className="size-3 shrink-0" aria-hidden="true" />
+              <span>Unreviewed ({unreviewedSignalCount})</span>
+            </button>
+          ) : null}
+
           {/* Card / Compact view switcher */}
           <div
             role="group"
@@ -2339,7 +2417,7 @@ export default function SignalsPage() {
         </div>
 
         {/* Secondary sort, de-dupe & live count row */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-2.5">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <div
               role="group"
@@ -2387,6 +2465,19 @@ export default function SignalsPage() {
               <Layers className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Latest per ticker ({uniqueTickerCount})</span>
             </button>
+
+            {!isLoading && displayedUniqueTickers.length > 0 ? (
+              <button
+                type="button"
+                data-testid="signals-blitz-filtered-btn"
+                onClick={handleBlitzFiltered}
+                title={`Launch 30-second instant brief queue across ${displayedUniqueTickers.length} filtered ${displayedUniqueTickers.length === 1 ? "ticker" : "tickers"}`}
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+              >
+                <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Blitz Filtered ({displayedUniqueTickers.length})</span>
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -2516,7 +2607,7 @@ export default function SignalsPage() {
       {/* Cards grid or Compact rows */}
       {view === "compact" ? (
         <div
-          key={`compact:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${effectivePersonalFilter}:${sortBy}`}
+          key={`compact:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${effectivePersonalFilter}:${effectiveUnreviewedOnly ? "unreviewed" : "all"}:${sortBy}`}
           className="min-w-0 space-y-2"
         >
           {isLoading
@@ -2532,13 +2623,17 @@ export default function SignalsPage() {
                 const savedNote = canonicalTicker
                   ? (notesByCanonicalTicker.get(canonicalTicker) ?? null)
                   : null;
+                const isReviewedToday =
+                  reviewedTickers.has(normalizedTicker) ||
+                  (Boolean(canonicalTicker) &&
+                    reviewedCanonicalSet.has(canonicalTicker));
                 return (
                   <SignalRow
                     key={card.id}
                     card={card}
                     deskSplit={deskSplitByTicker.get(normalizedTicker)}
                     deskLabel={resolveDeskLabel(card.agent_id, agentNameById)}
-                    reviewedToday={reviewedTickers.has(normalizedTicker)}
+                    reviewedToday={isReviewedToday}
                     holding={holding}
                     savedNote={savedNote}
                     staggerIdx={Math.min(idx, 8)}
@@ -2552,7 +2647,7 @@ export default function SignalsPage() {
         </div>
       ) : (
         <div
-          key={`cards:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${effectivePersonalFilter}:${sortBy}`}
+          key={`cards:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${effectivePersonalFilter}:${effectiveUnreviewedOnly ? "unreviewed" : "all"}:${sortBy}`}
           className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {isLoading
@@ -2567,6 +2662,10 @@ export default function SignalsPage() {
                 const savedNote = canonicalTicker
                   ? (notesByCanonicalTicker.get(canonicalTicker) ?? null)
                   : null;
+                const isReviewedToday =
+                  reviewedTickers.has(normalizedTicker) ||
+                  (Boolean(canonicalTicker) &&
+                    reviewedCanonicalSet.has(canonicalTicker));
                 const hasPersonalBadges = holding != null || savedNote != null;
                 const staggerIdx = Math.min(idx, 8);
                 return (
@@ -2589,7 +2688,7 @@ export default function SignalsPage() {
                         card={card}
                         deskSplit={deskSplitByTicker.get(normalizedTicker)}
                         deskLabel={resolveDeskLabel(card.agent_id, agentNameById)}
-                        reviewedToday={reviewedTickers.has(normalizedTicker)}
+                        reviewedToday={isReviewedToday}
                         onQuickInspect={handleQuickInspect}
                         onQuickBrief={handleOpenQuickBrief}
                       />
@@ -2664,11 +2763,15 @@ export default function SignalsPage() {
         ticker={activeBriefTicker}
         cards={allBriefCards}
         agentNames={agentNameById.size > 0 ? agentNameById : undefined}
-        tickerQueue={visibleUniqueTickers}
-        reviewedTickers={reviewedTickers}
+        tickerQueue={blitzQueueOverride ?? displayedUniqueTickers}
+        reviewedTickers={reviewedCanonicalSet}
         onToggleReviewed={toggleReviewed}
-        onNavigateTicker={(next) => setActiveBriefTicker(next.trim().toUpperCase())}
-        onClose={() => setActiveBriefTicker(null)}
+        onNavigateTicker={(next) =>
+          setActiveBriefTicker(
+            canonicalizeSignalTicker(next) || next.trim().toUpperCase(),
+          )
+        }
+        onClose={handleCloseBriefModal}
       />
 
       {!isLoading && displayedItems.length === 0 && (

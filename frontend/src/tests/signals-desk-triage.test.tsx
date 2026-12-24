@@ -33,7 +33,10 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
-import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import {
+  COMMUTE_REVIEWED_CHANGED_EVENT,
+  getCommuteReviewedStorageKey,
+} from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import {
   clearPinnedTickers,
@@ -215,8 +218,34 @@ function renderSignalsPage() {
   );
 }
 
+function clearCommuteReviewed(): void {
+  window.localStorage.removeItem(getCommuteReviewedStorageKey());
+  window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+}
+
+function markTickerReviewed(ticker: string): void {
+  const sym = ticker.trim().toUpperCase();
+  if (!sym) return;
+  const key = getCommuteReviewedStorageKey();
+  let existing: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
+    if (Array.isArray(parsed)) {
+      existing = parsed.filter((value): value is string => typeof value === "string");
+    }
+  } catch {
+    existing = [];
+  }
+  const next = Array.from(
+    new Set([...existing.map((item) => item.trim().toUpperCase()), sym]),
+  );
+  window.localStorage.setItem(key, JSON.stringify(next));
+  window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+}
+
 beforeEach(() => {
   window.localStorage.clear();
+  clearCommuteReviewed();
   clearPortfolioState();
   clearPinnedTickers();
   clearTickerNotes();
@@ -250,6 +279,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearCommuteReviewed();
   clearPortfolioState();
   clearPinnedTickers();
   clearTickerNotes();
@@ -1966,5 +1996,582 @@ describe("SignalsPage Noted (N) personal filter & 1-click Copy Digest (Track 113
       "whitespace-nowrap",
       "print:hidden",
     );
+  });
+});
+
+describe("SignalsPage Unreviewed (N) triage filter & 1-click Blitz Filtered (N) launcher (Track 133B)", () => {
+  it("shows Unreviewed (N), filters out reviewed tickers (including HKEX 700.hk -> 0700.HK) across Card & Compact views, and fires playDeskSound('tick')", async () => {
+    markTickerReviewed("MSFT");
+    markTickerReviewed("700.hk");
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, MSFT_RISK, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 4,
+      page: 1,
+      page_size: 12,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      const unreviewedBtn = screen.getByTestId("signals-filter-unreviewed");
+      expect(unreviewedBtn).toHaveTextContent("Unreviewed (1)");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(unreviewedBtn).toHaveAttribute("data-active", "false");
+      expect(unreviewedBtn.className).toContain("bg-slate-50");
+      expect(unreviewedBtn.className).toContain("dark:bg-[#1e293b]");
+      expect(unreviewedBtn.className).not.toContain("bg-[#fef9eb]");
+
+      // Activate Unreviewed -> fires tick, switches to brushed-gold active pill, keeps only NVDA (#504)
+      soundSpy.mockClear();
+      fireEvent.click(unreviewedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(unreviewedBtn).toHaveAttribute("data-active", "true");
+      expect(unreviewedBtn.className).toContain("border-[var(--al-gold)]");
+      expect(unreviewedBtn.className).toContain("bg-[#fef9eb]");
+      expect(unreviewedBtn.className).toContain("text-[#7c5a00]");
+      expect(unreviewedBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(unreviewedBtn.className).toContain("dark:text-[#f5d57a]");
+
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(1);
+      expect(screen.getByTestId("signal-card-slot-504")).toBeInTheDocument();
+      expect(screen.queryByTestId("signal-card-slot-501")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("signal-card-slot-502")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("signal-card-slot-505")).not.toBeInTheDocument();
+
+      const masthead = screen.getByTestId("signals-print-masthead");
+      expect(masthead).toHaveTextContent("Filters: Unreviewed");
+      expect(masthead).toHaveTextContent("Visible: 1 card");
+
+      // Switch to Compact View -> still strictly NVDA row
+      fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+      expect(await screen.findAllByTestId("signal-row-desk-badge")).toHaveLength(1);
+      expect(screen.getByTestId("signal-row-504")).toBeInTheDocument();
+
+      // Toggle off -> fires tick, restores all 4 rows
+      soundSpy.mockClear();
+      fireEvent.click(unreviewedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(unreviewedBtn).toHaveAttribute("data-active", "false");
+      expect(screen.getAllByTestId("signal-row-desk-badge")).toHaveLength(4);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("composes Unreviewed (N) cleanly with In Book, direction filters, and Latest per ticker", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 150,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    markTickerReviewed("NVDA");
+
+    const pool = [MSFT_MOMENTUM, MSFT_RISK, NVDA_SUPPLY_CHAIN, HK_TENCENT];
+    mockFetchSignals.mockImplementation(
+      (params?: { signal?: string; page?: number; page_size?: number }) => {
+        const filtered = params?.signal
+          ? pool.filter((card) => card.signal === params.signal)
+          : pool;
+        return Promise.resolve({
+          items: filtered,
+          total: filtered.length,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 12,
+        });
+      },
+    );
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const unreviewedBtn = screen.getByTestId("signals-filter-unreviewed");
+    const inBookBtn = screen.getByTestId("signals-filter-in-book");
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (3)");
+    expect(inBookBtn).toHaveTextContent("In Book (2)");
+
+    // Latest per ticker collapses duplicate MSFT cards so Unreviewed updates 3 -> 2
+    fireEvent.click(screen.getByTestId("signals-dedupe-toggle"));
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (2)");
+    fireEvent.click(screen.getByTestId("signals-dedupe-toggle"));
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (3)");
+
+    // Compose In Book + Unreviewed -> strictly 0700.HK (#505), excluding reviewed NVDA (#504) & unowned MSFT
+    fireEvent.click(inBookBtn);
+    fireEvent.click(unreviewedBtn);
+    expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(1);
+    expect(screen.getByTestId("signal-card-slot-505")).toBeInTheDocument();
+    expect(screen.queryByTestId("signal-card-slot-504")).not.toBeInTheDocument();
+    expect(screen.getByTestId("signals-print-masthead")).toHaveTextContent(
+      "Filters: In Book · Unreviewed",
+    );
+
+    // Clear In Book and compose Bullish + Unreviewed -> MSFT_MOMENTUM (#501) + HK_TENCENT (#505)
+    fireEvent.click(inBookBtn);
+    const directionGroup = screen.getByRole("group", {
+      name: /filter signals by direction/i,
+    });
+    fireEvent.click(within(directionGroup).getByRole("button", { name: /bullish/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+    });
+    expect(screen.getByTestId("signal-card-slot-501")).toBeInTheDocument();
+    expect(screen.getByTestId("signal-card-slot-505")).toBeInTheDocument();
+    expect(screen.queryByTestId("signal-card-slot-504")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("signal-card-slot-502")).not.toBeInTheDocument();
+  });
+
+  it("auto-clears Unreviewed filter cleanly when all visible tickers are marked reviewed", async () => {
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN],
+      total: 2,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const unreviewedBtn = screen.getByTestId("signals-filter-unreviewed");
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (2)");
+    fireEvent.click(unreviewedBtn);
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+
+    // Mark first ticker reviewed -> count drops to 1 and only NVDA stays visible
+    act(() => {
+      markTickerReviewed("MSFT");
+    });
+    expect(screen.getByTestId("signals-filter-unreviewed")).toHaveTextContent(
+      "Unreviewed (1)",
+    );
+    expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(1);
+    expect(screen.getByTestId("signal-card-slot-504")).toBeInTheDocument();
+
+    // Mark last unreviewed ticker reviewed -> pill hides and all cards auto-recover cleanly
+    act(() => {
+      markTickerReviewed("NVDA");
+    });
+    expect(screen.queryByTestId("signals-filter-unreviewed")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+    expect(screen.getByTestId("signal-card-slot-501")).toBeInTheDocument();
+    expect(screen.getByTestId("signal-card-slot-504")).toBeInTheDocument();
+  });
+
+  it("clears Unreviewed filter via both toolbar Reset and empty-state Clear filters", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 150,
+      currency: "USD",
+    });
+    markTickerReviewed("NVDA");
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN],
+      total: 2,
+      page: 1,
+      page_size: 12,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      const unreviewedBtn = screen.getByTestId("signals-filter-unreviewed");
+      fireEvent.click(unreviewedBtn);
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(1);
+
+      // Toolbar Reset clears Unreviewed and plays tick
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+
+      // Compose In Book (NVDA, reviewed) + Unreviewed (MSFT) -> 0 cards -> empty-state Clear filters recovers all
+      fireEvent.click(screen.getByTestId("signals-filter-in-book"));
+      fireEvent.click(unreviewedBtn);
+      expect(
+        screen.getByText(/no signal cards match this filter/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("signals-blitz-filtered-btn"),
+      ).not.toBeInTheDocument();
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("signals-clear-filters-btn"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+      expect(screen.getByTestId("signals-blitz-filtered-btn")).toHaveTextContent(
+        "Blitz Filtered (2)",
+      );
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("updates Blitz Filtered (N) unique ticker count dynamically across filters and hides during loading or at 0 results", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 150,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    saveTickerNote("msft", "Watch Azure AI capex cadence.");
+    markTickerReviewed("NVDA");
+
+    const pool = [
+      MSFT_MOMENTUM,
+      MSFT_RISK,
+      MSFT_VALUE,
+      NVDA_SUPPLY_CHAIN,
+      HK_TENCENT,
+    ];
+    mockFetchSignals.mockImplementation(
+      (params?: { ticker?: string; signal?: string; page?: number; page_size?: number }) => {
+        const filtered = pool.filter((card) => {
+          if (params?.signal && card.signal !== params.signal) return false;
+          if (params?.ticker && !card.ticker.includes(params.ticker)) return false;
+          return true;
+        });
+        return Promise.resolve({
+          items: filtered,
+          total: filtered.length,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 12,
+        });
+      },
+    );
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    // 5 cards across 3 unique tickers (MSFT x3, NVDA, 0700.HK) -> Blitz Filtered (3)
+    expect(screen.getByTestId("signals-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (3)",
+    );
+
+    // In Book (NVDA + 0700.HK) -> Blitz Filtered (2)
+    fireEvent.click(screen.getByTestId("signals-filter-in-book"));
+    expect(screen.getByTestId("signals-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (2)",
+    );
+
+    // In Book + Unreviewed (0700.HK only since NVDA is reviewed) -> Blitz Filtered (1)
+    fireEvent.click(screen.getByTestId("signals-filter-unreviewed"));
+    expect(screen.getByTestId("signals-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (1)",
+    );
+
+    // Noted (3 MSFT cards -> 1 unique ticker) -> Blitz Filtered (1)
+    fireEvent.click(screen.getByTestId("signals-filter-noted"));
+    expect(screen.getByTestId("signals-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (1)",
+    );
+
+    // Search non-matching ticker -> 0 results -> button hides cleanly
+    fireEvent.change(screen.getByLabelText("Filter signals by ticker"), {
+      target: { value: "ZZZZ" },
+    });
+    expect(
+      await screen.findByText(/no signal cards match this filter/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("signals-blitz-filtered-btn"),
+    ).not.toBeInTheDocument();
+
+    // While loading, Blitz Filtered button stays hidden
+    cleanup();
+    mockFetchSignals.mockReturnValue(new Promise(() => {}));
+    renderSignalsPage();
+    expect(
+      screen.queryByTestId("signals-blitz-filtered-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("launches InstantThesisPulseModal from Blitz Filtered (N) on first filtered ticker, steps strictly through filtered tickerQueue, and plays playDeskSound('tick')", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 150,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, MSFT_RISK, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 4,
+      page: 1,
+      page_size: 12,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      // Filter strictly to In Book (NVDA, 0700.HK — excludes MSFT)
+      fireEvent.click(screen.getByTestId("signals-filter-in-book"));
+      const blitzBtn = screen.getByTestId("signals-blitz-filtered-btn");
+      expect(blitzBtn).toHaveTextContent("Blitz Filtered (2)");
+
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(blitzBtn);
+        await Promise.resolve();
+      });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const drawer = screen.getByTestId("instant-brief-drawer");
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 2");
+
+      const dots = within(
+        within(drawer).getByTestId("instant-brief-dots"),
+      ).getAllByRole("button");
+      expect(dots.map((btn) => btn.getAttribute("data-ticker"))).toEqual([
+        "NVDA",
+        "0700.HK",
+      ]);
+
+      // Step to 0700.HK (2 / 2)
+      await act(async () => {
+        fireEvent.click(
+          within(drawer).getByRole("button", { name: "Next stock in brief" }),
+        );
+        await Promise.resolve();
+      });
+      expect(
+        within(drawer).getByRole("heading", { name: "0700.HK" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("2 / 2");
+
+      // Stepping again wraps to NVDA (never visits excluded MSFT)
+      await act(async () => {
+        fireEvent.click(
+          within(drawer).getByRole("button", { name: "Next stock in brief" }),
+        );
+        await Promise.resolve();
+      });
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 2");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("preserves active sort order (Newest vs Highest Evidence) in the Blitz Filtered (N) ticker queue", async () => {
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 3,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    // Default Newest sort: MSFT (12:00) -> NVDA (10:00) -> 0700.HK (09:00)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("signals-blitz-filtered-btn"));
+      await Promise.resolve();
+    });
+    let drawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "MSFT" }),
+    ).toBeInTheDocument();
+    expect(
+      within(within(drawer).getByTestId("instant-brief-dots"))
+        .getAllByRole("button")
+        .map((btn) => btn.getAttribute("data-ticker")),
+    ).toEqual(["MSFT", "NVDA", "0700.HK"]);
+
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "Close instant brief" }),
+    );
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // Switch to Highest Evidence sort: NVDA (91%) -> 0700.HK (87%) -> MSFT (84%)
+    fireEvent.click(screen.getByRole("button", { name: /highest evidence/i }));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("signals-blitz-filtered-btn"));
+      await Promise.resolve();
+    });
+    drawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(within(drawer).getByTestId("instant-brief-dots"))
+        .getAllByRole("button")
+        .map((btn) => btn.getAttribute("data-ticker")),
+    ).toEqual(["NVDA", "0700.HK", "MSFT"]);
+  });
+
+  it("snapshots Blitz Filtered queue mid-blitz under Unreviewed filter and resets queue override on modal close for card 30s clicks", async () => {
+    markTickerReviewed("0700.HK");
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 3,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    // Activate Unreviewed (2) -> MSFT, NVDA -> launch Blitz Filtered (2)
+    fireEvent.click(screen.getByTestId("signals-filter-unreviewed"));
+    expect(screen.getByTestId("signals-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (2)",
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("signals-blitz-filtered-btn"));
+      await Promise.resolve();
+    });
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "MSFT" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+
+    // Mark MSFT reviewed inside drawer: snapshotted queue stays 2 items so Next steps smoothly to NVDA
+    fireEvent.click(within(drawer).getByTestId("instant-brief-mark-reviewed"));
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+
+    await act(async () => {
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: "Next stock in brief" }),
+      );
+      await Promise.resolve();
+    });
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("2 / 2");
+
+    // Close modal -> resets blitzQueueOverride cleanly
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "Close instant brief" }),
+    );
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // Clear Unreviewed filter (all 3 tickers visible) and click card-level 30s -> uses full 3-ticker queue
+    fireEvent.click(screen.getByTestId("signals-filter-unreviewed"));
+    const card30sButtons = screen.getAllByTestId("signal-card-30s-btn");
+    await act(async () => {
+      fireEvent.click(card30sButtons[0]);
+      await Promise.resolve();
+    });
+
+    const reopened = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(reopened).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 3");
+    expect(
+      within(within(reopened).getByTestId("instant-brief-dots"))
+        .getAllByRole("button")
+        .map((btn) => btn.getAttribute("data-ticker")),
+    ).toEqual(["MSFT", "NVDA", "0700.HK"]);
+  });
+
+  it("enforces strictly default-only export, zero .al-glass, zero backdrop-blur, zero duplicate checkmarks, print:hidden, and mobile-safe layout on Unreviewed & Blitz Filtered controls", async () => {
+    const signalsModule = await import("@/app/signals/page");
+    expect(Object.keys(signalsModule)).toEqual(["default"]);
+
+    const signalsSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/signals/page.tsx"),
+      "utf8",
+    );
+    expect(signalsSource).not.toMatch(/\bal-glass\b/);
+    expect(signalsSource).not.toMatch(/\bbackdrop-blur\b/);
+    expect(signalsSource).not.toMatch(
+      /export\s+(?:async\s+)?(?:function|const|let|var|type|interface|class)\s+/,
+    );
+
+    const { container } = renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const unreviewedBtn = screen.getByTestId("signals-filter-unreviewed");
+    fireEvent.click(unreviewedBtn);
+    const blitzBtn = screen.getByTestId("signals-blitz-filtered-btn");
+
+    // Zero .al-glass or backdrop-blur anywhere in rendered DOM
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    // Print hiding, mobile wrapping, solid brushed-gold highlight, icon presence, and zero duplicate ✓
+    for (const control of [unreviewedBtn, blitzBtn]) {
+      expect(control.closest("a")).toBeNull();
+      expect(control).toHaveClass(
+        "al-print-hide",
+        "print:hidden",
+        "whitespace-nowrap",
+        "shrink-0",
+        "max-w-full",
+      );
+      expect(control.className).toContain("border-[var(--al-gold)]");
+      expect(control.className).toContain("bg-[#fef9eb]");
+      expect(control.className).toContain("text-[#7c5a00]");
+      expect(control.className).toContain("dark:bg-[#241d0c]");
+      expect(control.className).toContain("dark:text-[#f5d57a]");
+      expect(control.textContent).not.toContain("✓");
+      expect(control.querySelector("svg")).not.toBeNull();
+    }
+
+    const primaryRow = unreviewedBtn.parentElement as HTMLElement;
+    const secondaryActionGroup = blitzBtn.parentElement as HTMLElement;
+    for (const row of [primaryRow, secondaryActionGroup]) {
+      expect(row.className).toContain("flex-wrap");
+      expect(row.className).toContain("min-w-0");
+      expect(row.className).toContain("max-w-full");
+    }
   });
 });

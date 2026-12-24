@@ -1096,7 +1096,11 @@ export default function ReportsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [inBookOnly, setInBookOnly] = useState(false);
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [notedOnly, setNotedOnly] = useState(false);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
+    null,
+  );
+  const [blitzTickerQueue, setBlitzTickerQueue] = useState<string[] | null>(
     null,
   );
   const [copiedDigest, setCopiedDigest] = useState(false);
@@ -1271,47 +1275,67 @@ export default function ReportsPage() {
     };
   }, [data]);
 
-  const { inBookReportCount, pinnedReportCount, reportPersonalMetaById } =
-    useMemo(() => {
-      const items = data?.items ?? [];
-      let ownedReports = 0;
-      let pinnedReports = 0;
-      const metaMap = new Map<
-        number,
-        { hasInBook: boolean; hasPinned: boolean }
-      >();
+  const {
+    inBookReportCount,
+    pinnedReportCount,
+    notedReportCount,
+    reportPersonalMetaById,
+  } = useMemo(() => {
+    const items = data?.items ?? [];
+    let ownedReports = 0;
+    let pinnedReports = 0;
+    let notedReports = 0;
+    const metaMap = new Map<
+      number,
+      { hasInBook: boolean; hasPinned: boolean; hasNoted: boolean }
+    >();
 
-      for (const report of items) {
-        const covered = reportCoverageById.get(report.id)?.covered ?? [];
-        let hasInBook = false;
-        let hasPinned = false;
+    for (const report of items) {
+      const covered = reportCoverageById.get(report.id)?.covered ?? [];
+      let hasInBook = false;
+      let hasPinned = false;
+      let hasNoted = false;
 
-        for (const item of covered) {
-          const key = normalizeReportTickerKey(item.ticker);
-          if (!key) continue;
-          if (!hasInBook && holdingByTicker.has(key)) {
-            hasInBook = true;
-          }
-          if (!hasPinned && pinnedTickerSet.has(key)) {
-            hasPinned = true;
-          }
-          if (hasInBook && hasPinned) break;
+      for (const item of covered) {
+        const key = normalizeReportTickerKey(item.ticker);
+        const noteKey = normalizeReportTickerKey(
+          normalizeNoteTicker(item.ticker),
+        );
+        if (key && !hasInBook && holdingByTicker.has(key)) {
+          hasInBook = true;
         }
-
-        if (hasInBook) ownedReports += 1;
-        if (hasPinned) pinnedReports += 1;
-        metaMap.set(report.id, { hasInBook, hasPinned });
+        if (key && !hasPinned && pinnedTickerSet.has(key)) {
+          hasPinned = true;
+        }
+        if (noteKey && !hasNoted && noteByTicker.has(noteKey)) {
+          hasNoted = true;
+        }
+        if (hasInBook && hasPinned && hasNoted) break;
       }
 
-      return {
-        inBookReportCount: ownedReports,
-        pinnedReportCount: pinnedReports,
-        reportPersonalMetaById: metaMap,
-      };
-    }, [data?.items, reportCoverageById, holdingByTicker, pinnedTickerSet]);
+      if (hasInBook) ownedReports += 1;
+      if (hasPinned) pinnedReports += 1;
+      if (hasNoted) notedReports += 1;
+      metaMap.set(report.id, { hasInBook, hasPinned, hasNoted });
+    }
+
+    return {
+      inBookReportCount: ownedReports,
+      pinnedReportCount: pinnedReports,
+      notedReportCount: notedReports,
+      reportPersonalMetaById: metaMap,
+    };
+  }, [
+    data?.items,
+    reportCoverageById,
+    holdingByTicker,
+    pinnedTickerSet,
+    noteByTicker,
+  ]);
 
   const effectiveInBookOnly = inBookOnly && inBookReportCount > 0;
   const effectivePinnedOnly = pinnedOnly && pinnedReportCount > 0;
+  const effectiveNotedOnly = notedOnly && notedReportCount > 0;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -1329,6 +1353,9 @@ export default function ReportsPage() {
         return false;
       }
       if (effectivePinnedOnly && !personalMeta?.hasPinned) {
+        return false;
+      }
+      if (effectiveNotedOnly && !personalMeta?.hasNoted) {
         return false;
       }
       if (!normalizedQuery) return true;
@@ -1352,24 +1379,26 @@ export default function ReportsPage() {
     validationFilter,
     effectiveInBookOnly,
     effectivePinnedOnly,
+    effectiveNotedOnly,
     normalizedQuery,
     reportCoverageById,
     reportPersonalMetaById,
   ]);
 
-  const visibleTickerQueue = useMemo(() => {
+  const filteredCoveredTickers = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
     for (const report of filteredItems) {
       const meta = reportCoverageById.get(report.id);
       for (const item of meta?.covered ?? []) {
-        if (seen.has(item.ticker)) continue;
-        seen.add(item.ticker);
-        out.push(item.ticker);
+        const sym = item.ticker.trim().toUpperCase();
+        if (!sym || seen.has(sym) || !cardsByTicker.has(sym)) continue;
+        seen.add(sym);
+        out.push(sym);
       }
     }
     return out;
-  }, [filteredItems, reportCoverageById]);
+  }, [filteredItems, reportCoverageById, cardsByTicker]);
 
   const filterChips: ReadonlyArray<{
     key: ValidationFilter;
@@ -1404,7 +1433,22 @@ export default function ReportsPage() {
 
   function handleOpenBrief(ticker: string) {
     const sym = ticker.trim().toUpperCase();
-    if (sym) setActiveBriefTicker(sym);
+    if (!sym) return;
+    setBlitzTickerQueue(null);
+    setActiveBriefTicker(sym);
+  }
+
+  function handleBlitzFiltered() {
+    if (filteredCoveredTickers.length === 0) return;
+    const snapshot = [...filteredCoveredTickers];
+    playDeskSound("tick");
+    setBlitzTickerQueue(snapshot);
+    setActiveBriefTicker(snapshot[0]);
+  }
+
+  function handleCloseBrief() {
+    setActiveBriefTicker(null);
+    setBlitzTickerQueue(null);
   }
 
   function handleTogglePin(ticker: string) {
@@ -1486,6 +1530,7 @@ export default function ReportsPage() {
             {printValidationLabel}
             {effectiveInBookOnly ? " · In Book" : ""}
             {effectivePinnedOnly ? " · Pinned" : ""}
+            {effectiveNotedOnly ? " · Noted" : ""}
             {searchQuery.trim() ? ` · "${searchQuery.trim()}"` : ""}
           </span>
           <span aria-hidden="true">·</span>
@@ -1678,7 +1723,9 @@ export default function ReportsPage() {
                 })}
               </div>
 
-              {inBookReportCount > 0 || pinnedReportCount > 0 ? (
+              {inBookReportCount > 0 ||
+              pinnedReportCount > 0 ||
+              notedReportCount > 0 ? (
                 <div
                   data-testid="reports-personal-filters"
                   role="group"
@@ -1697,7 +1744,7 @@ export default function ReportsPage() {
                         setInBookOnly((prev) => !prev);
                       }}
                       className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                         effectiveInBookOnly
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
@@ -1723,7 +1770,7 @@ export default function ReportsPage() {
                         setPinnedOnly((prev) => !prev);
                       }}
                       className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                         effectivePinnedOnly
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
@@ -1732,7 +1779,46 @@ export default function ReportsPage() {
                       <span>{`★ Pinned (${pinnedReportCount})`}</span>
                     </button>
                   ) : null}
+
+                  {notedReportCount > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="reports-filter-noted"
+                      data-active={effectiveNotedOnly ? "true" : "false"}
+                      aria-pressed={effectiveNotedOnly}
+                      title="Show only reports covering tickers with your saved Private Notes"
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setNotedOnly((prev) => !prev);
+                      }}
+                      className={cn(
+                        "print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        effectiveNotedOnly
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                      )}
+                    >
+                      <NotebookPen
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{`Noted (${notedReportCount})`}</span>
+                    </button>
+                  ) : null}
                 </div>
+              ) : null}
+
+              {filteredCoveredTickers.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="reports-blitz-filtered-btn"
+                  onClick={handleBlitzFiltered}
+                  title={`Open 30s Instant Thesis Blitz across ${filteredCoveredTickers.length} unique covered ${filteredCoveredTickers.length === 1 ? "ticker" : "tickers"} in the filtered reports`}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                >
+                  <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{`Blitz Filtered (${filteredCoveredTickers.length})`}</span>
+                </button>
               ) : null}
 
               <button
@@ -1788,7 +1874,7 @@ export default function ReportsPage() {
           {/* Report List */}
           {filteredItems.length > 0 ? (
             <section
-              key={`${activeScope}:${validationFilter}:${effectiveInBookOnly}:${effectivePinnedOnly}:${page}`}
+              key={`${activeScope}:${validationFilter}:${effectiveInBookOnly}:${effectivePinnedOnly}:${effectiveNotedOnly}:${page}`}
               className="space-y-2.5"
             >
               {filteredItems.map((report, idx) => (
@@ -1820,13 +1906,16 @@ export default function ReportsPage() {
                 className="text-sm"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {effectiveInBookOnly || effectivePinnedOnly ? (
+                {effectiveInBookOnly ||
+                effectivePinnedOnly ||
+                effectiveNotedOnly ? (
                   <>
                     No reports match the active{" "}
                     <strong className="text-foreground">
                       {[
                         effectiveInBookOnly ? "In Book" : null,
                         effectivePinnedOnly ? "Pinned" : null,
+                        effectiveNotedOnly ? "Noted" : null,
                         validationFilter !== "all" ? validationFilter : null,
                         searchQuery.trim()
                           ? `"${searchQuery.trim()}"`
@@ -1876,10 +1965,13 @@ export default function ReportsPage() {
                   setSearchQuery("");
                   setInBookOnly(false);
                   setPinnedOnly(false);
+                  setNotedOnly(false);
                 }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
               >
-                {effectiveInBookOnly || effectivePinnedOnly
+                {effectiveInBookOnly ||
+                effectivePinnedOnly ||
+                effectiveNotedOnly
                   ? "Reset Filters"
                   : "Show all reports"}
               </button>
@@ -2026,13 +2118,13 @@ export default function ReportsPage() {
             : []
         }
         agentNames={agentNameById.size > 0 ? agentNameById : undefined}
-        tickerQueue={visibleTickerQueue}
+        tickerQueue={blitzTickerQueue ?? filteredCoveredTickers}
         reviewedTickers={reviewedTickers}
         onToggleReviewed={toggleReviewed}
         onNavigateTicker={(next) =>
           setActiveBriefTicker(next.trim().toUpperCase())
         }
-        onClose={() => setActiveBriefTicker(null)}
+        onClose={handleCloseBrief}
       />
     </div>
   );
