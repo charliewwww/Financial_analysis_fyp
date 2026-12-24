@@ -28,11 +28,20 @@ const LLM_STAGE_NAME_RE =
   /reason|validat|synth|analy|verdict|llm|chat|draft|report|summar|criti|debate|plan|dossier|thesis/i;
 
 export function formatStageLabel(nodeName: string): string {
-  return nodeName.replace(/[_-]+/g, " ").trim();
+  if (typeof nodeName !== "string") return "";
+  return nodeName.replace(/[_\s-]+/g, " ").trim();
 }
 
 export function formatStageDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "0.0s";
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
+    return "0.0s";
+  }
+  const roundedTenths = Math.round(seconds * 10);
+  if (Number.isFinite(roundedTenths) && roundedTenths >= 600) {
+    const mins = Math.floor(roundedTenths / 600);
+    const remSeconds = (roundedTenths - mins * 600) / 10;
+    return `${mins}m ${remSeconds.toFixed(1)}s`;
+  }
   if (seconds >= 60) {
     const mins = Math.floor(seconds / 60);
     const rem = seconds - mins * 60;
@@ -45,7 +54,14 @@ function finiteNonNegative(value: number | null | undefined): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     return null;
   }
-  return value;
+  return value === 0 ? 0 : value;
+}
+
+function roundTo4Decimals(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const scaled = value * 10000;
+  const rounded = Number.isFinite(scaled) ? Math.round(scaled) / 10000 : value;
+  return rounded === 0 ? 0 : rounded;
 }
 
 function stageTotalTokens(stage: ObservabilityStage): number {
@@ -60,12 +76,22 @@ function stageTotalTokens(stage: ObservabilityStage): number {
  * overhead rows can be collapsed cleanly behind a toggle.
  */
 export function partitionWaterfallStages(
-  stages: ObservabilityStage[],
+  stages: readonly ObservabilityStage[] | null | undefined,
 ): PartitionedWaterfallStages {
-  const indexed: IndexedObservabilityStage[] = stages.map((stage, idx) => ({
-    stage,
-    stageNumber: idx + 1,
-  }));
+  if (!Array.isArray(stages) || stages.length === 0) {
+    return { primaryStages: [], fastStages: [] };
+  }
+
+  const indexed: IndexedObservabilityStage[] = [];
+  for (let idx = 0; idx < stages.length; idx += 1) {
+    const stage = stages[idx];
+    if (!stage || typeof stage !== "object") continue;
+    indexed.push({ stage, stageNumber: idx + 1 });
+  }
+
+  if (indexed.length === 0) {
+    return { primaryStages: [], fastStages: [] };
+  }
 
   const primaryStages: IndexedObservabilityStage[] = [];
   const fastStages: IndexedObservabilityStage[] = [];
@@ -101,8 +127,14 @@ export function diagnosePipelineBottleneck(
     return null;
   }
 
-  const timedStages = summary.stages.filter(
-    (stage) => typeof stage.avg_seconds === "number" && Number.isFinite(stage.avg_seconds) && stage.avg_seconds > 0,
+  const validStages = summary.stages.filter(
+    (stage): stage is ObservabilityStage => stage != null && typeof stage === "object",
+  );
+  const timedStages = validStages.filter(
+    (stage) =>
+      typeof stage.avg_seconds === "number" &&
+      Number.isFinite(stage.avg_seconds) &&
+      stage.avg_seconds > 0,
   );
   if (timedStages.length === 0) {
     return null;
@@ -124,19 +156,20 @@ export function diagnosePipelineBottleneck(
     }
   }
 
-  if (totalStageSeconds <= 0 || topStageDurationS <= 0) {
+  if (!Number.isFinite(totalStageSeconds) || totalStageSeconds <= 0 || topStageDurationS <= 0) {
     return null;
   }
 
   const sharePct = Math.min(100, Math.max(0, Math.round((topStageDurationS / totalStageSeconds) * 100)));
-  const topStageLabel = formatStageLabel(topStage.node_name);
+  const topStageNode = typeof topStage.node_name === "string" ? topStage.node_name : "";
+  const topStageLabel = formatStageLabel(topStageNode);
 
   // Determine slot-wait share if slot-wait telemetry is present.
-  const anySlotWaitField = summary.stages.some(
+  const anySlotWaitField = validStages.some(
     (stage) => finiteNonNegative(stage.avg_slot_wait_ms) !== null,
   );
   const topSlotWaitMs = finiteNonNegative(topStage.avg_slot_wait_ms);
-  const totalSlotWaitMs = summary.stages.reduce(
+  const totalSlotWaitMs = validStages.reduce(
     (sum, stage) => sum + (finiteNonNegative(stage.avg_slot_wait_ms) ?? 0),
     0,
   );
@@ -162,10 +195,10 @@ export function diagnosePipelineBottleneck(
 
   const topStageTokens = stageTotalTokens(topStage);
   const topStageFailures = finiteNonNegative(topStage.failures) ?? 0;
-  const isLlmStage = topStageTokens > 0 || LLM_STAGE_NAME_RE.test(topStage.node_name);
+  const isLlmStage = topStageTokens > 0 || LLM_STAGE_NAME_RE.test(topStageNode);
   const refetchRate =
     typeof summary.refetch_rate === "number" && Number.isFinite(summary.refetch_rate)
-      ? summary.refetch_rate
+      ? Math.min(1, Math.max(0, summary.refetch_rate))
       : null;
   const highRefetch = refetchRate !== null && refetchRate > 0.15;
 
@@ -186,7 +219,7 @@ export function diagnosePipelineBottleneck(
   }
 
   return {
-    topStageNode: topStage.node_name,
+    topStageNode,
     topStageLabel,
     topStageDurationS,
     sharePct,
@@ -246,6 +279,7 @@ export function computePipelineSlaForecast(
   let slowestSeconds = 0;
 
   for (const stage of list) {
+    if (!stage || typeof stage !== "object") continue;
     const avg = finiteNonNegative(stage.avg_seconds) ?? 0;
     rawTotal += avg;
     if (
@@ -259,10 +293,15 @@ export function computePipelineSlaForecast(
     }
   }
 
-  const totalAvgSeconds = Math.round(rawTotal * 10000) / 10000;
-  const budgetUtilizationPct =
-    safeTarget > 0 ? (totalAvgSeconds / safeTarget) * 100 : 0;
-  const headroomSeconds = Math.round((safeTarget - totalAvgSeconds) * 10000) / 10000;
+  const totalAvgSeconds = roundTo4Decimals(rawTotal);
+  const rawUtil =
+    safeTarget > 0
+      ? Number.isFinite(totalAvgSeconds * 100)
+        ? (totalAvgSeconds * 100) / safeTarget
+        : (totalAvgSeconds / safeTarget) * 100
+      : 0;
+  const budgetUtilizationPct = Number.isFinite(rawUtil) ? rawUtil : 0;
+  const headroomSeconds = roundTo4Decimals(safeTarget - totalAvgSeconds);
 
   let status: PipelineSlaStatus = "on_budget";
   if (budgetUtilizationPct > 100) {
@@ -271,15 +310,24 @@ export function computePipelineSlaForecast(
     status = "near_limit";
   }
 
-  const boardsPerHourSequential =
-    totalAvgSeconds > 0 ? Math.floor(3600 / totalAvgSeconds) : 0;
-  const boardsPerHourConcurrent2x =
-    totalAvgSeconds > 0 ? Math.floor((3600 * 2) / totalAvgSeconds) : 0;
+  const seqRate = totalAvgSeconds > 0 ? Math.floor(3600 / totalAvgSeconds) : 0;
+  const conc2xRate = totalAvgSeconds > 0 ? Math.floor((3600 * 2) / totalAvgSeconds) : 0;
+  const boardsPerHourSequential = Number.isFinite(seqRate) ? seqRate : 0;
+  const boardsPerHourConcurrent2x = Number.isFinite(conc2xRate) ? conc2xRate : 0;
 
-  const slowestStageNode = slowestStage ? slowestStage.node_name : null;
+  const slowestStageNode = slowestStage
+    ? typeof slowestStage.node_name === "string"
+      ? slowestStage.node_name
+      : ""
+    : null;
   const slowestStageLabel = slowestStage ? formatStageLabel(slowestStage.node_name) : null;
-  const slowestStagePctOfBudget =
-    slowestStage && safeTarget > 0 ? Math.round((slowestSeconds / safeTarget) * 100) : 0;
+  const rawSlowestPct =
+    slowestStage && safeTarget > 0
+      ? Number.isFinite(slowestSeconds * 100)
+        ? Math.round((slowestSeconds * 100) / safeTarget)
+        : Math.round((slowestSeconds / safeTarget) * 100)
+      : 0;
+  const slowestStagePctOfBudget = Number.isFinite(rawSlowestPct) ? rawSlowestPct : 0;
 
   return {
     targetSeconds: safeTarget,

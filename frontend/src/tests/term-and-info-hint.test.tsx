@@ -13,11 +13,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InfoHint, computeInfoHintCoords } from "@/components/primitives/InfoHint";
-import { Term, resolveTermHref } from "@/components/primitives/Term";
+import {
+  Term,
+  computeTermTooltipCoords,
+  resolveTermHref,
+} from "@/components/primitives/Term";
 import { TERMS, type TermDefinition } from "@/lib/terms";
 
 vi.mock("next/link", () => ({
@@ -32,8 +36,16 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+const originalInnerWidth = window.innerWidth;
+
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: originalInnerWidth,
+  });
 });
 
 function stripTsxComments(source: string): string {
@@ -227,6 +239,194 @@ describe("Term", () => {
       "print:hidden",
     );
     expect(tooltip).toHaveTextContent("Open 0700.HK Desk");
+  });
+
+  it("clamps computeTermTooltipCoords strictly inside [12px, viewportWidth - 256 - 12px], flips below near top edge, and handles fallback viewport widths", () => {
+    const leftEdgeMobile = computeTermTooltipCoords(
+      { left: 8, top: 200, bottom: 218, width: 36 },
+      390,
+    );
+    expect(leftEdgeMobile).toEqual({ left: 12, top: 192, placement: "top" });
+
+    const rightTopEdgeMobile = computeTermTooltipCoords(
+      { left: 340, top: 64, bottom: 82, width: 42 },
+      390,
+    );
+    expect(rightTopEdgeMobile).toEqual({
+      left: 390 - 256 - 12,
+      top: 90,
+      placement: "bottom",
+    });
+
+    const centeredDesktop = computeTermTooltipCoords(
+      { left: 600, top: 300, bottom: 320, width: 60 },
+      1280,
+    );
+    expect(centeredDesktop).toEqual({ left: 502, top: 292, placement: "top" });
+
+    const fallbackViewport = computeTermTooltipCoords(
+      { left: 960, top: 112, bottom: 130, width: 48 },
+      0,
+    );
+    expect(fallbackViewport).toEqual({
+      left: 1024 - 256 - 12,
+      top: 104,
+      placement: "top",
+    });
+  });
+
+  it("portals visible normal-case solid tooltip to document.body on hover for linked tickers with zero duplicate IDs and closes on mouseLeave", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+
+    render(
+      <div className="overflow-hidden uppercase">
+        <Term name="0700.HK" />
+      </div>,
+    );
+
+    const link = screen.getByRole("link", { name: /0700\.HK:/i });
+    const describedBy = link.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+
+    vi.spyOn(link, "getBoundingClientRect").mockReturnValue({
+      left: 16,
+      top: 180,
+      bottom: 198,
+      right: 68,
+      width: 52,
+      height: 18,
+      x: 16,
+      y: 180,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseEnter(link);
+
+    const portalTooltip = screen.getByTestId("term-portal-tooltip");
+    expect(portalTooltip.parentElement).toBe(document.body);
+    expect(portalTooltip).toHaveAttribute("id", describedBy);
+    expect(portalTooltip).toHaveAttribute("data-placement", "top");
+    expect(portalTooltip.style.position).toBe("fixed");
+    expect(portalTooltip.style.left).toBe("12px");
+    expect(portalTooltip.style.top).toBe("172px");
+    expect(portalTooltip.style.transform).toBe("translateY(-100%)");
+    expect(portalTooltip).toHaveClass(
+      "z-[120]",
+      "normal-case",
+      "tracking-normal",
+      "font-normal",
+      "text-left",
+      "border-[var(--al-outline)]",
+      "bg-white",
+      "text-[var(--al-on-surface-muted)]",
+      "shadow-lg",
+      "dark:bg-[#161e2e]",
+      "print:hidden",
+    );
+    expect(portalTooltip).toHaveTextContent("Tencent");
+    expect(portalTooltip).toHaveTextContent("Open 0700.HK Desk");
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    assertDomHasZeroGlassOrBackdropBlur(portalTooltip);
+
+    fireEvent.mouseLeave(link);
+    expect(screen.queryByTestId("term-portal-tooltip")).not.toBeInTheDocument();
+    const inlineFallback = screen.getByRole("tooltip");
+    expect(inlineFallback).toHaveAttribute("id", describedBy);
+    expect(inlineFallback).toHaveClass("sr-only");
+  });
+
+  it("portals bottom-placed tooltip on focus near top edge for button triggers and closes on Escape and blur", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+
+    render(<Term name="Rule 501" />);
+
+    const btn = screen.getByRole("button", { name: /Rule 501:/i });
+    const describedBy = btn.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+
+    vi.spyOn(btn, "getBoundingClientRect").mockReturnValue({
+      left: 340,
+      top: 48,
+      bottom: 66,
+      right: 384,
+      width: 44,
+      height: 18,
+      x: 340,
+      y: 48,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.focus(btn);
+
+    const portalTooltip = screen.getByTestId("term-portal-tooltip");
+    expect(portalTooltip.parentElement).toBe(document.body);
+    expect(portalTooltip).toHaveAttribute("id", describedBy);
+    expect(portalTooltip).toHaveAttribute("data-placement", "bottom");
+    expect(portalTooltip.style.left).toBe(`${390 - 256 - 12}px`);
+    expect(portalTooltip.style.top).toBe("74px");
+    expect(portalTooltip.style.transform).toBe("");
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+
+    fireEvent.keyDown(btn, { key: "Escape" });
+    expect(screen.queryByTestId("term-portal-tooltip")).not.toBeInTheDocument();
+    expect(screen.getByRole("tooltip")).toHaveAttribute("id", describedBy);
+
+    fireEvent.focus(btn);
+    expect(screen.getByTestId("term-portal-tooltip")).toBeInTheDocument();
+    fireEvent.blur(btn);
+    expect(screen.queryByTestId("term-portal-tooltip")).not.toBeInTheDocument();
+  });
+
+  it("closes an open portaled Term tooltip on captured window scroll and resize events and cleans up listeners", () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+
+    render(<Term name="NVDA" />);
+    const link = screen.getByRole("link", { name: /NVDA:/i });
+
+    vi.spyOn(link, "getBoundingClientRect").mockReturnValue({
+      left: 200,
+      top: 220,
+      bottom: 238,
+      right: 244,
+      width: 44,
+      height: 18,
+      x: 200,
+      y: 220,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseEnter(link);
+    expect(screen.getByTestId("term-portal-tooltip")).toBeInTheDocument();
+    const scrollAddCall = addSpy.mock.calls.find(([type]) => type === "scroll");
+    expect(scrollAddCall?.[2]).toEqual({ passive: true, capture: true });
+
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    expect(screen.queryByTestId("term-portal-tooltip")).not.toBeInTheDocument();
+    expect(
+      removeSpy.mock.calls.some(
+        ([type, , capture]) => type === "scroll" && capture === true,
+      ),
+    ).toBe(true);
+
+    fireEvent.mouseEnter(link);
+    expect(screen.getByTestId("term-portal-tooltip")).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.queryByTestId("term-portal-tooltip")).not.toBeInTheDocument();
+    expect(removeSpy.mock.calls.some(([type]) => type === "resize")).toBe(true);
   });
 });
 
