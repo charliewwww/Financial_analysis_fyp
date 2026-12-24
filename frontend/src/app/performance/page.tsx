@@ -864,6 +864,116 @@ function computeBestVsWorstPair(
   return { top, bottom };
 }
 
+type AttributionSortKey = "calls" | "accuracy" | "return";
+
+const ATTRIBUTION_SORT_OPTIONS: ReadonlyArray<{
+  key: AttributionSortKey;
+  label: string;
+}> = [
+  { key: "calls", label: "Calls" },
+  { key: "accuracy", label: "Hit Rate %" },
+  { key: "return", label: "Avg Return" },
+];
+
+const ATTRIBUTION_SORT_LABELS: Record<AttributionSortKey, string> = {
+  calls: "Calls",
+  accuracy: "Hit Rate %",
+  return: "Avg Return",
+};
+
+function sortTickerAttributionRows(
+  rows: readonly TickerAttributionRow[],
+  sortKey: AttributionSortKey,
+): TickerAttributionRow[] {
+  return [...rows].sort((a, b) => {
+    if (sortKey === "accuracy") {
+      const aHas = a.hitRate != null && Number.isFinite(a.hitRate);
+      const bHas = b.hitRate != null && Number.isFinite(b.hitRate);
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (aHas && bHas && (b.hitRate as number) !== (a.hitRate as number)) {
+        return (b.hitRate as number) - (a.hitRate as number);
+      }
+      if (b.scored !== a.scored) return b.scored - a.scored;
+      const retA =
+        a.avgReturnPct != null && Number.isFinite(a.avgReturnPct)
+          ? a.avgReturnPct
+          : Number.NEGATIVE_INFINITY;
+      const retB =
+        b.avgReturnPct != null && Number.isFinite(b.avgReturnPct)
+          ? b.avgReturnPct
+          : Number.NEGATIVE_INFINITY;
+      if (retB !== retA) return retB - retA;
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    if (sortKey === "return") {
+      const aHas = a.avgReturnPct != null && Number.isFinite(a.avgReturnPct);
+      const bHas = b.avgReturnPct != null && Number.isFinite(b.avgReturnPct);
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (
+        aHas &&
+        bHas &&
+        (b.avgReturnPct as number) !== (a.avgReturnPct as number)
+      ) {
+        return (b.avgReturnPct as number) - (a.avgReturnPct as number);
+      }
+      const hrA =
+        a.hitRate != null && Number.isFinite(a.hitRate) ? a.hitRate : -1;
+      const hrB =
+        b.hitRate != null && Number.isFinite(b.hitRate) ? b.hitRate : -1;
+      if (hrB !== hrA) return hrB - hrA;
+      if (b.scored !== a.scored) return b.scored - a.scored;
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    if (b.scored !== a.scored) return b.scored - a.scored;
+    const hrA =
+      a.hitRate != null && Number.isFinite(a.hitRate) ? a.hitRate : -1;
+    const hrB =
+      b.hitRate != null && Number.isFinite(b.hitRate) ? b.hitRate : -1;
+    if (hrB !== hrA) return hrB - hrA;
+    if (b.pending !== a.pending) return b.pending - a.pending;
+    return a.ticker.localeCompare(b.ticker);
+  });
+}
+
+function buildTickerAttributionMarkdown(
+  rows: readonly TickerAttributionRow[],
+  sortKey: AttributionSortKey,
+): string {
+  const sortLabel = ATTRIBUTION_SORT_LABELS[sortKey];
+  const lines: string[] = [
+    `# MarketPulse Per-Ticker Attribution (Sorted by ${sortLabel})`,
+    "",
+    "| Ticker | Company | Hit Rate | Scored | Avg Return | vs Benchmark |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+
+  for (const row of rows) {
+    const tickerCell = escapeMarkdownCell(row.ticker);
+    const companyCell = row.companyLabel
+      ? escapeMarkdownCell(row.companyLabel)
+      : "—";
+    const hitRateCell = row.hitRate != null ? pct(row.hitRate) : "—";
+    const scoredCell =
+      row.scored > 0
+        ? `${row.correct}/${row.scored}${row.pending > 0 ? ` (${row.pending} pending)` : ""}`
+        : row.pending > 0
+          ? `0/0 (${row.pending} pending)`
+          : "0/0";
+    const avgReturnCell = points(row.avgReturnPct);
+    const excessCell =
+      row.avgExcessPct != null
+        ? `${points(row.avgExcessPct)} (${row.benchmark})`
+        : "—";
+    lines.push(
+      `| ${tickerCell} | ${companyCell} | ${hitRateCell} | ${scoredCell} | ${avgReturnCell} | ${excessCell} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
 function PerTickerAttribution({
   rows,
   selectedTicker,
@@ -883,7 +993,72 @@ function PerTickerAttribution({
   onToggleTicker: (ticker: string) => void;
   onClearTicker: () => void;
 }) {
+  const [sortKey, setSortKey] = useState<AttributionSortKey>("calls");
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">(
+    "idle",
+  );
+  const copyTimerRef = useRef<number | null>(null);
+  const copyRequestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const bestVsWorstPair = computeBestVsWorstPair(rows);
+  const sortedRows = useMemo(
+    () => sortTickerAttributionRows(rows, sortKey),
+    [rows, sortKey],
+  );
+
+  function handleSelectSort(nextKey: AttributionSortKey) {
+    if (nextKey === sortKey) return;
+    setSortKey(nextKey);
+    playDeskSound("tick");
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState("idle");
+  }
+
+  async function handleCopyMatrix() {
+    if (sortedRows.length === 0) return;
+    const requestSeq = ++copyRequestSeqRef.current;
+    const markdown = buildTickerAttributionMarkdown(sortedRows, sortKey);
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+    if (!isMountedRef.current || requestSeq !== copyRequestSeqRef.current) {
+      return;
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    if (copied) {
+      playDeskSound("complete");
+      setCopyState("copied");
+    } else {
+      setCopyState("error");
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopyState("idle");
+      }
+    }, 2000);
+  }
 
   return (
     <section
@@ -932,6 +1107,79 @@ function PerTickerAttribution({
         </div>
 
         <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          {rows.length > 1 ? (
+            <div
+              data-testid="perf-attribution-sort-bar"
+              role="radiogroup"
+              aria-label="Sort per-ticker attribution"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {ATTRIBUTION_SORT_OPTIONS.map((option) => {
+                const active = sortKey === option.key;
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-active={active ? "true" : "false"}
+                    data-testid={`perf-attribution-sort-${option.key}`}
+                    onClick={() => handleSelectSort(option.key)}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {sortedRows.length > 0 ? (
+            <button
+              type="button"
+              data-testid="perf-attribution-copy-btn"
+              data-copied={copyState === "copied" ? "true" : "false"}
+              data-copy-state={copyState}
+              onClick={() => void handleCopyMatrix()}
+              aria-label={
+                copyState === "copied"
+                  ? "Copied per-ticker attribution matrix"
+                  : copyState === "error"
+                    ? "Copy per-ticker attribution matrix failed"
+                    : "Copy per-ticker attribution matrix as Markdown"
+              }
+              title="Copy sorted per-ticker attribution matrix as Markdown"
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                copyState === "copied"
+                  ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : copyState === "error"
+                    ? "border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+              )}
+            >
+              {copyState === "copied" ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : copyState === "error" ? (
+                <>
+                  <X className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy failed</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Matrix</span>
+                </>
+              )}
+            </button>
+          ) : null}
           {bestVsWorstPair ? (
             <Link
               href={`/tickers?ticker=${encodeURIComponent(bestVsWorstPair.top.ticker)}&compare=${encodeURIComponent(bestVsWorstPair.bottom.ticker)}`}
@@ -965,7 +1213,7 @@ function PerTickerAttribution({
         </div>
       </div>
 
-      {rows.length === 0 ? (
+      {sortedRows.length === 0 ? (
         <div
           role="status"
           className="rounded-xl border border-dashed px-4 py-5 text-center text-xs"
@@ -978,7 +1226,7 @@ function PerTickerAttribution({
         </div>
       ) : (
         <div className="space-y-2">
-          {rows.map((row) => {
+          {sortedRows.map((row) => {
             const isSelected =
               selectedTicker != null &&
               normalizeCanonicalTicker(selectedTicker) ===

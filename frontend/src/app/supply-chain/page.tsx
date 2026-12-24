@@ -19,8 +19,11 @@ import {
   NotebookPen,
   PackageOpen,
   Printer,
+  RotateCcw,
+  Search,
   Star,
   Workflow,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -2689,6 +2692,14 @@ export default function SupplyChainPage() {
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
   const [quickBriefQueue, setQuickBriefQueue] = useState<string[] | null>(null);
   const [myBookFilterScope, setMyBookFilterScope] = useState<string | null>(null);
+  const [directorySearchState, setDirectorySearchState] = useState<{
+    scope: string;
+    query: string;
+  } | null>(null);
+  const [directoryLayerState, setDirectoryLayerState] = useState<{
+    scope: string;
+    layer: string;
+  } | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const portfolioState = usePortfolioState();
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
@@ -2846,19 +2857,83 @@ export default function SupplyChainPage() {
     return matches;
   }, [chain, ownedByTicker, simulation.impactsByTicker, signalMap]);
 
+  const directoryLayerOptions = useMemo(() => {
+    if (!chain) return [];
+    const counts = new Map<string, { name: string; count: number }>();
+
+    for (const layer of chain.chain_layers) {
+      const trimmed = layer.name.trim();
+      if (!trimmed) continue;
+      const norm = trimmed.toLowerCase();
+      if (!counts.has(norm)) {
+        counts.set(norm, { name: trimmed, count: 0 });
+      }
+    }
+
+    for (const company of chain.companies) {
+      const trimmed = (company.layer ?? "").trim();
+      if (!trimmed) continue;
+      const norm = trimmed.toLowerCase();
+      const existing = counts.get(norm);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(norm, { name: trimmed, count: 1 });
+      }
+    }
+
+    return Array.from(counts.values()).filter((entry) => entry.count > 0);
+  }, [chain]);
+
   const myBookScopeKey = sectorId ? `${market}:${sectorId}` : null;
   const myBookOnly =
     ownedChainMatches.length > 0 &&
     myBookScopeKey !== null &&
     myBookFilterScope === myBookScopeKey;
 
+  const directorySearch =
+    myBookScopeKey !== null && directorySearchState?.scope === myBookScopeKey
+      ? directorySearchState.query
+      : "";
+  const selectedLayer =
+    myBookScopeKey !== null && directoryLayerState?.scope === myBookScopeKey
+      ? directoryLayerState.layer
+      : null;
+
+  const trimmedDirectorySearch = directorySearch.trim().toLowerCase();
+  const hasActiveDirectoryFilter =
+    myBookOnly || selectedLayer !== null || trimmedDirectorySearch.length > 0;
+
   const visibleCompanies = useMemo(() => {
     if (!chain) return [];
-    if (!myBookOnly) return chain.companies;
-    return chain.companies.filter((company) =>
-      ownedByTicker.has(normalizeTickerKey(company.ticker)),
-    );
-  }, [chain, myBookOnly, ownedByTicker]);
+    const normalizedLayer = selectedLayer?.trim().toLowerCase() ?? null;
+
+    return chain.companies.filter((company) => {
+      if (myBookOnly && !ownedByTicker.has(normalizeTickerKey(company.ticker))) {
+        return false;
+      }
+      if (
+        normalizedLayer !== null &&
+        (company.layer ?? "").trim().toLowerCase() !== normalizedLayer
+      ) {
+        return false;
+      }
+      if (trimmedDirectorySearch.length > 0) {
+        const haystack = [
+          company.ticker,
+          company.name,
+          company.layer ?? "",
+          ...(company.products ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(trimmedDirectorySearch)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [chain, myBookOnly, ownedByTicker, selectedLayer, trimmedDirectorySearch]);
 
   const handleToggleMyBookOnly = useCallback(() => {
     if (!myBookScopeKey || ownedChainMatches.length === 0) return;
@@ -2867,6 +2942,52 @@ export default function SupplyChainPage() {
       current === myBookScopeKey ? null : myBookScopeKey,
     );
   }, [myBookScopeKey, ownedChainMatches.length]);
+
+  const handleDirectorySearchChange = useCallback(
+    (nextValue: string) => {
+      if (!myBookScopeKey) return;
+      setDirectorySearchState(
+        nextValue.length > 0
+          ? { scope: myBookScopeKey, query: nextValue }
+          : null,
+      );
+    },
+    [myBookScopeKey],
+  );
+
+  const handleClearDirectorySearch = useCallback(() => {
+    playDeskSound("tick");
+    setDirectorySearchState(null);
+  }, []);
+
+  const handleSelectLayer = useCallback(
+    (layerName: string | null) => {
+      if (!myBookScopeKey) return;
+      playDeskSound("tick");
+      if (layerName === null) {
+        setDirectoryLayerState(null);
+        return;
+      }
+      const nextNorm = layerName.trim().toLowerCase();
+      setDirectoryLayerState((current) => {
+        if (
+          current?.scope === myBookScopeKey &&
+          current.layer.trim().toLowerCase() === nextNorm
+        ) {
+          return null;
+        }
+        return { scope: myBookScopeKey, layer: layerName };
+      });
+    },
+    [myBookScopeKey],
+  );
+
+  const handleResetDirectoryFilters = useCallback(() => {
+    playDeskSound("tick");
+    setDirectorySearchState(null);
+    setDirectoryLayerState(null);
+    setMyBookFilterScope(null);
+  }, []);
 
   const printDateStamp = new Date().toISOString().slice(0, 10);
   const printMarketLabel =
@@ -2966,6 +3087,8 @@ export default function SupplyChainPage() {
                 setQuickBriefTicker(null);
                 setQuickBriefQueue(null);
                 setMyBookFilterScope(null);
+                setDirectorySearchState(null);
+                setDirectoryLayerState(null);
               }}
               disabled={!sectors}
             >
@@ -3223,44 +3346,159 @@ export default function SupplyChainPage() {
               onOpenQuickBrief={handleOpenQuickBrief}
             />
 
-            {ownedChainMatches.length > 0 ? (
-              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
-                <span
-                  className="text-xs font-medium"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  {myBookOnly
-                    ? `Showing ${visibleCompanies.length} held of ${chain.companies.length} ${pluralize(chain.companies.length, "company", "companies")}`
-                    : `Company breakdown · ${chain.companies.length} ${pluralize(chain.companies.length, "company", "companies")}`}
-                </span>
-                <button
-                  type="button"
-                  data-testid="supply-chain-my-book-filter-btn"
-                  aria-pressed={myBookOnly}
-                  data-active={myBookOnly ? "true" : "false"}
-                  onClick={handleToggleMyBookOnly}
-                  title={
-                    myBookOnly
-                      ? "Show all companies in this supply chain"
-                      : `Filter company cards to your ${ownedChainMatches.length} held ${pluralize(ownedChainMatches.length, "position")}`
-                  }
-                  className={cn(
-                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
-                    myBookOnly
-                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
-                  )}
-                >
-                  <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>My Book ({ownedChainMatches.length})</span>
-                </button>
+            {chain.companies.length > 1 ? (
+              <div
+                data-testid="supply-chain-directory-filter"
+                className="al-print-hide print:hidden min-w-0 max-w-full space-y-2.5"
+              >
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                  <span
+                    data-testid="supply-chain-directory-count"
+                    className="text-xs font-medium tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {hasActiveDirectoryFilter
+                      ? `Showing ${visibleCompanies.length} of ${chain.companies.length} ${pluralize(chain.companies.length, "company", "companies")}`
+                      : `Company breakdown · ${chain.companies.length} ${pluralize(chain.companies.length, "company", "companies")}`}
+                  </span>
+
+                  <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-2 sm:flex-initial">
+                    <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-initial">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        data-testid="supply-chain-directory-search"
+                        aria-label="Filter supply chain companies"
+                        placeholder="Filter ticker, company, or layer…"
+                        value={directorySearch}
+                        onChange={(event) =>
+                          handleDirectorySearchChange(event.target.value)
+                        }
+                        className="h-8 w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 [&::-webkit-search-cancel-button]:appearance-none"
+                      />
+                      {directorySearch.length > 0 ? (
+                        <button
+                          type="button"
+                          data-testid="supply-chain-directory-search-clear"
+                          aria-label="Clear company search"
+                          onClick={handleClearDirectorySearch}
+                          className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-surface-card)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        >
+                          <X className="size-3" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {ownedChainMatches.length > 0 ? (
+                      <button
+                        type="button"
+                        data-testid="supply-chain-my-book-filter-btn"
+                        aria-pressed={myBookOnly}
+                        data-active={myBookOnly ? "true" : "false"}
+                        onClick={handleToggleMyBookOnly}
+                        title={
+                          myBookOnly
+                            ? "Show all companies in this supply chain"
+                            : `Filter company cards to your ${ownedChainMatches.length} held ${pluralize(ownedChainMatches.length, "position")}`
+                        }
+                        className={cn(
+                          "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                          myBookOnly
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>My Book ({ownedChainMatches.length})</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {directoryLayerOptions.length >= 2 ? (
+                  <div
+                    data-testid="supply-chain-layer-filter"
+                    role="group"
+                    aria-label="Filter companies by value-chain layer"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="supply-chain-layer-pill-all"
+                      aria-pressed={selectedLayer === null}
+                      data-active={selectedLayer === null ? "true" : "false"}
+                      onClick={() => handleSelectLayer(null)}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        selectedLayer === null
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      <span>All Layers ({chain.companies.length})</span>
+                    </button>
+
+                    {directoryLayerOptions.map((layer, idx) => {
+                      const active =
+                        selectedLayer !== null &&
+                        selectedLayer.trim().toLowerCase() ===
+                          layer.name.trim().toLowerCase();
+                      return (
+                        <button
+                          key={layer.name.toLowerCase()}
+                          type="button"
+                          data-testid={`supply-chain-layer-pill-${idx}`}
+                          data-layer-name={layer.name}
+                          aria-pressed={active}
+                          data-active={active ? "true" : "false"}
+                          onClick={() => handleSelectLayer(layer.name)}
+                          className={cn(
+                            "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                            active
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                          )}
+                        >
+                          <span className="truncate">{layer.name}</span>{" "}
+                          <span className="shrink-0">({layer.count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
-            <div
-              aria-label="Supply chain company cards"
-              className="grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
-            >
+            {chain.companies.length > 0 && visibleCompanies.length === 0 ? (
+              <div
+                data-testid="supply-chain-directory-empty"
+                role="status"
+                className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-6 text-center"
+              >
+                <p
+                  className="text-xs font-medium"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  No companies match the active filters.
+                </p>
+                <button
+                  type="button"
+                  data-testid="supply-chain-directory-reset-btn"
+                  onClick={handleResetDirectoryFilters}
+                  className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+                >
+                  <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Reset filters</span>
+                </button>
+              </div>
+            ) : (
+              <div
+                aria-label="Supply chain company cards"
+                className="grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
+              >
               {visibleCompanies.map((company, idx) => {
                 const key = company.ticker.trim().toUpperCase();
                 const companySignal = getSignalForTicker(signalMap, company.ticker);
@@ -3408,7 +3646,8 @@ export default function SupplyChainPage() {
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
           </section>
 
           {activeCompany ? (

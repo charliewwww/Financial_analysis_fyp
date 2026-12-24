@@ -11,6 +11,8 @@ import {
   Compass,
   Copy,
   Cpu,
+  Eye,
+  EyeOff,
   Globe,
   Moon,
   Pencil,
@@ -34,6 +36,7 @@ import {
   updateMe,
 } from "@/lib/api";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   EMPTY_LLM_CREDS,
   LLM_CREDS_STORAGE_KEY,
@@ -506,6 +509,7 @@ interface WorkspaceProfileMarkdownInput {
     string,
     { signal: Signal; conviction: number | null }
   >;
+  hideAmounts?: boolean;
   now?: Date;
 }
 
@@ -517,11 +521,14 @@ function buildWorkspaceProfileMarkdown({
   commuteRoutine,
   watchlist,
   latestSignalByTicker,
+  hideAmounts = false,
   now,
 }: WorkspaceProfileMarkdownInput): string {
   const dateStamp = (now ?? new Date()).toISOString().slice(0, 10);
   const defaultMarketLabel = market === "hk" ? "HK · HKEX" : "US · USD";
-  const accountBudgetLabel = `${fmtCash(tradeSizer.accountUsd, "$")} (US) · ${fmtCash(tradeSizer.accountHkd, "HK$")} (HKEX)`;
+  const accountBudgetLabel = hideAmounts
+    ? "•••• (US) · •••• (HKEX)"
+    : `${fmtCash(tradeSizer.accountUsd, "$")} (US) · ${fmtCash(tradeSizer.accountHkd, "HK$")} (HKEX)`;
 
   const riskOption = RISK_PCT_OPTIONS.find(
     (opt) => opt.value === tradeSizer.riskPct,
@@ -529,7 +536,9 @@ function buildWorkspaceProfileMarkdown({
   const riskPctLabel = riskOption?.label ?? `${tradeSizer.riskPct.toFixed(1)}%`;
   const usMaxRisk = tradeSizer.accountUsd * (tradeSizer.riskPct / 100);
   const hkMaxRisk = tradeSizer.accountHkd * (tradeSizer.riskPct / 100);
-  const riskPerTradeLabel = `${riskPctLabel} (${riskOption ? `${riskOption.tag} · ` : ""}${fmtCash(usMaxRisk, "$")} US / ${fmtCash(hkMaxRisk, "HK$")} HKEX max)`;
+  const riskPerTradeLabel = hideAmounts
+    ? `${riskPctLabel} (${riskOption ? `${riskOption.tag} · ` : ""}•••• US / •••• HKEX max)`
+    : `${riskPctLabel} (${riskOption ? `${riskOption.tag} · ` : ""}${fmtCash(usMaxRisk, "$")} US / ${fmtCash(hkMaxRisk, "HK$")} HKEX max)`;
 
   let modelRoutingLabel = "Platform Default";
   if (byoActive) {
@@ -694,6 +703,7 @@ export default function ProfilePage() {
   const [username, setUsername] = useState<string>("");
   const [usernameEditing, setUsernameEditing] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [hideAmounts, setHideAmounts] = useState(false);
   const [copiedProfile, setCopiedProfile] = useState(false);
   const copyProfileTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
@@ -840,6 +850,11 @@ export default function ProfilePage() {
     mutation.mutate({ username: trimmed });
   }
 
+  function handleToggleHideAmounts() {
+    setHideAmounts((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   async function handleCopyProfile() {
     const markdown = buildWorkspaceProfileMarkdown({
       market,
@@ -849,6 +864,7 @@ export default function ProfilePage() {
       commuteRoutine,
       watchlist,
       latestSignalByTicker,
+      hideAmounts,
     });
     if (!markdown) return;
 
@@ -1208,9 +1224,43 @@ export default function ProfilePage() {
               </p>
             </div>
           </div>
-          <Pill variant="gold" className="shrink-0 normal-case">
-            Live Synced
-          </Pill>
+          <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="profile-defaults-privacy-btn"
+              aria-pressed={hideAmounts}
+              data-active={hideAmounts ? "true" : "false"}
+              aria-label={hideAmounts ? "Show dollar amounts" : "Hide dollar amounts"}
+              title={
+                hideAmounts
+                  ? "Show dollar account sizes, per-trade risk caps, and copied Markdown amounts"
+                  : "Hide dollar account sizes and per-trade risk caps for commute privacy and Markdown export"
+              }
+              onClick={handleToggleHideAmounts}
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                hideAmounts
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              {hideAmounts ? (
+                <>
+                  <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Show $</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Hide $</span>
+                </>
+              )}
+            </button>
+            <Pill variant="gold" className="shrink-0 normal-case">
+              Live Synced
+            </Pill>
+          </div>
         </div>
 
         <div className="divide-y divide-[var(--al-outline)]/75">
@@ -1236,10 +1286,11 @@ export default function ProfilePage() {
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="al-eyebrow">US Account Size</span>
                   <span
+                    data-testid="profile-us-account-readout"
                     className="font-mono text-[11px] font-semibold tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {fmtCash(tradeSizer.accountUsd, "$")}
+                    {hideAmounts ? "••••" : fmtCash(tradeSizer.accountUsd, "$")}
                     {isCustomUsAccount ? " · Custom" : ""}
                   </span>
                 </div>
@@ -1274,10 +1325,11 @@ export default function ProfilePage() {
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="al-eyebrow">HK Account Size</span>
                   <span
+                    data-testid="profile-hk-account-readout"
                     className="font-mono text-[11px] font-semibold tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {fmtCash(tradeSizer.accountHkd, "HK$")}
+                    {hideAmounts ? "••••" : fmtCash(tradeSizer.accountHkd, "HK$")}
                     {isCustomHkAccount ? " · Custom" : ""}
                   </span>
                 </div>
@@ -1353,11 +1405,11 @@ export default function ProfilePage() {
             >
               Max risk per trade:{" "}
               <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
-                {fmtCash(usMaxRisk, "$")} (US)
+                {hideAmounts ? "••••" : fmtCash(usMaxRisk, "$")} (US)
               </strong>{" "}
               ·{" "}
               <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
-                {fmtCash(hkMaxRisk, "HK$")} (HKEX)
+                {hideAmounts ? "••••" : fmtCash(hkMaxRisk, "HK$")} (HKEX)
               </strong>{" "}
               · 5% Sleep-Well cap ={" "}
               <strong className="font-semibold text-[var(--al-on-surface)]">
