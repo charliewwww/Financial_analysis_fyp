@@ -15,8 +15,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DAILY_ACTION_QUEUE_STORAGE_KEY,
   DAILY_BRIEF_COPY_FEEDBACK_MS,
+  DAILY_SETUP_NOTE_FEEDBACK_MS,
   DailyActionQueuePanel,
   buildDailyActionQueueMarkdown,
+  buildDailyQueueSetupNoteSummary,
   buildFutuIbkrOrderChecklistText,
   clearDailyActionQueueState,
   getActiveHktSessionWindow,
@@ -49,6 +51,7 @@ import {
 import {
   clearPortfolioState,
   loadSampleHkUsPortfolio,
+  setPortfolioIdleCash,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
@@ -56,7 +59,9 @@ import {
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
 import {
+  TICKER_NOTE_MAX_LENGTH,
   clearTickerNotes,
+  getTickerNote,
   removeTickerNote,
   saveTickerNote,
 } from "@/lib/ticker-notes-store";
@@ -1533,13 +1538,15 @@ describe("Cycle 103 Track 103C — Daily Ritual Brief, Complete Ritual Accelerat
       configurable: true,
     });
 
-    render(
-      <DailyActionQueuePanel
-        cards={buildSampleCards()}
-        activeMarket="us"
-        now={new Date("2026-06-15T13:00:00Z")}
-      />,
-    );
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          activeMarket="us"
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
 
     // Complete Ritual in cash-only mode (0 staged orders)
     fireEvent.click(screen.getByTestId("daily-queue-complete-all-btn"));
@@ -2029,5 +2036,637 @@ describe("Cycle 121 Track 121A — Step 2 Top Setup Cycler & 1-Click Pin Toggle"
     expect(
       within(step2).getByTestId("action-queue-step2-btn").parentElement,
     ).toHaveClass("al-print-hide", "print:hidden");
+  });
+});
+
+describe("Cycle 129 Track 129C — 1-Click Hide $ Privacy Mask & Save Setup to Note", () => {
+  it("toggles daily-queue-privacy-btn between Hide $ and high-contrast brushed-gold Show $ while firing playDeskSound('tick')", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("daily-queue-privacy-btn");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(privacyBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(privacyBtn.className).toContain("border-[var(--al-outline)]");
+
+    // Toggle ON -> brushed-gold Show $ pill
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "true");
+    expect(privacyBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Toggle OFF -> restores Hide $
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+  });
+
+  it("masks Step 1 personal dollar balances and overnight -5% stress with •••• while keeping holding counts, % returns, stop coverage, and Step 2/3 levels readable, then restores cleanly", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 100,
+      avgCost: 100,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 100,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    setPortfolioIdleCash({ idleCashUsd: 5000, idleCashHkd: 0 });
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 334.4,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    addTradeJournalEntry({
+      id: "tj-129c-0700",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 368,
+      plannedRr: 4.09,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 68_200,
+      riskAmount: 1320,
+      riskPct: 1,
+      status: "planned",
+    });
+
+    const cardsWithSpots: SignalCard[] = [
+      ...buildSampleCards(),
+      makeCard("NVDA", 5, "BULLISH", 5, {
+        confidence: 0.9,
+        price_snapshot: [{ ticker: "NVDA", price: 110, currency: "USD" }],
+      }),
+    ];
+
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={cardsWithSpots}
+          activeMarket="us"
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
+
+    const step1 = screen.getByTestId("action-queue-step-1");
+    const step2 = screen.getByTestId("action-queue-step-2");
+    const step3 = screen.getByTestId("action-queue-step-3");
+    const privacyBtn = screen.getByTestId("daily-queue-privacy-btn");
+
+    // Default visible dollar balances
+    const originalEquity = screen.getByTestId("daily-queue-step1-equity").textContent ?? "";
+    const originalPnl = screen.getByTestId("daily-queue-step1-pnl").textContent ?? "";
+    const originalStress = screen.getByTestId("daily-queue-step1-stress").textContent ?? "";
+    const originalCash = screen.getByTestId("daily-queue-step1-cash").textContent ?? "";
+
+    expect(originalEquity).toMatch(/^\$[\d,]+$/);
+    expect(originalPnl).toContain("+$1,000");
+    expect(originalPnl).toMatch(/\(\+\d+\.\d+%\)/);
+    expect(originalStress).toMatch(/^-\$[\d,]+$/);
+    expect(originalCash).toBe("$5,000");
+    expect(screen.getByTestId("daily-queue-step1-stops")).toHaveTextContent("1/2 STOPS");
+
+    // Enable Hide $ mask
+    fireEvent.click(privacyBtn);
+
+    expect(screen.getByTestId("daily-queue-step1-equity")).toHaveTextContent("••••");
+    expect(screen.getByTestId("daily-queue-step1-pnl").textContent ?? "").toMatch(
+      /^•••• \(\+\d+\.\d+%\)$/,
+    );
+    expect(screen.getByTestId("daily-queue-step1-stress")).toHaveTextContent("••••");
+    expect(screen.getByTestId("daily-queue-step1-cash")).toHaveTextContent("••••");
+
+    // Zero $ or HK$ leaked anywhere inside Step 1 while holding count & stop coverage stay readable
+    expect(step1.textContent ?? "").not.toContain("$");
+    expect(step1).toHaveTextContent("2 holdings");
+    expect(screen.getByTestId("daily-queue-step1-stops")).toHaveTextContent("1/2 STOPS");
+
+    // Step 2 & Step 3 remain 100% readable
+    expect(within(step2).getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+    expect(step2).toHaveTextContent("BULLISH");
+    expect(step2).toHaveTextContent("88% evid.");
+    expect(step3).toHaveTextContent(
+      "LIMIT BUY 0700.HK · 200 sh (2 lots) @ HK$341.00 · Stop HK$334.40 · Target HK$368.00 · GTC",
+    );
+
+    // Toggle OFF -> exact dollar balances restore cleanly
+    fireEvent.click(privacyBtn);
+    expect(screen.getByTestId("daily-queue-step1-equity")).toHaveTextContent(originalEquity);
+    expect(screen.getByTestId("daily-queue-step1-pnl")).toHaveTextContent(originalPnl);
+    expect(screen.getByTestId("daily-queue-step1-stress")).toHaveTextContent(originalStress);
+    expect(screen.getByTestId("daily-queue-step1-cash")).toHaveTextContent(originalCash);
+  });
+
+  it("masks HK$ Step 1 portfolio totals when activeMarket='hk' and masks cash-only Idle Cash when no holdings exist", async () => {
+    loadSampleHkUsPortfolio();
+
+    let unmountFn: (() => void) | undefined;
+    await act(async () => {
+      const rendered = render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          activeMarket="hk"
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+      unmountFn = rendered.unmount;
+    });
+
+    expect(screen.getByTestId("daily-queue-step1-equity").textContent ?? "").toMatch(
+      /^HK\$[\d,]+$/,
+    );
+    expect(screen.getByTestId("daily-queue-step1-cash").textContent ?? "").toMatch(
+      /^HK\$[\d,]+$/,
+    );
+
+    fireEvent.click(screen.getByTestId("daily-queue-privacy-btn"));
+    expect(screen.getByTestId("action-queue-step-1").textContent ?? "").not.toContain(
+      "$",
+    );
+    expect(screen.getByTestId("daily-queue-step1-equity")).toHaveTextContent("••••");
+    expect(screen.getByTestId("daily-queue-step1-cash")).toHaveTextContent("••••");
+
+    unmountFn?.();
+
+    // Cash-only posture with idle cash set
+    clearPortfolioState();
+    setPortfolioIdleCash({ idleCashUsd: 8500, idleCashHkd: 0 });
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          activeMarket="us"
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
+
+    expect(screen.getByTestId("daily-queue-step1-cash")).toHaveTextContent("$8,500");
+    fireEvent.click(screen.getByTestId("daily-queue-privacy-btn"));
+    expect(screen.getByTestId("daily-queue-step1-cash")).toHaveTextContent("••••");
+    expect(screen.getByTestId("action-queue-step-1").textContent ?? "").not.toContain(
+      "$",
+    );
+  });
+
+  it("emits [Hidden] in buildDailyActionQueueMarkdown when hideMoney is true without leaking balances and stays backward-compatible when omitted", () => {
+    const sampleSetup: TopSetupCandidate = {
+      ticker: "0700.HK",
+      displayName: "Tencent 騰訊",
+      market: "hk",
+      consensusSignal: "BULLISH",
+      bullish: 3,
+      neutral: 1,
+      bearish: 0,
+      deskCount: 4,
+      avgEvidencePct: 88,
+      avgConviction: 4.25,
+      thesisPreview: "Evergreen games and Video Accounts expand gross margin.",
+      isActionable: true,
+      hasCards: true,
+    };
+    const brokerItems: BrokerOrderChecklistItem[] = [
+      {
+        id: "ord-129c",
+        source: "journal",
+        ticker: "0700.HK",
+        action: "LIMIT BUY",
+        currencyPrefix: "HK$",
+        shares: 200,
+        lots: 2,
+        lotSize: 100,
+        entryPrice: 341,
+        stopPrice: 334.4,
+        targetPrice: 368,
+        timeInForce: "GTC",
+      },
+    ];
+
+    const baseInput = {
+      isoDate: "2026-06-15",
+      sessionLabel: "21:00 HKT · Pre-US Open & Sleep-Well Queue",
+      activeMarket: "us" as const,
+      streakDays: 4,
+      completedSteps: 2,
+      holdingsCount: 4,
+      protectedCount: 3,
+      totalEquity: 54_000,
+      totalUnrealizedPnl: 3_250,
+      totalUnrealizedPnlPct: 6.4,
+      overnightStress5: 2_100,
+      idleCash: 12_000,
+      topSetups: [sampleSetup],
+      brokerLabel: "IBKR",
+      brokerItems,
+    };
+
+    // Backward-compatible default (hideMoney omitted -> shows concrete balances)
+    const visibleBrief = buildDailyActionQueueMarkdown(baseInput);
+    expect(visibleBrief).toContain("- **Total Equity:** $54,000");
+    expect(visibleBrief).toContain("- **Unrealized P&L:** +$3,250 (+6.4%)");
+    expect(visibleBrief).toContain("- **Overnight -5% Stress:** -$2,100");
+    expect(visibleBrief).toContain("- **Idle Cash:** $12,000");
+    expect(visibleBrief).not.toContain("[Hidden]");
+
+    // Privacy-masked brief (hideMoney: true -> redacts personal dollar figures, keeps % return & Step 2/3)
+    const maskedBrief = buildDailyActionQueueMarkdown({
+      ...baseInput,
+      hideMoney: true,
+    });
+    expect(maskedBrief).toContain("- **Holdings:** 4 tracked");
+    expect(maskedBrief).toContain("- **Stop Protection:** 3/4 protected");
+    expect(maskedBrief).toContain("- **Total Equity:** [Hidden]");
+    expect(maskedBrief).toContain("- **Unrealized P&L:** [Hidden] (+6.4%)");
+    expect(maskedBrief).toContain("- **Overnight -5% Stress:** [Hidden]");
+    expect(maskedBrief).toContain("- **Idle Cash:** [Hidden]");
+    expect(maskedBrief).not.toContain("54,000");
+    expect(maskedBrief).not.toContain("3,250");
+    expect(maskedBrief).not.toContain("2,100");
+    expect(maskedBrief).not.toContain("12,000");
+    expect(maskedBrief).toContain("0700.HK");
+    expect(maskedBrief).toContain("HK$341.00");
+
+    // Privacy-masked brief when optional balance fields are omitted still emits [Hidden]
+    const minimalMaskedBrief = buildDailyActionQueueMarkdown({
+      isoDate: "2026-06-15",
+      activeMarket: "us",
+      streakDays: 2,
+      completedSteps: 1,
+      holdingsCount: 2,
+      protectedCount: 2,
+      hideMoney: true,
+      topSetups: [sampleSetup],
+      brokerItems: [],
+    });
+    expect(minimalMaskedBrief).toContain("- **Personal Balances:** [Hidden]");
+  });
+
+  it("wires active Hide $ privacy state into Copy Daily Brief clipboard output and restores live dollar balances when toggled off", async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 100,
+      avgCost: 120,
+      currency: "USD",
+    });
+    setPortfolioIdleCash({ idleCashUsd: 9_500, idleCashHkd: 0 });
+    addTradeJournalEntry({
+      id: "tj-129c-clip",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 368,
+      plannedRr: 4.09,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 34_100,
+      riskAmount: 660,
+      riskPct: 1,
+      status: "planned",
+    });
+
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          activeMarket="us"
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
+
+    const privacyBtn = screen.getByTestId("daily-queue-privacy-btn");
+    const copyBriefBtn = screen.getByTestId("daily-queue-copy-brief-btn");
+
+    // Turn ON Hide $ then copy brief
+    fireEvent.click(privacyBtn);
+    await act(async () => {
+      fireEvent.click(copyBriefBtn);
+      await Promise.resolve();
+    });
+
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+    const hiddenMarkdown = writeTextMock.mock.calls[0]?.[0] as string;
+    expect(hiddenMarkdown).toContain("- **Total Equity:** [Hidden]");
+    expect(hiddenMarkdown).toContain("- **Unrealized P&L:** [Hidden]");
+    expect(hiddenMarkdown).toContain("- **Overnight -5% Stress:** [Hidden]");
+    expect(hiddenMarkdown).toContain("- **Idle Cash:** [Hidden]");
+    expect(hiddenMarkdown).not.toContain("21,500");
+    expect(hiddenMarkdown).not.toContain("9,500");
+    expect(hiddenMarkdown).toContain("0700.HK");
+    expect(hiddenMarkdown).toContain("HK$341.00");
+
+    // Turn OFF Hide $ then copy brief again -> dollar figures return
+    fireEvent.click(privacyBtn);
+    await act(async () => {
+      fireEvent.click(copyBriefBtn);
+      await Promise.resolve();
+    });
+
+    expect(writeTextMock).toHaveBeenCalledTimes(2);
+    const unmaskedMarkdown = writeTextMock.mock.calls[1]?.[0] as string;
+    expect(unmaskedMarkdown).toContain("- **Total Equity:** $21,500");
+    expect(unmaskedMarkdown).toContain("- **Idle Cash:** $9,500");
+    expect(unmaskedMarkdown).not.toContain("[Hidden]");
+  });
+
+  it("formats buildDailyQueueSetupNoteSummary cleanly (with & without windowLabel) and strictly truncates at TICKER_NOTE_MAX_LENGTH (200) with …", () => {
+    const nvdaSetup: TopSetupCandidate = {
+      ticker: "NVDA",
+      displayName: "NVIDIA",
+      market: "us",
+      consensusSignal: "BULLISH",
+      bullish: 3,
+      neutral: 1,
+      bearish: 0,
+      deskCount: 4,
+      avgEvidencePct: 89,
+      avgConviction: 4.5,
+      thesisPreview:
+        "Strong hyperscaler AI demand holds 20d SMA [SOURCE: 1Q26 Filing]",
+      isActionable: true,
+      hasCards: true,
+    };
+
+    expect(buildDailyQueueSetupNoteSummary(nvdaSetup)).toBe(
+      "[Daily Queue · NVDA] BULLISH · 89% evid (3/4 desks) · Strong hyperscaler AI demand holds 20d SMA",
+    );
+
+    const withWindow = buildDailyQueueSetupNoteSummary(nvdaSetup, "21:00 HKT");
+    expect(withWindow).toBe(
+      "[Daily Queue · NVDA · 21:00 HKT] BULLISH · 89% evid (3/4 desks) · Strong hyperscaler AI demand holds 20d SMA",
+    );
+
+    const longSetup: TopSetupCandidate = {
+      ...nvdaSetup,
+      ticker: "700.hk",
+      consensusSignal: "BEARISH",
+      bullish: 0,
+      neutral: 1,
+      bearish: 3,
+      thesisPreview:
+        "Margin compression from aggressive cloud discounting plus soft macro ad spend continues across multiple quarters while competitive AI infrastructure capex ramps sharply ahead of monetization visibility and channel inventory normalization.",
+    };
+
+    const truncated = buildDailyQueueSetupNoteSummary(
+      longSetup,
+      "Pre-US Open & Sleep-Well Queue",
+    );
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.length).toBe(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).toContain("[Daily Queue · 0700.HK · Pre-US Open & Sleep-Well Queue]");
+    expect(truncated).toContain("BEARISH · 89% evid (3/4 desks)");
+    expect(truncated).not.toMatch(/[\r\n]/);
+  });
+
+  it("persists active Step 2 setup to ticker-notes-store via daily-queue-save-setup-note-btn with complete audio, solid emerald single-check Saved state for 2000ms, live Notebook bridge sync, and unmount timer cleanup", () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+      deskAudio.setDeskSoundEnabled(true);
+
+      const { unmount } = render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+
+      const step2 = screen.getByTestId("action-queue-step-2");
+      const pinBtn = within(step2).getByTestId("action-queue-pin-top-btn");
+      const saveNoteBtn = within(step2).getByTestId(
+        "daily-queue-save-setup-note-btn",
+      );
+
+      // Rendered right beside Pin in Step 2 with default Save Note + NotebookPen
+      expect(saveNoteBtn.parentElement).toBe(pinBtn.parentElement);
+      expect(saveNoteBtn).toHaveTextContent("Save Note");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+      expect(saveNoteBtn).toHaveClass("al-print-hide", "print:hidden");
+      expect(saveNoteBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(getTickerNote("0700.HK")).toBeNull();
+
+      // Click Save Note -> persists to ticker-notes-store, fires complete audio, turns solid emerald
+      fireEvent.click(saveNoteBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+      expect(saveNoteBtn.textContent ?? "").not.toContain("✓");
+      expect(saveNoteBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveNoteBtn.className).toContain("bg-[var(--al-green-bg)]");
+      expect(saveNoteBtn.className).toContain("text-[var(--al-green-fg)]");
+
+      const persisted = getTickerNote("0700.HK");
+      expect(persisted).not.toBeNull();
+      expect(persisted?.ticker).toBe("0700.HK");
+      expect(persisted?.note).toContain("[Daily Queue · 0700.HK · 21:00 HKT]");
+      expect(persisted?.note).toContain("BULLISH · 88% evid (3/4 desks)");
+      expect(persisted?.note).toContain(
+        "Evergreen games and Video Accounts expand gross margin.",
+      );
+      expect(persisted?.note.length ?? 0).toBeLessThanOrEqual(
+        TICKER_NOTE_MAX_LENGTH,
+      );
+
+      // Quick Bridges Notebook link updates reactively
+      expect(screen.getByTestId("daily-queue-notebook-link")).toHaveTextContent(
+        "Notebook (1) →",
+      );
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(DAILY_SETUP_NOTE_FEEDBACK_MS + 50);
+      });
+      expect(saveNoteBtn).toHaveTextContent("Save Note");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+
+      // Click again and unmount before timer elapses -> clears timeout cleanly
+      fireEvent.click(saveNoteBtn);
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(DAILY_SETUP_NOTE_FEEDBACK_MS + 500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets daily-queue-save-setup-note-btn cleanly when cycling Step 2 via Next and persists each cycled ticker independently", () => {
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const cyclerBtn = screen.getByTestId("action-queue-next-setup-btn");
+    const saveNoteBtn = screen.getByTestId("daily-queue-save-setup-note-btn");
+
+    // Save #1 (0700.HK)
+    fireEvent.click(saveNoteBtn);
+    expect(saveNoteBtn).toHaveTextContent("Saved");
+    expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+    expect(getTickerNote("0700.HK")?.note).toContain("0700.HK");
+
+    // Cycle to #2 (NVDA) immediately -> feedback resets cleanly without waiting 2000ms
+    fireEvent.click(cyclerBtn);
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "NVDA",
+    );
+    expect(saveNoteBtn).toHaveTextContent("Save Note");
+    expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+    expect(saveNoteBtn).toHaveAttribute(
+      "aria-label",
+      "Save NVDA setup to private notebook",
+    );
+
+    // Save #2 (NVDA)
+    fireEvent.click(saveNoteBtn);
+    expect(saveNoteBtn).toHaveTextContent("Saved");
+    expect(getTickerNote("NVDA")?.note).toContain("[Daily Queue · NVDA · 21:00 HKT]");
+    expect(getTickerNote("NVDA")?.note).toContain("BULLISH · 84% evid (2/4 desks)");
+    expect(screen.getByTestId("daily-queue-notebook-link")).toHaveTextContent(
+      "Notebook (2) →",
+    );
+
+    // Cycle to #3 (AAPL) -> resets cleanly and saves AAPL independently
+    fireEvent.click(cyclerBtn);
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "AAPL",
+    );
+    expect(saveNoteBtn).toHaveTextContent("Save Note");
+    expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+
+    fireEvent.click(saveNoteBtn);
+    expect(getTickerNote("AAPL")?.note).toContain("[Daily Queue · AAPL · 21:00 HKT]");
+    expect(getTickerNote("AAPL")?.note).toContain("NEUTRAL · 80% evid (2/2 desks)");
+    expect(screen.getByTestId("daily-queue-notebook-link")).toHaveTextContent(
+      "Notebook (3) →",
+    );
+  });
+
+  it("enforces Cycle 129C craft invariants: zero .al-glass, zero backdrop-blur, zero effect setState for hideMoney/saveNote, zero duplicate checkmarks, and mobile wrap safety", async () => {
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/DailyActionQueuePanel.tsx",
+    );
+    const source = fs.readFileSync(sourcePath, "utf8");
+    const codeOnly = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1");
+
+    expect(codeOnly).not.toMatch(/\bal-glass\b/);
+    expect(codeOnly).not.toMatch(/\bal-chip-btn\b/);
+    expect(codeOnly).not.toContain("backdrop-blur");
+
+    // Verify no useEffect body calls setHideMoney or setSavedSetupNoteTicker
+    const effectMatches = Array.from(codeOnly.matchAll(/\buseEffect\s*\(/g));
+    for (const match of effectMatches) {
+      const start = match.index ?? 0;
+      let depth = 0;
+      let end = start;
+      for (let i = start; i < codeOnly.length; i += 1) {
+        const ch = codeOnly[i];
+        if (ch === "(") depth += 1;
+        else if (ch === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+      const effectBody = codeOnly.slice(start, end);
+      expect(effectBody).not.toContain("setHideMoney");
+      expect(effectBody).not.toContain("setSavedSetupNoteTicker");
+    }
+
+    loadSampleHkUsPortfolio();
+    let containerEl!: HTMLElement;
+    await act(async () => {
+      const rendered = render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+      containerEl = rendered.container;
+    });
+
+    const privacyBtn = screen.getByTestId("daily-queue-privacy-btn");
+    const saveNoteBtn = screen.getByTestId("daily-queue-save-setup-note-btn");
+    const snapshot = screen.getByTestId("daily-queue-step1-snapshot");
+
+    // Check both default and active states
+    fireEvent.click(privacyBtn);
+    fireEvent.click(saveNoteBtn);
+
+    expect(containerEl.querySelector(".al-glass")).toBeNull();
+    expect(containerEl.innerHTML).not.toContain("backdrop-blur");
+
+    for (const btn of [privacyBtn, saveNoteBtn]) {
+      expect(btn).toHaveClass("al-print-hide", "print:hidden");
+      expect(btn.className).not.toContain("al-glass");
+      expect(btn.className).not.toContain("backdrop-blur");
+      expect(btn.textContent ?? "").not.toContain("✓");
+      expect(btn.parentElement?.className).toContain("min-w-0");
+      expect(btn.parentElement?.className).toContain("max-w-full");
+      expect(btn.parentElement?.className).toContain("flex-wrap");
+    }
+
+    expect(snapshot.className).toContain("min-w-0");
+    expect(snapshot.className).toContain("max-w-full");
   });
 });

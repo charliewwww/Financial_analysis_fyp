@@ -19,6 +19,8 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  Eye,
+  EyeOff,
   Flame,
   Moon,
   NotebookPen,
@@ -60,7 +62,12 @@ import {
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
-import { useTickerNotes } from "@/lib/ticker-notes-store";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  normalizeNoteTicker,
+  saveTickerNote,
+  useTickerNotes,
+} from "@/lib/ticker-notes-store";
 import {
   useTradeJournal,
   type TradeJournalEntry,
@@ -848,6 +855,84 @@ export function selectTopActionableSetup(
   return rankTopSetupCandidates(cards, activeMarket)[0];
 }
 
+// ── Step 2 Setup-to-Note Helper (Cycle 129C) ─────────────────────────────────
+
+export const DAILY_SETUP_NOTE_FEEDBACK_MS = 2000;
+
+/**
+ * Formats a concise single-line private ticker note from the active Step 2
+ * Daily Action Queue setup, strictly capped at `TICKER_NOTE_MAX_LENGTH` (200)
+ * characters with clean `…` truncation.
+ */
+export function buildDailyQueueSetupNoteSummary(
+  setup: TopSetupCandidate,
+  windowLabel?: string,
+): string {
+  const ticker =
+    normalizeNoteTicker(setup.ticker) || setup.ticker.trim().toUpperCase();
+  if (!ticker) return "";
+
+  const cleanWindow = (windowLabel ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const header = cleanWindow
+    ? `[Daily Queue · ${ticker} · ${cleanWindow}]`
+    : `[Daily Queue · ${ticker}]`;
+
+  const totalDesks = Math.max(
+    0,
+    Math.floor(
+      setup.deskCount > 0
+        ? setup.deskCount
+        : setup.bullish + setup.neutral + setup.bearish,
+    ),
+  );
+  const rawAligned =
+    setup.consensusSignal === "BULLISH"
+      ? setup.bullish
+      : setup.consensusSignal === "BEARISH"
+        ? setup.bearish
+        : setup.neutral;
+  const alignedDesks = Math.max(
+    0,
+    Math.min(totalDesks, Math.floor(rawAligned)),
+  );
+  const deskPart =
+    totalDesks > 0
+      ? `(${alignedDesks}/${totalDesks} ${totalDesks === 1 ? "desk" : "desks"})`
+      : "";
+
+  const evidPart =
+    setup.avgEvidencePct != null && Number.isFinite(setup.avgEvidencePct)
+      ? `${Math.max(0, Math.min(100, Math.round(setup.avgEvidencePct)))}% evid`
+      : "";
+
+  const evidAndDesks =
+    evidPart && deskPart
+      ? `${evidPart} ${deskPart}`
+      : evidPart || deskPart;
+
+  const cleanThesis = stripCitationTags(setup.thesisPreview ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const segments: string[] = [setup.consensusSignal];
+  if (evidAndDesks) segments.push(evidAndDesks);
+  if (cleanThesis) segments.push(cleanThesis);
+
+  const singleLine = `${header} ${segments.join(" · ")}`
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (singleLine.length <= TICKER_NOTE_MAX_LENGTH) {
+    return singleLine;
+  }
+  return `${singleLine.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`;
+}
+
 // ── Broker Order Checklist Builder & Copy Formatter (Step 3) ─────────────────
 
 function formatPrice(value: number, prefix: "$" | "HK$"): string {
@@ -1032,9 +1117,32 @@ export function buildFutuIbkrOrderChecklistText(
   return lines.join("\n");
 }
 
-// ── Daily Ritual Brief Markdown Builder (Cycle 103C) ─────────────────────────
+// ── Daily Ritual Brief Markdown Builder (Cycle 103C / 129C) ──────────────────
 
 export const DAILY_BRIEF_COPY_FEEDBACK_MS = 2000;
+const MONEY_MASK = "••••";
+const BRIEF_HIDDEN_MONEY = "[Hidden]";
+
+function fmtWholeMoney(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+function fmtSignedWholeMoney(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const rounded = Math.round(value);
+  if (rounded === 0) return `${prefix}0`;
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${prefix}${Math.abs(rounded).toLocaleString("en-US")}`;
+}
+
+function fmtSignedPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0%";
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  if (rounded === 0) return "0.0%";
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${Math.abs(rounded).toFixed(1)}%`;
+}
 
 export interface DailyActionQueueBriefInput {
   /** Calendar date key in YYYY-MM-DD (HKT) format. Defaults to getHktDateKey(). */
@@ -1059,6 +1167,20 @@ export interface DailyActionQueueBriefInput {
   urgentTickers?: readonly string[];
   /** Step 1 — optional tickers currently missing an armed stop alert. */
   missingStopTickers?: readonly string[];
+  /** Step 1 — optional display currency prefix ("$" | "HK$"). Defaults to activeMarket === "hk" ? "HK$" : "$". */
+  currencyPrefix?: "$" | "HK$";
+  /** Step 1 — optional total portfolio equity in display currency. */
+  totalEquity?: number;
+  /** Step 1 — optional total unrealized P&L in display currency. */
+  totalUnrealizedPnl?: number;
+  /** Step 1 — optional total unrealized P&L percentage. */
+  totalUnrealizedPnlPct?: number;
+  /** Step 1 — optional overnight -5% stress dollar drawdown on invested equity. */
+  overnightStress5?: number;
+  /** Step 1 — optional idle cash balance in display currency. */
+  idleCash?: number;
+  /** When true, masks personal dollar balances/stress figures with `[Hidden]`. Defaults to false. */
+  hideMoney?: boolean;
   /** Step 2 — top bullish / watchlist setups surfaced from specialist cards. */
   topSetups: readonly TopSetupCandidate[];
   /** Step 3 — active broker label (e.g. "Futu / Moomoo", "IBKR", "Futu / IBKR"). */
@@ -1078,6 +1200,9 @@ export function buildDailyActionQueueMarkdown(
 ): string {
   const isoDate = input.isoDate?.trim() || getHktDateKey();
   const marketLabel = input.activeMarket === "hk" ? "HKEX" : "US";
+  const hideMoney = input.hideMoney === true;
+  const moneyPrefix: "$" | "HK$" =
+    input.currencyPrefix ?? (input.activeMarket === "hk" ? "HK$" : "$");
   const safeStreak = Number.isFinite(input.streakDays)
     ? Math.max(0, Math.floor(input.streakDays))
     : 0;
@@ -1105,6 +1230,24 @@ export function buildDailyActionQueueMarkdown(
   const missingStopTickers = (input.missingStopTickers ?? [])
     .map((ticker) => ticker.trim())
     .filter(Boolean);
+
+  const hasTotalEquity =
+    typeof input.totalEquity === "number" && Number.isFinite(input.totalEquity);
+  const hasUnrealizedPnl =
+    typeof input.totalUnrealizedPnl === "number" &&
+    Number.isFinite(input.totalUnrealizedPnl);
+  const hasUnrealizedPnlPct =
+    typeof input.totalUnrealizedPnlPct === "number" &&
+    Number.isFinite(input.totalUnrealizedPnlPct);
+  const hasOvernightStress5 =
+    typeof input.overnightStress5 === "number" &&
+    Number.isFinite(input.overnightStress5);
+  const hasIdleCash =
+    typeof input.idleCash === "number" &&
+    Number.isFinite(input.idleCash) &&
+    (input.idleCash > 0 || safeHoldings > 0);
+  const hasAnyMoneyMetric =
+    hasTotalEquity || hasUnrealizedPnl || hasOvernightStress5 || hasIdleCash;
 
   const activeBroker = input.brokerLabel?.trim() || "Futu / IBKR";
   const checkedSet =
@@ -1137,11 +1280,50 @@ export function buildDailyActionQueueMarkdown(
       "- **Holdings:** 0 (Cash-only posture)",
       "- **Stop Protection:** 0/0 protected",
     );
+    if (hasIdleCash && input.idleCash !== undefined) {
+      lines.push(
+        `- **Idle Cash:** ${hideMoney ? BRIEF_HIDDEN_MONEY : fmtWholeMoney(input.idleCash, moneyPrefix)}`,
+      );
+    } else if (hideMoney) {
+      lines.push(`- **Personal Balances:** ${BRIEF_HIDDEN_MONEY}`);
+    }
   } else {
     lines.push(
       `- **Holdings:** ${safeHoldings} tracked`,
       `- **Stop Protection:** ${safeProtected}/${safeHoldings} protected`,
     );
+
+    if (hasTotalEquity && input.totalEquity !== undefined) {
+      lines.push(
+        `- **Total Equity:** ${hideMoney ? BRIEF_HIDDEN_MONEY : fmtWholeMoney(input.totalEquity, moneyPrefix)}`,
+      );
+    }
+    if (hasUnrealizedPnl && input.totalUnrealizedPnl !== undefined) {
+      const pctSuffix =
+        hasUnrealizedPnlPct && input.totalUnrealizedPnlPct !== undefined
+          ? ` (${fmtSignedPct(input.totalUnrealizedPnlPct)})`
+          : "";
+      const pnlDisplay = hideMoney
+        ? `${BRIEF_HIDDEN_MONEY}${pctSuffix}`
+        : `${fmtSignedWholeMoney(input.totalUnrealizedPnl, moneyPrefix)}${pctSuffix}`;
+      lines.push(`- **Unrealized P&L:** ${pnlDisplay}`);
+    }
+    if (hasOvernightStress5 && input.overnightStress5 !== undefined) {
+      const stressDisplay = hideMoney
+        ? BRIEF_HIDDEN_MONEY
+        : input.overnightStress5 > 0
+          ? `-${fmtWholeMoney(input.overnightStress5, moneyPrefix)}`
+          : `${moneyPrefix}0`;
+      lines.push(`- **Overnight -5% Stress:** ${stressDisplay}`);
+    }
+    if (hasIdleCash && input.idleCash !== undefined) {
+      lines.push(
+        `- **Idle Cash:** ${hideMoney ? BRIEF_HIDDEN_MONEY : fmtWholeMoney(input.idleCash, moneyPrefix)}`,
+      );
+    }
+    if (hideMoney && !hasAnyMoneyMetric) {
+      lines.push(`- **Personal Balances:** ${BRIEF_HIDDEN_MONEY}`);
+    }
 
     const attentionParts: string[] = [];
     if (safeStopRisk > 0) {
@@ -1349,14 +1531,21 @@ export function DailyActionQueuePanel({
   });
 
   const [collapsed, setCollapsed] = useState(false);
+  const [hideMoney, setHideMoney] = useState(false);
   const [setupIndex, setSetupIndex] = useState(0);
   const [copiedBroker, setCopiedBroker] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [savedSetupNoteTicker, setSavedSetupNoteTicker] = useState<
+    string | null
+  >(null);
   const [justArmedStopsCount, setJustArmedStopsCount] = useState<number | null>(
     null,
   );
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const briefCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveSetupNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const armStopsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -1371,6 +1560,10 @@ export function DailyActionQueuePanel({
       if (briefCopyTimerRef.current) {
         clearTimeout(briefCopyTimerRef.current);
         briefCopyTimerRef.current = null;
+      }
+      if (saveSetupNoteTimerRef.current) {
+        clearTimeout(saveSetupNoteTimerRef.current);
+        saveSetupNoteTimerRef.current = null;
       }
       if (armStopsTimerRef.current) {
         clearTimeout(armStopsTimerRef.current);
@@ -1459,6 +1652,25 @@ export function DailyActionQueuePanel({
   }, [pinnedTickers, topSetupCanonicalPinKey]);
 
   const isTopSetupPinned = matchedPinnedSymbol !== null;
+  const isSetupNoteSaved =
+    Boolean(topSetup) &&
+    savedSetupNoteTicker !== null &&
+    savedSetupNoteTicker === topSetup.ticker;
+
+  const isHkDisplay = activeMarket === "hk";
+  const step1MoneyPrefix: "$" | "HK$" = isHkDisplay ? "HK$" : "$";
+  const step1TotalEquity = isHkDisplay
+    ? prescriptions.totalEquityHkd
+    : prescriptions.totalEquityUsd;
+  const step1UnrealizedPnl = isHkDisplay
+    ? prescriptions.totalUnrealizedPnlHkd
+    : prescriptions.totalUnrealizedPnlUsd;
+  const step1OvernightStress5 = isHkDisplay
+    ? prescriptions.overnightShock5Hkd
+    : prescriptions.overnightShock5Usd;
+  const step1IdleCash = isHkDisplay
+    ? prescriptions.idleCashHkdTotal
+    : prescriptions.idleCashUsdTotal;
 
   const brokerItems = useMemo(
     () => buildBrokerChecklistItems(journalEntries, levelAlerts),
@@ -1620,9 +1832,19 @@ export function DailyActionQueuePanel({
     playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
+  function handleToggleHideMoney() {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   function handleCycleTopSetup() {
     if (topSetupList.length < 2) return;
     setSetupIndex((prev) => (prev + 1) % topSetupList.length);
+    if (saveSetupNoteTimerRef.current) {
+      clearTimeout(saveSetupNoteTimerRef.current);
+      saveSetupNoteTimerRef.current = null;
+    }
+    setSavedSetupNoteTicker(null);
     playDeskSound("tick");
   }
 
@@ -1631,6 +1853,34 @@ export function DailyActionQueuePanel({
     if (!normalizePinnedTicker(targetTicker)) return;
     togglePinnedTicker(targetTicker);
     playDeskSound("tick");
+  }
+
+  function handleSaveTopSetupNote() {
+    if (!topSetup) return;
+    const conciseWindowLabel =
+      sessionWindow.label.split("·")[0]?.trim() || sessionWindow.label;
+    const summary = buildDailyQueueSetupNoteSummary(
+      topSetup,
+      conciseWindowLabel,
+    );
+    if (!summary) return;
+    const saved = saveTickerNote(topSetup.ticker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    if (!mountedRef.current) return;
+    const savedForTicker = topSetup.ticker;
+    setSavedSetupNoteTicker(savedForTicker);
+    if (saveSetupNoteTimerRef.current) {
+      clearTimeout(saveSetupNoteTimerRef.current);
+    }
+    saveSetupNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedSetupNoteTicker((current) =>
+          current === savedForTicker ? null : current,
+        );
+      }
+      saveSetupNoteTimerRef.current = null;
+    }, DAILY_SETUP_NOTE_FEEDBACK_MS);
   }
 
   function handleToggleBrokerItem(itemId: string) {
@@ -1724,6 +1974,19 @@ export function DailyActionQueuePanel({
       trimCount,
       urgentTickers: allUrgentTickers,
       missingStopTickers: unprotectedTickers,
+      currencyPrefix: step1MoneyPrefix,
+      ...(hasHoldings
+        ? {
+            totalEquity: step1TotalEquity,
+            totalUnrealizedPnl: step1UnrealizedPnl,
+            totalUnrealizedPnlPct: prescriptions.totalUnrealizedPnlPct,
+            overnightStress5: step1OvernightStress5,
+            idleCash: step1IdleCash,
+          }
+        : step1IdleCash > 0
+          ? { idleCash: step1IdleCash }
+          : {}),
+      hideMoney,
       topSetups: topSetupList,
       brokerLabel,
       brokerItems,
@@ -1814,7 +2077,7 @@ export function DailyActionQueuePanel({
           </div>
 
           {/* Live Progress Pill, Completion Badge, Quick Actions, Reset & Collapse */}
-          <div className="flex min-w-0 flex-wrap items-center gap-2 lg:justify-end">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 lg:justify-end">
             <span
               data-testid="action-queue-progress"
               className={cn(
@@ -1870,6 +2133,42 @@ export function DailyActionQueuePanel({
                 <span>Complete Ritual</span>
               </button>
             ) : null}
+
+            <button
+              type="button"
+              data-testid="daily-queue-privacy-btn"
+              aria-pressed={hideMoney}
+              data-hidden={hideMoney ? "true" : "false"}
+              onClick={handleToggleHideMoney}
+              aria-label={
+                hideMoney
+                  ? "Show personal dollar balances"
+                  : "Hide personal dollar balances"
+              }
+              title={
+                hideMoney
+                  ? "Show personal dollar totals on screen and in copied daily brief"
+                  : "Mask personal dollar totals with •••• on screen and [Hidden] in copied daily brief"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                hideMoney
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/25 dark:bg-[#161e2e]",
+              )}
+            >
+              {hideMoney ? (
+                <>
+                  <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Show $</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Hide $</span>
+                </>
+              )}
+            </button>
 
             <button
               type="button"
@@ -1994,6 +2293,83 @@ export function DailyActionQueuePanel({
                           {addCount} ADD
                         </span>
                       ) : null}
+                      <span
+                        data-testid="daily-queue-step1-stops"
+                        className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-0.5 text-[var(--al-on-surface-muted)]"
+                      >
+                        {`${protectedHoldingsCount}/${prescriptions.rows.length} STOPS`}
+                      </span>
+                    </div>
+
+                    <div
+                      data-testid="daily-queue-step1-snapshot"
+                      className="grid min-w-0 max-w-full grid-cols-2 gap-1.5 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          Total Equity
+                        </span>
+                        <span
+                          data-testid="daily-queue-step1-equity"
+                          className="block truncate font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {hideMoney
+                            ? MONEY_MASK
+                            : fmtWholeMoney(step1TotalEquity, step1MoneyPrefix)}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          Unrealized P&amp;L
+                        </span>
+                        <span
+                          data-testid="daily-queue-step1-pnl"
+                          className="block truncate font-mono text-xs font-bold tabular-nums"
+                          style={{
+                            color:
+                              step1UnrealizedPnl > 0
+                                ? "var(--al-green-fg)"
+                                : step1UnrealizedPnl < 0
+                                  ? "var(--al-red-fg)"
+                                  : "var(--al-on-surface)",
+                          }}
+                        >
+                          {hideMoney
+                            ? `${MONEY_MASK} (${fmtSignedPct(prescriptions.totalUnrealizedPnlPct)})`
+                            : `${fmtSignedWholeMoney(step1UnrealizedPnl, step1MoneyPrefix)} (${fmtSignedPct(prescriptions.totalUnrealizedPnlPct)})`}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          Overnight -5%
+                        </span>
+                        <span
+                          data-testid="daily-queue-step1-stress"
+                          className="block truncate font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {hideMoney
+                            ? MONEY_MASK
+                            : step1OvernightStress5 > 0
+                              ? `-${fmtWholeMoney(step1OvernightStress5, step1MoneyPrefix)}`
+                              : `${step1MoneyPrefix}0`}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          Idle Cash
+                        </span>
+                        <span
+                          data-testid="daily-queue-step1-cash"
+                          className="block truncate font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {hideMoney
+                            ? MONEY_MASK
+                            : fmtWholeMoney(step1IdleCash, step1MoneyPrefix)}
+                        </span>
+                      </div>
                     </div>
 
                     <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
@@ -2042,6 +2418,24 @@ export function DailyActionQueuePanel({
                       No holdings saved yet — load our HK/US starter book or
                       confirm cash-only posture.
                     </p>
+                    {step1IdleCash > 0 ? (
+                      <div
+                        data-testid="daily-queue-step1-snapshot"
+                        className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-2.5 py-1.5"
+                      >
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          Idle Cash
+                        </span>
+                        <span
+                          data-testid="daily-queue-step1-cash"
+                          className="truncate font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {hideMoney
+                            ? MONEY_MASK
+                            : fmtWholeMoney(step1IdleCash, step1MoneyPrefix)}
+                        </span>
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       data-testid="action-queue-load-sample-btn"
@@ -2252,6 +2646,46 @@ export function DailyActionQueuePanel({
                     />
                     <span>{isTopSetupPinned ? "Pinned" : "Pin"}</span>
                   </button>
+
+                  {topSetup ? (
+                    <button
+                      type="button"
+                      data-testid="daily-queue-save-setup-note-btn"
+                      data-saved={isSetupNoteSaved ? "true" : "false"}
+                      aria-label={
+                        isSetupNoteSaved
+                          ? `Saved ${topSetup.ticker} setup to private notebook`
+                          : `Save ${topSetup.ticker} setup to private notebook`
+                      }
+                      title={`Save ${topSetup.ticker} setup summary to private ticker notebook`}
+                      onClick={handleSaveTopSetupNote}
+                      className={cn(
+                        "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        isSetupNoteSaved
+                          ? "border-[var(--al-bullish)]/45 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                      )}
+                    >
+                      {isSetupNoteSaved ? (
+                        <>
+                          <Check
+                            className="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Saved</span>
+                        </>
+                      ) : (
+                        <>
+                          <NotebookPen
+                            className="size-3.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                          <span>Save Note</span>
+                        </>
+                      )}
+                    </button>
+                  ) : null}
                 </div>
 
                 <button

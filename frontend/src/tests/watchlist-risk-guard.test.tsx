@@ -62,6 +62,7 @@ import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
   OVERNIGHT_HEAT_CEILING_PRESETS,
   OVERNIGHT_HEAT_CEILING_STORAGE_KEY,
+  OVERNIGHT_HEAT_RISK_STORAGE_KEY,
   WatchlistRiskGuard,
   buildWatchlistRiskGuardBriefMarkdown,
   clearGuardRegimeCache,
@@ -8767,5 +8768,422 @@ describe("Cycle 109 Track 109C: Sleep-Well Heat Ceiling Quick-Tuner & Copy Risk 
       copySpy.mockRestore();
       soundSpy.mockRestore();
     }
+  });
+});
+
+describe("Cycle 129 Track 129B: Live Portfolio Overlap Badge, Brief Enrichment & Cut to 0.5%/trade Quick-Fix", () => {
+  const usRows: WatchlistRiskRow[] = [
+    { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 92 },
+    { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 84 },
+    { ticker: "AVGO", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 80 },
+    { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 86 },
+    { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 78 },
+  ];
+
+  beforeEach(() => {
+    clearPortfolioState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+  });
+
+  it("hides risk-guard-in-book-pill when 0 holdings overlap the watchlist rows", () => {
+    render(<WatchlistRiskGuard rows={usRows} scopeLabel="US Universe" />);
+    expect(screen.queryByTestId("risk-guard-in-book-pill")).not.toBeInTheDocument();
+
+    // Holding tickers outside the active watchlist still leaves 0 overlap
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "AAPL",
+        shares: 25,
+        avgCost: 220,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "1299.HK",
+        shares: 1000,
+        avgCost: 68.5,
+        currency: "HKD",
+      });
+    });
+
+    expect(screen.queryByTestId("risk-guard-in-book-pill")).not.toBeInTheDocument();
+  });
+
+  it("renders solid brushed-gold risk-guard-in-book-pill with exact In Book M/N count, tooltip in rows order, and live portfolio reactivity", () => {
+    // Insert holdings in reverse order of usRows to verify rows display order is preserved
+    upsertPortfolioHolding({
+      ticker: "lly",
+      shares: 4,
+      avgCost: 760,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: " nvda ",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+
+    render(<WatchlistRiskGuard rows={usRows} scopeLabel="US Universe" />);
+
+    const pill = screen.getByTestId("risk-guard-in-book-pill");
+    expect(pill).toHaveTextContent("In Book 2/5");
+    expect(pill).toHaveAttribute(
+      "title",
+      "Already held in Personal Portfolio: NVDA, LLY",
+    );
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(pill.className).toContain("border-[var(--al-gold)]");
+    expect(pill.className).toContain("bg-[#fef9eb]");
+    expect(pill.className).toContain("text-[#7c5a00]");
+    expect(pill.className).toContain("dark:bg-[#241d0c]");
+    expect(pill.className).toContain("dark:text-[#f5d57a]");
+
+    // Live reactive update when another held ticker is added
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 438,
+        currency: "USD",
+      });
+    });
+    expect(screen.getByTestId("risk-guard-in-book-pill")).toHaveTextContent(
+      "In Book 3/5",
+    );
+    expect(screen.getByTestId("risk-guard-in-book-pill")).toHaveAttribute(
+      "title",
+      "Already held in Personal Portfolio: NVDA, LLY, MSFT",
+    );
+
+    // Clearing personal portfolio hides the badge immediately
+    act(() => {
+      clearPortfolioState();
+    });
+    expect(screen.queryByTestId("risk-guard-in-book-pill")).not.toBeInTheDocument();
+  });
+
+  it("matches canonical HKEX tickers bidirectionally (700.HK <-> 0700.HK and 5.HK <-> 0005.HK) while deduplicating rows", () => {
+    // Direction 1: Watchlist uses 700.HK & 5.HK while Portfolio stores 0700.HK & 0005.HK
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0005.HK",
+      shares: 400,
+      avgCost: 66,
+      currency: "HKD",
+    });
+
+    const unpaddedRows: WatchlistRiskRow[] = [
+      { ticker: "700.HK", sector: "HK Tech", signal: "BULLISH", evidencePct: 88 },
+      { ticker: "700.HK", sector: "HK Tech", signal: "BULLISH", evidencePct: 88 }, // duplicate row ignored
+      { ticker: "1299.HK", sector: "HK Financials", signal: "NEUTRAL", evidencePct: 76 },
+      { ticker: "5.HK", sector: "HK Financials", signal: "BULLISH", evidencePct: 81 },
+    ];
+
+    const { unmount } = render(<WatchlistRiskGuard rows={unpaddedRows} scopeLabel="HKEX" />);
+
+    const pillDir1 = screen.getByTestId("risk-guard-in-book-pill");
+    expect(pillDir1).toHaveTextContent("In Book 2/3");
+    expect(pillDir1).toHaveAttribute(
+      "title",
+      "Already held in Personal Portfolio: 700.HK, 5.HK",
+    );
+
+    // Direction 2: Portfolio stores unpadded 700.HK while Watchlist uses padded 0700.HK
+    unmount();
+    clearPortfolioState();
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 100,
+      avgCost: 360,
+      currency: "HKD",
+    });
+
+    const paddedRows: WatchlistRiskRow[] = [
+      { ticker: "0700.HK", sector: "HK Tech", signal: "BULLISH", evidencePct: 88 },
+      { ticker: "9988.HK", sector: "HK Tech", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "1299.HK", sector: "HK Financials", signal: "NEUTRAL", evidencePct: 75 },
+    ];
+
+    render(<WatchlistRiskGuard rows={paddedRows} scopeLabel="HKEX" />);
+    const pillDir2 = screen.getByTestId("risk-guard-in-book-pill");
+    expect(pillDir2).toHaveTextContent("In Book 1/3");
+    expect(pillDir2).toHaveAttribute(
+      "title",
+      "Already held in Personal Portfolio: 0700.HK",
+    );
+  });
+
+  it("includes Portfolio Overlap line in buildWatchlistRiskGuardBriefMarkdown when inBookTickers is non-empty and stays 100% backward-compatible when omitted", () => {
+    const summary = computeWatchlistRiskSummary(usRows)!;
+    const heat = computeOvernightHeatBudget(usRows, 1, 5);
+
+    const withoutOverlap = buildWatchlistRiskGuardBriefMarkdown(
+      summary,
+      heat,
+      null,
+      "US Universe",
+    );
+    expect(withoutOverlap).not.toContain("Portfolio Overlap:");
+
+    const withEmptyOverlap = buildWatchlistRiskGuardBriefMarkdown(
+      summary,
+      heat,
+      null,
+      "US Universe",
+      [],
+    );
+    expect(withEmptyOverlap).toBe(withoutOverlap);
+
+    const withOverlap = buildWatchlistRiskGuardBriefMarkdown(
+      summary,
+      heat,
+      null,
+      "US Universe",
+      ["NVDA", " nvda ", "LLY"],
+    );
+    expect(withOverlap).toContain(
+      "- **Portfolio Overlap:** 2/5 already held (NVDA, LLY)",
+    );
+  });
+
+  it("wires live portfolio overlap tickers into Copy Risk Brief clipboard Markdown and omits the line when holdings are cleared", async () => {
+    const copySpy = vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 136.5,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 438,
+        currency: "USD",
+      });
+
+      render(<WatchlistRiskGuard rows={usRows} scopeLabel="US Universe" />);
+
+      const copyBtn = screen.getByTestId("risk-guard-copy-brief-btn");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const firstCopied = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(firstCopied).toContain(
+        "- **Portfolio Overlap:** 2/5 already held (NVDA, MSFT)",
+      );
+
+      // Clear holdings -> next Copy Risk Brief omits Portfolio Overlap cleanly
+      act(() => {
+        clearPortfolioState();
+      });
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(2);
+      const secondCopied = copySpy.mock.calls[1]?.[0] ?? "";
+      expect(secondCopied).not.toContain("Portfolio Overlap:");
+    } finally {
+      copySpy.mockRestore();
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("hides risk-guard-fit-ceiling-btn when heat is within ceiling or when risk/trade is already 0.5%", () => {
+    // 4 directional setups × 1% = 4% <= 5% default ceiling -> safe -> button hidden
+    render(<WatchlistRiskGuard rows={usRows} />);
+    expect(screen.getByTestId("watchlist-heat-budget")).toHaveAttribute(
+      "data-heat-status",
+      "safe",
+    );
+    expect(
+      screen.queryByTestId("risk-guard-fit-ceiling-btn"),
+    ).not.toBeInTheDocument();
+
+    // Even when elevated (8 directional setups × 0.5% = 4% > 3% ceiling), if risk/trade is already 0.5% -> button hidden
+    cleanup();
+    window.localStorage.setItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY, "0.5");
+    writeOvernightHeatCeilingPct(3);
+
+    const eightDirectionalRows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "Semis", signal: "BULLISH", evidencePct: 90 },
+      { ticker: "AMD", sector: "Semis", signal: "BULLISH", evidencePct: 86 },
+      { ticker: "AVGO", sector: "Semis", signal: "BULLISH", evidencePct: 84 },
+      { ticker: "TSM", sector: "Semis", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "MSFT", sector: "Cloud", signal: "BULLISH", evidencePct: 85 },
+      { ticker: "AMZN", sector: "Cloud", signal: "BULLISH", evidencePct: 81 },
+      { ticker: "LLY", sector: "Health", signal: "BEARISH", evidencePct: 80 },
+      { ticker: "UNH", sector: "Health", signal: "BEARISH", evidencePct: 78 },
+    ];
+
+    render(<WatchlistRiskGuard rows={eightDirectionalRows} />);
+    const heatStrip = screen.getByTestId("watchlist-heat-budget");
+    expect(heatStrip).toHaveAttribute("data-heat-status", "elevated");
+    expect(heatStrip).toHaveTextContent("8 × 0.5% = 4% total risk");
+    expect(
+      screen.queryByTestId("risk-guard-fit-ceiling-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows risk-guard-fit-ceiling-btn when elevated at 2% or 1% risk/trade, cuts to 0.5% in 1 click, updates heat utilization live, fires tick sound, and hides cleanly", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      render(<WatchlistRiskGuard rows={usRows} />);
+
+      const heatStrip = screen.getByTestId("watchlist-heat-budget");
+      // Raise risk/trade to 2%: 4 × 2% = 8% > 5% ceiling -> elevated
+      fireEvent.click(within(heatStrip).getByTestId("heat-risk-pct-2"));
+      expect(heatStrip).toHaveAttribute("data-heat-status", "elevated");
+      expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+        width: "100%",
+      });
+
+      const fitBtn = within(heatStrip).getByTestId("risk-guard-fit-ceiling-btn");
+      expect(fitBtn).toHaveTextContent("Cut to 0.5%/trade");
+      expect(fitBtn.className).toContain("al-print-hide");
+      expect(fitBtn.className).toContain("print:hidden");
+
+      // Positioned right beside watchlist-heat-status-pill
+      const statusPill = within(heatStrip).getByTestId("watchlist-heat-status-pill");
+      expect(statusPill.nextElementSibling).toBe(fitBtn);
+
+      soundSpy.mockClear();
+      fireEvent.click(fitBtn);
+
+      // Immediately drops risk/trade to 0.5% (4 × 0.5% = 2% -> 40% of 5% ceiling -> safe)
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(window.localStorage.getItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY)).toBe(
+        "0.5",
+      );
+      expect(within(heatStrip).getByTestId("heat-risk-pct-0.5")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(heatStrip).toHaveAttribute("data-heat-status", "safe");
+      expect(heatStrip).toHaveTextContent("4 × 0.5% = 2% total risk");
+      expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+        width: "40%",
+      });
+      expect(
+        within(heatStrip).queryByTestId("risk-guard-fit-ceiling-btn"),
+      ).not.toBeInTheDocument();
+
+      // Also works from 1% risk/trade against a 3% ceiling (4 × 1% = 4% > 3% -> elevated -> Cut to 0.5% -> 2% -> 67% safe)
+      fireEvent.click(within(heatStrip).getByTestId("heat-risk-pct-1"));
+      fireEvent.click(within(heatStrip).getByTestId("heat-ceiling-pct-3"));
+      expect(heatStrip).toHaveAttribute("data-heat-status", "elevated");
+
+      const fitBtnAt1 = within(heatStrip).getByTestId("risk-guard-fit-ceiling-btn");
+      soundSpy.mockClear();
+      fireEvent.click(fitBtnAt1);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(heatStrip).toHaveAttribute("data-heat-status", "safe");
+      expect(heatStrip).toHaveTextContent("4 × 0.5% = 2% total risk");
+      expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+        width: "67%",
+      });
+      expect(
+        within(heatStrip).queryByTestId("risk-guard-fit-ceiling-btn"),
+      ).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("reduces heat toward ceiling and hides risk-guard-fit-ceiling-btn automatically even when 0.5% remains above a tight 3% ceiling", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      writeOvernightHeatCeilingPct(3);
+      const eightDirectionalRows: WatchlistRiskRow[] = [
+        { ticker: "NVDA", sector: "Semis", signal: "BULLISH", evidencePct: 90 },
+        { ticker: "AMD", sector: "Semis", signal: "BULLISH", evidencePct: 86 },
+        { ticker: "AVGO", sector: "Semis", signal: "BULLISH", evidencePct: 84 },
+        { ticker: "TSM", sector: "Semis", signal: "BULLISH", evidencePct: 82 },
+        { ticker: "MSFT", sector: "Cloud", signal: "BULLISH", evidencePct: 85 },
+        { ticker: "AMZN", sector: "Cloud", signal: "BULLISH", evidencePct: 81 },
+        { ticker: "LLY", sector: "Health", signal: "BEARISH", evidencePct: 80 },
+        { ticker: "UNH", sector: "Health", signal: "BEARISH", evidencePct: 78 },
+      ];
+
+      render(<WatchlistRiskGuard rows={eightDirectionalRows} />);
+
+      const heatStrip = screen.getByTestId("watchlist-heat-budget");
+      expect(heatStrip).toHaveTextContent("8 × 1% = 8% total risk");
+      const fitBtn = within(heatStrip).getByTestId("risk-guard-fit-ceiling-btn");
+
+      fireEvent.click(fitBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(heatStrip).toHaveTextContent("8 × 0.5% = 4% total risk");
+      expect(heatStrip).toHaveAttribute("data-heat-status", "elevated");
+      // Already at 0.5% minimum preset -> quick-fix CTA hides cleanly
+      expect(
+        within(heatStrip).queryByTestId("risk-guard-fit-ceiling-btn"),
+      ).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, and 390px mobile-safe min-w-0 max-w-full layout when both overlap pill and fit-ceiling button are rendered", () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    window.localStorage.setItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY, "2");
+
+    const { container } = render(
+      <WatchlistRiskGuard rows={usRows} scopeLabel="US Universe" />,
+    );
+
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+    expect(container.innerHTML).not.toMatch(/\bbackdrop-blur\b/);
+
+    const guard = screen.getByTestId("watchlist-risk-guard");
+    expect(guard).toHaveClass("min-w-0", "max-w-full");
+
+    const inBookPill = screen.getByTestId("risk-guard-in-book-pill");
+    expect(inBookPill).toHaveClass("shrink-0", "whitespace-nowrap", "max-w-full");
+    expect(inBookPill.parentElement).toHaveClass(
+      "min-w-0",
+      "max-w-full",
+      "flex-wrap",
+    );
+
+    const fitBtn = screen.getByTestId("risk-guard-fit-ceiling-btn");
+    expect(fitBtn).toHaveClass(
+      "al-print-hide",
+      "print:hidden",
+      "shrink-0",
+      "whitespace-nowrap",
+      "max-w-full",
+    );
+    expect(fitBtn.parentElement).toHaveClass(
+      "min-w-0",
+      "max-w-full",
+      "flex-wrap",
+    );
   });
 });

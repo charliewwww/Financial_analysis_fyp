@@ -285,6 +285,7 @@ export function PinnedIdeasRibbon({
   const levelAlerts = useLevelAlerts();
   const [marketFilter, setMarketFilter] =
     React.useState<PinnedMarketFilter>("all");
+  const [notedOnly, setNotedOnly] = React.useState(false);
   const [copiedList, setCopiedList] = React.useState(false);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -382,10 +383,27 @@ export function PinnedIdeasRibbon({
         ? "all"
         : marketFilter;
 
-  const visibleRows = React.useMemo(() => {
+  const marketScopedRows = React.useMemo(() => {
     if (effectiveMarketFilter === "all") return resolvedRows;
     return resolvedRows.filter((row) => row.market === effectiveMarketFilter);
   }, [resolvedRows, effectiveMarketFilter]);
+
+  const notedInMarketCount = React.useMemo(
+    () => marketScopedRows.filter((row) => Boolean(row.noteEntry)).length,
+    [marketScopedRows],
+  );
+
+  const showNotedToggle =
+    notedInMarketCount > 0 && notedInMarketCount < marketScopedRows.length;
+
+  const effectiveNotedOnly = notedOnly && showNotedToggle;
+
+  const showFilterBar = hasBothMarkets || showNotedToggle;
+
+  const visibleRows = React.useMemo(() => {
+    if (!effectiveNotedOnly) return marketScopedRows;
+    return marketScopedRows.filter((row) => Boolean(row.noteEntry));
+  }, [marketScopedRows, effectiveNotedOnly]);
 
   const coveredPinnedTickers = React.useMemo(
     () => visibleRows.filter((row) => row.hasCoverage).map((row) => row.ticker),
@@ -398,17 +416,47 @@ export function PinnedIdeasRibbon({
   }
 
   const topTwoTickers: [string, string] | null =
-    pinnedTickers.length >= 2 ? [pinnedTickers[0], pinnedTickers[1]] : null;
+    visibleRows.length >= 2
+      ? [visibleRows[0].ticker, visibleRows[1].ticker]
+      : null;
+
+  const canBlitzAll =
+    typeof onOpenQuickBrief === "function" && coveredPinnedTickers.length >= 2;
 
   function handleSelectMarketFilter(next: PinnedMarketFilter) {
     if (next === effectiveMarketFilter) return;
     setMarketFilter(next);
+    const nextRows =
+      next === "all"
+        ? resolvedRows
+        : resolvedRows.filter((row) => row.market === next);
+    const nextNoted = nextRows.filter((row) => Boolean(row.noteEntry)).length;
+    if (nextNoted === 0 || nextNoted === nextRows.length) {
+      setNotedOnly(false);
+    }
     playDeskSound("tick");
+  }
+
+  function handleToggleNotedOnly() {
+    if (!showNotedToggle) return;
+    setNotedOnly(!effectiveNotedOnly);
+    playDeskSound("tick");
+  }
+
+  function handleBlitzAll() {
+    if (
+      typeof onOpenQuickBrief !== "function" ||
+      coveredPinnedTickers.length < 2
+    ) {
+      return;
+    }
+    playDeskSound("tick");
+    onOpenQuickBrief(coveredPinnedTickers[0], coveredPinnedTickers);
   }
 
   async function handleCopyList() {
     const markdown = buildPinnedIdeasMarkdown(
-      resolvedRows.map((row) => ({
+      visibleRows.map((row) => ({
         ticker: row.ticker,
         signal: row.consensusSignal,
         conviction: row.conviction,
@@ -438,6 +486,7 @@ export function PinnedIdeasRibbon({
     }
     setCopiedList(false);
     setMarketFilter("all");
+    setNotedOnly(false);
     clearPinnedTickers();
     playDeskSound("tick");
   }
@@ -446,8 +495,21 @@ export function PinnedIdeasRibbon({
     const removedMarket = marketForTicker(ticker);
     const nextHk = marketCounts.hk - (removedMarket === "hk" ? 1 : 0);
     const nextUs = marketCounts.us - (removedMarket === "us" ? 1 : 0);
-    if (nextHk <= 0 || nextUs <= 0) {
-      setMarketFilter("all");
+    const nextMarketFilter: PinnedMarketFilter =
+      nextHk <= 0 || nextUs <= 0 ? "all" : effectiveMarketFilter;
+    if (nextMarketFilter !== effectiveMarketFilter) {
+      setMarketFilter(nextMarketFilter);
+    }
+    const nextMarketRows = resolvedRows.filter(
+      (row) =>
+        row.ticker !== ticker &&
+        (nextMarketFilter === "all" || row.market === nextMarketFilter),
+    );
+    const nextNotedCount = nextMarketRows.filter((row) =>
+      Boolean(row.noteEntry),
+    ).length;
+    if (nextNotedCount === 0 || nextNotedCount === nextMarketRows.length) {
+      setNotedOnly(false);
     }
     removePinnedTicker(ticker);
     playDeskSound("tick");
@@ -480,7 +542,7 @@ export function PinnedIdeasRibbon({
             <Link
               href={`/tickers?ticker=${encodeURIComponent(topTwoTickers[0])}&compare=${encodeURIComponent(topTwoTickers[1])}`}
               data-testid="pinned-ribbon-compare-top2"
-              className="print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
               style={{
                 backgroundColor: "var(--al-gold-container)",
                 borderColor:
@@ -496,6 +558,24 @@ export function PinnedIdeasRibbon({
                 Compare {topTwoTickers[0]} vs {topTwoTickers[1]}
               </span>
             </Link>
+          ) : null}
+
+          {canBlitzAll ? (
+            <button
+              type="button"
+              data-testid="pinned-ribbon-blitz-all-btn"
+              onClick={handleBlitzAll}
+              aria-label={`Blitz all ${coveredPinnedTickers.length} covered pinned ideas`}
+              title={`Open 30s quick-brief blitz across ${coveredPinnedTickers.length} covered pinned ideas`}
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+            >
+              <Zap
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Blitz All ({coveredPinnedTickers.length})</span>
+            </button>
           ) : null}
 
           <button
@@ -551,51 +631,85 @@ export function PinnedIdeasRibbon({
         </div>
       </div>
 
-      {hasBothMarkets ? (
+      {showFilterBar ? (
         <div
           data-testid="pinned-ribbon-market-filter"
           role="group"
-          aria-label="Filter pinned ideas by market"
+          aria-label={
+            hasBothMarkets && showNotedToggle
+              ? "Filter pinned ideas by market and notes"
+              : hasBothMarkets
+                ? "Filter pinned ideas by market"
+                : "Filter pinned ideas by notes"
+          }
           className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
         >
-          {(
-            [
-              {
-                id: "all",
-                label: `All (${marketCounts.all})`,
-                testId: "pinned-filter-all",
-              },
-              {
-                id: "hk",
-                label: `HKEX (${marketCounts.hk})`,
-                testId: "pinned-filter-hk",
-              },
-              {
-                id: "us",
-                label: `US (${marketCounts.us})`,
-                testId: "pinned-filter-us",
-              },
-            ] as const
-          ).map((pill) => {
-            const isActive = effectiveMarketFilter === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                data-testid={pill.testId}
-                aria-pressed={isActive}
-                onClick={() => handleSelectMarketFilter(pill.id)}
-                className={cn(
-                  "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                  isActive
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
-                )}
-              >
-                {pill.label}
-              </button>
-            );
-          })}
+          {hasBothMarkets
+            ? (
+                [
+                  {
+                    id: "all",
+                    label: `All (${marketCounts.all})`,
+                    testId: "pinned-filter-all",
+                  },
+                  {
+                    id: "hk",
+                    label: `HKEX (${marketCounts.hk})`,
+                    testId: "pinned-filter-hk",
+                  },
+                  {
+                    id: "us",
+                    label: `US (${marketCounts.us})`,
+                    testId: "pinned-filter-us",
+                  },
+                ] as const
+              ).map((pill) => {
+                const isActive = effectiveMarketFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    data-testid={pill.testId}
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectMarketFilter(pill.id)}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                    )}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })
+            : null}
+
+          {hasBothMarkets && showNotedToggle ? (
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
+            />
+          ) : null}
+
+          {showNotedToggle ? (
+            <button
+              type="button"
+              data-testid="pinned-filter-noted"
+              aria-pressed={effectiveNotedOnly}
+              data-active={effectiveNotedOnly ? "true" : "false"}
+              onClick={handleToggleNotedOnly}
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                effectiveNotedOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+              )}
+            >
+              <NotebookPen className="size-3 shrink-0" aria-hidden="true" />
+              <span>Noted ({notedInMarketCount})</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
 

@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   Activity,
+  Briefcase,
   Check,
   Copy,
   Network,
@@ -22,6 +23,10 @@ import {
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -555,16 +560,25 @@ export function computeWatchlistRiskSummary(
   };
 }
 
+function canonicalizeWatchlistTicker(raw: string): string {
+  const norm = normalizePortfolioTicker(raw);
+  if (!norm) return "";
+  const hkDigits = /^0*(\d{1,4})\.HK$/.exec(norm);
+  return hkDigits ? `${hkDigits[1].padStart(4, "0")}.HK` : norm;
+}
+
 /**
  * Pure, deterministic Markdown brief builder for Watchlist Portfolio Guard
  * concentration, directional crowding, evidence depth, Sleep-Well overnight
- * heat budget, live macro regime, and suggested comparison pair.
+ * heat budget, personal portfolio overlap, live macro regime, and suggested
+ * comparison pair.
  */
 export function buildWatchlistRiskGuardBriefMarkdown(
   summary: WatchlistRiskSummary,
   heatBudget?: OvernightHeatBudget | null,
   regimeData?: api.MarketRegimeResponse | null,
   scopeLabel?: string,
+  inBookTickers?: readonly string[],
 ): string {
   const cleanScope = scopeLabel?.trim();
   const lines: string[] = [
@@ -583,6 +597,24 @@ export function buildWatchlistRiskGuardBriefMarkdown(
   lines.push(
     `- **Status & Sector Spread:** ${spreadLead} · Top Sector: ${summary.topSector.sector} ${summary.topSector.pct}% (${summary.topSector.count}/${summary.totalStocks})${concentrationWarn}`,
   );
+
+  const cleanInBook: string[] = [];
+  if (inBookTickers && inBookTickers.length > 0) {
+    const seen = new Set<string>();
+    for (const raw of inBookTickers) {
+      const display = raw.trim().toUpperCase();
+      if (!display) continue;
+      const key = canonicalizeWatchlistTicker(display);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      cleanInBook.push(display);
+    }
+  }
+  if (cleanInBook.length > 0) {
+    lines.push(
+      `- **Portfolio Overlap:** ${cleanInBook.length}/${summary.totalStocks} already held (${cleanInBook.join(", ")})`,
+    );
+  }
 
   if (summary.signalCoveredCount > 0) {
     const callsWord =
@@ -652,6 +684,37 @@ export function WatchlistRiskGuard({
   scopeLabel,
 }: WatchlistRiskGuardProps) {
   const summary = useMemo(() => computeWatchlistRiskSummary(rows), [rows]);
+  const portfolioState = usePortfolioState();
+  const inBookOverlapTickers = useMemo(() => {
+    if (portfolioState.holdings.length === 0 || rows.length === 0) return [];
+    const heldKeys = new Set<string>();
+    for (const holding of portfolioState.holdings) {
+      if (
+        typeof holding.shares !== "number" ||
+        !Number.isFinite(holding.shares) ||
+        holding.shares <= 0
+      ) {
+        continue;
+      }
+      const key = canonicalizeWatchlistTicker(holding.ticker);
+      if (key) heldKeys.add(key);
+    }
+    if (heldKeys.size === 0) return [];
+
+    const seen = new Set<string>();
+    const matched: string[] = [];
+    for (const row of rows) {
+      const displayTicker = row.ticker.trim().toUpperCase();
+      if (!displayTicker) continue;
+      const key = canonicalizeWatchlistTicker(displayTicker);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (heldKeys.has(key)) {
+        matched.push(displayTicker);
+      }
+    }
+    return matched;
+  }, [portfolioState.holdings, rows]);
   const riskPerTradePct = useSyncExternalStore(
     subscribeHeatRiskPct,
     getHeatRiskSnapshot,
@@ -692,6 +755,7 @@ export function WatchlistRiskGuard({
       heatBudget,
       regimeData,
       scopeLabel,
+      inBookOverlapTickers,
     );
     let copied = false;
     try {
@@ -712,7 +776,7 @@ export function WatchlistRiskGuard({
         copyTimerRef.current = null;
       }, 1800);
     }
-  }, [summary, heatBudget, regimeData, scopeLabel]);
+  }, [summary, heatBudget, regimeData, scopeLabel, inBookOverlapTickers]);
 
   useEffect(() => {
     if (!shouldFetchRegime) return;
@@ -819,8 +883,8 @@ export function WatchlistRiskGuard({
       className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] sm:px-4 sm:py-4"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
           {summary.isConcentrated ? (
             <ShieldAlert
               className="size-3.5 shrink-0"
@@ -847,24 +911,39 @@ export function WatchlistRiskGuard({
           ) : null}
         </div>
 
-        {summary.isConcentrated ? (
-          <Pill
-            variant="amber"
-            data-testid="risk-guard-status-pill"
-            className="normal-case tabular-nums"
-          >
-            Concentrated · {summary.topSector.pct}% {summary.topSector.sector}
-          </Pill>
-        ) : (
-          <Pill
-            variant="gray"
-            data-testid="risk-guard-status-pill"
-            className="normal-case tabular-nums"
-          >
-            Balanced Spread · {summary.sectorCount}{" "}
-            {summary.sectorCount === 1 ? "sector" : "sectors"}
-          </Pill>
-        )}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          {inBookOverlapTickers.length > 0 ? (
+            <span
+              data-testid="risk-guard-in-book-pill"
+              title={`Already held in Personal Portfolio: ${inBookOverlapTickers.join(", ")}`}
+              className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            >
+              <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                In Book {inBookOverlapTickers.length}/{summary.totalStocks}
+              </span>
+            </span>
+          ) : null}
+
+          {summary.isConcentrated ? (
+            <Pill
+              variant="amber"
+              data-testid="risk-guard-status-pill"
+              className="normal-case tabular-nums"
+            >
+              Concentrated · {summary.topSector.pct}% {summary.topSector.sector}
+            </Pill>
+          ) : (
+            <Pill
+              variant="gray"
+              data-testid="risk-guard-status-pill"
+              className="normal-case tabular-nums"
+            >
+              Balanced Spread · {summary.sectorCount}{" "}
+              {summary.sectorCount === 1 ? "sector" : "sectors"}
+            </Pill>
+          )}
+        </div>
       </div>
 
       {/* Visual Sector Allocation Bar + Top-3 Breakdown Strip */}
@@ -1004,7 +1083,7 @@ export function WatchlistRiskGuard({
         >
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             {/* Left: Shield + Label + Heat Formula + Status Pill */}
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
               {heatBudget.status === "elevated" ? (
                 <ShieldAlert
                   className="size-3.5 shrink-0"
@@ -1040,15 +1119,31 @@ export function WatchlistRiskGuard({
                 total risk
               </span>
               {heatBudget.status === "elevated" ? (
-                <Pill
-                  variant="red"
-                  data-testid="watchlist-heat-status-pill"
-                  className="normal-case tabular-nums"
-                >
-                  Over {heatBudget.ceilingPct}% ceiling · cap at{" "}
-                  {heatBudget.maxSafePositions}{" "}
-                  {heatBudget.maxSafePositions === 1 ? "trade" : "trades"}
-                </Pill>
+                <>
+                  <Pill
+                    variant="red"
+                    data-testid="watchlist-heat-status-pill"
+                    className="normal-case tabular-nums"
+                  >
+                    Over {heatBudget.ceilingPct}% ceiling · cap at{" "}
+                    {heatBudget.maxSafePositions}{" "}
+                    {heatBudget.maxSafePositions === 1 ? "trade" : "trades"}
+                  </Pill>
+                  {heatBudget.riskPerTradePct > 0.5 ? (
+                    <button
+                      type="button"
+                      data-testid="risk-guard-fit-ceiling-btn"
+                      onClick={() => {
+                        writeHeatRiskPct(0.5);
+                        playDeskSound("tick");
+                      }}
+                      title={`Cut overnight risk per trade to 0.5% to fit under the ${heatBudget.ceilingPct}% Sleep-Well ceiling`}
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                    >
+                      Cut to 0.5%/trade
+                    </button>
+                  ) : null}
+                </>
               ) : (
                 <Pill
                   variant="green"
