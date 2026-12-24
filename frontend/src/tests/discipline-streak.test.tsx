@@ -6,6 +6,7 @@ import {
   DisciplineHeatmapCard,
   buildDisciplineStreakMarkdown,
   computeDisciplineMilestones,
+  computeWeeklyDisciplineMomentum,
 } from "@/components/DisciplineHeatmapCard";
 import * as deskAudio from "@/lib/desk-audio";
 import {
@@ -913,5 +914,387 @@ describe("Cycle 107B: Interactive Day-Cell Inspector & Copy Streak Brief (.md)",
     expect(screen.getByTestId("heatmap-copy-brief-btn")).toHaveTextContent(
       "Copied Brief",
     );
+  });
+});
+
+describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", () => {
+  it("computeWeeklyDisciplineMomentum accurately computes up (+2d), steady, and down (-2d) trends across 30-day and short cell windows", () => {
+    // Today = 2026-12-23
+    // Current 7d window: 2026-12-17..2026-12-23
+    // Prior 7d window:   2026-12-10..2026-12-16
+    const upHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-11": makeRecord(3),
+      "2026-12-12": makeRecord(3),
+      "2026-12-18": makeRecord(3),
+      "2026-12-19": makeRecord(3),
+      "2026-12-22": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+    const up = computeWeeklyDisciplineMomentum(
+      computeDisciplineStreak(upHistory, "2026-12-23").cells,
+    );
+    expect(up).toEqual({
+      current7d: 4,
+      prior7d: 2,
+      delta: 2,
+      trend: "up",
+      label: "+2d vs prior wk",
+    });
+
+    const steadyHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-11": makeRecord(3),
+      "2026-12-13": makeRecord(3),
+      "2026-12-19": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+    const steady = computeWeeklyDisciplineMomentum(
+      computeDisciplineStreak(steadyHistory, "2026-12-23").cells,
+    );
+    expect(steady).toEqual({
+      current7d: 2,
+      prior7d: 2,
+      delta: 0,
+      trend: "steady",
+      label: "Steady vs prior wk",
+    });
+
+    const downHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-10": makeRecord(3),
+      "2026-12-11": makeRecord(3),
+      "2026-12-12": makeRecord(3),
+      "2026-12-14": makeRecord(3),
+      "2026-12-21": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+    const down = computeWeeklyDisciplineMomentum(
+      computeDisciplineStreak(downHistory, "2026-12-23").cells,
+    );
+    expect(down).toEqual({
+      current7d: 2,
+      prior7d: 4,
+      delta: -2,
+      trend: "down",
+      label: "-2d vs prior wk",
+    });
+
+    // Empty cells fallback cleanly to 0/0 steady
+    expect(computeWeeklyDisciplineMomentum([])).toEqual({
+      current7d: 0,
+      prior7d: 0,
+      delta: 0,
+      trend: "steady",
+      label: "Steady vs prior wk",
+    });
+  });
+
+  it("renders discipline-momentum-badge with solid emerald, neutral, and calm amber styling across up, steady, and down states", () => {
+    // 1. Steady (0 vs 0)
+    const { rerender } = render(
+      <DisciplineHeatmapCard todayHktKey="2026-12-23" />,
+    );
+    const badge = screen.getByTestId("discipline-momentum-badge");
+    expect(badge).toHaveAttribute("data-trend", "steady");
+    expect(badge).toHaveTextContent("Steady vs prior wk");
+    expect(badge.className).toContain("bg-white");
+    expect(badge.className).toContain("dark:bg-[#161e2e]");
+    expect(badge.className).not.toContain("al-glass");
+
+    // 2. Up (+2d vs prior wk) -> solid emerald
+    act(() => {
+      recordDailyDisciplineProgress("2026-12-22", 3);
+      recordDailyDisciplineProgress("2026-12-23", 3);
+    });
+    rerender(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+    expect(badge).toHaveAttribute("data-trend", "up");
+    expect(badge).toHaveTextContent("+2d vs prior wk");
+    expect(badge.className).toContain("bg-emerald-50");
+    expect(badge.className).toContain("text-emerald-700");
+    expect(badge.className).toContain("dark:bg-[#0f2922]");
+    expect(badge.className).toContain("dark:text-emerald-300");
+
+    // 3. Down (-2d vs prior wk: 2 in last 7d vs 4 in prior 7d) -> calm solid amber
+    act(() => {
+      recordDailyDisciplineProgress("2026-12-10", 3);
+      recordDailyDisciplineProgress("2026-12-11", 3);
+      recordDailyDisciplineProgress("2026-12-12", 3);
+      recordDailyDisciplineProgress("2026-12-13", 3);
+    });
+    rerender(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+    expect(badge).toHaveAttribute("data-trend", "down");
+    expect(badge).toHaveTextContent("-2d vs prior wk");
+    expect(badge.className).toContain("bg-amber-50");
+    expect(badge.className).toContain("text-amber-800");
+    expect(badge.className).toContain("dark:bg-[#2a1f0b]");
+    expect(badge.className).toContain("dark:text-amber-300");
+  });
+
+  it("updates discipline-momentum-badge dynamically as days are logged and cleared via the inspector toggle", () => {
+    // 1 day in prior week (2026-12-14), 1 day in current week (2026-12-22) -> Steady
+    recordDailyDisciplineProgress("2026-12-14", 3);
+    recordDailyDisciplineProgress("2026-12-22", 3);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    const badge = screen.getByTestId("discipline-momentum-badge");
+    expect(badge).toHaveAttribute("data-trend", "steady");
+    expect(badge).toHaveTextContent("Steady vs prior wk");
+
+    // Log today (2026-12-23) via heatmap-toggle-day-btn -> +1d vs prior wk ("up")
+    fireEvent.click(screen.getByTestId("heatmap-toggle-day-btn"));
+    expect(badge).toHaveAttribute("data-trend", "up");
+    expect(badge).toHaveTextContent("+1d vs prior wk");
+
+    // Clear today -> Steady, then clear 2026-12-22 -> -1d vs prior wk ("down")
+    fireEvent.click(screen.getByTestId("heatmap-toggle-day-btn"));
+    expect(badge).toHaveAttribute("data-trend", "steady");
+    expect(badge).toHaveTextContent("Steady vs prior wk");
+
+    fireEvent.click(screen.getByTestId("heatmap-cell-2026-12-22"));
+    fireEvent.click(screen.getByTestId("heatmap-toggle-day-btn"));
+    expect(badge).toHaveAttribute("data-trend", "down");
+    expect(badge).toHaveTextContent("-1d vs prior wk");
+  });
+
+  it("heatmap-toggle-day-btn logs a pinned past day (Log 3/3) with brushed-gold contrast, plays complete sound, and recalculates streak/milestones live", () => {
+    // 2026-12-21 and 2026-12-23 completed; pinning & logging gap day 2026-12-22 joins a 3-day streak & unlocks 3-Day Spark!
+    recordDailyDisciplineProgress("2026-12-21", 3);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("1d");
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveAttribute(
+      "data-unlocked",
+      "false",
+    );
+
+    const gapCell = screen.getByTestId("heatmap-cell-2026-12-22");
+    expect(gapCell).toHaveAttribute("data-level", "0");
+    fireEvent.click(gapCell);
+    soundSpy.mockClear();
+
+    const toggleBtn = screen.getByTestId("heatmap-toggle-day-btn");
+    expect(toggleBtn).toHaveTextContent("Log 3/3");
+    expect(toggleBtn).toHaveAttribute(
+      "aria-label",
+      "Log 3/3 Sleep-Well check-in for 2026-12-22",
+    );
+    expect(toggleBtn.className).toContain("al-print-hide");
+    expect(toggleBtn.className).toContain("print:hidden");
+    expect(toggleBtn.className).toContain("border-[var(--al-gold)]");
+    expect(toggleBtn.className).toContain("bg-[#fef9eb]");
+    expect(toggleBtn.className).toContain("text-[#7c5a00]");
+    expect(toggleBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(toggleBtn.className).toContain("dark:text-[#f5d57a]");
+
+    fireEvent.click(toggleBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(getDisciplineHistory()["2026-12-22"]).toMatchObject({
+      stepsDone: 3,
+      completed: true,
+    });
+    expect(screen.getByTestId("heatmap-cell-2026-12-22")).toHaveAttribute(
+      "data-level",
+      "3",
+    );
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("3d");
+    expect(screen.getByTestId("heatmap-best-streak")).toHaveTextContent("3d");
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveAttribute(
+      "data-unlocked",
+      "true",
+    );
+    expect(screen.getByTestId("discipline-momentum-badge")).toHaveTextContent(
+      "+3d vs prior wk",
+    );
+    expect(screen.getByTestId("heatmap-day-inspector")).toHaveTextContent(
+      "2026-12-22 · 3/3 steps completed · Full Sleep-Well Day",
+    );
+    expect(toggleBtn).toHaveTextContent("Clear Day");
+  });
+
+  it("heatmap-toggle-day-btn clears a completed pinned past day (Clear Day) with neutral solid styling, plays tick sound, and drops cell to data-level=0", () => {
+    recordDailyDisciplineProgress("2026-12-21", 3);
+    recordDailyDisciplineProgress("2026-12-22", 3);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("3d");
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveAttribute(
+      "data-unlocked",
+      "true",
+    );
+
+    fireEvent.click(screen.getByTestId("heatmap-cell-2026-12-22"));
+    soundSpy.mockClear();
+
+    const toggleBtn = screen.getByTestId("heatmap-toggle-day-btn");
+    expect(toggleBtn).toHaveTextContent("Clear Day");
+    expect(toggleBtn).toHaveAttribute(
+      "aria-label",
+      "Clear Sleep-Well check-in for 2026-12-22",
+    );
+    expect(toggleBtn.className).toContain("border-[var(--al-outline)]");
+    expect(toggleBtn.className).toContain("bg-white");
+    expect(toggleBtn.className).toContain("text-[var(--al-on-surface-muted)]");
+    expect(toggleBtn.className).toContain("hover:border-rose-500/45");
+    expect(toggleBtn.className).toContain("hover:text-rose-600");
+    expect(toggleBtn.className).toContain("dark:bg-[#161e2e]");
+
+    fireEvent.click(toggleBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(getDisciplineHistory()["2026-12-22"]).toMatchObject({
+      stepsDone: 0,
+      completed: false,
+    });
+    expect(screen.getByTestId("heatmap-cell-2026-12-22")).toHaveAttribute(
+      "data-level",
+      "0",
+    );
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("1d");
+    expect(screen.getByTestId("discipline-milestone-spark3")).toHaveAttribute(
+      "data-unlocked",
+      "false",
+    );
+    expect(screen.getByTestId("discipline-momentum-badge")).toHaveTextContent(
+      "+2d vs prior wk",
+    );
+    expect(screen.getByTestId("heatmap-day-inspector")).toHaveTextContent(
+      "2026-12-22 · 0/3 steps · Rest day",
+    );
+    expect(toggleBtn).toHaveTextContent("Log 3/3");
+  });
+
+  it("heatmap-toggle-day-btn toggles Today seamlessly beside Today · HKT and syncs with discipline-quick-checkin-btn", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    const inspector = screen.getByTestId("heatmap-day-inspector");
+    expect(inspector).toHaveTextContent("Today · HKT");
+    expect(
+      screen.getByTestId("discipline-quick-checkin-btn"),
+    ).toBeInTheDocument();
+
+    const toggleBtn = screen.getByTestId("heatmap-toggle-day-btn");
+    expect(toggleBtn).toHaveTextContent("Log 3/3");
+    expect(toggleBtn).toHaveAttribute(
+      "aria-label",
+      "Log 3/3 Sleep-Well check-in for 2026-12-23",
+    );
+
+    // Log Today via inspector button -> hides header quick check-in button
+    fireEvent.click(toggleBtn);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(screen.getByTestId("heatmap-cell-2026-12-23")).toHaveAttribute(
+      "data-level",
+      "3",
+    );
+    expect(
+      screen.queryByTestId("discipline-quick-checkin-btn"),
+    ).not.toBeInTheDocument();
+    expect(toggleBtn).toHaveTextContent("Clear Day");
+
+    // Clear Today via inspector button -> restores header quick check-in button
+    soundSpy.mockClear();
+    fireEvent.click(toggleBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("heatmap-cell-2026-12-23")).toHaveAttribute(
+      "data-level",
+      "0",
+    );
+    expect(
+      screen.getByTestId("discipline-quick-checkin-btn"),
+    ).toBeInTheDocument();
+    expect(toggleBtn).toHaveTextContent("Log 3/3");
+  });
+
+  it("buildDisciplineStreakMarkdown includes 7-Day Momentum across up, steady, and down histories while preserving all existing lines", () => {
+    const upHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-12": makeRecord(3),
+      "2026-12-21": makeRecord(3),
+      "2026-12-22": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+    const upMd = buildDisciplineStreakMarkdown(
+      computeDisciplineStreak(upHistory, "2026-12-23"),
+    );
+    expect(upMd).toContain(
+      "# MarketPulse Sleep-Well Discipline Streak (2026-12-23)",
+    );
+    expect(upMd).toContain("- **Current Streak:** 3d (Today complete)");
+    expect(upMd).toContain("- **Best Streak:** 3d");
+    expect(upMd).toContain("- **30-Day Active Days:** 4/30 (13% consistency)");
+    expect(upMd).toContain("- **Last 7 Days:** 3/7");
+    expect(upMd).toContain("- **7-Day Momentum:** +2d vs prior wk (3/7 vs 1/7 prior)");
+    expect(upMd).toContain(
+      "- **Today's Ritual (2026-12-23):** 3/3 steps completed · Full Sleep-Well Day",
+    );
+    expect(upMd).toContain("## Habit Milestones (1/4 Unlocked)");
+    expect(upMd).toContain("## Next Milestone Progress");
+
+    const steadyMd = buildDisciplineStreakMarkdown(
+      computeDisciplineStreak({}, "2026-12-23"),
+    );
+    expect(steadyMd).toContain(
+      "- **7-Day Momentum:** Steady vs prior wk (0/7 vs 0/7 prior)",
+    );
+
+    const downHistory: Record<string, DailyDisciplineRecord> = {
+      "2026-12-10": makeRecord(3),
+      "2026-12-11": makeRecord(3),
+      "2026-12-12": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+    const downMd = buildDisciplineStreakMarkdown(
+      computeDisciplineStreak(downHistory, "2026-12-23"),
+    );
+    expect(downMd).toContain(
+      "- **7-Day Momentum:** -2d vs prior wk (1/7 vs 3/7 prior)",
+    );
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero duplicate checkmarks, and print:hidden on Cycle 123C controls", () => {
+    recordDailyDisciplineProgress("2026-12-22", 3);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    const card = screen.getByTestId("discipline-heatmap-card");
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    const momentumBadge = screen.getByTestId("discipline-momentum-badge");
+    expect(momentumBadge.textContent).not.toContain("✓");
+    expect(momentumBadge.querySelectorAll("svg")).toHaveLength(1);
+
+    // Check Clear Day state -> zero literal checkmark, single SVG icon, print:hidden
+    const toggleBtn = screen.getByTestId("heatmap-toggle-day-btn");
+    expect(toggleBtn.className).toContain("al-print-hide");
+    expect(toggleBtn.className).toContain("print:hidden");
+    expect(toggleBtn.textContent).not.toContain("✓");
+    expect(toggleBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    // Switch to uncompleted past day -> Log 3/3 state also has zero literal checkmark & single SVG icon
+    fireEvent.click(screen.getByTestId("heatmap-cell-2026-12-05"));
+    expect(toggleBtn).toHaveTextContent("Log 3/3");
+    expect(toggleBtn.textContent).not.toContain("✓");
+    expect(toggleBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    // Mobile overflow containment on inspector & header wrappers
+    const inspector = screen.getByTestId("heatmap-day-inspector");
+    expect(inspector.className).toContain("min-w-0");
+    expect(inspector.className).toContain("max-w-full");
+    expect(inspector.className).toContain("flex-wrap");
+    expect(toggleBtn.parentElement?.className).toContain("flex-wrap");
+    expect(toggleBtn.parentElement?.className).toContain("min-w-0");
+    expect(toggleBtn.parentElement?.className).toContain("max-w-full");
   });
 });

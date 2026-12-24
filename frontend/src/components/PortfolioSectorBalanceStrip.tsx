@@ -9,6 +9,8 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Layers,
   ShieldCheck,
   X,
@@ -243,11 +245,36 @@ export interface PortfolioSectorBalanceSummary {
 
 export type PortfolioSectorSummary = PortfolioSectorBalanceSummary;
 
+export type SectorDiversificationTier =
+  | "diversified"
+  | "moderate"
+  | "concentrated";
+
+export type SectorDiversificationLabel =
+  | "Well Diversified"
+  | "Moderate Spread"
+  | "Concentrated";
+
+export interface SectorDiversificationScore {
+  hhi: number;
+  effectiveSectors: number;
+  tier: SectorDiversificationTier;
+  label: SectorDiversificationLabel;
+}
+
+export interface BuildSectorBalanceMarkdownOptions {
+  hideMoney?: boolean;
+  now?: Date;
+}
+
 export interface PortfolioSectorBalanceStripProps {
   rows: readonly PortfolioSectorBalanceRowInput[];
   displayCurrency: PortfolioCurrency;
   fxRate: number;
 }
+
+const MASKED_MONEY = "••••";
+const MARKDOWN_HIDDEN_MONEY = "[Hidden]";
 
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -263,6 +290,71 @@ function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
   return rounded === 0 ? 0 : rounded;
+}
+
+function round3(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/**
+ * Computes the Herfindahl-Hirschman Index (HHI = Σ (w_i / 100)²) and Effective
+ * Independent Sectors (1 / HHI) across sector slices. Positive weights are
+ * normalized to sum to 100% so rounding drift never distorts diversification math.
+ */
+export function computeSectorDiversificationScore(
+  sectors: readonly Pick<PortfolioSectorSlice, "weightPct">[],
+): SectorDiversificationScore {
+  const positiveWeights: number[] = [];
+  let totalWeight = 0;
+
+  for (const slice of sectors) {
+    if (!slice || !isPositiveFinite(slice.weightPct)) continue;
+    positiveWeights.push(slice.weightPct);
+    totalWeight += slice.weightPct;
+  }
+
+  if (positiveWeights.length === 0 || totalWeight <= 0) {
+    return {
+      hhi: 0,
+      effectiveSectors: 0,
+      tier: "concentrated",
+      label: "Concentrated",
+    };
+  }
+
+  let rawHhi = 0;
+  for (const weight of positiveWeights) {
+    const share = weight / totalWeight;
+    rawHhi += share * share;
+  }
+
+  const hhi = round3(rawHhi);
+  const effectiveSectors = rawHhi > 0 ? round1(1 / rawHhi) : 0;
+
+  if (effectiveSectors >= 3.0) {
+    return {
+      hhi,
+      effectiveSectors,
+      tier: "diversified",
+      label: "Well Diversified",
+    };
+  }
+  if (effectiveSectors >= 1.8) {
+    return {
+      hhi,
+      effectiveSectors,
+      tier: "moderate",
+      label: "Moderate Spread",
+    };
+  }
+  return {
+    hhi,
+    effectiveSectors,
+    tier: "concentrated",
+    label: "Concentrated",
+  };
 }
 
 function fmtWholeMoney(value: number, prefix: string): string {
@@ -282,15 +374,30 @@ function escapeMarkdownCell(text: string): string {
 
 /**
  * Pure Markdown exporter for the full portfolio sector allocation table,
- * Tech / AI & Internet cluster summary, and top holdings per sector.
+ * Tech / AI & Internet cluster summary, Effective Independent Sectors (HHI),
+ * and top holdings per sector. When `options?.hideMoney` is true, all dollar
+ * amounts are replaced with `[Hidden]` so zero raw dollar figures leak.
  */
 export function buildSectorBalanceMarkdown(
   summary: PortfolioSectorSummary,
   currencyPrefix: string,
-  now?: Date,
+  optionsOrNow?: Date | BuildSectorBalanceMarkdownOptions,
+  extraOptions?: BuildSectorBalanceMarkdownOptions,
 ): string {
+  const isDateArg = optionsOrNow instanceof Date;
+  const now = isDateArg
+    ? optionsOrNow
+    : (extraOptions?.now ?? optionsOrNow?.now);
+  const hideMoney = Boolean(
+    isDateArg
+      ? extraOptions?.hideMoney
+      : (extraOptions?.hideMoney ?? optionsOrNow?.hideMoney),
+  );
   const isoDate = formatIsoDate(now);
   const prefix = currencyPrefix || "$";
+  const formatMoney = (value: number): string =>
+    hideMoney ? MARKDOWN_HIDDEN_MONEY : fmtWholeMoney(value, prefix);
+
   const lines: string[] = [
     `# MarketPulse Portfolio Sector Balance (${isoDate})`,
     "",
@@ -301,13 +408,15 @@ export function buildSectorBalanceMarkdown(
     return lines.join("\n");
   }
 
+  const diversification = computeSectorDiversificationScore(summary.sectors);
   const techStatus = summary.hasTechClusterConcentration
     ? `High correlated beta (> ${TECH_CLUSTER_CONCENTRATION_PCT}% cap)`
     : `Within ${TECH_CLUSTER_CONCENTRATION_PCT}% cap`;
 
   lines.push(
-    `Total Invested: ${fmtWholeMoney(summary.totalInvestedDisplay, prefix)} · ${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"} · ${summary.holdingCount} ${summary.holdingCount === 1 ? "holding" : "holdings"}`,
-    `Tech / AI Cluster: ${summary.techClusterPct.toFixed(1)}% (${fmtWholeMoney(summary.techClusterValueDisplay, prefix)}) · ${techStatus}`,
+    `Total Invested: ${formatMoney(summary.totalInvestedDisplay)} · ${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"} · ${summary.holdingCount} ${summary.holdingCount === 1 ? "holding" : "holdings"}`,
+    `Tech / AI Cluster: ${summary.techClusterPct.toFixed(1)}% (${formatMoney(summary.techClusterValueDisplay)}) · ${techStatus}`,
+    `Effective Independent Sectors: ${diversification.effectiveSectors.toFixed(1)} (HHI ${diversification.hhi.toFixed(3)}) · ${diversification.label}`,
     "",
     "| Sector | Value | Weight | Holdings |",
     "| --- | ---: | ---: | --- |",
@@ -324,7 +433,7 @@ export function buildSectorBalanceMarkdown(
           : "—";
 
     lines.push(
-      `| ${escapeMarkdownCell(bucket.sector)} | ${fmtWholeMoney(bucket.valueDisplay, prefix)} | ${bucket.weightPct.toFixed(1)}% | ${escapeMarkdownCell(holdingsList)} |`,
+      `| ${escapeMarkdownCell(bucket.sector)} | ${formatMoney(bucket.valueDisplay)} | ${bucket.weightPct.toFixed(1)}% | ${escapeMarkdownCell(holdingsList)} |`,
     );
   }
 
@@ -558,6 +667,7 @@ export function PortfolioSectorBalanceStrip({
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [hideMoney, setHideMoney] = useState(false);
   const [copiedMix, setCopiedMix] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -576,6 +686,11 @@ export function PortfolioSectorBalanceStrip({
   const summary = useMemo(
     () => computePortfolioSectorBalance(rows, fxRate, displayCurrency),
     [rows, fxRate, displayCurrency],
+  );
+
+  const diversification = useMemo(
+    () => computeSectorDiversificationScore(summary.sectors),
+    [summary.sectors],
   );
 
   if (summary.sectors.length === 0) {
@@ -612,8 +727,15 @@ export function PortfolioSectorBalanceStrip({
     playDeskSound("tick");
   }
 
+  function handleToggleHideMoney() {
+    playDeskSound("tick");
+    setHideMoney((prev) => !prev);
+  }
+
   async function handleCopySectorMix() {
-    const markdown = buildSectorBalanceMarkdown(summary, displayPrefix);
+    const markdown = buildSectorBalanceMarkdown(summary, displayPrefix, {
+      hideMoney,
+    });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
     playDeskSound("tick");
@@ -730,6 +852,90 @@ export function PortfolioSectorBalanceStrip({
               />
             </span>
           </div>
+
+          <div
+            data-testid="sector-balance-hhi-pill"
+            data-tier={diversification.tier}
+            title={`Effective independent sector bets (1 / Σ w²) — ${diversification.label}`}
+            className={cn(
+              "inline-flex max-w-full shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs tabular-nums",
+              diversification.tier === "moderate" &&
+                "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b]",
+            )}
+            style={
+              diversification.tier === "diversified"
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : diversification.tier === "concentrated"
+                  ? {
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+                    }
+                  : undefined
+            }
+          >
+            <span
+              className="text-[11px] font-semibold"
+              style={
+                diversification.tier === "moderate"
+                  ? { color: "var(--al-on-surface-muted)" }
+                  : undefined
+              }
+            >
+              Eff. Sectors
+            </span>
+            <span
+              className={cn(
+                "font-extrabold",
+                diversification.tier === "moderate" &&
+                  "text-[var(--al-on-surface)]",
+              )}
+            >
+              <AnimatedNumber
+                value={diversification.effectiveSectors}
+                durationMs={160}
+                format={(val) => val.toFixed(1)}
+              />
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="sector-balance-privacy-btn"
+            data-active={hideMoney ? "true" : "false"}
+            aria-pressed={hideMoney}
+            onClick={handleToggleHideMoney}
+            title={
+              hideMoney
+                ? "Show dollar values in sector inspector and copied Markdown"
+                : "Hide dollar values in sector inspector and copied Markdown"
+            }
+            aria-label={hideMoney ? "Show dollar amounts" : "Hide dollar amounts"}
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"
@@ -940,7 +1146,9 @@ export function PortfolioSectorBalanceStrip({
                     <span className="break-words">{selectedBucket.sector}</span>
                   </span>
                   <span className="font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
-                    {fmtWholeMoney(selectedBucket.valueDisplay, displayPrefix)}{" "}
+                    {hideMoney
+                      ? MASKED_MONEY
+                      : fmtWholeMoney(selectedBucket.valueDisplay, displayPrefix)}{" "}
                     ({selectedBucket.weightPct.toFixed(1)}%)
                   </span>
                   {selectedBucket.isTechCluster && (
@@ -1019,7 +1227,9 @@ export function PortfolioSectorBalanceStrip({
                       ·
                     </span>
                     <span className="font-semibold">
-                      {fmtWholeMoney(holding.valueDisplay, displayPrefix)}
+                      {hideMoney
+                        ? MASKED_MONEY
+                        : fmtWholeMoney(holding.valueDisplay, displayPrefix)}
                     </span>
                   </Link>
                 ))}
@@ -1036,7 +1246,9 @@ export function PortfolioSectorBalanceStrip({
                 {summary.sectorCount === 1 ? "sector" : "sectors"} across{" "}
                 {summary.holdingCount}{" "}
                 {summary.holdingCount === 1 ? "holding" : "holdings"} (
-                {fmtWholeMoney(summary.totalInvestedDisplay, displayPrefix)}{" "}
+                {hideMoney
+                  ? MASKED_MONEY
+                  : fmtWholeMoney(summary.totalInvestedDisplay, displayPrefix)}{" "}
                 invested)
               </span>
               <Link

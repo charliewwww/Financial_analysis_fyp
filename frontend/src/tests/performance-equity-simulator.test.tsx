@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildPaperEquityReportMarkdown,
+  buildSimulatedCallLedger,
   computePaperEquitySimulation,
   filterCallsForSubset,
   PerformanceEquitySimulator,
@@ -1521,5 +1522,632 @@ describe("Cycle 104B: Call Subset Filter Pills & Copy Sim Report (.md)", () => {
       "utf8",
     );
     expect(simSource).not.toMatch(/\bal-glass\b/);
+  });
+});
+
+// ── 5. Cycle 123A: Hide $ Privacy Mask & Collapsible Simulated Audit Ledger ──
+
+describe("Cycle 123A: Hide $ Privacy Mask & Collapsible Simulated Audit Ledger", () => {
+  const auditCalls: PerformanceCall[] = [
+    // Out-of-order on purpose to verify chronological ledger math & newest-first UI order
+    makeCall({
+      id: 503,
+      ticker: "TSLA",
+      direction: "BEARISH",
+      conviction: 4,
+      change_pct: -8.0,
+      excess_return_pct: -6.0,
+      correct: true,
+      created_at: "2026-12-10",
+      market: "us",
+    }),
+    // Noise: pending & HOLD should be excluded from ledger
+    makeCall({
+      id: 599,
+      ticker: "AAPL",
+      direction: "BULLISH",
+      conviction: 5,
+      change_pct: null,
+      excess_return_pct: null,
+      correct: null,
+      created_at: "2026-12-12",
+      market: "us",
+    }),
+    makeCall({
+      id: 598,
+      ticker: "META",
+      direction: "HOLD",
+      conviction: 5,
+      change_pct: 2.5,
+      excess_return_pct: 1.0,
+      correct: true,
+      created_at: "2026-12-06",
+      market: "us",
+    }),
+    makeCall({
+      id: 501,
+      ticker: "NVDA",
+      direction: "BULLISH",
+      conviction: 5,
+      change_pct: 10.0,
+      excess_return_pct: 7.0,
+      correct: true,
+      created_at: "2026-12-01",
+      market: "us",
+    }),
+    makeCall({
+      id: 502,
+      ticker: "MSFT",
+      direction: "BULLISH",
+      conviction: 3,
+      change_pct: -5.0,
+      excess_return_pct: -4.0,
+      correct: false,
+      created_at: "2026-12-05",
+      market: "us",
+    }),
+    makeCall({
+      id: 504,
+      ticker: "LLY",
+      direction: "BUY",
+      conviction: 4,
+      change_pct: 6.0,
+      excess_return_pct: 4.0,
+      correct: true,
+      created_at: "2026-12-14",
+      market: "us",
+    }),
+  ];
+
+  it("buildSimulatedCallLedger produces exact chronological per-call compounding matching computePaperEquitySimulation with and without fees across US and HKEX", () => {
+    const usGrossInput = {
+      calls: auditCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20 as const,
+      includeFees: false,
+      broker: "futu" as const,
+      market: "us" as const,
+    };
+    const usGrossSim = computePaperEquitySimulation(usGrossInput);
+    const usGrossLedger = buildSimulatedCallLedger(usGrossInput);
+
+    expect(usGrossLedger).toHaveLength(4);
+    expect(usGrossLedger.map((r) => r.id)).toEqual([501, 502, 503, 504]);
+    expect(usGrossLedger.map((r) => r.ticker)).toEqual([
+      "NVDA",
+      "MSFT",
+      "TSLA",
+      "LLY",
+    ]);
+    expect(usGrossLedger.map((r) => r.direction)).toEqual([
+      "BULLISH",
+      "BULLISH",
+      "BEARISH",
+      "BUY",
+    ]);
+    expect(usGrossLedger.map((r) => r.directionalReturnPct)).toEqual([
+      10,
+      -5,
+      8,
+      6,
+    ]);
+    expect(usGrossLedger.map((r) => r.isWin)).toEqual([true, false, true, true]);
+    expect(usGrossLedger.every((r) => r.feeAmount === 0)).toBe(true);
+
+    // Step 1: 10,000 + 2,000 * 10% = 10,200
+    expect(usGrossLedger[0].pnlContribution).toBe(200);
+    expect(usGrossLedger[0].equityAfter).toBe(10_200);
+    // Step 2: 10,200 + 2,040 * -5% = 10,098
+    expect(usGrossLedger[1].pnlContribution).toBe(-102);
+    expect(usGrossLedger[1].equityAfter).toBe(10_098);
+    // Final ledger equityAfter matches simulator endingEquity identically
+    expect(usGrossLedger[usGrossLedger.length - 1].equityAfter).toBe(
+      usGrossSim.endingEquity,
+    );
+
+    // US with Futu fees ON
+    const usNetInput = { ...usGrossInput, includeFees: true };
+    const usNetSim = computePaperEquitySimulation(usNetInput);
+    const usNetLedger = buildSimulatedCallLedger(usNetInput);
+    expect(usNetLedger).toHaveLength(4);
+    expect(usNetLedger.every((r) => r.feeAmount > 0)).toBe(true);
+    expect(usNetLedger[usNetLedger.length - 1].equityAfter).toBe(
+      usNetSim.endingEquity,
+    );
+    const sumUsFees = usNetLedger.reduce((acc, r) => acc + r.feeAmount, 0);
+    expect(sumUsFees).toBeCloseTo(usNetSim.totalEstFees, 1);
+
+    // HKEX with IBKR fees ON
+    const hkCalls: PerformanceCall[] = [
+      makeCall({
+        id: 601,
+        ticker: "0700.HK",
+        direction: "BULLISH",
+        conviction: 5,
+        change_pct: 7.0,
+        excess_return_pct: 4.5,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "hk",
+      }),
+      makeCall({
+        id: 602,
+        ticker: "9988.HK",
+        direction: "BEARISH",
+        conviction: 4,
+        change_pct: -4.0,
+        excess_return_pct: -2.0,
+        correct: true,
+        created_at: "2026-12-08",
+        market: "hk",
+      }),
+    ];
+    const hkNetInput = {
+      calls: hkCalls,
+      startingCapital: 100_000,
+      positionSlicePct: 33 as const,
+      includeFees: true,
+      broker: "ibkr" as const,
+      market: "hk" as const,
+    };
+    const hkNetSim = computePaperEquitySimulation(hkNetInput);
+    const hkNetLedger = buildSimulatedCallLedger(hkNetInput);
+    expect(hkNetLedger).toHaveLength(2);
+    expect(hkNetLedger[1].equityAfter).toBe(hkNetSim.endingEquity);
+    expect(
+      hkNetLedger.reduce((acc, r) => acc + r.feeAmount, 0),
+    ).toBeCloseTo(hkNetSim.totalEstFees, 1);
+
+    // Empty / invalid capital returns []
+    expect(
+      buildSimulatedCallLedger({ ...usGrossInput, startingCapital: 0 }),
+    ).toEqual([]);
+    expect(buildSimulatedCallLedger({ ...usGrossInput, calls: [] })).toEqual([]);
+  });
+
+  it("buildSimulatedCallLedger respects 'bullish' and 'high_conviction' subsets with exact compound parity", () => {
+    const bullishInput = {
+      calls: auditCalls,
+      startingCapital: 25_000,
+      positionSlicePct: 20 as const,
+      includeFees: true,
+      broker: "futu" as const,
+      market: "us" as const,
+      subset: "bullish" as const,
+    };
+    const bullishSim = computePaperEquitySimulation(bullishInput);
+    const bullishLedger = buildSimulatedCallLedger(bullishInput);
+
+    expect(bullishLedger.map((r) => r.ticker)).toEqual(["NVDA", "MSFT", "LLY"]);
+    expect(bullishLedger[bullishLedger.length - 1].equityAfter).toBe(
+      bullishSim.endingEquity,
+    );
+
+    const highConvInput = {
+      ...bullishInput,
+      subset: "high_conviction" as const,
+    };
+    const highConvSim = computePaperEquitySimulation(highConvInput);
+    const highConvLedger = buildSimulatedCallLedger(highConvInput);
+
+    expect(highConvLedger.map((r) => r.ticker)).toEqual([
+      "NVDA",
+      "TSLA",
+      "LLY",
+    ]);
+    expect(highConvLedger.every((r) => r.isWin)).toBe(true);
+    expect(highConvLedger[highConvLedger.length - 1].equityAfter).toBe(
+      highConvSim.endingEquity,
+    );
+  });
+
+  it("renders perf-sim-ledger-toggle collapsed by default, expands perf-sim-ledger newest-first with accurate rows, collapses cleanly, and fires playDeskSound('tick')", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<PerformanceEquitySimulator calls={auditCalls} market="us" />);
+
+    const toggleBtn = screen.getByTestId("perf-sim-ledger-toggle");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn).toHaveTextContent("Inspect Simulated Calls (4)");
+    expect(toggleBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(screen.queryByTestId("perf-sim-ledger")).not.toBeInTheDocument();
+
+    // Expand ledger
+    fireEvent.click(toggleBtn);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(toggleBtn).toHaveTextContent("Hide Simulated Calls (4)");
+
+    const ledger = screen.getByTestId("perf-sim-ledger");
+    expect(ledger).toBeInTheDocument();
+    expect(ledger.className).toContain("bg-white");
+    expect(ledger.className).toContain("dark:bg-[#161e2e]");
+    expect(ledger.className).toContain("border-[var(--al-outline)]");
+    expect(ledger.className).toContain("rounded-xl");
+    expect(
+      screen.queryByTestId("perf-sim-ledger-cap-note"),
+    ).not.toBeInTheDocument();
+
+    // Rows are newest-first: LLY (2026-12-14), TSLA (2026-12-10), MSFT (2026-12-05), NVDA (2026-12-01)
+    const rows = within(ledger).getAllByTestId("perf-sim-ledger-row");
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toHaveTextContent("LLY");
+    expect(rows[0]).toHaveTextContent("BUY");
+    expect(rows[0]).toHaveTextContent("+6.0%");
+    expect(rows[1]).toHaveTextContent("TSLA");
+    expect(rows[1]).toHaveTextContent("BEARISH");
+    expect(rows[1]).toHaveTextContent("+8.0%");
+    expect(rows[2]).toHaveTextContent("MSFT");
+    expect(rows[2]).toHaveTextContent("-5.0%");
+    expect(rows[3]).toHaveTextContent("NVDA");
+    expect(rows[3]).toHaveTextContent("BULLISH");
+    expect(rows[3]).toHaveTextContent("+10.0%");
+    expect(rows[3]).toHaveTextContent("+$200");
+    expect(rows[3]).toHaveTextContent("$10,200");
+
+    // Switching subset updates toggle count and expanded rows live
+    fireEvent.click(screen.getByTestId("perf-sim-subset-bullish"));
+    expect(toggleBtn).toHaveTextContent("Hide Simulated Calls (3)");
+    expect(
+      within(screen.getByTestId("perf-sim-ledger")).getAllByTestId(
+        "perf-sim-ledger-row",
+      ),
+    ).toHaveLength(3);
+
+    // Collapse cleanly and fire tick again
+    const ticksBeforeCollapse = soundSpy.mock.calls.filter(
+      ([kind]) => kind === "tick",
+    ).length;
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn).toHaveTextContent("Inspect Simulated Calls (3)");
+    expect(screen.queryByTestId("perf-sim-ledger")).not.toBeInTheDocument();
+    expect(
+      soundSpy.mock.calls.filter(([kind]) => kind === "tick").length,
+    ).toBe(ticksBeforeCollapse + 1);
+  });
+
+  it("caps the expanded ledger preview to the latest 12 calls newest-first and shows 'Showing latest 12 of N' when > 12", () => {
+    const fifteenCalls: PerformanceCall[] = Array.from({ length: 15 }, (_, i) => {
+      const n = i + 1;
+      const day = String(n).padStart(2, "0");
+      return makeCall({
+        id: 700 + n,
+        ticker: `TK${String(n).padStart(2, "0")}`,
+        direction: n % 2 === 0 ? "BEARISH" : "BULLISH",
+        conviction: 4,
+        change_pct: n % 2 === 0 ? -4.0 : 5.0,
+        excess_return_pct: 2.0,
+        correct: true,
+        created_at: `2026-12-${day}`,
+        market: "us",
+      });
+    });
+
+    render(<PerformanceEquitySimulator calls={fifteenCalls} market="us" />);
+
+    const toggleBtn = screen.getByTestId("perf-sim-ledger-toggle");
+    expect(toggleBtn).toHaveTextContent("Inspect Simulated Calls (15)");
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("Hide Simulated Calls (15)");
+
+    const ledger = screen.getByTestId("perf-sim-ledger");
+    expect(screen.getByTestId("perf-sim-ledger-cap-note")).toHaveTextContent(
+      "Showing latest 12 of 15",
+    );
+
+    const rows = within(ledger).getAllByTestId("perf-sim-ledger-row");
+    expect(rows).toHaveLength(12);
+    expect(rows[0]).toHaveTextContent("TK15");
+    expect(rows[11]).toHaveTextContent("TK04");
+    expect(ledger.textContent).not.toContain("TK03");
+    expect(ledger.textContent).not.toContain("TK01");
+  });
+
+  it("Hide $ privacy toggle masks dollar equity, P&L, alpha $, fees $, comparison strip $, and expanded ledger dollar columns with '••••' while preserving % and W/L counts + brushed-gold active styling", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<PerformanceEquitySimulator calls={auditCalls} market="us" />);
+
+    // Enable fees and expand ledger first so every dollar surface is active
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    fireEvent.click(screen.getByTestId("perf-sim-ledger-toggle"));
+
+    const privacyBtn = screen.getByTestId("perf-sim-privacy-btn");
+    const copyBtn = screen.getByTestId("perf-sim-copy-btn");
+    expect(privacyBtn.parentElement).toBe(copyBtn.parentElement);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(privacyBtn.className).toContain("border-[var(--al-outline)]");
+    expect(privacyBtn.className).toContain("bg-[var(--al-surface-card)]");
+
+    // Pre-mask sanity: raw dollars visible
+    expect(screen.getByTestId("perf-sim-equity-value").textContent).toMatch(
+      /^\$10,\d{3}$/,
+    );
+    expect(screen.getByTestId("perf-sim-fees-readout").textContent).toMatch(
+      /Est\. fees: \$\d+/,
+    );
+
+    // Click Hide $
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+
+    // Active brushed-gold high-contrast tokens
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // All dollar surfaces masked with "••••" and zero "$" leaked
+    const equityVal = screen.getByTestId("perf-sim-equity-value");
+    expect(equityVal).toHaveTextContent("••••");
+    expect(equityVal.textContent).not.toContain("$");
+
+    const netReturn = screen.getByTestId("perf-sim-net-return");
+    expect(netReturn.textContent).toMatch(/[+-]\d+\.\d%/);
+    expect(netReturn).toHaveTextContent("••••");
+    expect(netReturn.textContent).not.toContain("$");
+
+    const alphaVal = screen.getByTestId("perf-sim-alpha-value");
+    expect(alphaVal.textContent).toMatch(/[+-]\d+\.\d%/);
+    const alphaPnl = screen.getByTestId("perf-sim-alpha-pnl");
+    expect(alphaPnl).toHaveTextContent("•••• vs SPY");
+    expect(alphaPnl.textContent).not.toContain("$");
+
+    const drawdownVal = screen.getByTestId("perf-sim-drawdown-value");
+    expect(drawdownVal.textContent).toMatch(/-?\d+\.\d%/);
+
+    const winLossVal = screen.getByTestId("perf-sim-winloss-value");
+    expect(winLossVal).toHaveTextContent("3W / 1L");
+    expect(winLossVal).toHaveTextContent("(75%)");
+
+    const feesReadout = screen.getByTestId("perf-sim-fees-readout");
+    expect(feesReadout).toHaveTextContent("Est. fees: ••••");
+    expect(feesReadout.textContent).not.toContain("$");
+
+    const strip = screen.getByTestId("perf-sim-comparison-strip");
+    expect(strip.textContent).toContain("••••");
+    expect(strip.textContent).toMatch(/[+-]\d+\.\d%/);
+    expect(strip.textContent).not.toContain("$");
+
+    const ledger = screen.getByTestId("perf-sim-ledger");
+    expect(ledger.textContent).not.toContain("$");
+    const ledgerReturns = within(ledger).getAllByTestId(
+      "perf-sim-ledger-return",
+    );
+    const ledgerPnls = within(ledger).getAllByTestId("perf-sim-ledger-pnl");
+    const ledgerEquities = within(ledger).getAllByTestId(
+      "perf-sim-ledger-equity",
+    );
+    expect(ledgerReturns).toHaveLength(4);
+    for (const ret of ledgerReturns) {
+      expect(ret.textContent).toMatch(/[+-]\d+\.\d%/);
+    }
+    for (const pnl of ledgerPnls) {
+      expect(pnl).toHaveTextContent("••••");
+    }
+    for (const eq of ledgerEquities) {
+      expect(eq).toHaveTextContent("Eq ••••");
+    }
+
+    // Click Show $ -> unmasks cleanly
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(screen.getByTestId("perf-sim-equity-value").textContent).toMatch(
+      /^\$10,\d{3}$/,
+    );
+    expect(screen.getByTestId("perf-sim-fees-readout").textContent).toMatch(
+      /Est\. fees: \$\d+/,
+    );
+    expect(screen.getByTestId("perf-sim-ledger").textContent).toContain("$");
+  });
+
+  it("Hide $ masks HKEX HK$ amounts across KPI tiles, comparison strip, fees, and expanded ledger without hiding % or ^HSI alpha", () => {
+    const hkCalls: PerformanceCall[] = [
+      makeCall({
+        id: 801,
+        ticker: "0700.HK",
+        direction: "BULLISH",
+        conviction: 5,
+        change_pct: 8.0,
+        excess_return_pct: 5.5,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "hk",
+      }),
+      makeCall({
+        id: 802,
+        ticker: "9988.HK",
+        direction: "BEARISH",
+        conviction: 4,
+        change_pct: -5.0,
+        excess_return_pct: -3.5,
+        correct: true,
+        created_at: "2026-12-06",
+        market: "hk",
+      }),
+    ];
+
+    render(<PerformanceEquitySimulator calls={hkCalls} market="hk" />);
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    fireEvent.click(screen.getByTestId("perf-sim-ledger-toggle"));
+    fireEvent.click(screen.getByTestId("perf-sim-privacy-btn"));
+
+    expect(screen.getByTestId("perf-sim-equity-value")).toHaveTextContent("••••");
+    expect(screen.getByTestId("perf-sim-alpha-pnl")).toHaveTextContent(
+      "•••• vs ^HSI",
+    );
+    expect(screen.getByTestId("perf-sim-fees-readout")).toHaveTextContent(
+      "Est. fees: ••••",
+    );
+    expect(screen.getByTestId("perf-sim-winloss-value")).toHaveTextContent(
+      "2W / 0L",
+    );
+    expect(
+      screen.getByTestId("perf-sim-comparison-strip").textContent,
+    ).not.toContain("HK$");
+    expect(screen.getByTestId("perf-sim-ledger").textContent).not.toContain(
+      "HK$",
+    );
+    expect(screen.getByTestId("perf-sim-ledger")).toHaveTextContent("0700.HK");
+    expect(screen.getByTestId("perf-sim-ledger")).toHaveTextContent("+8.0%");
+  });
+
+  it("buildPaperEquityReportMarkdown & Copy Report respect hideMoney: true with [Hidden] and zero raw dollar totals leaked", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    // 1. Direct unit check — US with fees ON + hideMoney: true
+    const usRes = computePaperEquitySimulation({
+      calls: auditCalls,
+      startingCapital: 25_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "futu",
+      market: "us",
+      subset: "all",
+    });
+
+    const maskedUsMd = buildPaperEquityReportMarkdown({
+      result: usRes,
+      market: "us",
+      subset: "all",
+      positionSlicePct: 20,
+      includeFees: true,
+      brokerLabel: "Futu / Moomoo",
+      hideMoney: true,
+    });
+
+    expect(maskedUsMd).toContain("- **Starting Capital:** [Hidden]");
+    expect(maskedUsMd).toContain(
+      "- **Broker Fee Drag:** Included (Futu / Moomoo · Est. [Hidden])",
+    );
+    expect(maskedUsMd).toContain("| Ending Equity | [Hidden] |");
+    expect(maskedUsMd).toMatch(/\| Net Return \| [+-]\d+\.\d% \|/);
+    expect(maskedUsMd).toMatch(
+      /\| Benchmark Return \(SPY\) \| [+-]\d+\.\d% \(\[Hidden\]\) \|/,
+    );
+    expect(maskedUsMd).toMatch(
+      /\| Alpha vs SPY \| [+-]\d+\.\d% \(\[Hidden\]\) \|/,
+    );
+    expect(maskedUsMd).toContain("3W / 1L (75% · 4 scored calls)");
+    expect(maskedUsMd).toMatch(/\| Max Drawdown \| -?\d+\.\d% \|/);
+    // Zero raw currency signs or dollar totals leaked anywhere
+    expect(maskedUsMd).not.toContain("$");
+    expect(maskedUsMd).not.toContain("25,000");
+
+    // 2. Direct unit check — HKEX with fees ON + hideMoney: true
+    const hkRes = computePaperEquitySimulation({
+      calls: [
+        makeCall({
+          id: 901,
+          ticker: "0700.HK",
+          direction: "BULLISH",
+          conviction: 5,
+          change_pct: 6.0,
+          excess_return_pct: 4.0,
+          correct: true,
+          created_at: "2026-12-01",
+          market: "hk",
+        }),
+      ],
+      startingCapital: 100_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "ibkr",
+      market: "hk",
+      subset: "all",
+    });
+    const maskedHkMd = buildPaperEquityReportMarkdown({
+      result: hkRes,
+      market: "hk",
+      subset: "all",
+      positionSlicePct: 20,
+      includeFees: true,
+      brokerLabel: "IBKR",
+      hideMoney: true,
+    });
+    expect(maskedHkMd).not.toContain("HK$");
+    expect(maskedHkMd).not.toContain("$");
+    expect(maskedHkMd).not.toContain("100,000");
+    expect(maskedHkMd).toContain("[Hidden]");
+    expect(maskedHkMd).toContain("1W / 0L (100% · 1 scored call)");
+
+    // 3. Component integration — Hide $ ON -> Copy Report copies privacy-masked Markdown
+    render(<PerformanceEquitySimulator calls={auditCalls} market="us" />);
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    fireEvent.click(screen.getByTestId("perf-sim-privacy-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-copy-btn"));
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copied = copySpy.mock.calls[0][0];
+    expect(copied).toContain("- **Starting Capital:** [Hidden]");
+    expect(copied).toContain("| Ending Equity | [Hidden] |");
+    expect(copied).toContain("Est. [Hidden]");
+    expect(copied).not.toContain("$");
+    expect(copied).not.toContain("10,000");
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero duplicate checkmarks, print:hidden controls, and ledger placement directly above perf-sim-disclaimer", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+
+    const { container } = render(
+      <PerformanceEquitySimulator calls={auditCalls} market="us" />,
+    );
+
+    fireEvent.click(screen.getByTestId("perf-sim-privacy-btn"));
+    fireEvent.click(screen.getByTestId("perf-sim-ledger-toggle"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-copy-btn"));
+    });
+
+    // Zero .al-glass & zero backdrop-blur in DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    // Zero duplicate literal "✓" anywhere in rendered simulator
+    const card = screen.getByTestId("performance-equity-simulator");
+    expect(card.textContent).not.toContain("✓");
+    const copyBtn = screen.getByTestId("perf-sim-copy-btn");
+    expect(copyBtn).toHaveTextContent("Copied Report");
+    expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    // Privacy button & ledger toggle both have print:hidden & al-print-hide
+    expect(screen.getByTestId("perf-sim-privacy-btn")).toHaveClass(
+      "al-print-hide",
+      "print:hidden",
+    );
+    expect(screen.getByTestId("perf-sim-ledger-toggle")).toHaveClass(
+      "al-print-hide",
+      "print:hidden",
+    );
+
+    // Ledger section appears directly before perf-sim-disclaimer in DOM order
+    const ledgerWrapper = screen.getByTestId("perf-sim-ledger-toggle")
+      .parentElement;
+    const disclaimer = screen.getByTestId("perf-sim-disclaimer");
+    expect(ledgerWrapper?.nextElementSibling).toBe(disclaimer);
+
+    // Source-level invariants: zero .al-glass, zero backdrop-blur, zero setState inside useEffect
+    const simSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/PerformanceEquitySimulator.tsx"),
+      "utf8",
+    );
+    expect(simSource).not.toMatch(/\bal-glass\b/);
+    expect(simSource).not.toMatch(/\bbackdrop-blur\b/);
+    const useEffectBlocks = simSource.match(/useEffect\s*\([\s\S]*?\n  \}\s*,/g) ?? [];
+    for (const block of useEffectBlocks) {
+      expect(block).not.toMatch(/\bset[A-Z]\w*\s*\(/);
+    }
   });
 });

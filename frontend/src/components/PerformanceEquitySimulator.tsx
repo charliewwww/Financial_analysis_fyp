@@ -5,7 +5,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Calculator,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   ImageDown,
   Receipt,
   TrendingDown,
@@ -51,6 +55,19 @@ export interface PaperEquityReportMarkdownInput {
   positionSlicePct: PositionSlicePct;
   includeFees: boolean;
   brokerLabel: string;
+  hideMoney?: boolean;
+}
+
+export interface SimulatedCallLedgerRow {
+  id: number;
+  ticker: string;
+  date: string;
+  direction: string;
+  directionalReturnPct: number;
+  pnlContribution: number;
+  feeAmount: number;
+  equityAfter: number;
+  isWin: boolean;
 }
 
 export interface PaperEquitySimResult {
@@ -88,12 +105,18 @@ type SimulatableCall = PerformanceCall & {
 interface NormalizedSimCall {
   index: number;
   id: number;
+  ticker: string;
+  direction: string;
   timestampMs: number;
   rawDate: string;
   directionalReturnPct: number;
   benchmarkReturnPct: number | null;
   isWin: boolean;
 }
+
+const MONEY_MASK = "••••";
+const REPORT_HIDDEN_MONEY = "[Hidden]";
+const LEDGER_PREVIEW_LIMIT = 12;
 
 const UP_DIRECTIONS = new Set(["BULLISH", "BUY", "LONG"]);
 const DOWN_DIRECTIONS = new Set(["BEARISH", "SELL", "SHORT", "AVOID"]);
@@ -227,15 +250,15 @@ function parseTimestampMs(raw: string): number {
   return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
 }
 
-/**
- * Pure paper-equity compounding simulator over resolved directional calls.
- * Matches backend `strategy_return` polarity: BULLISH/BUY/LONG earn +change_pct;
- * BEARISH/SELL/SHORT/AVOID earn -change_pct; neutral/hold/abstentions are excluded.
- */
-export function computePaperEquitySimulation(
+interface PaperEquitySimulationCoreOutput {
+  result: PaperEquitySimResult;
+  ledger: SimulatedCallLedgerRow[];
+}
+
+function runPaperEquitySimulationCore(
   input: PaperEquitySimInput,
   subsetArg?: SimCallSubset,
-): PaperEquitySimResult {
+): PaperEquitySimulationCoreOutput {
   const {
     calls,
     startingCapital,
@@ -272,6 +295,7 @@ export function computePaperEquitySimulation(
     }
 
     const rawDate = String(call.date ?? call.created_at ?? "").trim();
+    const ticker = String(call.ticker ?? "").trim().toUpperCase() || "—";
     const isWin =
       typeof call.correct === "boolean"
         ? call.correct
@@ -282,6 +306,8 @@ export function computePaperEquitySimulation(
     eligible.push({
       index,
       id: typeof call.id === "number" && Number.isFinite(call.id) ? call.id : index,
+      ticker,
+      direction: label,
       timestampMs: parseTimestampMs(rawDate),
       rawDate,
       directionalReturnPct,
@@ -292,19 +318,22 @@ export function computePaperEquitySimulation(
 
   if (eligible.length === 0 || safeStartingCapital <= 0) {
     return {
-      eligibleCount: eligible.length,
-      winsCount: eligible.filter((item) => item.isWin).length,
-      lossesCount: eligible.filter((item) => !item.isWin).length,
-      startingCapital: safeStartingCapital,
-      endingEquity: safeStartingCapital,
-      netReturnPct: 0,
-      netPnl: 0,
-      benchmarkEndingEquity: null,
-      benchmarkReturnPct: null,
-      alphaReturnPct: null,
-      alphaPnl: null,
-      totalEstFees: 0,
-      maxDrawdownPct: 0,
+      result: {
+        eligibleCount: eligible.length,
+        winsCount: eligible.filter((item) => item.isWin).length,
+        lossesCount: eligible.filter((item) => !item.isWin).length,
+        startingCapital: safeStartingCapital,
+        endingEquity: safeStartingCapital,
+        netReturnPct: 0,
+        netPnl: 0,
+        benchmarkEndingEquity: null,
+        benchmarkReturnPct: null,
+        alphaReturnPct: null,
+        alphaPnl: null,
+        totalEstFees: 0,
+        maxDrawdownPct: 0,
+      },
+      ledger: [],
     };
   }
 
@@ -335,6 +364,8 @@ export function computePaperEquitySimulation(
   let benchEquity = safeStartingCapital;
   let benchmarkCallsCount = 0;
 
+  const ledger: SimulatedCallLedgerRow[] = [];
+
   for (const item of eligible) {
     if (item.isWin) {
       winsCount += 1;
@@ -342,6 +373,7 @@ export function computePaperEquitySimulation(
       lossesCount += 1;
     }
 
+    const prevEquity = currentEquity;
     const sliceCapital = currentEquity * sliceFraction;
     const grossPnl = sliceCapital * (item.directionalReturnPct / 100);
 
@@ -359,6 +391,19 @@ export function computePaperEquitySimulation(
     }
 
     currentEquity = Math.max(0, currentEquity + grossPnl - roundTripFee);
+    const netStepPnl = currentEquity - prevEquity;
+
+    ledger.push({
+      id: item.id,
+      ticker: item.ticker,
+      date: item.rawDate,
+      direction: item.direction,
+      directionalReturnPct: round2(item.directionalReturnPct),
+      pnlContribution: round2(netStepPnl),
+      feeAmount: round2(roundTripFee),
+      equityAfter: round2(currentEquity),
+      isWin: item.isWin,
+    });
 
     if (currentEquity > peakEquity) {
       peakEquity = currentEquity;
@@ -402,20 +447,46 @@ export function computePaperEquitySimulation(
   }
 
   return {
-    eligibleCount: eligible.length,
-    winsCount,
-    lossesCount,
-    startingCapital: safeStartingCapital,
-    endingEquity,
-    netReturnPct,
-    netPnl,
-    benchmarkEndingEquity,
-    benchmarkReturnPct,
-    alphaReturnPct,
-    alphaPnl,
-    totalEstFees: roundedFees,
-    maxDrawdownPct: roundedMaxDrawdown,
+    result: {
+      eligibleCount: eligible.length,
+      winsCount,
+      lossesCount,
+      startingCapital: safeStartingCapital,
+      endingEquity,
+      netReturnPct,
+      netPnl,
+      benchmarkEndingEquity,
+      benchmarkReturnPct,
+      alphaReturnPct,
+      alphaPnl,
+      totalEstFees: roundedFees,
+      maxDrawdownPct: roundedMaxDrawdown,
+    },
+    ledger,
   };
+}
+
+/**
+ * Pure paper-equity compounding simulator over resolved directional calls.
+ * Matches backend `strategy_return` polarity: BULLISH/BUY/LONG earn +change_pct;
+ * BEARISH/SELL/SHORT/AVOID earn -change_pct; neutral/hold/abstentions are excluded.
+ */
+export function computePaperEquitySimulation(
+  input: PaperEquitySimInput,
+  subsetArg?: SimCallSubset,
+): PaperEquitySimResult {
+  return runPaperEquitySimulationCore(input, subsetArg).result;
+}
+
+/**
+ * Pure chronological per-call simulated audit ledger sharing the exact slice,
+ * subset filtering, fee deduction, and compounding math of `computePaperEquitySimulation`.
+ */
+export function buildSimulatedCallLedger(
+  input: PaperEquitySimInput,
+  subsetArg?: SimCallSubset,
+): SimulatedCallLedgerRow[] {
+  return runPaperEquitySimulationCore(input, subsetArg).ledger;
 }
 
 function formatWholeMoney(value: number, prefix: "$" | "HK$"): string {
@@ -433,6 +504,28 @@ function formatSignedWholeMoney(value: number, prefix: "$" | "HK$"): string {
   if (rounded === 0) return `${prefix}0`;
   const sign = rounded > 0 ? "+" : "-";
   return `${sign}${prefix}${Math.abs(rounded).toLocaleString("en-US")}`;
+}
+
+function formatSignedLedgerMoney(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value) || Math.abs(value) < 0.005) return `${prefix}0`;
+  const sign = value > 0 ? "+" : "-";
+  const abs = Math.abs(value);
+  if (abs < 10) {
+    return `${sign}${prefix}${abs.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  return `${sign}${prefix}${Math.round(abs).toLocaleString("en-US")}`;
+}
+
+function formatLedgerDate(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    return trimmed.slice(0, 10);
+  }
+  return trimmed;
 }
 
 function formatFeeMoney(value: number, prefix: "$" | "HK$"): string {
@@ -481,6 +574,7 @@ export function buildPaperEquityReportMarkdown({
   positionSlicePct,
   includeFees,
   brokerLabel,
+  hideMoney = false,
 }: PaperEquityReportMarkdownInput): string {
   const currencyPrefix: "$" | "HK$" = market === "hk" ? "HK$" : "$";
   const marketCode = market === "hk" ? "HKEX" : "US";
@@ -492,18 +586,38 @@ export function buildPaperEquityReportMarkdown({
       : 0;
   const callsUnit = result.eligibleCount === 1 ? "call" : "calls";
 
+  const startingCapitalDisplay = hideMoney
+    ? REPORT_HIDDEN_MONEY
+    : formatWholeMoney(result.startingCapital, currencyPrefix);
+
+  const endingEquityDisplay = hideMoney
+    ? REPORT_HIDDEN_MONEY
+    : `${formatWholeMoney(result.endingEquity, currencyPrefix)} (${formatSignedWholeMoney(result.netPnl, currencyPrefix)})`;
+
   const feeDragLine = includeFees
-    ? `Included (${brokerLabel} · Est. ${formatFeeMoney(result.totalEstFees, currencyPrefix)})`
+    ? `Included (${brokerLabel} · Est. ${
+        hideMoney
+          ? REPORT_HIDDEN_MONEY
+          : formatFeeMoney(result.totalEstFees, currencyPrefix)
+      })`
     : `Excluded (Gross paper · ${brokerLabel})`;
 
   const benchmarkValue =
     result.benchmarkReturnPct !== null && result.benchmarkEndingEquity !== null
-      ? `${formatSignedPct(result.benchmarkReturnPct)} (${formatWholeMoney(result.benchmarkEndingEquity, currencyPrefix)})`
+      ? `${formatSignedPct(result.benchmarkReturnPct)} (${
+          hideMoney
+            ? REPORT_HIDDEN_MONEY
+            : formatWholeMoney(result.benchmarkEndingEquity, currencyPrefix)
+        })`
       : "Unavailable";
 
   const alphaValue =
     result.alphaReturnPct !== null && result.alphaPnl !== null
-      ? `${formatSignedPct(result.alphaReturnPct)} (${formatSignedWholeMoney(result.alphaPnl, currencyPrefix)})`
+      ? `${formatSignedPct(result.alphaReturnPct)} (${
+          hideMoney
+            ? REPORT_HIDDEN_MONEY
+            : formatSignedWholeMoney(result.alphaPnl, currencyPrefix)
+        })`
       : "Unavailable";
 
   return [
@@ -511,7 +625,7 @@ export function buildPaperEquityReportMarkdown({
     "",
     `- **Market:** ${marketCode} (\`${benchmarkSymbol}\` benchmark)`,
     `- **Subset Filter:** ${subsetLabel}`,
-    `- **Starting Capital:** ${formatWholeMoney(result.startingCapital, currencyPrefix)}`,
+    `- **Starting Capital:** ${startingCapitalDisplay}`,
     `- **Position Slice:** ${positionSlicePct}% per call`,
     `- **Broker Fee Drag:** ${feeDragLine}`,
     "",
@@ -519,7 +633,7 @@ export function buildPaperEquityReportMarkdown({
     "",
     "| Metric | Value |",
     "| --- | --- |",
-    `| Ending Equity | ${formatWholeMoney(result.endingEquity, currencyPrefix)} (${formatSignedWholeMoney(result.netPnl, currencyPrefix)}) |`,
+    `| Ending Equity | ${endingEquityDisplay} |`,
     `| Net Return | ${formatSignedPct(result.netReturnPct)} |`,
     `| Benchmark Return (${benchmarkSymbol}) | ${benchmarkValue} |`,
     `| Alpha vs ${benchmarkSymbol} | ${alphaValue} |`,
@@ -554,6 +668,8 @@ export function PerformanceEquitySimulator({
     useState<PositionSlicePct>(20);
   const [includeFees, setIncludeFees] = useState<boolean>(false);
   const [subset, setSubset] = useState<SimCallSubset>("all");
+  const [hideMoney, setHideMoney] = useState<boolean>(false);
+  const [ledgerOpen, setLedgerOpen] = useState<boolean>(false);
   const [shareSaved, setShareSaved] = useState<boolean>(false);
   const [reportCopied, setReportCopied] = useState<boolean>(false);
   const shareTimerRef = useRef<number | null>(null);
@@ -595,9 +711,9 @@ export function PerformanceEquitySimulator({
     };
   }, [calls]);
 
-  const simulation = useMemo(
+  const { result: simulation, ledger: ledgerRows } = useMemo(
     () =>
-      computePaperEquitySimulation({
+      runPaperEquitySimulationCore({
         calls,
         startingCapital,
         positionSlicePct,
@@ -615,6 +731,11 @@ export function PerformanceEquitySimulator({
       market,
       subset,
     ],
+  );
+
+  const recentLedgerRows = useMemo(
+    () => [...ledgerRows].reverse().slice(0, LEDGER_PREVIEW_LIMIT),
+    [ledgerRows],
   );
 
   if (subsetCounts.all < 2) {
@@ -675,6 +796,16 @@ export function PerformanceEquitySimulator({
     setSubset(nextSubset);
   };
 
+  const handleTogglePrivacyMask = () => {
+    playDeskSound("tick");
+    setHideMoney((prev) => !prev);
+  };
+
+  const handleToggleLedger = () => {
+    playDeskSound("tick");
+    setLedgerOpen((prev) => !prev);
+  };
+
   const handleCopyReport = async () => {
     if (simulation.eligibleCount === 0) return;
     const markdown = buildPaperEquityReportMarkdown({
@@ -684,6 +815,7 @@ export function PerformanceEquitySimulator({
       positionSlicePct,
       includeFees,
       brokerLabel,
+      hideMoney,
     });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !isMountedRef.current) return;
@@ -817,6 +949,41 @@ export function PerformanceEquitySimulator({
               Est. Fees · {brokerLabel}
               {includeFees ? ": ON" : ""}
             </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="perf-sim-privacy-btn"
+            aria-pressed={hideMoney}
+            data-active={hideMoney}
+            onClick={handleTogglePrivacyMask}
+            title={
+              hideMoney
+                ? "Show simulated dollar values on screen and in copied Markdown reports"
+                : "Mask simulated dollar values with •••• on screen and [Hidden] in copied Markdown reports"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                  aria-hidden="true"
+                />
+                <span>Hide $</span>
+              </>
+            )}
           </button>
 
           <button
@@ -1007,11 +1174,15 @@ export function PerformanceEquitySimulator({
             data-testid="perf-sim-equity-value"
             className="mt-1 truncate font-mono text-lg font-extrabold tabular-nums text-[var(--al-on-surface)] sm:text-xl"
           >
-            <AnimatedNumber
-              value={simulation.endingEquity}
-              durationMs={180}
-              format={(v) => formatWholeMoney(v, currencyPrefix)}
-            />
+            {hideMoney ? (
+              <span aria-label="Simulated equity hidden">{MONEY_MASK}</span>
+            ) : (
+              <AnimatedNumber
+                value={simulation.endingEquity}
+                durationMs={180}
+                format={(v) => formatWholeMoney(v, currencyPrefix)}
+              />
+            )}
           </div>
           <div
             data-testid="perf-sim-net-return"
@@ -1024,11 +1195,17 @@ export function PerformanceEquitySimulator({
               format={formatSignedPct}
             />
             <span style={{ color: "var(--al-on-surface-muted)" }}>·</span>
-            <AnimatedNumber
-              value={simulation.netPnl}
-              durationMs={180}
-              format={(v) => formatSignedWholeMoney(v, currencyPrefix)}
-            />
+            {hideMoney ? (
+              <span style={{ color: "var(--al-on-surface-muted)" }}>
+                {MONEY_MASK}
+              </span>
+            ) : (
+              <AnimatedNumber
+                value={simulation.netPnl}
+                durationMs={180}
+                format={(v) => formatSignedWholeMoney(v, currencyPrefix)}
+              />
+            )}
           </div>
         </div>
 
@@ -1057,13 +1234,21 @@ export function PerformanceEquitySimulator({
               <div
                 data-testid="perf-sim-alpha-pnl"
                 className="mt-0.5 truncate font-mono text-[11px] font-semibold tabular-nums"
-                style={{ color: polarityColor(simulation.alphaPnl) }}
+                style={{
+                  color: hideMoney
+                    ? "var(--al-on-surface-muted)"
+                    : polarityColor(simulation.alphaPnl),
+                }}
               >
-                <AnimatedNumber
-                  value={simulation.alphaPnl}
-                  durationMs={180}
-                  format={(v) => formatSignedWholeMoney(v, currencyPrefix)}
-                />{" "}
+                {hideMoney ? (
+                  <span>{MONEY_MASK}</span>
+                ) : (
+                  <AnimatedNumber
+                    value={simulation.alphaPnl}
+                    durationMs={180}
+                    format={(v) => formatSignedWholeMoney(v, currencyPrefix)}
+                  />
+                )}{" "}
                 <span
                   className="font-normal"
                   style={{ color: "var(--al-on-surface-muted)" }}
@@ -1164,11 +1349,15 @@ export function PerformanceEquitySimulator({
             {includeFees ? (
               <>
                 Est. fees:{" "}
-                <AnimatedNumber
-                  value={simulation.totalEstFees}
-                  durationMs={180}
-                  format={(v) => formatFeeMoney(v, currencyPrefix)}
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK}</span>
+                ) : (
+                  <AnimatedNumber
+                    value={simulation.totalEstFees}
+                    durationMs={180}
+                    format={(v) => formatFeeMoney(v, currencyPrefix)}
+                  />
+                )}
               </>
             ) : (
               "Gross paper"
@@ -1210,7 +1399,9 @@ export function PerformanceEquitySimulator({
               style={{ color: polarityColor(simulation.netReturnPct) }}
             >
               {formatSignedPct(simulation.netReturnPct)} ·{" "}
-              {formatWholeMoney(simulation.endingEquity, currencyPrefix)}
+              {hideMoney
+                ? MONEY_MASK
+                : formatWholeMoney(simulation.endingEquity, currencyPrefix)}
             </span>
           </div>
           <div
@@ -1253,7 +1444,14 @@ export function PerformanceEquitySimulator({
             >
               {simulation.benchmarkReturnPct !== null &&
               simulation.benchmarkEndingEquity !== null
-                ? `${formatSignedPct(simulation.benchmarkReturnPct)} · ${formatWholeMoney(simulation.benchmarkEndingEquity, currencyPrefix)}`
+                ? `${formatSignedPct(simulation.benchmarkReturnPct)} · ${
+                    hideMoney
+                      ? MONEY_MASK
+                      : formatWholeMoney(
+                          simulation.benchmarkEndingEquity,
+                          currencyPrefix,
+                        )
+                  }`
                 : "Unavailable"}
             </span>
           </div>
@@ -1275,6 +1473,145 @@ export function PerformanceEquitySimulator({
             />
           </div>
         </div>
+      </div>
+
+      {/* Collapsible Per-Call Simulated Audit Ledger */}
+      <div className="min-w-0 max-w-full space-y-2.5">
+        <button
+          type="button"
+          data-testid="perf-sim-ledger-toggle"
+          aria-expanded={ledgerOpen}
+          aria-controls="perf-sim-ledger-panel"
+          onClick={handleToggleLedger}
+          className={cn(
+            "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            ledgerOpen
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+          )}
+        >
+          {ledgerOpen ? (
+            <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronDown
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="truncate">
+            {ledgerOpen
+              ? `Hide Simulated Calls (${ledgerRows.length})`
+              : `Inspect Simulated Calls (${ledgerRows.length})`}
+          </span>
+        </button>
+
+        {ledgerOpen ? (
+          <div
+            id="perf-sim-ledger-panel"
+            data-testid="perf-sim-ledger"
+            className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e]"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/65 px-3 py-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="al-eyebrow">Simulated Call Ledger</span>
+                {ledgerRows.length > LEDGER_PREVIEW_LIMIT ? (
+                  <span
+                    data-testid="perf-sim-ledger-cap-note"
+                    className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+                  >
+                    Showing latest {LEDGER_PREVIEW_LIMIT} of {ledgerRows.length}
+                  </span>
+                ) : null}
+              </div>
+              <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                Newest first · {positionSlicePct}% slice
+                {includeFees ? ` · Net of ${brokerLabel} fees` : " · Gross"}
+              </span>
+            </div>
+
+            <ul className="divide-y divide-[var(--al-outline)]/60">
+              {recentLedgerRows.map((row, idx) => {
+                const isUp = UP_DIRECTIONS.has(row.direction);
+                const displayDate = formatLedgerDate(row.date);
+                return (
+                  <li
+                    key={`${row.id}-${row.date}-${idx}`}
+                    data-testid="perf-sim-ledger-row"
+                    className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                        {row.ticker}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
+                          isUp
+                            ? "border-emerald-600/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/70 dark:text-emerald-300"
+                            : "border-rose-600/30 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/70 dark:text-rose-300",
+                        )}
+                      >
+                        {row.direction}
+                      </span>
+                      {displayDate ? (
+                        <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                          {displayDate}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                      <span
+                        data-testid="perf-sim-ledger-return"
+                        className="font-bold"
+                        style={{ color: polarityColor(row.directionalReturnPct) }}
+                        title="5-trading-day directional return"
+                      >
+                        {formatSignedPct(row.directionalReturnPct)}
+                      </span>
+                      <span
+                        data-testid="perf-sim-ledger-pnl"
+                        className="font-semibold"
+                        style={{
+                          color: hideMoney
+                            ? "var(--al-on-surface-muted)"
+                            : polarityColor(row.pnlContribution),
+                        }}
+                        title={
+                          includeFees && row.feeAmount > 0
+                            ? hideMoney
+                              ? "Net P&L hidden"
+                              : `Net P&L after est. fee ${formatFeeMoney(row.feeAmount, currencyPrefix)}`
+                            : "Simulated P&L contribution"
+                        }
+                      >
+                        {hideMoney
+                          ? MONEY_MASK
+                          : formatSignedLedgerMoney(
+                              row.pnlContribution,
+                              currencyPrefix,
+                            )}
+                      </span>
+                      <span
+                        data-testid="perf-sim-ledger-equity"
+                        className="text-[var(--al-on-surface-muted)]"
+                        title="Running simulated paper equity after this call"
+                      >
+                        Eq{" "}
+                        <span className="font-semibold text-[var(--al-on-surface)]">
+                          {hideMoney
+                            ? MONEY_MASK
+                            : formatWholeMoney(row.equityAfter, currencyPrefix)}
+                        </span>
+                      </span>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
       </div>
         </>
       )}

@@ -21,11 +21,13 @@ import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildSectorBalanceMarkdown,
   computePortfolioSectorBalance,
+  computeSectorDiversificationScore,
   getPortfolioHoldingSector,
   PortfolioSectorBalanceStrip,
   type PortfolioSectorBalanceRowInput,
   type PortfolioSectorSlice,
   type PortfolioSectorSummary,
+  type SectorDiversificationScore,
 } from "@/components/PortfolioSectorBalanceStrip";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
@@ -1199,5 +1201,482 @@ describe("Cycle 108A: Interactive Click-to-Inspect Sector Drilldown Panel", () =
     expect(strip.querySelectorAll("button a")).toHaveLength(0);
     expect(inspector.className).toContain("min-w-0");
     expect(inspector.className).toContain("max-w-full");
+  });
+});
+
+// ── 7. Cycle 123B: Effective Independent Sectors (HHI) & 1-Click Hide $ Mask ─
+
+describe("Cycle 123B: Effective Independent Sectors (HHI) & 1-Click Hide $ Privacy Mask", () => {
+  it("computes exact HHI, Effective Independent Sectors, tiers, and labels across empty, 1-sector, 2-equal, 4-equal, and unnormalized inputs", () => {
+    const empty: SectorDiversificationScore =
+      computeSectorDiversificationScore([]);
+    expect(empty).toEqual({
+      hhi: 0,
+      effectiveSectors: 0,
+      tier: "concentrated",
+      label: "Concentrated",
+    });
+
+    const invalidOnly = computeSectorDiversificationScore([
+      { weightPct: 0 },
+      { weightPct: -25 },
+      { weightPct: Number.NaN },
+    ]);
+    expect(invalidOnly).toEqual({
+      hhi: 0,
+      effectiveSectors: 0,
+      tier: "concentrated",
+      label: "Concentrated",
+    });
+
+    const oneSector = computeSectorDiversificationScore([{ weightPct: 100 }]);
+    expect(oneSector).toEqual({
+      hhi: 1,
+      effectiveSectors: 1,
+      tier: "concentrated",
+      label: "Concentrated",
+    });
+
+    const twoEqual = computeSectorDiversificationScore([
+      { weightPct: 50 },
+      { weightPct: 50 },
+    ]);
+    expect(twoEqual).toEqual({
+      hhi: 0.5,
+      effectiveSectors: 2,
+      tier: "moderate",
+      label: "Moderate Spread",
+    });
+
+    const fourEqual = computeSectorDiversificationScore([
+      { weightPct: 25 },
+      { weightPct: 25 },
+      { weightPct: 25 },
+      { weightPct: 25 },
+    ]);
+    expect(fourEqual).toEqual({
+      hhi: 0.25,
+      effectiveSectors: 4,
+      tier: "diversified",
+      label: "Well Diversified",
+    });
+
+    // Normalizes positive weights that don't sum to 100% due to rounding drift
+    const threeRounded = computeSectorDiversificationScore([
+      { weightPct: 33.3 },
+      { weightPct: 33.3 },
+      { weightPct: 33.3 },
+    ]);
+    expect(threeRounded).toEqual({
+      hhi: 0.333,
+      effectiveSectors: 3,
+      tier: "diversified",
+      label: "Well Diversified",
+    });
+  });
+
+  it("enforces exact tier thresholds at effectiveSectors >= 1.8 (moderate) and >= 3.0 (diversified)", () => {
+    // 70 / 30 -> HHI = 0.49 + 0.09 = 0.580 -> 1 / 0.58 = 1.724 -> 1.7 (concentrated)
+    const belowModerate = computeSectorDiversificationScore([
+      { weightPct: 70 },
+      { weightPct: 30 },
+    ]);
+    expect(belowModerate).toEqual({
+      hhi: 0.58,
+      effectiveSectors: 1.7,
+      tier: "concentrated",
+      label: "Concentrated",
+    });
+
+    // 66 / 34 -> HHI = 0.4356 + 0.1156 = 0.5512 -> 1 / 0.5512 = 1.814 -> 1.8 (moderate)
+    const atModerate = computeSectorDiversificationScore([
+      { weightPct: 66 },
+      { weightPct: 34 },
+    ]);
+    expect(atModerate).toEqual({
+      hhi: 0.551,
+      effectiveSectors: 1.8,
+      tier: "moderate",
+      label: "Moderate Spread",
+    });
+
+    // 40 / 35 / 25 -> HHI = 0.16 + 0.1225 + 0.0625 = 0.345 -> 1 / 0.345 = 2.899 -> 2.9 (moderate)
+    const belowDiversified = computeSectorDiversificationScore([
+      { weightPct: 40 },
+      { weightPct: 35 },
+      { weightPct: 25 },
+    ]);
+    expect(belowDiversified).toEqual({
+      hhi: 0.345,
+      effectiveSectors: 2.9,
+      tier: "moderate",
+      label: "Moderate Spread",
+    });
+  });
+
+  it("renders sector-balance-hhi-pill right beside sector-tech-cluster-metric and updates dynamically as holdings change", () => {
+    const { rerender } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[{ ticker: "NVDA", currency: "USD", marketValueUsd: 50_000 }]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const techPill = screen.getByTestId("sector-tech-cluster-metric");
+    const hhiPill = screen.getByTestId("sector-balance-hhi-pill");
+    expect(
+      techPill.compareDocumentPosition(hhiPill) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // 1 sector -> 1.0 Concentrated
+    expect(hhiPill).toHaveTextContent("Eff. Sectors");
+    expect(hhiPill).toHaveTextContent("1.0");
+    expect(hhiPill).toHaveAttribute("data-tier", "concentrated");
+    expect(hhiPill).toHaveAttribute(
+      "title",
+      "Effective independent sector bets (1 / Σ w²) — Concentrated",
+    );
+
+    // 2 equal sectors -> 2.0 Moderate Spread
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 50_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 50_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+    expect(hhiPill).toHaveTextContent("2.0");
+    expect(hhiPill).toHaveAttribute("data-tier", "moderate");
+    expect(hhiPill).toHaveAttribute(
+      "title",
+      "Effective independent sector bets (1 / Σ w²) — Moderate Spread",
+    );
+
+    // 4 equal sectors -> 4.0 Well Diversified
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 25_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 25_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+          { ticker: "XOM", currency: "USD", marketValueUsd: 25_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+    expect(hhiPill).toHaveTextContent("4.0");
+    expect(hhiPill).toHaveAttribute("data-tier", "diversified");
+    expect(hhiPill).toHaveAttribute(
+      "title",
+      "Effective independent sector bets (1 / Σ w²) — Well Diversified",
+    );
+  });
+
+  it("masks dollar values inside expanded sector-balance-inspector with •••• via Hide $ while keeping % weights, HHI, Tech Cluster %, and ticker links visible with brushed-gold active contrast and tick audio", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 16_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 30_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 30_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.8}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("sector-balance-privacy-btn");
+    const copyBtn = screen.getByTestId("sector-balance-copy-btn");
+
+    // Placed right beside Copy Mix with print:hidden and solid neutral inactive surface
+    expect(
+      privacyBtn.compareDocumentPosition(copyBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(privacyBtn.tagName).toBe("BUTTON");
+    expect(privacyBtn).toHaveAttribute("type", "button");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+    expect(privacyBtn.className).toContain("bg-slate-50");
+    expect(privacyBtn.className).toContain("dark:bg-[#1e293b]");
+    expect(privacyBtn.className).not.toContain("bg-[#fef9eb]");
+
+    // Expand Semiconductors & AI Hardware inspector first
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-semiconductors-ai-hardware"),
+    );
+    const inspector = screen.getByTestId("sector-balance-inspector");
+    expect(inspector).toHaveTextContent("$40,000 (40.0%)");
+    expect(
+      screen.getByTestId("sector-inspector-holding-NVDA"),
+    ).toHaveTextContent("$24,000");
+    expect(
+      screen.getByTestId("sector-inspector-holding-AVGO"),
+    ).toHaveTextContent("$16,000");
+
+    // Toggle Hide $ ON -> plays tick, applies brushed-gold active contrast, masks inspector $ with ••••
+    soundSpy.mockClear();
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Sector total & every holding dollar amount masked; % weights, tickers, Tech Cluster %, and Eff. Sectors stay visible
+    expect(inspector).toHaveTextContent("•••• (40.0%)");
+    expect(inspector).not.toHaveTextContent("$40,000");
+    expect(inspector).not.toHaveTextContent("$24,000");
+    expect(inspector).not.toHaveTextContent("$16,000");
+
+    const nvdaLink = screen.getByTestId("sector-inspector-holding-NVDA");
+    expect(nvdaLink).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaLink).toHaveTextContent("NVDA");
+    expect(nvdaLink).toHaveTextContent("24.0%");
+    expect(nvdaLink).toHaveTextContent("••••");
+
+    const avgoLink = screen.getByTestId("sector-inspector-holding-AVGO");
+    expect(avgoLink).toHaveAttribute("href", "/tickers?ticker=AVGO");
+    expect(avgoLink).toHaveTextContent("AVGO");
+    expect(avgoLink).toHaveTextContent("16.0%");
+    expect(avgoLink).toHaveTextContent("••••");
+
+    expect(
+      screen.getByTestId("sector-tech-cluster-metric"),
+    ).toHaveTextContent("40.0%");
+    expect(screen.getByTestId("sector-balance-hhi-pill")).toHaveTextContent(
+      "2.9",
+    );
+
+    // Close inspector while Hide $ is ON -> idle footer also masks total invested with ••••
+    fireEvent.click(screen.getByTestId("sector-inspector-close-btn"));
+    const detail = screen.getByTestId("sector-balance-detail");
+    expect(detail).toHaveTextContent("(•••• invested)");
+    expect(detail).not.toHaveTextContent("$100,000");
+
+    // Toggle Show $ back OFF -> restores dollar figures cleanly
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(detail).toHaveTextContent("($100,000 invested)");
+  });
+
+  it("includes Effective Independent Sectors in buildSectorBalanceMarkdown and redacts all dollar figures as [Hidden] when hideMoney is true", () => {
+    const fixedDate = new Date("2026-12-24T12:00:00.000Z");
+    const summary = computePortfolioSectorBalance(
+      [
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 25_000 },
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 25_000 },
+        { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+        { ticker: "XOM", currency: "USD", marketValueUsd: 25_000 },
+      ],
+      7.78,
+      "USD",
+    );
+
+    // Default unmasked Markdown includes Effective Independent Sectors
+    const unmasked = buildSectorBalanceMarkdown(summary, "$", fixedDate);
+    expect(unmasked).toContain(
+      "Effective Independent Sectors: 4.0 (HHI 0.250) · Well Diversified",
+    );
+    expect(unmasked).toContain("Total Invested: $100,000");
+    expect(unmasked).toContain("| Semiconductors & AI Hardware | $25,000 | 25.0% |");
+
+    // Masked Markdown via options object { hideMoney: true } redacts all dollar values with [Hidden]
+    const masked = buildSectorBalanceMarkdown(summary, "$", {
+      hideMoney: true,
+      now: fixedDate,
+    });
+    expect(masked).toContain(
+      "# MarketPulse Portfolio Sector Balance (2026-12-24)",
+    );
+    expect(masked).toContain(
+      "Total Invested: [Hidden] · 4 sectors · 4 holdings",
+    );
+    expect(masked).toContain(
+      "Tech / AI Cluster: 25.0% ([Hidden]) · Within 65% cap",
+    );
+    expect(masked).toContain(
+      "Effective Independent Sectors: 4.0 (HHI 0.250) · Well Diversified",
+    );
+    expect(masked).toContain(
+      "| Semiconductors & AI Hardware | [Hidden] | 25.0% | NVDA (25.0%) |",
+    );
+    expect(masked).toContain(
+      "| Financials & Insurance | [Hidden] | 25.0% | 1299.HK (25.0%) |",
+    );
+    expect(masked).not.toMatch(/\$|HK\$|100,000|25,000/);
+  });
+
+  it("wires Hide $ privacy state into Copy Mix so copied Markdown contains Effective Independent Sectors and [Hidden] with zero leaked dollar amounts", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueHkd: 250_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueHkd: 250_000 },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.78}
+      />,
+    );
+
+    // Enable Hide $
+    fireEvent.click(screen.getByTestId("sector-balance-privacy-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // Click Copy Mix
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("sector-balance-copy-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copied = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copied).toContain(
+      "Total Invested: [Hidden] · 2 sectors · 2 holdings",
+    );
+    expect(copied).toContain(
+      "Tech / AI Cluster: 50.0% ([Hidden]) · Within 65% cap",
+    );
+    expect(copied).toContain(
+      "Effective Independent Sectors: 2.0 (HHI 0.500) · Moderate Spread",
+    );
+    expect(copied).toContain(
+      "| Semiconductors & AI Hardware | [Hidden] | 50.0% | NVDA (50.0%) |",
+    );
+    expect(copied).toContain(
+      "| Financials & Insurance | [Hidden] | 50.0% | 1299.HK (50.0%) |",
+    );
+    expect(copied).not.toMatch(/HK\$|\$|500,000|250,000/);
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero duplicate visible checkmarks, print:hidden actions, and mobile wrap-safe containers", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 35_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 15_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 25_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const strip = screen.getByTestId("portfolio-sector-balance-strip");
+    const hhiPill = screen.getByTestId("sector-balance-hhi-pill");
+    const privacyBtn = screen.getByTestId("sector-balance-privacy-btn");
+    const copyBtn = screen.getByTestId("sector-balance-copy-btn");
+
+    // Open inspector, activate privacy mask, and trigger Copy Mix confirmed state
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-semiconductors-ai-hardware"),
+    );
+    fireEvent.click(privacyBtn);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    // Zero .al-glass / backdrop-blur anywhere in DOM
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.innerHTML).not.toContain("backdrop-blur");
+    expect(strip.querySelector(".al-glass")).toBeNull();
+
+    // Print hiding on interactive privacy & copy buttons, solid opaque HHI pill stays printable
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+    expect(copyBtn.className).toContain("al-print-hide");
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(hhiPill.className).not.toContain("print:hidden");
+
+    // Zero duplicate visible checkmarks on confirmed Copy Mix button (1 SVG Check icon + sr-only ✓ only)
+    const visibleTextNodes = Array.from(copyBtn.querySelectorAll("span"))
+      .filter((el) => !el.className.includes("sr-only"))
+      .map((el) => el.textContent ?? "")
+      .join("");
+    expect(visibleTextNodes).not.toContain("✓✓");
+    expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    // Mobile wrap safety at 390x844
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(hhiPill.parentElement?.className).toContain("flex-wrap");
+    expect(hhiPill.parentElement?.className).toContain("min-w-0");
+    expect(hhiPill.parentElement?.className).toContain("max-w-full");
+    expect(strip.querySelectorAll("a button")).toHaveLength(0);
+    expect(strip.querySelectorAll("button a")).toHaveLength(0);
+  });
+
+  it("mounts sector-balance-hhi-pill and sector-balance-privacy-btn inside PortfolioCopilotPanel and updates Eff. Sectors live as holdings change", async () => {
+    render(<PortfolioCopilotPanel />);
+
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 100,
+        avgCost: 140,
+        currency: "USD",
+      });
+    });
+
+    const hhiPill = await screen.findByTestId("sector-balance-hhi-pill");
+    expect(hhiPill).toHaveTextContent("Eff. Sectors");
+    expect(hhiPill).toHaveTextContent("1.0");
+    expect(
+      screen.getByTestId("sector-balance-privacy-btn"),
+    ).toHaveTextContent("Hide $");
+
+    // Add 3 additional sectors -> Eff. Sectors increases well above 1.0
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 300,
+        avgCost: 380,
+        currency: "HKD",
+      });
+      upsertPortfolioHolding({
+        ticker: "1299.HK",
+        shares: 1500,
+        avgCost: 70,
+        currency: "HKD",
+      });
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 35,
+        avgCost: 430,
+        currency: "USD",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sector-balance-hhi-pill")).toHaveAttribute(
+        "data-tier",
+        "diversified",
+      );
+    });
   });
 });

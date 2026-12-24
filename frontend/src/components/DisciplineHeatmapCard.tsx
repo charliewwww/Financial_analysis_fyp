@@ -11,9 +11,13 @@ import {
   Flame,
   ImageDown,
   Lock,
+  Minus,
   Moon,
   RotateCcw,
   ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+  X,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -135,6 +139,42 @@ export function computeDisciplineMilestones(
   };
 }
 
+export interface WeeklyDisciplineMomentum {
+  current7d: number;
+  prior7d: number;
+  delta: number;
+  trend: "up" | "steady" | "down";
+  label: string;
+}
+
+/**
+ * Pure helper comparing completed Sleep-Well days in the last 7 days
+ * (`cells.slice(-7)`) vs the prior 7 days (`cells.slice(-14, -7)`).
+ */
+export function computeWeeklyDisciplineMomentum(
+  cells: readonly DisciplineHeatmapCell[],
+): WeeklyDisciplineMomentum {
+  const current7d = cells.slice(-7).filter((cell) => cell.completed).length;
+  const prior7d = cells.slice(-14, -7).filter((cell) => cell.completed).length;
+  const delta = current7d - prior7d;
+  const trend: WeeklyDisciplineMomentum["trend"] =
+    delta > 0 ? "up" : delta < 0 ? "down" : "steady";
+  const label =
+    delta > 0
+      ? `+${delta}d vs prior wk`
+      : delta < 0
+        ? `${delta}d vs prior wk`
+        : "Steady vs prior wk";
+
+  return {
+    current7d,
+    prior7d,
+    delta,
+    trend,
+    label,
+  };
+}
+
 const CELL_LEVEL_CLASS: Readonly<Record<0 | 1 | 2 | 3, string>> = {
   0: "bg-[var(--al-surface-elevated)] border border-[var(--al-outline)]",
   1: "bg-[color-mix(in_srgb,var(--al-gold)_22%,var(--al-surface-elevated))] border border-[color-mix(in_srgb,var(--al-gold)_38%,var(--al-outline))]",
@@ -205,9 +245,8 @@ export function buildDisciplineStreakMarkdown(
         : Math.round((completedLast30Days / 30) * 100),
     ),
   );
-  const completedLast7Days = summary.cells
-    .slice(-7)
-    .filter((cell) => cell.completed).length;
+  const momentum = computeWeeklyDisciplineMomentum(summary.cells);
+  const completedLast7Days = momentum.current7d;
   const todayCell =
     summary.cells.find((cell) => cell.isToday) ??
     summary.cells[summary.cells.length - 1];
@@ -238,6 +277,7 @@ export function buildDisciplineStreakMarkdown(
     `- **Best Streak:** ${bestStreakDays}d`,
     `- **30-Day Active Days:** ${completedLast30Days}/30 (${consistencyPct}% consistency)`,
     `- **Last 7 Days:** ${completedLast7Days}/7`,
+    `- **7-Day Momentum:** ${momentum.label} (${momentum.current7d}/7 vs ${momentum.prior7d}/7 prior)`,
     `- **Today's Ritual (${isoDate}):** ${todayStatus}`,
     "",
     `## Habit Milestones (${milestones.unlockedCount}/4 Unlocked)`,
@@ -331,10 +371,11 @@ export function DisciplineHeatmapCard({
     }
   }, [summary]);
 
-  const completedLast7Days = useMemo(
-    () => summary.cells.slice(-7).filter((cell) => cell.completed).length,
+  const momentum = useMemo(
+    () => computeWeeklyDisciplineMomentum(summary.cells),
     [summary.cells],
   );
+  const completedLast7Days = momentum.current7d;
 
   const totalSleepWellDays = useMemo(() => {
     let total = 0;
@@ -359,6 +400,17 @@ export function DisciplineHeatmapCard({
       lastCell,
     [summary.cells, inspectedDateKey, lastCell],
   );
+
+  const handleToggleInspectedDay = useCallback(() => {
+    if (!inspectedCell) return;
+    if (inspectedCell.completed) {
+      recordDailyDisciplineProgress(inspectedCell.dateKey, 0);
+      playDeskSound("tick");
+    } else {
+      recordDailyDisciplineProgress(inspectedCell.dateKey, 3);
+      playDeskSound("complete");
+    }
+  }, [inspectedCell]);
 
   const handleShareStreak = useCallback(async () => {
     playDeskSound("tick");
@@ -654,14 +706,38 @@ export function DisciplineHeatmapCard({
 
         {/* Rolling 30-Day Brushed-Gold Heatmap Grid */}
         <div className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
             <span>
               {firstCell?.shortLabel ?? "30d ago"} →{" "}
               {lastCell?.shortLabel ?? "Today"} (HKT)
             </span>
-            <span className="font-mono text-[11px] font-semibold text-[var(--al-on-surface)]">
-              {summary.completedLast30Days} / 30 complete
-            </span>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <span
+                data-testid="discipline-momentum-badge"
+                data-trend={momentum.trend}
+                title={`Last 7 days: ${momentum.current7d}/7 vs prior 7 days: ${momentum.prior7d}/7`}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums",
+                  momentum.trend === "up"
+                    ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                    : momentum.trend === "down"
+                      ? "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#2a1f0b] dark:text-amber-300"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]",
+                )}
+              >
+                {momentum.trend === "up" ? (
+                  <TrendingUp className="size-3 shrink-0" aria-hidden="true" />
+                ) : momentum.trend === "down" ? (
+                  <TrendingDown className="size-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Minus className="size-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>{momentum.label}</span>
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[var(--al-on-surface)]">
+                {summary.completedLast30Days} / 30 complete
+              </span>
+            </div>
           </div>
 
           <div
@@ -738,7 +814,38 @@ export function DisciplineHeatmapCard({
                 </span>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="heatmap-toggle-day-btn"
+                  onClick={handleToggleInspectedDay}
+                  aria-label={
+                    inspectedCell.completed
+                      ? `Clear Sleep-Well check-in for ${inspectedCell.dateKey}`
+                      : `Log 3/3 Sleep-Well check-in for ${inspectedCell.dateKey}`
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    inspectedCell.completed
+                      ? "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-rose-500/45 hover:text-rose-600 dark:bg-[#161e2e] dark:hover:text-rose-400"
+                      : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fcf2d2] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312812]",
+                  )}
+                >
+                  {inspectedCell.completed ? (
+                    <>
+                      <X className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Clear Day</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2
+                        className="size-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Log 3/3</span>
+                    </>
+                  )}
+                </button>
                 {!inspectedCell.isToday ? (
                   <button
                     type="button"
