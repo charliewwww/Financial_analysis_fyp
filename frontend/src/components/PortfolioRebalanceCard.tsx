@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -76,10 +76,20 @@ export interface RebalanceHoldingInput {
   boardLot: number | null;
 }
 
+export interface ResolvedRebalanceLimitPrice {
+  effectivePrice: number;
+  isCustomLimit: boolean;
+  deltaPct: number;
+  wasTickSnapped: boolean;
+  rawParsed: number | null;
+}
+
 export interface RebalancePreviewInput {
   holding: RebalanceHoldingInput;
   mode: RebalanceMode;
   actionShares: number;
+  /** Optional custom execution / limit price override (defaults to `holding.spotPrice`). */
+  executionPrice?: number;
   totalPortfolioEquityDisplay: number;
   fxRate: number;
   displayCurrency: PortfolioCurrency;
@@ -99,6 +109,7 @@ export interface RebalancePreviewResult {
   currentShares: number;
   currentAvgCost: number;
   spotPrice: number;
+  executionPrice: number;
   currentWeightPct: number;
   // Trim metrics
   cashFreedLocal: number;
@@ -135,6 +146,8 @@ export interface RebalanceApplyPayload {
   cashDeltaLocal: number;
   realizedPnlLocal: number;
   spotPrice: number;
+  executionPrice?: number;
+  isCustomLimit?: boolean;
 }
 
 export interface TargetWeightSolveInput {
@@ -170,6 +183,8 @@ export interface RebalanceBrokerOrderTicketInput {
   brokerLabel?: string;
   estimatedFeeLocal?: number | null;
   stampDutyOneWay?: number | null;
+  /** When true, prefixes the price line with `Limit @ ...` instead of the default spot format. */
+  isCustomLimit?: boolean;
   /** When true, masks dollar cash/P&L/fee amounts with `[Hidden]` while preserving ticker, mode, shares/lots, execution price, and post-trade weight %. */
   hideMoney?: boolean;
 }
@@ -189,6 +204,8 @@ export interface RebalanceNoteSummaryInput {
   isHouseMoney?: boolean;
   newAvgCost?: number | null;
   remainingShares?: number | null;
+  /** When true, annotates the note execution price with `Limit @ ...`. */
+  isCustomLimit?: boolean;
   /** When true, omits raw dollar cash/P&L totals while preserving shares/lots, execution price, weight shift, House Money, and blended avg cost. */
   hideMoney?: boolean;
 }
@@ -207,6 +224,8 @@ export type RebalanceAlertPreviewInput = Pick<
   "ticker" | "mode" | "currency" | "actionShares" | "spotPrice" | "newWeightPct"
 > & {
   canApply?: boolean;
+  executionPrice?: number;
+  isCustomLimit?: boolean;
 };
 
 export type TargetWeightPresetId = "10" | "15" | "20" | "cap";
@@ -332,6 +351,85 @@ export function computeTrimPresetShares(
 }
 
 /**
+ * Pure deterministic resolver for the optional custom limit execution price override.
+ *
+ * - Blank, whitespace, non-numeric, or `<= 0` inputs fall back cleanly to `spotPrice`.
+ * - On HKEX (`isHkex === true`), snaps positive prices to official SEHK Rule 501
+ *   spread ticks (`up` in Trim mode, `down` in Add mode) and sets `wasTickSnapped`.
+ * - On US equities (`isHkex === false`), rounds cleanly to 2 decimal places.
+ */
+export function resolveRebalanceLimitPrice(
+  rawInput: string,
+  spotPrice: number,
+  isHkex: boolean,
+  mode: RebalanceMode,
+): ResolvedRebalanceLimitPrice {
+  const safeSpot =
+    typeof spotPrice === "number" &&
+    Number.isFinite(spotPrice) &&
+    spotPrice > 0
+      ? spotPrice
+      : 0;
+  const trimmed = typeof rawInput === "string" ? rawInput.trim() : "";
+  if (!trimmed) {
+    return {
+      effectivePrice: safeSpot,
+      isCustomLimit: false,
+      deltaPct: 0,
+      wasTickSnapped: false,
+      rawParsed: null,
+    };
+  }
+
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      effectivePrice: safeSpot,
+      isCustomLimit: false,
+      deltaPct: 0,
+      wasTickSnapped: false,
+      rawParsed: null,
+    };
+  }
+
+  let effectivePrice: number;
+  let wasTickSnapped = false;
+
+  if (isHkex) {
+    const snapped = roundToHkexTick(parsed, mode === "trim" ? "up" : "down");
+    effectivePrice =
+      Number.isFinite(snapped) && snapped > 0 ? snapped : round2(parsed);
+    wasTickSnapped = Math.abs(effectivePrice - parsed) > 1e-6;
+  } else {
+    effectivePrice = round2(parsed);
+    wasTickSnapped = false;
+  }
+
+  if (!Number.isFinite(effectivePrice) || effectivePrice <= 0) {
+    return {
+      effectivePrice: safeSpot,
+      isCustomLimit: false,
+      deltaPct: 0,
+      wasTickSnapped: false,
+      rawParsed: null,
+    };
+  }
+
+  const deltaPct =
+    safeSpot > 0
+      ? round2(((effectivePrice - safeSpot) / safeSpot) * 100)
+      : 0;
+
+  return {
+    effectivePrice,
+    isCustomLimit: true,
+    deltaPct,
+    wasTickSnapped,
+    rawParsed: parsed,
+  };
+}
+
+/**
  * Computes quick idle-cash add preset shares (`+10%`, `+25%`, `+50%` of native idle cash),
  * automatically snapped down to whole HKEX board lots for `.HK` holdings.
  */
@@ -339,25 +437,30 @@ export function computeAddCashPresetShares(
   holding: RebalanceHoldingInput,
   idleCashLocal: number,
   pct: number,
+  executionPrice?: number,
 ): number {
-  const spotPrice =
-    typeof holding.spotPrice === "number" &&
-    Number.isFinite(holding.spotPrice) &&
-    holding.spotPrice > 0
-      ? holding.spotPrice
-      : 0;
+  const price =
+    typeof executionPrice === "number" &&
+    Number.isFinite(executionPrice) &&
+    executionPrice > 0
+      ? executionPrice
+      : typeof holding.spotPrice === "number" &&
+          Number.isFinite(holding.spotPrice) &&
+          holding.spotPrice > 0
+        ? holding.spotPrice
+        : 0;
   const cash =
     typeof idleCashLocal === "number" &&
     Number.isFinite(idleCashLocal) &&
     idleCashLocal > 0
       ? idleCashLocal
       : 0;
-  if (spotPrice <= 0 || cash <= 0 || !Number.isFinite(pct) || pct <= 0) {
+  if (price <= 0 || cash <= 0 || !Number.isFinite(pct) || pct <= 0) {
     return 0;
   }
 
   const budgetLocal = cash * pct;
-  const rawWholeShares = Math.floor(budgetLocal / spotPrice);
+  const rawWholeShares = Math.floor(budgetLocal / price);
   if (rawWholeShares <= 0) return 0;
 
   const boardLot = resolveEffectiveBoardLot(holding);
@@ -374,6 +477,7 @@ export function computeRebalancePreview({
   holding,
   mode,
   actionShares,
+  executionPrice,
   totalPortfolioEquityDisplay,
   fxRate,
   displayCurrency,
@@ -407,6 +511,12 @@ export function computeRebalancePreview({
     holding.spotPrice > 0
       ? holding.spotPrice
       : currentAvgCost;
+  const execPrice =
+    typeof executionPrice === "number" &&
+    Number.isFinite(executionPrice) &&
+    executionPrice > 0
+      ? executionPrice
+      : spotPrice;
 
   const currentValueLocal = currentShares * spotPrice;
   const currentValueDisplay = toDisplayAmount(
@@ -437,11 +547,11 @@ export function computeRebalancePreview({
 
   if (mode === "trim") {
     const clampedShares = round2(Math.min(currentShares, rawRequested));
-    const cashFreedLocal = round2(clampedShares * spotPrice);
+    const cashFreedLocal = round2(clampedShares * execPrice);
     const cashFreedDisplay = round2(
       toDisplayAmount(cashFreedLocal, currency, displayCurrency, safeFx),
     );
-    const realizedPnlLocal = round2((spotPrice - currentAvgCost) * clampedShares);
+    const realizedPnlLocal = round2((execPrice - currentAvgCost) * clampedShares);
     const realizedPnlDisplay = round2(
       toDisplayAmount(realizedPnlLocal, currency, displayCurrency, safeFx),
     );
@@ -462,7 +572,7 @@ export function computeRebalancePreview({
       effectiveBreakEvenPrice !== null &&
       effectiveBreakEvenPrice <= FLOAT_EPSILON;
 
-    const newPositionValueLocal = round2(remainingShares * spotPrice);
+    const newPositionValueLocal = round2(remainingShares * execPrice);
     const newPositionValueDisplay = round2(
       toDisplayAmount(newPositionValueLocal, currency, displayCurrency, safeFx),
     );
@@ -492,6 +602,7 @@ export function computeRebalancePreview({
       currentShares,
       currentAvgCost,
       spotPrice,
+      executionPrice: execPrice,
       currentWeightPct,
       cashFreedLocal,
       cashFreedDisplay,
@@ -523,7 +634,7 @@ export function computeRebalancePreview({
   const boardLots =
     boardLot != null ? Math.floor(effectiveAddShares / boardLot) : null;
 
-  const cashSpentLocal = round2(effectiveAddShares * spotPrice);
+  const cashSpentLocal = round2(effectiveAddShares * execPrice);
   const cashSpentDisplay = round2(
     toDisplayAmount(cashSpentLocal, currency, displayCurrency, safeFx),
   );
@@ -537,7 +648,7 @@ export function computeRebalancePreview({
   const breakEvenMovePct =
     spotPrice > 0 ? round2(((newAvgCost - spotPrice) / spotPrice) * 100) : 0;
 
-  const newPositionValueLocal = round2(newShares * spotPrice);
+  const newPositionValueLocal = round2(newShares * execPrice);
   const newPositionValueDisplay = round2(
     toDisplayAmount(newPositionValueLocal, currency, displayCurrency, safeFx),
   );
@@ -561,6 +672,7 @@ export function computeRebalancePreview({
     currentShares,
     currentAvgCost,
     spotPrice,
+    executionPrice: execPrice,
     currentWeightPct,
     cashFreedLocal: 0,
     cashFreedDisplay: 0,
@@ -878,6 +990,7 @@ export function buildRebalanceBrokerOrderTicket({
   brokerLabel,
   estimatedFeeLocal,
   stampDutyOneWay,
+  isCustomLimit = false,
   hideMoney = false,
 }: RebalanceBrokerOrderTicketInput): string {
   const sym = normalizePortfolioTicker(ticker) || ticker.trim().toUpperCase();
@@ -933,7 +1046,9 @@ export function buildRebalanceBrokerOrderTicket({
     priceSegment = fmtPrice(safeExecPrice, prefix);
   }
 
-  const line1 = `${actionLabel} ${sym} · ${orderQtyText} @ ${priceSegment}`;
+  const line1 = isCustomLimit
+    ? `${actionLabel} ${sym} · ${orderQtyText} · Limit @ ${priceSegment}`
+    : `${actionLabel} ${sym} · ${orderQtyText} @ ${priceSegment}`;
 
   let line2: string;
   if (mode === "add") {
@@ -1025,6 +1140,7 @@ export function buildRebalanceNoteSummary({
   isHouseMoney = false,
   newAvgCost,
   remainingShares,
+  isCustomLimit = false,
   hideMoney = false,
 }: RebalanceNoteSummaryInput): string {
   const sym = normalizePortfolioTicker(ticker) || ticker.trim().toUpperCase();
@@ -1066,8 +1182,9 @@ export function buildRebalanceNoteSummary({
 
   const modeLabel = mode === "add" ? "Add" : "Trim";
   const qtyText = formatLotAwareShares(safeActionShares, resolvedBoardLot);
+  const priceMarker = isCustomLimit ? "Limit @ " : "@ ";
   const parts: string[] = [
-    `${modeLabel} ${sym} ${qtyText} @ ${fmtPrice(safePrice, prefix)} (was ${safeCurrentWeight.toFixed(1)}% -> ${safeNewWeight.toFixed(1)}%)`,
+    `${modeLabel} ${sym} ${qtyText} ${priceMarker}${fmtPrice(safePrice, prefix)} (was ${safeCurrentWeight.toFixed(1)}% -> ${safeNewWeight.toFixed(1)}%)`,
   ];
 
   if (mode === "trim") {
@@ -1152,20 +1269,26 @@ export function buildRebalanceAlertPayload(
   if (!Number.isFinite(sim.actionShares) || sim.actionShares <= 0) {
     return null;
   }
-  if (!Number.isFinite(sim.spotPrice) || sim.spotPrice <= 0) {
+  const rawPrice =
+    typeof sim.executionPrice === "number" &&
+    Number.isFinite(sim.executionPrice) &&
+    sim.executionPrice > 0
+      ? sim.executionPrice
+      : sim.spotPrice;
+  if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
     return null;
   }
 
   const isHkex = sim.currency === "HKD" || ticker.endsWith(".HK");
   const currencyPrefix: "HK$" | "$" = isHkex ? "HK$" : "$";
   const snappedHkex = isHkex
-    ? roundToHkexTick(sim.spotPrice, sim.mode === "trim" ? "up" : "down")
+    ? roundToHkexTick(rawPrice, sim.mode === "trim" ? "up" : "down")
     : 0;
   const price = isHkex
     ? Number.isFinite(snappedHkex) && snappedHkex > 0
       ? snappedHkex
-      : round2(sim.spotPrice)
-    : round2(sim.spotPrice);
+      : round2(rawPrice)
+    : round2(rawPrice);
 
   if (!Number.isFinite(price) || price <= 0) {
     return null;
@@ -1175,6 +1298,13 @@ export function buildRebalanceAlertPayload(
     ? Math.max(0, sim.newWeightPct)
     : 0;
   const formattedShares = sim.actionShares.toLocaleString("en-US");
+  const actionPhrase = sim.isCustomLimit
+    ? sim.mode === "trim"
+      ? "Rebalance Limit Trim"
+      : "Rebalance Limit Add"
+    : sim.mode === "trim"
+      ? "Rebalance Trim"
+      : "Rebalance Add";
 
   if (sim.mode === "trim") {
     return {
@@ -1183,7 +1313,7 @@ export function buildRebalanceAlertPayload(
       kind: "target",
       direction: "above",
       price,
-      label: `Rebalance Trim ${formattedShares} sh (target ${safeAfterWeightPct.toFixed(1)}% wt)`,
+      label: `${actionPhrase} ${formattedShares} sh (target ${safeAfterWeightPct.toFixed(1)}% wt)`,
     };
   }
 
@@ -1193,7 +1323,7 @@ export function buildRebalanceAlertPayload(
     kind: "entry",
     direction: "below",
     price,
-    label: `Rebalance Add ${formattedShares} sh (target ${safeAfterWeightPct.toFixed(1)}% wt)`,
+    label: `${actionPhrase} ${formattedShares} sh (target ${safeAfterWeightPct.toFixed(1)}% wt)`,
   };
 }
 
@@ -1262,6 +1392,7 @@ export function PortfolioRebalanceCard({
         ? riskProfile.maxSingleNameCapPct
         : REBALANCE_CONCENTRATION_CAP_PCT;
 
+  const limitPriceInputId = useId();
   const [selectedTicker, setSelectedTicker] = useState<string>(() =>
     holdings[0] ? normalizePortfolioTicker(holdings[0].ticker) : "",
   );
@@ -1269,6 +1400,10 @@ export function PortfolioRebalanceCard({
   const [sharesInput, setSharesInput] = useState<string>(() =>
     holdings[0] ? String(computeTrimPresetShares(holdings[0], 0.25)) : "0",
   );
+  const [limitPriceDraft, setLimitPriceDraft] = useState<{
+    ticker: string;
+    value: string;
+  } | null>(null);
   const [activeTargetPreset, setActiveTargetPreset] =
     useState<TargetWeightPresetId | null>(null);
   const [hideMoney, setHideMoney] = useState(false);
@@ -1309,6 +1444,7 @@ export function PortfolioRebalanceCard({
       setSelectedTicker(normalizePortfolioTicker(matchedHolding.ticker));
     }
     setMode(focusCommand.mode);
+    setLimitPriceDraft(null);
     setActiveTargetPreset(null);
     setAlertArmed(false);
     if (targetHolding) {
@@ -1366,6 +1502,49 @@ export function PortfolioRebalanceCard({
     return match ?? holdings[0];
   }, [holdings, selectedTicker]);
 
+  const activeHoldingSym = activeHolding
+    ? normalizePortfolioTicker(activeHolding.ticker)
+    : "";
+
+  const activeSpotPrice = useMemo(() => {
+    if (!activeHolding) return 0;
+    if (
+      typeof activeHolding.spotPrice === "number" &&
+      Number.isFinite(activeHolding.spotPrice) &&
+      activeHolding.spotPrice > 0
+    ) {
+      return activeHolding.spotPrice;
+    }
+    return typeof activeHolding.avgCost === "number" &&
+      Number.isFinite(activeHolding.avgCost) &&
+      activeHolding.avgCost > 0
+      ? activeHolding.avgCost
+      : 0;
+  }, [activeHolding]);
+
+  const activeIsHkex = useMemo(
+    () => (activeHolding ? isHkexHolding(activeHolding) : false),
+    [activeHolding],
+  );
+
+  const limitPriceInput =
+    limitPriceDraft && limitPriceDraft.ticker === activeHoldingSym
+      ? limitPriceDraft.value
+      : "";
+
+  const resolvedLimit = useMemo(
+    () =>
+      resolveRebalanceLimitPrice(
+        limitPriceInput,
+        activeSpotPrice,
+        activeIsHkex,
+        mode,
+      ),
+    [limitPriceInput, activeSpotPrice, activeIsHkex, mode],
+  );
+
+  const effectiveExecutionPrice = resolvedLimit.effectivePrice;
+
   const activeUndoSummary =
     undoSummary !== undefined ? undoSummary : localUndoSummary;
 
@@ -1382,6 +1561,7 @@ export function PortfolioRebalanceCard({
       holding: activeHolding,
       mode,
       actionShares: parsedShares,
+      executionPrice: effectiveExecutionPrice,
       totalPortfolioEquityDisplay,
       fxRate,
       displayCurrency,
@@ -1390,6 +1570,7 @@ export function PortfolioRebalanceCard({
     activeHolding,
     mode,
     parsedShares,
+    effectiveExecutionPrice,
     totalPortfolioEquityDisplay,
     fxRate,
     displayCurrency,
@@ -1401,7 +1582,7 @@ export function PortfolioRebalanceCard({
     }
     return computeTradeFeeEstimate({
       market: preview.currency === "HKD" ? "HKEX" : "US",
-      notional: preview.actionShares * preview.spotPrice,
+      notional: preview.actionShares * preview.executionPrice,
       shares: preview.actionShares,
       broker: brokerFeeProfile,
       sideCount: 1,
@@ -1409,8 +1590,15 @@ export function PortfolioRebalanceCard({
   }, [preview, brokerFeeProfile]);
 
   const alertPayload = useMemo(
-    () => buildRebalanceAlertPayload(preview),
-    [preview],
+    () =>
+      preview
+        ? buildRebalanceAlertPayload({
+            ...preview,
+            executionPrice: effectiveExecutionPrice,
+            isCustomLimit: resolvedLimit.isCustomLimit,
+          })
+        : null,
+    [preview, effectiveExecutionPrice, resolvedLimit.isCustomLimit],
   );
 
   if (!activeHolding && !activeUndoSummary) {
@@ -1514,6 +1702,7 @@ export function PortfolioRebalanceCard({
     const nextSym = normalizePortfolioTicker(holding.ticker);
     if (nextSym === activeSym) return;
     setSelectedTicker(nextSym);
+    setLimitPriceDraft(null);
     setActiveTargetPreset(null);
     clearSaveNoteFeedback();
     clearArmAlertFeedback();
@@ -1522,6 +1711,14 @@ export function PortfolioRebalanceCard({
         ? computeTrimPresetShares(holding, 0.25)
         : pickInitialAddShares(holding, idleCashUsd, idleCashHkd);
     setSharesInput(String(nextShares));
+    playDeskSound("tick");
+  }
+
+  function handleResetLimitPrice() {
+    setLimitPriceDraft(null);
+    setActiveTargetPreset(null);
+    clearSaveNoteFeedback();
+    clearArmAlertFeedback();
     playDeskSound("tick");
   }
 
@@ -1554,6 +1751,7 @@ export function PortfolioRebalanceCard({
       activeHolding,
       availableIdleCashLocal,
       pct,
+      effectiveExecutionPrice,
     );
     setSharesInput(String(nextShares));
     playDeskSound("tick");
@@ -1575,7 +1773,7 @@ export function PortfolioRebalanceCard({
       ? fxRate
       : DEFAULT_USD_HKD_FX;
   const currentPositionValueDisplay = toDisplayAmount(
-    preview.currentShares * preview.spotPrice,
+    preview.currentShares * preview.executionPrice,
     preview.currency,
     displayCurrency,
     safeFx,
@@ -1590,7 +1788,7 @@ export function PortfolioRebalanceCard({
   const activeTargetSolution = activeTargetPreset
     ? solveRebalanceForTargetWeight({
         currentShares: preview.currentShares,
-        executionPrice: preview.spotPrice,
+        executionPrice: preview.executionPrice,
         currentPositionValueDisplay,
         totalEquityDisplay: effectiveTotalEquityDisplay,
         targetWeightPct:
@@ -1610,7 +1808,7 @@ export function PortfolioRebalanceCard({
     if (!preview) return;
     const solution = solveRebalanceForTargetWeight({
       currentShares: preview.currentShares,
-      executionPrice: preview.spotPrice,
+      executionPrice: preview.executionPrice,
       currentPositionValueDisplay,
       totalEquityDisplay: effectiveTotalEquityDisplay,
       targetWeightPct: preset.pct,
@@ -1635,7 +1833,7 @@ export function PortfolioRebalanceCard({
       ticker: preview.ticker,
       mode: preview.mode,
       deltaShares: preview.actionShares,
-      executionPrice: preview.spotPrice,
+      executionPrice: preview.executionPrice,
       currency: preview.currency,
       boardLotSize: preview.boardLot,
       postTradeShares:
@@ -1647,6 +1845,7 @@ export function PortfolioRebalanceCard({
       brokerLabel: brokerFeeLabel,
       estimatedFeeLocal: oneWayFee ? oneWayFee.oneWayCost : null,
       stampDutyOneWay: oneWayFee ? oneWayFee.stampDutyOneWay : null,
+      isCustomLimit: resolvedLimit.isCustomLimit,
       hideMoney,
     });
 
@@ -1679,7 +1878,7 @@ export function PortfolioRebalanceCard({
       ticker: preview.ticker,
       mode: preview.mode,
       actionShares: preview.actionShares,
-      executionPrice: preview.spotPrice,
+      executionPrice: preview.executionPrice,
       currency: preview.currency,
       boardLotSize: preview.boardLot,
       currentWeightPct: preview.currentWeightPct,
@@ -1696,6 +1895,7 @@ export function PortfolioRebalanceCard({
       newAvgCost: preview.mode === "add" ? preview.newAvgCost : null,
       remainingShares:
         preview.mode === "trim" ? preview.remainingShares : preview.newShares,
+      isCustomLimit: resolvedLimit.isCustomLimit,
       hideMoney,
     });
 
@@ -1764,7 +1964,9 @@ export function PortfolioRebalanceCard({
             newAvgCost: preview.currentAvgCost,
             cashDeltaLocal: preview.cashFreedLocal,
             realizedPnlLocal: preview.realizedPnlLocal,
-            spotPrice: preview.spotPrice,
+            spotPrice: preview.executionPrice,
+            executionPrice: preview.executionPrice,
+            isCustomLimit: resolvedLimit.isCustomLimit,
           }
         : {
             mode: "add",
@@ -1778,7 +1980,9 @@ export function PortfolioRebalanceCard({
             newAvgCost: preview.newAvgCost,
             cashDeltaLocal: -preview.cashSpentLocal,
             realizedPnlLocal: 0,
-            spotPrice: preview.spotPrice,
+            spotPrice: preview.executionPrice,
+            executionPrice: preview.executionPrice,
+            isCustomLimit: resolvedLimit.isCustomLimit,
           };
 
     onApplyRebalance?.(payload);
@@ -1815,8 +2019,10 @@ export function PortfolioRebalanceCard({
         );
         if (nextHolding) {
           setSelectedTicker(normalizePortfolioTicker(nextHolding.ticker));
+          setLimitPriceDraft(null);
           setSharesInput(String(computeTrimPresetShares(nextHolding, 0.25)));
         } else {
+          setLimitPriceDraft(null);
           setSharesInput("0");
         }
       }
@@ -2062,7 +2268,7 @@ export function PortfolioRebalanceCard({
                     {hideMoney
                       ? MONEY_MASK
                       : fmtMoney(
-                          preview.boardLot * preview.spotPrice,
+                          preview.boardLot * preview.executionPrice,
                           preview.currencyPrefix,
                         )}
                     )
@@ -2103,6 +2309,102 @@ export function PortfolioRebalanceCard({
             </span>
           )}
         </label>
+      </div>
+
+      {/* Optional Limit Execution Price Override */}
+      <div
+        data-testid="rebalance-limit-price-group"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+      >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <label
+            htmlFor={limitPriceInputId}
+            className="shrink-0 text-[11px] font-semibold text-[var(--al-on-surface-muted)]"
+          >
+            Limit Price (optional)
+          </label>
+          {resolvedLimit.isCustomLimit && (
+            <span
+              data-testid="rebalance-limit-price-delta"
+              className={cn(
+                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap tabular-nums",
+                Math.abs(round1(resolvedLimit.deltaPct)) === 0
+                  ? "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]"
+                  : resolvedLimit.deltaPct > 0
+                    ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-amber-600/35 bg-amber-50 text-amber-800 dark:border-amber-400/35 dark:bg-[#241d0c] dark:text-amber-300",
+              )}
+            >
+              {Math.abs(round1(resolvedLimit.deltaPct)) === 0
+                ? "At spot"
+                : `${fmtSignedPct(resolvedLimit.deltaPct)} vs spot`}
+            </span>
+          )}
+          {resolvedLimit.isCustomLimit && (
+            <button
+              type="button"
+              data-testid="rebalance-limit-price-reset"
+              onClick={handleResetLimitPrice}
+              className="al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+              <span>Use Spot</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex min-w-0 max-w-full flex-col gap-1 sm:items-end">
+          <div
+            className={cn(
+              "flex h-9 w-full min-w-0 max-w-full items-center overflow-hidden rounded-lg border bg-white dark:bg-[#161e2e] focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25 sm:w-52",
+              resolvedLimit.isCustomLimit
+                ? "border-[var(--al-gold)]"
+                : "border-[var(--al-outline)]",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-full shrink-0 select-none items-center border-r border-[var(--al-outline)] bg-slate-100 px-2 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+            >
+              {preview.currencyPrefix}
+            </span>
+            <input
+              id={limitPriceInputId}
+              type="number"
+              inputMode="decimal"
+              min="0"
+              step="any"
+              data-testid="rebalance-limit-price-input"
+              aria-label="Optional limit execution price"
+              placeholder={fmtPrice(activeSpotPrice, preview.currencyPrefix)}
+              value={limitPriceInput}
+              onChange={(e) => {
+                setLimitPriceDraft({
+                  ticker: activeSym,
+                  value: e.target.value,
+                });
+                setActiveTargetPreset(null);
+                clearSaveNoteFeedback();
+                clearArmAlertFeedback();
+              }}
+              className="h-full w-full min-w-0 bg-transparent px-2.5 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/70 focus:outline-none"
+            />
+          </div>
+          {resolvedLimit.wasTickSnapped && (
+            <span
+              data-testid="rebalance-limit-tick-snap-note"
+              className="min-w-0 break-words font-mono text-[10px] tabular-nums"
+              style={{ color: "var(--al-amber-fg)" }}
+            >
+              Snapped to HKEX tick:{" "}
+              {fmtHkexOrderPrice(
+                resolvedLimit.effectivePrice,
+                preview.currencyPrefix,
+                getHkexTickSize(resolvedLimit.effectivePrice),
+              )}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Target Weight 1-Click Share Solver Strip */}

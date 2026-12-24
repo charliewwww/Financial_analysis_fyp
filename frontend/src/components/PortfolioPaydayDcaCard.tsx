@@ -94,7 +94,7 @@ export interface PaydayDcaRow {
   actualSpendLocal: number;
   actualSpendDisplay: number;
   postBuyWeightPct: number;
-  status: "buy" | "capped" | "save_for_lot" | "skipped_bearish";
+  status: "buy" | "capped" | "save_for_lot" | "skipped_bearish" | "skipped";
   lotProgressPct: number | null;
   note: string;
 }
@@ -151,6 +151,7 @@ export interface ComputePaydayDcaPlanInput {
   fxRate?: number;
   strategy: PaydayDcaStrategy;
   maxSingleNameCapPct?: number;
+  excludedTickers?: ReadonlySet<string> | readonly string[];
 }
 
 export interface BlendedPaydayUpdate {
@@ -352,14 +353,20 @@ interface NormalizedHoldingItem {
   currentValueDisplay: number;
   currentWeightPct: number;
   maxAllowedAddDisplay: number;
+  isManuallySkipped: boolean;
   isSkippedBearish: boolean;
   targetBudgetDisplay: number;
   wasCapConstrained: boolean;
 }
 
+const MANUAL_SKIP_NOTE =
+  "Skipped for this payday — budget redirected to active holdings.";
+
 /**
  * Pure monthly payday DCA allocator:
  * - Converts holdings into `displayCurrency` using `fxRate` (`DEFAULT_USD_HKD_FX` fallback).
+ * - Excludes any manually skipped tickers (`excludedTickers`) so 100% of `depositDisplay`
+ *   reallocates across the remaining active holdings while preserving skipped rows visibly.
  * - Computes remaining single-name cap room against `postTotalEquity = currentTotalEquity + depositDisplay`.
  * - Distributes `depositDisplay` via cap-respecting water-filling under `"underweight"`, `"nontech"`, or `"conviction"`.
  * - Snaps cleanly to integer US shares or authentic HKEX board-lot multiples, marking sub-lot allocations
@@ -372,7 +379,16 @@ export function computePaydayDcaPlan({
   fxRate = DEFAULT_USD_HKD_FX,
   strategy,
   maxSingleNameCapPct = DEFAULT_MAX_SINGLE_NAME_CAP_PCT,
+  excludedTickers,
 }: ComputePaydayDcaPlanInput): PaydayDcaPlan {
+  const excludedSet = new Set<string>();
+  if (excludedTickers) {
+    for (const rawTicker of excludedTickers) {
+      if (typeof rawTicker !== "string") continue;
+      const canonical = normalizePortfolioTicker(rawTicker);
+      if (canonical) excludedSet.add(canonical);
+    }
+  }
   const safeFx =
     typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
       ? fxRate
@@ -453,6 +469,7 @@ export function computePaydayDcaPlan({
       currentValueDisplay,
       currentWeightPct: 0,
       maxAllowedAddDisplay: 0,
+      isManuallySkipped: excludedSet.has(ticker),
       isSkippedBearish: false,
       targetBudgetDisplay: 0,
       wasCapConstrained: false,
@@ -478,7 +495,7 @@ export function computePaydayDcaPlan({
   const postTotalEquity = currentTotalEquity + safeDeposit;
 
   const hasNonBearish = normalizedHoldings.some(
-    (item) => item.signal !== "BEARISH",
+    (item) => !item.isManuallySkipped && item.signal !== "BEARISH",
   );
 
   for (const item of normalizedHoldings) {
@@ -492,12 +509,17 @@ export function computePaydayDcaPlan({
       capDollar - item.currentValueDisplay,
     );
     item.isSkippedBearish =
-      strategy === "conviction" && hasNonBearish && item.signal === "BEARISH";
+      !item.isManuallySkipped &&
+      strategy === "conviction" &&
+      hasNonBearish &&
+      item.signal === "BEARISH";
   }
 
   const eligible = normalizedHoldings.filter(
     (item) =>
-      !item.isSkippedBearish && item.maxAllowedAddDisplay > FLOAT_EPSILON,
+      !item.isManuallySkipped &&
+      !item.isSkippedBearish &&
+      item.maxAllowedAddDisplay > FLOAT_EPSILON,
   );
 
   if (safeDeposit > 0 && eligible.length > 0) {
@@ -563,6 +585,32 @@ export function computePaydayDcaPlan({
 
   const rows: PaydayDcaRow[] = normalizedHoldings.map((item) => {
     const roundedCurrentWeight = round1(item.currentWeightPct);
+
+    if (item.isManuallySkipped) {
+      const postWeight =
+        postTotalEquity > 0
+          ? round1((item.currentValueDisplay / postTotalEquity) * 100)
+          : roundedCurrentWeight;
+      return {
+        ticker: item.ticker,
+        currency: item.currency,
+        currencyPrefix: item.currencyPrefix,
+        isHkex: item.isHkex,
+        boardLot: item.boardLot,
+        sectorLabel: item.sectorLabel,
+        isTechCluster: item.isTechCluster,
+        currentWeightPct: roundedCurrentWeight,
+        targetBudgetDisplay: 0,
+        suggestedShares: 0,
+        suggestedLots: null,
+        actualSpendLocal: 0,
+        actualSpendDisplay: 0,
+        postBuyWeightPct: postWeight,
+        status: "skipped",
+        lotProgressPct: null,
+        note: MANUAL_SKIP_NOTE,
+      };
+    }
 
     if (item.isSkippedBearish) {
       const postWeight =
@@ -721,6 +769,7 @@ export function computePaydayDcaPlan({
     save_for_lot: 1,
     capped: 2,
     skipped_bearish: 3,
+    skipped: 4,
   };
 
   rows.sort((a, b) => {
@@ -1064,6 +1113,13 @@ export function buildPaydayDcaMarkdown(
     );
   }
 
+  const manualSkippedRows = plan.rows.filter((r) => r.status === "skipped");
+  if (manualSkippedRows.length > 0) {
+    lines.push(
+      `Skipped This Payday: **${manualSkippedRows.map((r) => r.ticker).join(", ")}** (${manualSkippedRows.length} ${manualSkippedRows.length === 1 ? "holding" : "holdings"})`,
+    );
+  }
+
   lines.push("");
 
   if (plan.rows.length === 0) {
@@ -1084,7 +1140,9 @@ export function buildPaydayDcaMarkdown(
           ? "SAVE FOR LOT"
           : row.status === "capped"
             ? "CAPPED"
-            : "SKIPPED";
+            : row.status === "skipped"
+              ? "Skipped"
+              : "SKIPPED";
 
     const sizeText =
       row.status === "buy"
@@ -1341,6 +1399,7 @@ export function PortfolioPaydayDcaCard({
 
   const [strategy, setStrategy] = useState<PaydayDcaStrategy>("underweight");
   const [cadence, setCadence] = useState<PaydayDcaCadence>("monthly");
+  const [skippedTickers, setSkippedTickers] = useState<string[]>([]);
   const [depositDraftByCurrency, setDepositDraftByCurrency] = useState<
     Partial<Record<PortfolioCurrency, string>>
   >({});
@@ -1402,6 +1461,27 @@ export function PortfolioPaydayDcaCard({
   const depositDisplay =
     Number.isFinite(parsedDeposit) && parsedDeposit > 0 ? parsedDeposit : 0;
 
+  const effectiveSkippedSet = useMemo(() => {
+    if (skippedTickers.length === 0 || holdings.length === 0) {
+      return new Set<string>();
+    }
+    const activePortfolioTickers = new Set<string>();
+    for (const item of holdings) {
+      if (!item || typeof item.ticker !== "string") continue;
+      const canonical = normalizePortfolioTicker(item.ticker);
+      if (canonical) activePortfolioTickers.add(canonical);
+    }
+    const intersected = new Set<string>();
+    for (const ticker of skippedTickers) {
+      if (activePortfolioTickers.has(ticker)) {
+        intersected.add(ticker);
+      }
+    }
+    return intersected;
+  }, [skippedTickers, holdings]);
+
+  const skippedCount = effectiveSkippedSet.size;
+
   const plan = useMemo(
     () =>
       computePaydayDcaPlan({
@@ -1411,6 +1491,7 @@ export function PortfolioPaydayDcaCard({
         fxRate: safeFx,
         strategy,
         maxSingleNameCapPct: effectiveCapPct,
+        excludedTickers: effectiveSkippedSet,
       }),
     [
       holdings,
@@ -1419,6 +1500,7 @@ export function PortfolioPaydayDcaCard({
       safeFx,
       strategy,
       effectiveCapPct,
+      effectiveSkippedSet,
     ],
   );
 
@@ -1463,8 +1545,9 @@ export function PortfolioPaydayDcaCard({
   );
   const topBuyRow =
     plan.rows.find((r) => r.status === "buy" && r.suggestedShares > 0) ?? null;
+  const skippedSignature = Array.from(effectiveSkippedSet).sort().join(",");
   const noteScopeKey = topBuyRow
-    ? `${topBuyRow.ticker}:${plan.strategy}:${plan.depositDisplay}:${displayPrefix}:${hideMoney ? "masked" : "open"}`
+    ? `${topBuyRow.ticker}:${plan.strategy}:${plan.depositDisplay}:${displayPrefix}:${hideMoney ? "masked" : "open"}:${skippedSignature}`
     : null;
   const isNoteSaved =
     noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
@@ -1509,6 +1592,23 @@ export function PortfolioPaydayDcaCard({
 
   function handleTogglePrivacyMask() {
     setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleToggleSkipHolding(ticker: string) {
+    const canonical = normalizePortfolioTicker(ticker);
+    if (!canonical) return;
+    setSkippedTickers((prev) =>
+      prev.includes(canonical)
+        ? prev.filter((item) => item !== canonical)
+        : [...prev, canonical],
+    );
+    playDeskSound("tick");
+  }
+
+  function handleResetSkippedHoldings() {
+    if (skippedCount === 0) return;
+    setSkippedTickers([]);
     playDeskSound("tick");
   }
 
@@ -1924,7 +2024,7 @@ export function PortfolioPaydayDcaCard({
           </div>
         </div>
 
-        {/* Strategy Selector Pills */}
+        {/* Strategy Selector Pills + Conditional Skip Reset */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-3">
           <span
             className="text-[11px] font-semibold uppercase tracking-wide"
@@ -1932,32 +2032,47 @@ export function PortfolioPaydayDcaCard({
           >
             Allocation Mode
           </span>
-          <div
-            role="group"
-            aria-label="Payday allocation strategy"
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-          >
-            {STRATEGY_OPTIONS.map((option) => {
-              const isActive = strategy === option.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  data-testid={option.testId}
-                  data-active={isActive ? "true" : "false"}
-                  aria-pressed={isActive}
-                  onClick={() => handleStrategySelect(option.id)}
-                  className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                    isActive
-                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
-                  )}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Payday allocation strategy"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {STRATEGY_OPTIONS.map((option) => {
+                const isActive = strategy === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-testid={option.testId}
+                    data-active={isActive ? "true" : "false"}
+                    aria-pressed={isActive}
+                    onClick={() => handleStrategySelect(option.id)}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {skippedCount > 0 && (
+              <button
+                type="button"
+                data-testid="payday-skip-reset-btn"
+                onClick={handleResetSkippedHoldings}
+                title="Re-include all skipped holdings in this payday plan"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+              >
+                <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Include All ({skippedCount} skipped)</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -2207,6 +2322,12 @@ export function PortfolioPaydayDcaCard({
                   </span>
                 )}
 
+                {row.status === "skipped" && (
+                  <span className="inline-flex shrink-0 items-center rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 font-mono text-xs font-semibold text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]">
+                    Skipped this payday
+                  </span>
+                )}
+
                 {/* Est. Cost */}
                 <div className="min-w-[74px] font-mono text-xs tabular-nums">
                   {row.actualSpendLocal > 0 ? (
@@ -2241,6 +2362,32 @@ export function PortfolioPaydayDcaCard({
                     {row.postBuyWeightPct.toFixed(1)}%
                   </strong>
                 </div>
+
+                {/* Per-Holding 1-Click Skip / Include Toggle */}
+                <button
+                  type="button"
+                  data-testid={`payday-skip-toggle-${row.ticker}`}
+                  aria-pressed={row.status === "skipped"}
+                  aria-label={
+                    row.status === "skipped"
+                      ? `Include ${row.ticker} in this payday plan`
+                      : `Skip ${row.ticker} for this payday`
+                  }
+                  title={
+                    row.status === "skipped"
+                      ? `Include ${row.ticker} back into this payday allocation`
+                      : `Skip ${row.ticker} for this payday and redirect budget to active holdings`
+                  }
+                  onClick={() => handleToggleSkipHolding(row.ticker)}
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    row.status === "skipped"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  {row.status === "skipped" ? "Include" : "Skip"}
+                </button>
               </div>
             </div>
           );

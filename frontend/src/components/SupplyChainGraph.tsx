@@ -53,6 +53,8 @@ export interface SupplyChainNodeImpact {
   summaryLabel: string;
 }
 
+export type SupplyChainRippleDirection = "all" | "upstream" | "downstream";
+
 // ── Layout constants (SVG user units) ──────────────────────────────
 const NODE_W = 132;
 const NODE_H = 48;
@@ -137,28 +139,63 @@ export function computeSupplyChainNodeImpact(
 }
 
 /**
+ * Filters mapped supply-chain flows relative to `focusTicker` by ripple
+ * direction:
+ *  - `"all"` (or empty `focusTicker`): flows touching `focusTicker`, or all
+ *    `flows` when `focusTicker` is empty.
+ *  - `"upstream"`: only supplier flows feeding into `focusTicker`.
+ *  - `"downstream"`: only customer flows fed by `focusTicker`.
+ */
+export function filterSupplyChainFlowsByDirection(
+  flows: readonly GraphFlow[],
+  focusTicker: string | null | undefined,
+  direction: SupplyChainRippleDirection,
+): GraphFlow[] {
+  const cleanFocus = (focusTicker ?? "").trim();
+  if (!cleanFocus) {
+    return [...flows];
+  }
+
+  const focusLower = cleanFocus.toLowerCase();
+  return flows.filter((f) => {
+    const from = f.from.trim().toLowerCase();
+    const to = f.to.trim().toLowerCase();
+    if (!from || !to) return false;
+    if (direction === "upstream") {
+      return to === focusLower;
+    }
+    if (direction === "downstream") {
+      return from === focusLower;
+    }
+    return from === focusLower || to === focusLower;
+  });
+}
+
+/**
  * Builds an institutional Markdown supply-chain relationship or ripple map.
  * When `focusTicker` matches at least one edge, scopes the relationship table
- * strictly to edges touching `focusTicker`; otherwise includes all mapped flows.
+ * strictly to edges touching `focusTicker` (optionally narrowed by `direction`);
+ * otherwise includes all mapped flows.
  * Returns `""` when both `layers` and `flows` are empty.
  */
 export function buildSupplyChainGraphMarkdown(
   layers: readonly GraphLayer[],
   flows: readonly GraphFlow[],
   focusTicker?: string | null,
+  direction: SupplyChainRippleDirection = "all",
 ): string {
   if (layers.length === 0 && flows.length === 0) return "";
 
   const cleanFocus = (focusTicker ?? "").trim();
-  const focusLower = cleanFocus.toLowerCase();
-  const focusedFlows = cleanFocus
-    ? flows.filter((f) => {
-        const from = f.from.trim().toLowerCase();
-        const to = f.to.trim().toLowerCase();
-        return Boolean(from && to) && (from === focusLower || to === focusLower);
-      })
+  const allFocusedFlows = cleanFocus
+    ? filterSupplyChainFlowsByDirection(flows, cleanFocus, "all")
     : [];
-  const hasFocusedFlows = focusedFlows.length > 0;
+  const hasFocusedFlows = allFocusedFlows.length > 0;
+  const directedFocusedFlows = hasFocusedFlows
+    ? direction === "all"
+      ? allFocusedFlows
+      : filterSupplyChainFlowsByDirection(flows, cleanFocus, direction)
+    : [];
 
   const focusImpact = hasFocusedFlows
     ? computeSupplyChainNodeImpact(flows, cleanFocus)
@@ -172,7 +209,15 @@ export function buildSupplyChainGraphMarkdown(
   const lines: string[] = [title, ""];
 
   if (hasFocusedFlows && focusImpact) {
-    lines.push(`> Focus: ${displayTicker} (${focusImpact.summaryLabel})`);
+    const directionNote =
+      direction === "upstream"
+        ? " · Upstream Suppliers Only"
+        : direction === "downstream"
+          ? " · Downstream Customers Only"
+          : "";
+    lines.push(
+      `> Focus: ${displayTicker} (${focusImpact.summaryLabel}${directionNote})`,
+    );
     lines.push("");
   } else {
     const layerWord = layers.length === 1 ? "layer" : "layers";
@@ -210,7 +255,7 @@ export function buildSupplyChainGraphMarkdown(
     lines.push("");
   }
 
-  const selectedFlows = hasFocusedFlows ? focusedFlows : flows;
+  const selectedFlows = hasFocusedFlows ? directedFocusedFlows : flows;
   lines.push(
     hasFocusedFlows
       ? `## ${displayTicker} Ripple Links`
@@ -245,7 +290,33 @@ export function SupplyChainGraph({
   onSelect: (ticker: string) => void;
 }) {
   const [hovered, setHovered] = useState<string | null>(null);
-  const copyScopeKey = (activeTicker ?? "").trim() || "__ALL__";
+  const [directionState, setDirectionState] = useState<{
+    ticker: string;
+    direction: SupplyChainRippleDirection;
+  }>({ ticker: "", direction: "all" });
+  const cleanActiveTicker = (activeTicker ?? "").trim();
+  const activeImpact = useMemo(
+    () => computeSupplyChainNodeImpact(flows, activeTicker),
+    [flows, activeTicker],
+  );
+  const showDirectionFilter = Boolean(
+    cleanActiveTicker && activeImpact && activeImpact.totalConnections > 0,
+  );
+  const rawDirection: SupplyChainRippleDirection =
+    cleanActiveTicker && directionState.ticker === cleanActiveTicker
+      ? directionState.direction
+      : "all";
+  const effectiveDirection: SupplyChainRippleDirection =
+    !showDirectionFilter || !activeImpact
+      ? "all"
+      : rawDirection === "upstream" && activeImpact.upstreamSuppliers.length === 0
+        ? "all"
+        : rawDirection === "downstream" &&
+            activeImpact.downstreamCustomers.length === 0
+          ? "all"
+          : rawDirection;
+
+  const copyScopeKey = `${cleanActiveTicker || "__ALL__"}::${effectiveDirection}`;
   const [copiedScopeKey, setCopiedScopeKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
@@ -265,6 +336,15 @@ export function SupplyChainGraph({
   const edgeFocus = hovered ?? activeTicker;
   // Dimming only kicks in while hovering/focusing, so the default view shows the whole map.
   const dimFocus = hovered;
+  const isHoveringOtherNode =
+    hovered !== null &&
+    hovered.trim().toLowerCase() !== cleanActiveTicker.toLowerCase();
+  const activeEdgeDirection: SupplyChainRippleDirection =
+    !isHoveringOtherNode &&
+    edgeFocus !== null &&
+    edgeFocus.trim().toLowerCase() === cleanActiveTicker.toLowerCase()
+      ? effectiveDirection
+      : "all";
   const isCopied = copiedScopeKey === copyScopeKey;
   const canCopyMap = layers.length > 0 || flows.length > 0;
 
@@ -306,11 +386,17 @@ export function SupplyChainGraph({
     if (!dimFocus) return null;
     const set = new Set<string>([dimFocus]);
     for (const f of flows) {
-      if (f.from === dimFocus) set.add(f.to);
-      if (f.to === dimFocus) set.add(f.from);
+      if (activeEdgeDirection === "upstream") {
+        if (f.to === dimFocus) set.add(f.from);
+      } else if (activeEdgeDirection === "downstream") {
+        if (f.from === dimFocus) set.add(f.to);
+      } else {
+        if (f.from === dimFocus) set.add(f.to);
+        if (f.to === dimFocus) set.add(f.from);
+      }
     }
     return set;
-  }, [dimFocus, flows]);
+  }, [dimFocus, flows, activeEdgeDirection]);
 
   const focusImpact = useMemo(
     () => computeSupplyChainNodeImpact(flows, edgeFocus),
@@ -326,23 +412,27 @@ export function SupplyChainGraph({
       direction: "upstream" | "downstream";
     }[] = [];
 
-    for (const id of focusImpact.upstreamSuppliers) {
-      if (seen.has(id)) continue;
-      const node = placed.get(id);
-      if (!node?.hasCompany) continue;
-      seen.add(id);
-      chips.push({ id: node.id, name: node.name, direction: "upstream" });
+    if (activeEdgeDirection !== "downstream") {
+      for (const id of focusImpact.upstreamSuppliers) {
+        if (seen.has(id)) continue;
+        const node = placed.get(id);
+        if (!node?.hasCompany) continue;
+        seen.add(id);
+        chips.push({ id: node.id, name: node.name, direction: "upstream" });
+      }
     }
-    for (const id of focusImpact.downstreamCustomers) {
-      if (seen.has(id)) continue;
-      const node = placed.get(id);
-      if (!node?.hasCompany) continue;
-      seen.add(id);
-      chips.push({ id: node.id, name: node.name, direction: "downstream" });
+    if (activeEdgeDirection !== "upstream") {
+      for (const id of focusImpact.downstreamCustomers) {
+        if (seen.has(id)) continue;
+        const node = placed.get(id);
+        if (!node?.hasCompany) continue;
+        seen.add(id);
+        chips.push({ id: node.id, name: node.name, direction: "downstream" });
+      }
     }
 
     return chips.slice(0, MAX_NEIGHBOR_CHIPS);
-  }, [focusImpact, placed]);
+  }, [focusImpact, placed, activeEdgeDirection]);
 
   const drawnFlows = flows.filter((f) => placed.has(f.from) && placed.has(f.to));
 
@@ -351,8 +441,19 @@ export function SupplyChainGraph({
     onSelect(id);
   }
 
+  function handleSelectDirection(nextDirection: SupplyChainRippleDirection) {
+    if (!cleanActiveTicker) return;
+    playDeskSound("tick");
+    setDirectionState({ ticker: cleanActiveTicker, direction: nextDirection });
+  }
+
   async function handleCopyMap() {
-    const markdown = buildSupplyChainGraphMarkdown(layers, flows, activeTicker);
+    const markdown = buildSupplyChainGraphMarkdown(
+      layers,
+      flows,
+      activeTicker,
+      effectiveDirection,
+    );
     if (!markdown) return;
     let copiedOk = false;
     try {
@@ -424,16 +525,41 @@ export function SupplyChainGraph({
             const y2 = b.cy;
             const dx = Math.max(34, Math.abs(x2 - x1) * 0.45);
             const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-            const hot = edgeFocus != null && (f.from === edgeFocus || f.to === edgeFocus);
-            const dim = dimFocus != null && !(f.from === dimFocus || f.to === dimFocus);
+            const edgeFocusLower = (edgeFocus ?? "").trim().toLowerCase();
+            const isDirectionFiltered =
+              edgeFocusLower.length > 0 && activeEdgeDirection !== "all";
+            const fromLower = f.from.trim().toLowerCase();
+            const toLower = f.to.trim().toLowerCase();
+            const matchesFocus =
+              edgeFocusLower.length > 0 &&
+              (activeEdgeDirection === "upstream"
+                ? toLower === edgeFocusLower
+                : activeEdgeDirection === "downstream"
+                  ? fromLower === edgeFocusLower
+                  : fromLower === edgeFocusLower || toLower === edgeFocusLower);
+            const hot = matchesFocus;
+            const directionMatch = !isDirectionFiltered || matchesFocus;
+            const dimByHover = dimFocus != null && !matchesFocus;
+            const dimByDirection = isDirectionFiltered && !matchesFocus;
+            const strokeOpacity = dimByHover
+              ? 0.12
+              : dimByDirection
+                ? 0.14
+                : hot
+                  ? 0.95
+                  : 0.4;
             return (
               <path
                 key={`${f.from}-${f.to}-${idx}`}
                 d={path}
+                data-from={f.from}
+                data-to={f.to}
+                data-hot={hot ? "true" : "false"}
+                data-direction-match={directionMatch ? "true" : "false"}
                 fill="none"
                 stroke={hot ? "var(--al-gold)" : "var(--al-on-surface-muted)"}
                 strokeWidth={hot ? 2.4 : 1.3}
-                strokeOpacity={dim ? 0.12 : hot ? 0.95 : 0.4}
+                strokeOpacity={strokeOpacity}
                 markerEnd={hot ? "url(#sc-arrow-hot)" : "url(#sc-arrow)"}
               />
             );
@@ -523,6 +649,60 @@ export function SupplyChainGraph({
                 </span>{" "}
                 <span>{focusImpact.summaryLabel}</span>
               </span>
+
+              {showDirectionFilter && activeImpact ? (
+                <div
+                  data-testid="supply-chain-direction-filter"
+                  role="group"
+                  aria-label="Filter supply chain ripple direction"
+                  className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
+                >
+                  {(
+                    [
+                      {
+                        id: "all",
+                        testId: "supply-chain-dir-all",
+                        label: `All (${activeImpact.totalConnections})`,
+                        disabled: false,
+                      },
+                      {
+                        id: "upstream",
+                        testId: "supply-chain-dir-upstream",
+                        label: `← Suppliers (${activeImpact.upstreamSuppliers.length})`,
+                        disabled: activeImpact.upstreamSuppliers.length === 0,
+                      },
+                      {
+                        id: "downstream",
+                        testId: "supply-chain-dir-downstream",
+                        label: `Customers → (${activeImpact.downstreamCustomers.length})`,
+                        disabled: activeImpact.downstreamCustomers.length === 0,
+                      },
+                    ] as const
+                  ).map((option) => {
+                    const isSelected = effectiveDirection === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        data-testid={option.testId}
+                        aria-pressed={isSelected}
+                        disabled={option.disabled}
+                        onClick={() => handleSelectDirection(option.id)}
+                        className={cn(
+                          "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors duration-150",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 active:scale-[0.98]",
+                          "disabled:cursor-not-allowed disabled:opacity-45",
+                          isSelected
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               {neighborChips.length > 0 ? (
                 <div
