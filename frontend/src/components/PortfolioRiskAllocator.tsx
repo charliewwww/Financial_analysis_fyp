@@ -1638,6 +1638,71 @@ export function computePortfolioAllocation(
   };
 }
 
+export type AllocatorTableSortMode = "default" | "notional" | "risk" | "alpha";
+
+export interface FilterAndSortAllocatorRowsOptions {
+  sizedOnly?: boolean;
+  sortBy?: AllocatorTableSortMode;
+}
+
+const ALLOCATOR_TABLE_SORT_OPTIONS: ReadonlyArray<{
+  mode: AllocatorTableSortMode;
+  label: string;
+}> = [
+  { mode: "default", label: "Priority" },
+  { mode: "notional", label: "Largest" },
+  { mode: "risk", label: "Risk %" },
+  { mode: "alpha", label: "A–Z" },
+];
+
+function safeFiniteMetric(value: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Pure non-mutating filter & 4-lens sort helper for allocated candidate rows.
+ * Preserves canonical engine order under `"default"` and always returns a fresh array.
+ */
+export function filterAndSortAllocatedRows(
+  rows: readonly AllocatedPositionRow[],
+  options: FilterAndSortAllocatorRowsOptions = {},
+): AllocatedPositionRow[] {
+  const { sizedOnly = false, sortBy = "default" } = options;
+  const filtered = sizedOnly
+    ? rows.filter((row) => row.status === "sized")
+    : [...rows];
+
+  if (sortBy === "default") {
+    return filtered;
+  }
+
+  return [...filtered].sort((a, b) => {
+    if (sortBy === "alpha") {
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    const notionalA = safeFiniteMetric(a.notional);
+    const notionalB = safeFiniteMetric(b.notional);
+    const riskA = safeFiniteMetric(a.riskPctOfAccount);
+    const riskB = safeFiniteMetric(b.riskPctOfAccount);
+
+    if (sortBy === "notional") {
+      const notionalDiff = notionalB - notionalA;
+      if (Math.abs(notionalDiff) > 1e-9) return notionalDiff;
+      const riskDiff = riskB - riskA;
+      if (Math.abs(riskDiff) > 1e-9) return riskDiff;
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    // sortBy === "risk"
+    const riskDiff = riskB - riskA;
+    if (Math.abs(riskDiff) > 1e-9) return riskDiff;
+    const notionalDiff = notionalB - notionalA;
+    if (Math.abs(notionalDiff) > 1e-9) return notionalDiff;
+    return a.ticker.localeCompare(b.ticker);
+  });
+}
+
 function sanitizeGapShockPct(value: number): AllocatorGapShockPct {
   if (value === 3 || value === 5) return value;
   return 0;
@@ -2539,6 +2604,9 @@ export function PortfolioRiskAllocator({
   const [includeBasketFees, setIncludeBasketFees] = useState(false);
   const [skipInBook, setSkipInBook] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
+  const [sizedOnly, setSizedOnly] = useState(false);
+  const [tableSortBy, setTableSortBy] =
+    useState<AllocatorTableSortMode>("default");
   const [customDraft, setCustomDraft] = useState<{
     market: "us" | "hk";
     value: string;
@@ -2958,6 +3026,40 @@ export function PortfolioRiskAllocator({
     });
   }, [allocation.rows, visibleCandidateInputs, effectiveExcludedTickers]);
 
+  const displayRowList = useMemo(
+    () => displayRows.map((entry) => entry.row),
+    [displayRows],
+  );
+
+  const excludedByTicker = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const entry of displayRows) {
+      map.set(entry.row.ticker, entry.isExcluded);
+    }
+    return map;
+  }, [displayRows]);
+
+  const sizedRowCount = useMemo(
+    () =>
+      displayRowList.reduce(
+        (count, row) => (row.status === "sized" ? count + 1 : count),
+        0,
+      ),
+    [displayRowList],
+  );
+  const hasMixedRowStatuses =
+    sizedRowCount > 0 && sizedRowCount < displayRowList.length;
+  const effectiveSizedOnly = sizedOnly && hasMixedRowStatuses;
+
+  const visibleAllocatedRows = useMemo(
+    () =>
+      filterAndSortAllocatedRows(displayRowList, {
+        sizedOnly: effectiveSizedOnly,
+        sortBy: tableSortBy,
+      }),
+    [displayRowList, effectiveSizedOnly, tableSortBy],
+  );
+
   const stress = useMemo(
     () => computePortfolioStressMetrics(allocation, gapShockPct),
     [allocation, gapShockPct],
@@ -3256,6 +3358,18 @@ export function PortfolioRiskAllocator({
   function handleTogglePrivacyMask() {
     clearBasketActionFeedback();
     setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleToggleSizedOnly() {
+    if (!hasMixedRowStatuses) return;
+    setSizedOnly((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleSelectTableSort(mode: AllocatorTableSortMode) {
+    if (mode === tableSortBy) return;
+    setTableSortBy(mode);
     playDeskSound("tick");
   }
 
@@ -4373,6 +4487,84 @@ export function PortfolioRiskAllocator({
         </div>
       ) : (
         <>
+          {/* Candidate Table Filter & 4-Lens Sort Strip */}
+          {displayRowList.length >= 2 ? (
+            <div
+              data-testid="allocator-table-controls"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+            >
+              {hasMixedRowStatuses ? (
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="allocator-filter-sized-only"
+                    aria-pressed={effectiveSizedOnly}
+                    data-active={effectiveSizedOnly ? "true" : "false"}
+                    onClick={handleToggleSizedOnly}
+                    title={
+                      effectiveSizedOnly
+                        ? "Show all listed allocation candidates including unsized rows"
+                        : `Filter table to only the ${sizedRowCount} sized ${sizedRowCount === 1 ? "setup" : "setups"}`
+                    }
+                    className={cn(
+                      "inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      effectiveSizedOnly
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                    )}
+                  >
+                    <span>{`Sized Only (${sizedRowCount})`}</span>
+                  </button>
+
+                  {effectiveSizedOnly ? (
+                    <span
+                      data-testid="allocator-table-count"
+                      className="font-mono text-[11px] font-medium tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {`Showing ${visibleAllocatedRows.length} of ${displayRowList.length}`}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div
+                data-testid="allocator-sort-group"
+                role="group"
+                aria-label="Sort allocation candidates"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <span
+                  className="al-eyebrow shrink-0"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Sort:
+                </span>
+                {ALLOCATOR_TABLE_SORT_OPTIONS.map((option) => {
+                  const isActive = tableSortBy === option.mode;
+                  return (
+                    <button
+                      key={option.mode}
+                      type="button"
+                      data-testid={`allocator-sort-${option.mode}`}
+                      aria-pressed={isActive}
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleSelectTableSort(option.mode)}
+                      className={cn(
+                        "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {/* Desktop Structured Table */}
           <div
             data-testid="allocator-desktop-table"
@@ -4413,7 +4605,8 @@ export function PortfolioRiskAllocator({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--al-outline)]/75">
-                {displayRows.map(({ row, isExcluded }) => {
+                {visibleAllocatedRows.map((row) => {
+                  const isExcluded = excludedByTicker.get(row.ticker) ?? false;
                   const isInBook = inBookCandidateTickers.has(row.ticker);
                   const imminentEarnings = isExcluded
                     ? undefined
@@ -4728,7 +4921,8 @@ export function PortfolioRiskAllocator({
             data-testid="allocator-mobile-cards"
             className="space-y-2.5 md:hidden"
           >
-            {displayRows.map(({ row, isExcluded }) => {
+            {visibleAllocatedRows.map((row) => {
+              const isExcluded = excludedByTicker.get(row.ticker) ?? false;
               const isInBook = inBookCandidateTickers.has(row.ticker);
               const rowStress = isExcluded
                 ? undefined

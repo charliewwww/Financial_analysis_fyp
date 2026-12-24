@@ -61,6 +61,96 @@ export interface ProvenanceSummaryBarProps {
 
 export type ProvenanceCategory = "all" | "filings" | "web" | "market" | "memory";
 
+export type CitationSortMode = "default" | "pageindex" | "newest";
+
+export interface SortableCitationEntry {
+  idx: number;
+  src: RichSource;
+  retrievalMethod?: string;
+}
+
+const SORT_OPTIONS: Array<{ id: CitationSortMode; label: string }> = [
+  { id: "default", label: "Order" },
+  { id: "pageindex", label: "PageIndex First" },
+  { id: "newest", label: "Newest" },
+];
+
+function isPageIndexSortableEntry(entry: SortableCitationEntry): boolean {
+  const methodRaw = (entry.retrievalMethod ?? entry.src.retrieval_method ?? "")
+    .trim()
+    .toLowerCase();
+  const isPageIndexMethod =
+    entry.retrievalMethod === "PageIndex" ||
+    methodRaw === "pageindex" ||
+    methodRaw === "page_index";
+  const hasSection =
+    typeof entry.src.section_path === "string" &&
+    entry.src.section_path.trim().length > 0;
+  const hasPage =
+    typeof entry.src.page_number === "number" &&
+    Number.isFinite(entry.src.page_number);
+  return isPageIndexMethod || hasSection || hasPage;
+}
+
+function getFinitePageNumber(entry: SortableCitationEntry): number {
+  return typeof entry.src.page_number === "number" &&
+    Number.isFinite(entry.src.page_number)
+    ? entry.src.page_number
+    : Number.POSITIVE_INFINITY;
+}
+
+function parsePublishedTimestamp(published: string | null | undefined): number | null {
+  if (typeof published !== "string") return null;
+  const trimmed = published.trim();
+  if (!trimmed) return null;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Pure, non-mutating citation source sort helper supporting 3 desk lenses:
+ * - "default": preserves original order (`[...entries]`, i.e., `idx` ascending)
+ * - "pageindex": PageIndex / filing-excerpt sources first, sorted by numeric
+ *   `page_number` ascending (missing pages after numbered pages), tie-broken by `idx` ascending
+ * - "newest": valid finite `Date.parse(src.published)` timestamps descending,
+ *   unparseable/missing dates ranked after dated sources, tie-broken by `idx` ascending
+ */
+export function sortCitationEntries<T extends SortableCitationEntry>(
+  entries: readonly T[],
+  sortBy: CitationSortMode = "default",
+): T[] {
+  const copy = [...entries];
+  if (sortBy === "default" || copy.length <= 1) {
+    return copy;
+  }
+
+  if (sortBy === "pageindex") {
+    return copy.sort((a, b) => {
+      const rankA = isPageIndexSortableEntry(a) ? 0 : 1;
+      const rankB = isPageIndexSortableEntry(b) ? 0 : 1;
+      if (rankA !== rankB) return rankA - rankB;
+      if (rankA === 0) {
+        const pageA = getFinitePageNumber(a);
+        const pageB = getFinitePageNumber(b);
+        if (pageA !== pageB) return pageA - pageB;
+      }
+      return a.idx - b.idx;
+    });
+  }
+
+  return copy.sort((a, b) => {
+    const tsA = parsePublishedTimestamp(a.src.published);
+    const tsB = parsePublishedTimestamp(b.src.published);
+    if (tsA !== null && tsB !== null) {
+      if (tsA !== tsB) return tsB - tsA;
+      return a.idx - b.idx;
+    }
+    if (tsA !== null) return -1;
+    if (tsB !== null) return 1;
+    return a.idx - b.idx;
+  });
+}
+
 type NormalizedSourceType =
   | "SEC Filing"
   | "Web News"
@@ -638,6 +728,7 @@ export function CitationDrawer({
   const [category, setCategory] = React.useState<ProvenanceCategory>("all");
   const [verifiedOnly, setVerifiedOnly] = React.useState(false);
   const [pageIndexOnly, setPageIndexOnly] = React.useState(false);
+  const [sortBy, setSortBy] = React.useState<CitationSortMode>("default");
   const [copiedQuoteKey, setCopiedQuoteKey] = React.useState<string | null>(null);
   const [copiedCardKey, setCopiedCardKey] = React.useState<string | null>(null);
   const [copiedAll, setCopiedAll] = React.useState(false);
@@ -779,17 +870,27 @@ export function CitationDrawer({
     verifiedOnly ||
     effectivePageIndexOnly;
 
+  const sortedAllSources = React.useMemo(
+    () => sortCitationEntries(enrichedSources, sortBy),
+    [enrichedSources, sortBy],
+  );
+
+  const sortedSources = React.useMemo(
+    () => sortCitationEntries(filteredSources, sortBy),
+    [filteredSources, sortBy],
+  );
+
   const stepList = React.useMemo(() => {
     if (
       isFilterActive &&
       activeEntry &&
-      filteredSources.length > 1 &&
-      filteredSources.some((item) => item.key === activeEntry.key)
+      sortedSources.length > 1 &&
+      sortedSources.some((item) => item.key === activeEntry.key)
     ) {
-      return filteredSources;
+      return sortedSources;
     }
-    return enrichedSources;
-  }, [isFilterActive, activeEntry, filteredSources, enrichedSources]);
+    return sortedAllSources;
+  }, [isFilterActive, activeEntry, sortedSources, sortedAllSources]);
 
   const stepIdx = React.useMemo(() => {
     if (!activeEntry || stepList.length === 0) return 0;
@@ -915,7 +1016,7 @@ export function CitationDrawer({
   }
 
   async function handleCopyAllCitations() {
-    if (filteredSources.length === 0) return;
+    if (sortedSources.length === 0) return;
     const activeCategoryLabel =
       category !== "all"
         ? CATEGORY_TABS.find((t) => t.id === category)?.label
@@ -930,7 +1031,7 @@ export function CitationDrawer({
       filterLabelParts.length > 0 ? filterLabelParts.join(" · ") : undefined;
 
     const markdown = buildCitationsBundleMarkdown(
-      filteredSources.map((entry) => entry.src),
+      sortedSources.map((entry) => entry.src),
       isFilterActive ? undefined : ragMetadata,
       {
         filterLabel,
@@ -1404,10 +1505,50 @@ export function CitationDrawer({
                 </button>
               )}
             </div>
+
+            {(filteredSources.length >= 2 || sortBy !== "default") && (
+              <div
+                data-testid="citation-sort-group"
+                role="group"
+                aria-label="Sort sources"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  Sort:
+                </span>
+                {SORT_OPTIONS.map((option) => {
+                  const active = sortBy === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={`citation-sort-${option.id}`}
+                      aria-pressed={active}
+                      data-active={active ? "true" : "false"}
+                      onClick={() => {
+                        if (sortBy === option.id) return;
+                        setSortBy(option.id);
+                        playDeskSound("tick");
+                      }}
+                      className={cn(
+                        "inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                        "cursor-pointer transition-all duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        active
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Source list */}
-          {filteredSources.length === 0 ? (
+          {sortedSources.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-8 text-center">
               <p className="text-sm font-semibold text-[var(--al-on-surface)]">
                 No matching sources
@@ -1417,7 +1558,11 @@ export function CitationDrawer({
                   ? "No citations were attached to this analysis card."
                   : "Adjust your search, category, or verification filter to view all provenance records."}
               </p>
-              {(searchQuery || category !== "all" || verifiedOnly || effectivePageIndexOnly) && (
+              {(searchQuery ||
+                category !== "all" ||
+                verifiedOnly ||
+                effectivePageIndexOnly ||
+                sortBy !== "default") && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1425,6 +1570,7 @@ export function CitationDrawer({
                     setCategory("all");
                     setVerifiedOnly(false);
                     setPageIndexOnly(false);
+                    setSortBy("default");
                   }}
                   className={cn(
                     "mt-3 inline-flex items-center rounded-lg border px-3 py-1.5 text-xs font-semibold",
@@ -1439,7 +1585,7 @@ export function CitationDrawer({
             </div>
           ) : (
             <div className="space-y-2">
-              {filteredSources.map((entry) => {
+              {sortedSources.map((entry) => {
                 const isSelected = activeEntry?.key === entry.key;
                 const isCardCopied = copiedCardKey === entry.key;
                 const meta = sourceTypeMeta(entry.sourceType);
@@ -1449,6 +1595,8 @@ export function CitationDrawer({
                 return (
                   <div
                     key={entry.key}
+                    data-testid="citation-source-row"
+                    data-source-idx={entry.idx}
                     className={cn(
                       "group min-w-0 max-w-full rounded-xl border p-3 transition-all duration-150",
                       isSelected

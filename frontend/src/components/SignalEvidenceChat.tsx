@@ -30,6 +30,56 @@ import { cn } from "@/lib/utils";
 
 export type EvidenceChatAngle = "thesis" | "risk" | "positioning";
 
+export type EvidenceChatResponseStyle =
+  | "standard"
+  | "bullets"
+  | "devils_advocate";
+
+export const EVIDENCE_CHAT_RESPONSE_STYLES: ReadonlyArray<{
+  id: EvidenceChatResponseStyle;
+  label: string;
+  title: string;
+}> = [
+  {
+    id: "standard",
+    label: "Standard",
+    title: "Balanced evidence-grounded institutional answer",
+  },
+  {
+    id: "bullets",
+    label: "3-Bullet Brief",
+    title: "Ultra-concise 3-bullet commuter scan with key numbers",
+  },
+  {
+    id: "devils_advocate",
+    label: "Devil's Advocate",
+    title:
+      "Challenge the consensus thesis with key downside & invalidation risks",
+  },
+] as const;
+
+const EVIDENCE_CHAT_STYLE_SUFFIX: Record<
+  Exclude<EvidenceChatResponseStyle, "standard">,
+  string
+> = {
+  bullets:
+    "(Format strictly as 3 concise, scannable bullet points with key cited metrics.)",
+  devils_advocate:
+    "(Answer as a skeptical devil's advocate: challenge the consensus view and highlight downside & invalidation risks with citations.)",
+};
+
+export function applyEvidenceChatResponseStyle(
+  question: string,
+  style: EvidenceChatResponseStyle = "standard",
+): string {
+  const trimmed = question.trim();
+  if (!trimmed) return "";
+  if (style === "standard") return trimmed;
+  const suffix = EVIDENCE_CHAT_STYLE_SUFFIX[style];
+  if (trimmed.endsWith(suffix)) return trimmed;
+  return `${trimmed} ${suffix}`;
+}
+
 const US_DEFAULT_SUGGESTIONS = [
   "What changed?",
   "What would invalidate this?",
@@ -1162,6 +1212,8 @@ export function SignalEvidenceChat({
     cardId: number | null | undefined;
     value: EvidenceChatAngle;
   }>({ cardId, value: "thesis" });
+  const [responseStyle, setResponseStyle] =
+    useState<EvidenceChatResponseStyle>("standard");
   const [suggestionOverride, setSuggestionOverride] = useState<{
     cardId: number | null | undefined;
     base: string[];
@@ -1242,6 +1294,12 @@ export function SignalEvidenceChat({
     playDeskSound("tick");
   }
 
+  function selectResponseStyle(nextStyle: EvidenceChatResponseStyle) {
+    if (disabled || mutation.isPending || nextStyle === responseStyle) return;
+    setResponseStyle(nextStyle);
+    playDeskSound("tick");
+  }
+
   function handleClearThread() {
     if (mutation.isPending) return;
     setMessageState({ cardId, items: [] });
@@ -1255,6 +1313,10 @@ export function SignalEvidenceChat({
     const trimmed = question.trim();
     if (!trimmed || disabled || mutation.isPending) return;
     const history = toHistory(messages);
+    const styledQuestion = applyEvidenceChatResponseStyle(
+      trimmed,
+      responseStyle,
+    );
     setMessageState((current) => ({
       cardId,
       items: [
@@ -1263,7 +1325,7 @@ export function SignalEvidenceChat({
       ],
     }));
     setDraftState({ cardId, value: "" });
-    mutation.mutate({ question: trimmed, history });
+    mutation.mutate({ question: styledQuestion, history });
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -1447,6 +1509,41 @@ export function SignalEvidenceChat({
               )}
             >
               {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        data-testid="evidence-chat-style-group"
+        role="group"
+        aria-label="Response style"
+        className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+      >
+        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+          Depth:
+        </span>
+        {EVIDENCE_CHAT_RESPONSE_STYLES.map((opt) => {
+          const isActive = responseStyle === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              title={opt.title}
+              aria-pressed={isActive}
+              data-active={isActive ? "true" : "false"}
+              data-testid={`evidence-chat-style-${opt.id}`}
+              onClick={() => selectResponseStyle(opt.id)}
+              disabled={disabled || mutation.isPending}
+              className={cn(
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-150",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50",
+                isActive
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              {opt.label}
             </button>
           );
         })}
