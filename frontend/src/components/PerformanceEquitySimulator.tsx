@@ -48,6 +48,25 @@ export interface PaperEquitySimInput {
   subset?: SimCallSubset;
 }
 
+export interface PaperEquityCallExtremum {
+  ticker: string;
+  date: string;
+  directionalReturnPct: number;
+  pnlContribution: number;
+}
+
+export interface PaperEquityRiskMetrics {
+  profitFactor: number | null;
+  allWins: boolean;
+  avgWinPct: number | null;
+  avgLossPct: number | null;
+  payoffRatio: number | null;
+  maxConsecutiveWins: number;
+  maxConsecutiveLosses: number;
+  bestCall: PaperEquityCallExtremum | null;
+  worstCall: PaperEquityCallExtremum | null;
+}
+
 export interface PaperEquityReportMarkdownInput {
   result: PaperEquitySimResult;
   market: "us" | "hk";
@@ -56,6 +75,7 @@ export interface PaperEquityReportMarkdownInput {
   includeFees: boolean;
   brokerLabel: string;
   hideMoney?: boolean;
+  riskMetrics?: PaperEquityRiskMetrics | null;
 }
 
 export interface SimulatedCallLedgerRow {
@@ -201,6 +221,14 @@ export function filterCallsForSubset(
       conviction >= 4
     );
   });
+}
+
+function round1(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const rounded =
+    sign * (Math.round((Math.abs(value) + Number.EPSILON) * 10) / 10);
+  return rounded === 0 ? 0 : rounded;
 }
 
 function round2(value: number): number {
@@ -489,6 +517,122 @@ export function buildSimulatedCallLedger(
   return runPaperEquitySimulationCore(input, subsetArg).ledger;
 }
 
+/**
+ * Pure institutional risk & streak diagnostics derived from a chronological
+ * simulated call ledger (Profit Factor, Payoff Ratio, Win/Loss Streaks, and
+ * Best/Worst directional calls).
+ */
+export function computePaperEquityRiskMetrics(
+  ledger: readonly SimulatedCallLedgerRow[],
+): PaperEquityRiskMetrics {
+  if (ledger.length === 0) {
+    return {
+      profitFactor: null,
+      allWins: false,
+      avgWinPct: null,
+      avgLossPct: null,
+      payoffRatio: null,
+      maxConsecutiveWins: 0,
+      maxConsecutiveLosses: 0,
+      bestCall: null,
+      worstCall: null,
+    };
+  }
+
+  let grossWinsPnl = 0;
+  let grossLossesAbs = 0;
+
+  let winReturnSum = 0;
+  let winReturnCount = 0;
+  let lossReturnSum = 0;
+  let lossReturnCount = 0;
+
+  let curWinStreak = 0;
+  let curLossStreak = 0;
+  let maxConsecutiveWins = 0;
+  let maxConsecutiveLosses = 0;
+
+  let bestRow: SimulatedCallLedgerRow = ledger[0];
+  let worstRow: SimulatedCallLedgerRow = ledger[0];
+
+  for (const row of ledger) {
+    const pnl = Number.isFinite(row.pnlContribution) ? row.pnlContribution : 0;
+    if (pnl > 0) {
+      grossWinsPnl += pnl;
+    } else if (pnl < 0) {
+      grossLossesAbs += Math.abs(pnl);
+    }
+
+    const ret = Number.isFinite(row.directionalReturnPct)
+      ? row.directionalReturnPct
+      : 0;
+
+    if (row.isWin) {
+      winReturnSum += ret;
+      winReturnCount += 1;
+      curWinStreak += 1;
+      curLossStreak = 0;
+      if (curWinStreak > maxConsecutiveWins) {
+        maxConsecutiveWins = curWinStreak;
+      }
+    } else {
+      lossReturnSum += ret;
+      lossReturnCount += 1;
+      curLossStreak += 1;
+      curWinStreak = 0;
+      if (curLossStreak > maxConsecutiveLosses) {
+        maxConsecutiveLosses = curLossStreak;
+      }
+    }
+
+    if (ret > bestRow.directionalReturnPct) {
+      bestRow = row;
+    }
+    if (ret < worstRow.directionalReturnPct) {
+      worstRow = row;
+    }
+  }
+
+  const allWins = grossWinsPnl > 0 && grossLossesAbs === 0;
+  const profitFactor =
+    grossLossesAbs > 0 ? round2(grossWinsPnl / grossLossesAbs) : null;
+
+  const avgWinPct =
+    winReturnCount > 0 ? round1(winReturnSum / winReturnCount) : null;
+  const avgLossPct =
+    lossReturnCount > 0 ? round1(lossReturnSum / lossReturnCount) : null;
+
+  const payoffRatio =
+    avgWinPct !== null && avgLossPct !== null && avgLossPct !== 0
+      ? round2(avgWinPct / Math.abs(avgLossPct))
+      : null;
+
+  const bestCall: PaperEquityCallExtremum = {
+    ticker: bestRow.ticker,
+    date: bestRow.date,
+    directionalReturnPct: bestRow.directionalReturnPct,
+    pnlContribution: bestRow.pnlContribution,
+  };
+  const worstCall: PaperEquityCallExtremum = {
+    ticker: worstRow.ticker,
+    date: worstRow.date,
+    directionalReturnPct: worstRow.directionalReturnPct,
+    pnlContribution: worstRow.pnlContribution,
+  };
+
+  return {
+    profitFactor,
+    allWins,
+    avgWinPct,
+    avgLossPct,
+    payoffRatio,
+    maxConsecutiveWins,
+    maxConsecutiveLosses,
+    bestCall,
+    worstCall,
+  };
+}
+
 function formatWholeMoney(value: number, prefix: "$" | "HK$"): string {
   if (!Number.isFinite(value)) return `${prefix}0`;
   const rounded = Math.round(value);
@@ -564,6 +708,35 @@ function polarityColor(value: number | null): string {
   return "var(--al-on-surface-muted)";
 }
 
+function profitFactorToneClass(metrics: PaperEquityRiskMetrics): string {
+  if (
+    metrics.allWins ||
+    (metrics.profitFactor !== null && metrics.profitFactor >= 1.5)
+  ) {
+    return "text-emerald-700 dark:text-emerald-400";
+  }
+  if (metrics.profitFactor !== null && metrics.profitFactor >= 1.0) {
+    return "text-[#9a6f00] dark:text-[#f5d57a]";
+  }
+  if (metrics.profitFactor !== null) {
+    return "text-rose-700 dark:text-rose-400";
+  }
+  return "text-[var(--al-on-surface-muted)]";
+}
+
+function payoffRatioToneClass(payoffRatio: number | null): string {
+  if (payoffRatio === null) {
+    return "text-[var(--al-on-surface-muted)]";
+  }
+  if (payoffRatio >= 1.5) {
+    return "text-emerald-700 dark:text-emerald-400";
+  }
+  if (payoffRatio >= 1.0) {
+    return "text-[#9a6f00] dark:text-[#f5d57a]";
+  }
+  return "text-rose-700 dark:text-rose-400";
+}
+
 /**
  * Pure Markdown report builder for 1-click clipboard sharing to Notion, Slack, or WhatsApp.
  */
@@ -575,6 +748,7 @@ export function buildPaperEquityReportMarkdown({
   includeFees,
   brokerLabel,
   hideMoney = false,
+  riskMetrics = null,
 }: PaperEquityReportMarkdownInput): string {
   const currencyPrefix: "$" | "HK$" = market === "hk" ? "HK$" : "$";
   const marketCode = market === "hk" ? "HKEX" : "US";
@@ -620,7 +794,7 @@ export function buildPaperEquityReportMarkdown({
         })`
       : "Unavailable";
 
-  return [
+  const lines: string[] = [
     "# MarketPulse Paper-Equity Track Record Simulation",
     "",
     `- **Market:** ${marketCode} (\`${benchmarkSymbol}\` benchmark)`,
@@ -639,9 +813,56 @@ export function buildPaperEquityReportMarkdown({
     `| Alpha vs ${benchmarkSymbol} | ${alphaValue} |`,
     `| Win / Loss | ${result.winsCount}W / ${result.lossesCount}L (${winRatePct}% · ${result.eligibleCount} scored ${callsUnit}) |`,
     `| Max Drawdown | ${formatDrawdownPct(result.maxDrawdownPct)} |`,
+  ];
+
+  if (riskMetrics && result.eligibleCount > 0) {
+    const profitFactorDisplay = riskMetrics.allWins
+      ? "∞ (All wins)"
+      : riskMetrics.profitFactor !== null
+        ? `${riskMetrics.profitFactor.toFixed(2)}×`
+        : "—";
+
+    const avgWinDisplay =
+      riskMetrics.avgWinPct !== null
+        ? formatSignedPct(riskMetrics.avgWinPct)
+        : "—";
+    const avgLossDisplay =
+      riskMetrics.avgLossPct !== null
+        ? formatSignedPct(riskMetrics.avgLossPct)
+        : "—";
+    const payoffDisplay =
+      riskMetrics.payoffRatio !== null
+        ? `${riskMetrics.payoffRatio.toFixed(2)}× (${avgWinDisplay} / ${avgLossDisplay})`
+        : `— (${avgWinDisplay} / ${avgLossDisplay})`;
+
+    const streakDisplay = `W${riskMetrics.maxConsecutiveWins} / L${riskMetrics.maxConsecutiveLosses}`;
+
+    const bestCallDisplay = riskMetrics.bestCall
+      ? `${riskMetrics.bestCall.ticker} ${formatSignedPct(riskMetrics.bestCall.directionalReturnPct)}`
+      : "—";
+    const worstCallDisplay = riskMetrics.worstCall
+      ? `${riskMetrics.worstCall.ticker} ${formatSignedPct(riskMetrics.worstCall.directionalReturnPct)}`
+      : "—";
+
+    lines.push(
+      "",
+      "## Risk & Streak Diagnostics",
+      "",
+      "| Diagnostic | Value |",
+      "| --- | --- |",
+      `| Profit Factor | ${profitFactorDisplay} |`,
+      `| Payoff Ratio (Avg Win / Loss) | ${payoffDisplay} |`,
+      `| Max Win / Loss Streak | ${streakDisplay} |`,
+      `| Best / Worst Call | ${bestCallDisplay} / ${worstCallDisplay} |`,
+    );
+  }
+
+  lines.push(
     "",
     "> Illustrative fixed-slice paper simulation on audited historical calls — not live brokerage execution or financial advice.",
-  ].join("\n");
+  );
+
+  return lines.join("\n");
 }
 
 /**
@@ -738,6 +959,11 @@ export function PerformanceEquitySimulator({
     [ledgerRows],
   );
 
+  const riskMetrics = useMemo(
+    () => computePaperEquityRiskMetrics(ledgerRows),
+    [ledgerRows],
+  );
+
   if (subsetCounts.all < 2) {
     return null;
   }
@@ -816,6 +1042,7 @@ export function PerformanceEquitySimulator({
       includeFees,
       brokerLabel,
       hideMoney,
+      riskMetrics: ledgerRows.length > 0 ? riskMetrics : null,
     });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !isMountedRef.current) return;
@@ -1365,6 +1592,177 @@ export function PerformanceEquitySimulator({
           </div>
         </div>
       </div>
+
+      {/* Institutional Risk & Streak Diagnostics Strip */}
+      {ledgerRows.length > 0 ? (
+        <div
+          data-testid="perf-sim-risk-metrics-strip"
+          aria-label="Institutional risk and streak diagnostics"
+          className="grid min-w-0 max-w-full grid-cols-2 gap-2.5 lg:grid-cols-4"
+        >
+          {/* Diagnostic 1: Profit Factor */}
+          <div
+            data-testid="perf-sim-profit-factor"
+            className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2.5 dark:bg-[#0f172a] sm:px-3.5 sm:py-3"
+          >
+            <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
+              Profit Factor
+            </div>
+            <div
+              className={cn(
+                "mt-1 truncate font-mono text-base font-extrabold tabular-nums sm:text-lg",
+                profitFactorToneClass(riskMetrics),
+              )}
+            >
+              {riskMetrics.allWins
+                ? "∞"
+                : riskMetrics.profitFactor !== null
+                  ? `${riskMetrics.profitFactor.toFixed(2)}×`
+                  : "—"}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+              {riskMetrics.allWins
+                ? "All wins"
+                : riskMetrics.profitFactor === 0
+                  ? "All losses"
+                  : riskMetrics.profitFactor !== null
+                    ? "Gross wins / losses"
+                    : "No P&L data"}
+            </div>
+          </div>
+
+          {/* Diagnostic 2: Payoff Ratio (Avg Win / Loss) */}
+          <div
+            data-testid="perf-sim-payoff-ratio"
+            className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2.5 dark:bg-[#0f172a] sm:px-3.5 sm:py-3"
+          >
+            <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
+              Payoff Ratio
+            </div>
+            <div
+              className={cn(
+                "mt-1 truncate font-mono text-base font-extrabold tabular-nums sm:text-lg",
+                payoffRatioToneClass(riskMetrics.payoffRatio),
+              )}
+            >
+              {riskMetrics.payoffRatio !== null
+                ? `${riskMetrics.payoffRatio.toFixed(2)}×`
+                : "—"}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+              {riskMetrics.avgWinPct !== null
+                ? formatSignedPct(riskMetrics.avgWinPct)
+                : "—"}{" "}
+              /{" "}
+              {riskMetrics.avgLossPct !== null
+                ? formatSignedPct(riskMetrics.avgLossPct)
+                : "—"}
+            </div>
+          </div>
+
+          {/* Diagnostic 3: Max Streaks */}
+          <div
+            data-testid="perf-sim-streak"
+            className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2.5 dark:bg-[#0f172a] sm:px-3.5 sm:py-3"
+          >
+            <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
+              Max Streaks
+            </div>
+            <div className="mt-1 truncate font-mono text-base font-extrabold tabular-nums sm:text-lg">
+              <span
+                className={
+                  riskMetrics.maxConsecutiveWins > 0
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : "text-[var(--al-on-surface-muted)]"
+                }
+              >
+                W{riskMetrics.maxConsecutiveWins}
+              </span>
+              <span className="text-[var(--al-on-surface-muted)]"> / </span>
+              <span
+                className={
+                  riskMetrics.maxConsecutiveLosses >= 4
+                    ? "text-rose-700 dark:text-rose-400"
+                    : riskMetrics.maxConsecutiveLosses === 3
+                      ? "text-amber-700 dark:text-amber-400"
+                      : riskMetrics.maxConsecutiveLosses > 0
+                        ? "text-[var(--al-on-surface)]"
+                        : "text-[var(--al-on-surface-muted)]"
+                }
+              >
+                L{riskMetrics.maxConsecutiveLosses}
+              </span>
+            </div>
+            <div
+              className={cn(
+                "mt-0.5 truncate font-mono text-[11px] tabular-nums",
+                riskMetrics.maxConsecutiveLosses >= 4
+                  ? "font-semibold text-rose-700 dark:text-rose-400"
+                  : riskMetrics.maxConsecutiveLosses === 3
+                    ? "font-semibold text-amber-700 dark:text-amber-400"
+                    : "text-[var(--al-on-surface-muted)]",
+              )}
+            >
+              Max win / loss streak
+            </div>
+          </div>
+
+          {/* Diagnostic 4: Best / Worst Call */}
+          <div
+            data-testid="perf-sim-extremes"
+            className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2.5 dark:bg-[#0f172a] sm:px-3.5 sm:py-3"
+          >
+            <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
+              Best / Worst Call
+            </div>
+            {riskMetrics.bestCall && riskMetrics.worstCall ? (
+              <div className="mt-1 space-y-0.5 font-mono text-xs font-bold tabular-nums">
+                <div
+                  className="flex min-w-0 items-center justify-between gap-1.5"
+                  title={`Best call: ${riskMetrics.bestCall.ticker} ${formatSignedPct(riskMetrics.bestCall.directionalReturnPct)}`}
+                >
+                  <span className="truncate text-[var(--al-on-surface)]">
+                    {riskMetrics.bestCall.ticker}{" "}
+                  </span>
+                  <span
+                    className="shrink-0"
+                    style={{
+                      color: polarityColor(
+                        riskMetrics.bestCall.directionalReturnPct,
+                      ),
+                    }}
+                  >
+                    {formatSignedPct(riskMetrics.bestCall.directionalReturnPct)}
+                  </span>
+                </div>
+                <span className="sr-only"> / </span>
+                <div
+                  className="flex min-w-0 items-center justify-between gap-1.5 text-[11px] font-semibold"
+                  title={`Worst call: ${riskMetrics.worstCall.ticker} ${formatSignedPct(riskMetrics.worstCall.directionalReturnPct)}`}
+                >
+                  <span className="truncate text-[var(--al-on-surface-muted)]">
+                    {riskMetrics.worstCall.ticker}{" "}
+                  </span>
+                  <span
+                    className="shrink-0"
+                    style={{
+                      color: polarityColor(
+                        riskMetrics.worstCall.directionalReturnPct,
+                      ),
+                    }}
+                  >
+                    {formatSignedPct(riskMetrics.worstCall.directionalReturnPct)}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-1 font-mono text-base font-extrabold text-[var(--al-on-surface-muted)]">
+                —
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {/* 2-Bar Visual Comparison Strip */}
       <div

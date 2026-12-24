@@ -13,8 +13,10 @@
  *    `min-w-0 max-w-full`, and strict default-only exports on `app/page.tsx` & `app/plans/page.tsx`.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,13 +28,19 @@ import {
 import { computeWeeklyReviewSummary } from "@/components/WeeklyReviewPacketCard";
 import {
   GUIDED_DEMO_CHANGE_EVENT,
+  GUIDED_DEMO_PERSONAS,
+  GUIDED_DEMO_PERSONA_STORAGE_KEY,
   GUIDED_DEMO_PRE_NOTES_BACKUP_KEY,
   GUIDED_DEMO_RISK_PROFILE,
   GUIDED_DEMO_STORAGE_KEY,
+  getGuidedDemoPersona,
+  getGuidedDemoPersonaMeta,
   isGuidedDemoActive,
   resetGuidedDemoWorkspace,
   seedGuidedHkUsDemoWorkspace,
   useGuidedDemoActive,
+  useGuidedDemoPersona,
+  type GuidedDemoPersonaId,
 } from "@/lib/demo-workspace-seed";
 import * as deskAudio from "@/lib/desk-audio";
 import {
@@ -575,5 +583,529 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(container.querySelector(".al-glass")).toBeNull();
     expect(isGuidedDemoActive()).toBe(false);
     expect(getPortfolioState().holdings).toHaveLength(0);
+  });
+});
+
+function ReactivePersonaProbe() {
+  const active = useGuidedDemoActive();
+  const persona = useGuidedDemoPersona();
+  const risk = usePersonalRiskProfile();
+  const portfolio = usePortfolioState();
+  return (
+    <div data-testid="reactive-persona-probe">
+      <span data-testid="persona-probe-active">{String(active)}</span>
+      <span data-testid="persona-probe-id">{persona}</span>
+      <span data-testid="persona-probe-broker">{risk.preferredBroker}</span>
+      <span data-testid="persona-probe-tickers">
+        {portfolio.holdings.map((h) => h.ticker).join(",")}
+      </span>
+    </div>
+  );
+}
+
+describe("Track 144A — 3 Interactive Demo Personas & Tailored Compare Flagship Link", () => {
+  it("exports all 3 GUIDED_DEMO_PERSONAS with exact labels, subtitles, deskHrefs, and tailored compare links", () => {
+    expect(GUIDED_DEMO_PERSONAS).toHaveLength(3);
+    expect(GUIDED_DEMO_PERSONAS.map((p) => p.id)).toEqual([
+      "hk-commuter",
+      "dividend-income",
+      "us-growth",
+    ]);
+
+    const commuter = getGuidedDemoPersonaMeta("hk-commuter");
+    expect(commuter).toEqual({
+      id: "hk-commuter",
+      label: "HK Office Commuter",
+      shortLabel: "HK/US Balanced",
+      subtitle: "4 holdings · 4 trades · 5d streak · 2 stops",
+      compareHref: "/tickers?ticker=0700.HK&compare=NVDA",
+      compareLabel: "Compare 0700.HK vs NVDA →",
+      deskHref: "/tickers?ticker=0700.HK",
+    });
+
+    const dividend = getGuidedDemoPersonaMeta("dividend-income");
+    expect(dividend).toEqual({
+      id: "dividend-income",
+      label: "HKEX Dividend Builder",
+      shortLabel: "HKEX Income",
+      subtitle: "4 HKEX holdings · 4 trades · 5d streak · 2 stops",
+      compareHref: "/tickers?ticker=0005.HK&compare=1299.HK",
+      compareLabel: "Compare 0005.HK vs 1299.HK →",
+      deskHref: "/tickers?ticker=0005.HK",
+    });
+
+    const usGrowth = getGuidedDemoPersonaMeta("us-growth");
+    expect(usGrowth).toEqual({
+      id: "us-growth",
+      label: "US AI & Growth Swing",
+      shortLabel: "US Swing",
+      subtitle: "4 US holdings · 4 trades · 5d streak · 2 stops",
+      compareHref: "/tickers?ticker=NVDA&compare=MSFT",
+      compareLabel: "Compare NVDA vs MSFT →",
+      deskHref: "/tickers?ticker=NVDA",
+    });
+  });
+
+  it("defaults getGuidedDemoPersona() to 'hk-commuter' without writing storage and recovers from corrupt storage values", () => {
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBeNull();
+    expect(getGuidedDemoPersona()).toBe("hk-commuter");
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBeNull();
+
+    window.localStorage.setItem(GUIDED_DEMO_PERSONA_STORAGE_KEY, "unknown-persona");
+    expect(getGuidedDemoPersona()).toBe("hk-commuter");
+  });
+
+  it("preserves exact hk-commuter seed across no-arg, Date-only, string-id, and options-object call signatures", () => {
+    const fixedNow = new Date("2026-06-15T06:00:00Z");
+
+    const fromDate = seedGuidedHkUsDemoWorkspace(fixedNow);
+    const fromOptions = seedGuidedHkUsDemoWorkspace({
+      now: fixedNow,
+      persona: "hk-commuter",
+    });
+    const fromString = seedGuidedHkUsDemoWorkspace("hk-commuter");
+
+    expect(fromDate.persona).toBe("hk-commuter");
+    expect(fromOptions.persona).toBe("hk-commuter");
+    expect(fromString.persona).toBe("hk-commuter");
+    expect(getGuidedDemoPersona()).toBe("hk-commuter");
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBe(
+      "hk-commuter",
+    );
+
+    expect(fromOptions.portfolio).toEqual(fromDate.portfolio);
+    expect(fromOptions.riskProfile).toEqual(fromDate.riskProfile);
+    expect(fromOptions.pinnedTickers).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(fromOptions.tickerNotes).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
+    expect(fromOptions.alerts.map((a) => a.ticker).sort()).toEqual([
+      "0700.HK",
+      "NVDA",
+    ]);
+    expect(fromOptions.trades.map((t) => t.ticker)).toEqual(
+      fromDate.trades.map((t) => t.ticker),
+    );
+  });
+
+  it("seeds 'dividend-income' persona with 4 HKEX holdings, HK$500k/$20k 0.5% risk profile, 4 disciplined HKEX trades (Grade A), 5d streak, 2 stops, pinned 0388.HK & 0941.HK, and dividend notes", () => {
+    const fixedNow = new Date("2026-06-15T06:00:00Z");
+    const summary = seedGuidedHkUsDemoWorkspace({
+      now: fixedNow,
+      persona: "dividend-income",
+    });
+
+    expect(summary.active).toBe(true);
+    expect(summary.persona).toBe("dividend-income");
+    expect(getGuidedDemoPersona()).toBe("dividend-income");
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBe(
+      "dividend-income",
+    );
+
+    // 4 HKEX income holdings
+    const portfolio = getPortfolioState();
+    expect(portfolio.holdings.map((h) => h.ticker)).toEqual([
+      "0005.HK",
+      "0941.HK",
+      "1299.HK",
+      "0700.HK",
+    ]);
+    expect(portfolio.holdings.every((h) => h.currency === "HKD")).toBe(true);
+    expect(portfolio.idleCashHkd).toBe(155_000);
+    expect(portfolio.idleCashUsd).toBe(5_000);
+
+    // Risk profile & broker
+    expect(readPersonalRiskProfile()).toEqual({
+      usAccountUsd: 20_000,
+      hkAccountHkd: 500_000,
+      defaultRiskPct: 0.5,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "Futu / Moomoo",
+      customized: true,
+    });
+
+    // 4 disciplined trades -> Grade A Autopsy + positive R-Curve + Weekly Review
+    const trades = readTradeJournal();
+    expect(trades).toHaveLength(4);
+    expect(trades.every((t) => t.currencyPrefix === "HK$")).toBe(true);
+    const stats = computeJournalDisciplineStats(trades);
+    expect(stats.closedCount).toBe(3);
+    expect(stats.openCount).toBe(1);
+    expect(stats.withDefinedStopPct).toBe(100);
+    expect(stats.totalRealizedR).toBe(3.5);
+    expect(computeJournalEdgeAutopsy(trades)?.edgeGrade).toBe("A");
+    expect(buildJournalCumulativeRSeries(trades).netR).toBe(3.5);
+
+    // 5-day streak
+    const streak = computeDisciplineStreak(getDisciplineHistory(), "2026-06-15");
+    expect(streak.currentStreakDays).toBe(5);
+
+    // Weekly Review Packet
+    const weekly = computeWeeklyReviewSummary({
+      riskProfile: summary.riskProfile,
+      streakSummary: streak,
+      journalEntries: trades,
+      portfolioState: portfolio,
+    });
+    expect(weekly.processScore).toBeGreaterThanOrEqual(80);
+
+    // 2 stops
+    expect(summary.alerts).toHaveLength(2);
+    expect(summary.alerts.map((a) => a.ticker).sort()).toEqual([
+      "0005.HK",
+      "1299.HK",
+    ]);
+
+    // Pinned tickers & dividend notes
+    expect(readPinnedTickers()).toEqual(["0388.HK", "0941.HK"]);
+    const notes = readTickerNotes();
+    expect(Object.keys(notes).sort()).toEqual(["0005.HK", "0388.HK", "0941.HK"]);
+    expect(notes["0005.HK"]?.note).toMatch(/dividend/i);
+    expect(notes["0941.HK"]?.note).toMatch(/dividend|yield/i);
+  });
+
+  it("seeds 'us-growth' persona with 4 US holdings, $50k/HK$150k 1.5% IBKR risk profile, 4 disciplined US trades (Grade A), 5d streak, 2 stops, pinned AVGO & TSM, and swing notes", () => {
+    const fixedNow = new Date("2026-06-15T06:00:00Z");
+    const summary = seedGuidedHkUsDemoWorkspace({
+      now: fixedNow,
+      persona: "us-growth",
+    });
+
+    expect(summary.active).toBe(true);
+    expect(summary.persona).toBe("us-growth");
+    expect(getGuidedDemoPersona()).toBe("us-growth");
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBe(
+      "us-growth",
+    );
+
+    // 4 US holdings
+    const portfolio = getPortfolioState();
+    expect(portfolio.holdings.map((h) => h.ticker)).toEqual([
+      "NVDA",
+      "MSFT",
+      "LLY",
+      "AMD",
+    ]);
+    expect(portfolio.holdings.every((h) => h.currency === "USD")).toBe(true);
+    expect(portfolio.idleCashUsd).toBe(18_000);
+    expect(portfolio.idleCashHkd).toBe(30_000);
+
+    // Risk profile & IBKR broker
+    expect(readPersonalRiskProfile()).toEqual({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 150_000,
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+      customized: true,
+    });
+
+    // 4 disciplined US trades -> Grade A Autopsy + positive R-Curve
+    const trades = readTradeJournal();
+    expect(trades).toHaveLength(4);
+    expect(trades.every((t) => t.currencyPrefix === "$")).toBe(true);
+    const stats = computeJournalDisciplineStats(trades);
+    expect(stats.closedCount).toBe(3);
+    expect(stats.openCount).toBe(1);
+    expect(stats.withDefinedStopPct).toBe(100);
+    expect(stats.totalRealizedR).toBe(3.6);
+    expect(computeJournalEdgeAutopsy(trades)?.edgeGrade).toBe("A");
+    expect(buildJournalCumulativeRSeries(trades).netR).toBe(3.6);
+
+    // 5-day streak & 2 stops
+    expect(
+      computeDisciplineStreak(getDisciplineHistory(), "2026-06-15")
+        .currentStreakDays,
+    ).toBe(5);
+    expect(summary.alerts).toHaveLength(2);
+    expect(summary.alerts.map((a) => a.ticker).sort()).toEqual(["MSFT", "NVDA"]);
+
+    // Pinned tickers distinct from holdings & swing notes
+    const pinned = readPinnedTickers();
+    expect(pinned).toEqual(["AVGO", "TSM"]);
+    const ownedSet = new Set(portfolio.holdings.map((h) => h.ticker));
+    for (const sym of pinned) {
+      expect(ownedSet.has(sym)).toBe(false);
+    }
+
+    const notes = readTickerNotes();
+    expect(Object.keys(notes).sort()).toEqual(["AVGO", "NVDA", "TSM"]);
+    expect(notes.AVGO?.note).toMatch(/swing/i);
+    expect(notes.TSM?.note).toMatch(/swing/i);
+    expect(notes.NVDA?.note).toMatch(/swing/i);
+  });
+
+  it("clears GUIDED_DEMO_PERSONA_STORAGE_KEY back to 'hk-commuter' and restores pre-demo user notes on reset after alternate persona", () => {
+    const fixedNow = new Date("2026-06-15T06:00:00Z");
+    saveTickerNote("0388.HK", "My personal pre-demo HKEX thesis", fixedNow);
+
+    seedGuidedHkUsDemoWorkspace({ now: fixedNow, persona: "dividend-income" });
+    expect(getGuidedDemoPersona()).toBe("dividend-income");
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBe(
+      "dividend-income",
+    );
+
+    resetGuidedDemoWorkspace();
+    expect(isGuidedDemoActive()).toBe(false);
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBeNull();
+    expect(getGuidedDemoPersona()).toBe("hk-commuter");
+    expect(Object.keys(readTickerNotes())).toEqual(["0388.HK"]);
+    expect(readTickerNotes()["0388.HK"]?.note).toBe(
+      "My personal pre-demo HKEX thesis",
+    );
+    expect(window.localStorage.getItem(GUIDED_DEMO_PRE_NOTES_BACKUP_KEY)).toBeNull();
+  });
+
+  it("preserves original pre-demo notes when switching directly between personas before resetting", () => {
+    const fixedNow = new Date("2026-06-15T06:00:00Z");
+    saveTickerNote("META", "Original pre-demo META note", fixedNow);
+
+    seedGuidedHkUsDemoWorkspace({ now: fixedNow, persona: "dividend-income" });
+    expect(readTickerNotes().META).toBeUndefined();
+
+    // Re-seed with a second persona while demo is already active
+    seedGuidedHkUsDemoWorkspace({ now: fixedNow, persona: "us-growth" });
+    expect(getGuidedDemoPersona()).toBe("us-growth");
+    expect(Object.keys(readTickerNotes()).sort()).toEqual(["AVGO", "NVDA", "TSM"]);
+
+    // Reset must restore META (NOT dividend-income notes)
+    resetGuidedDemoWorkspace();
+    expect(Object.keys(readTickerNotes())).toEqual(["META"]);
+    expect(readTickerNotes().META?.note).toBe("Original pre-demo META note");
+  });
+
+  it("reactively updates useGuidedDemoPersona() across persona seeds, resets, and cross-tab storage events", () => {
+    render(<ReactivePersonaProbe />);
+    expect(screen.getByTestId("persona-probe-active")).toHaveTextContent("false");
+    expect(screen.getByTestId("persona-probe-id")).toHaveTextContent("hk-commuter");
+
+    act(() => {
+      seedGuidedHkUsDemoWorkspace({ persona: "us-growth" });
+    });
+    expect(screen.getByTestId("persona-probe-active")).toHaveTextContent("true");
+    expect(screen.getByTestId("persona-probe-id")).toHaveTextContent("us-growth");
+    expect(screen.getByTestId("persona-probe-broker")).toHaveTextContent("IBKR");
+    expect(screen.getByTestId("persona-probe-tickers")).toHaveTextContent(
+      "NVDA,MSFT,LLY,AMD",
+    );
+
+    // Simulate cross-tab storage update to dividend-income
+    act(() => {
+      window.localStorage.setItem(
+        GUIDED_DEMO_PERSONA_STORAGE_KEY,
+        "dividend-income",
+      );
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: GUIDED_DEMO_PERSONA_STORAGE_KEY,
+          newValue: "dividend-income",
+        }),
+      );
+    });
+    expect(screen.getByTestId("persona-probe-id")).toHaveTextContent(
+      "dividend-income",
+    );
+
+    act(() => {
+      resetGuidedDemoWorkspace();
+    });
+    expect(screen.getByTestId("persona-probe-active")).toHaveTextContent("false");
+    expect(screen.getByTestId("persona-probe-id")).toHaveTextContent("hk-commuter");
+  });
+
+  it("renders interactive persona pill group when inactive with aria-pressed, high-contrast brushed-gold styling, and playDeskSound('tick')", () => {
+    render(<GuidedDemoLauncher variant="inline" />);
+
+    const group = screen.getByTestId("guided-demo-persona-group");
+    expect(group).toHaveAttribute("role", "group");
+    expect(group).toHaveAttribute("aria-label", "Choose demo investor persona");
+
+    const commuterBtn = screen.getByTestId("guided-demo-persona-hk-commuter");
+    const dividendBtn = screen.getByTestId("guided-demo-persona-dividend-income");
+    const usGrowthBtn = screen.getByTestId("guided-demo-persona-us-growth");
+
+    expect(commuterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(dividendBtn).toHaveAttribute("aria-pressed", "false");
+    expect(usGrowthBtn).toHaveAttribute("aria-pressed", "false");
+    expect(commuterBtn.className).toContain("border-[var(--al-gold)]");
+    expect(commuterBtn.className).toContain("bg-[#fef9eb]");
+    expect(commuterBtn.className).toContain("text-[#7c5a00]");
+    expect(commuterBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(commuterBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(commuterBtn.className).not.toContain("al-chip-btn");
+
+    // Clicking HKEX Income pill switches selection and plays tick sound
+    fireEvent.click(dividendBtn);
+    expect(deskAudio.playDeskSound).toHaveBeenCalledTimes(1);
+    expect(deskAudio.playDeskSound).toHaveBeenCalledWith("tick");
+    expect(dividendBtn).toHaveAttribute("aria-pressed", "true");
+    expect(commuterBtn).toHaveAttribute("aria-pressed", "false");
+    expect(dividendBtn.className).toContain("border-[var(--al-gold)]");
+    expect(dividendBtn.className).toContain("bg-[#fef9eb]");
+    expect(screen.getByTestId("load-guided-demo-btn")).toHaveTextContent(
+      "Try Guided Demo (HKEX Income)",
+    );
+    expect(screen.getByTestId("guided-demo-selected-preview")).toHaveTextContent(
+      "HKEX Dividend Builder · 4 HKEX holdings · 4 trades · 5d streak · 2 stops",
+    );
+
+    // Still has not auto-seeded any store until Load CTA is clicked
+    expect(isGuidedDemoActive()).toBe(false);
+    expect(getPortfolioState().holdings).toHaveLength(0);
+  });
+
+  it("loads HKEX Dividend Builder via UI click with active persona badge, tailored Decision Desk & Compare jump links", () => {
+    render(<GuidedDemoLauncher variant="banner" />);
+
+    fireEvent.click(screen.getByTestId("guided-demo-persona-dividend-income"));
+    vi.mocked(deskAudio.playDeskSound).mockClear();
+
+    fireEvent.click(screen.getByTestId("load-guided-demo-btn"));
+    expect(deskAudio.playDeskSound).toHaveBeenCalledWith("complete");
+
+    const launcher = screen.getByTestId("guided-demo-launcher");
+    expect(launcher).toHaveAttribute("data-demo-active", "true");
+    expect(launcher).toHaveAttribute("data-demo-persona", "dividend-income");
+    expect(within(launcher).getByTestId("guided-demo-active-persona")).toHaveTextContent(
+      "HKEX Dividend Builder",
+    );
+    expect(within(launcher).getByTestId("guided-demo-active-subtitle")).toHaveTextContent(
+      "4 HKEX holdings · 4 trades · 5d streak · 2 stops",
+    );
+
+    expect(
+      within(launcher).getByRole("link", { name: /Decision Desk/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=0005.HK");
+
+    const compareLink = within(launcher).getByTestId("guided-demo-compare-link");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0005.HK&compare=1299.HK",
+    );
+    expect(compareLink).toHaveTextContent("Compare 0005.HK vs 1299.HK →");
+    expect(compareLink.className).toContain("border-[var(--al-gold)]");
+    expect(compareLink.className).toContain("bg-[#fef9eb]");
+    expect(compareLink.className).toContain("dark:bg-[#241d0c]");
+
+    expect(getPortfolioState().holdings.map((h) => h.ticker)).toEqual([
+      "0005.HK",
+      "0941.HK",
+      "1299.HK",
+      "0700.HK",
+    ]);
+    expect(readPersonalRiskProfile().defaultRiskPct).toBe(0.5);
+  });
+
+  it("loads US AI & Growth Swing via UI click with IBKR profile, active persona badge, and tailored NVDA vs MSFT compare link", () => {
+    render(<GuidedDemoLauncher variant="inline" />);
+
+    fireEvent.click(screen.getByTestId("guided-demo-persona-us-growth"));
+    expect(screen.getByTestId("load-guided-demo-btn")).toHaveTextContent(
+      "Try Guided Demo (US Swing)",
+    );
+    vi.mocked(deskAudio.playDeskSound).mockClear();
+
+    fireEvent.click(screen.getByTestId("load-guided-demo-btn"));
+    expect(deskAudio.playDeskSound).toHaveBeenCalledWith("complete");
+
+    const launcher = screen.getByTestId("guided-demo-launcher");
+    expect(launcher).toHaveAttribute("data-demo-persona", "us-growth");
+    expect(within(launcher).getByTestId("guided-demo-active-persona")).toHaveTextContent(
+      "US AI & Growth Swing",
+    );
+    expect(within(launcher).getByTestId("guided-demo-active-subtitle")).toHaveTextContent(
+      "4 US holdings · 4 trades · 5d streak · 2 stops",
+    );
+    expect(
+      within(launcher).getByRole("link", { name: /Decision Desk/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+
+    const compareLink = within(launcher).getByTestId("guided-demo-compare-link");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=MSFT",
+    );
+    expect(compareLink).toHaveTextContent("Compare NVDA vs MSFT →");
+
+    expect(getPortfolioState().holdings.map((h) => h.ticker)).toEqual([
+      "NVDA",
+      "MSFT",
+      "LLY",
+      "AMD",
+    ]);
+    expect(readPersonalRiskProfile().preferredBroker).toBe("IBKR");
+    expect(readPinnedTickers()).toEqual(["AVGO", "TSM"]);
+  });
+
+  it("shows HK Office Commuter active badge & 0700.HK vs NVDA compare link on default load, and resets cleanly back to default persona selector", () => {
+    render(<GuidedDemoLauncher variant="inline" />);
+
+    fireEvent.click(screen.getByTestId("load-guided-demo-btn"));
+    const launcher = screen.getByTestId("guided-demo-launcher");
+    expect(within(launcher).getByTestId("guided-demo-active-persona")).toHaveTextContent(
+      "HK Office Commuter",
+    );
+    const compareLink = within(launcher).getByTestId("guided-demo-compare-link");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK&compare=NVDA",
+    );
+    expect(compareLink).toHaveTextContent("Compare 0700.HK vs NVDA →");
+
+    // Reset returns to inactive selector with default hk-commuter selected & persona key cleared
+    fireEvent.click(within(launcher).getByTestId("reset-guided-demo-btn"));
+    expect(window.localStorage.getItem(GUIDED_DEMO_PERSONA_STORAGE_KEY)).toBeNull();
+    expect(screen.getByTestId("guided-demo-persona-hk-commuter")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("load-guided-demo-btn")).toHaveTextContent(
+      "Try Guided Demo (HK/US)",
+    );
+    expect(within(launcher).queryByTestId("guided-demo-compare-link")).not.toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, and zero .al-chip-btn invariants across all rendered states and source code", () => {
+    const personas: GuidedDemoPersonaId[] = [
+      "hk-commuter",
+      "dividend-income",
+      "us-growth",
+    ];
+
+    for (const persona of personas) {
+      cleanup();
+      resetGuidedDemoWorkspace();
+      const { container } = render(<GuidedDemoLauncher variant="banner" />);
+
+      // Inactive state check
+      expect(container.querySelector(".al-glass")).toBeNull();
+      expect(container.querySelector(".al-chip-btn")).toBeNull();
+      expect(container.innerHTML).not.toContain("al-glass");
+      expect(container.innerHTML).not.toContain("backdrop-blur");
+      expect(container.innerHTML).not.toContain("al-chip-btn");
+
+      // Select & activate persona
+      fireEvent.click(screen.getByTestId(`guided-demo-persona-${persona}`));
+      fireEvent.click(screen.getByTestId("load-guided-demo-btn"));
+
+      // Active state check
+      expect(container.querySelector(".al-glass")).toBeNull();
+      expect(container.querySelector(".al-chip-btn")).toBeNull();
+      expect(container.innerHTML).not.toContain("al-glass");
+      expect(container.innerHTML).not.toContain("backdrop-blur");
+      expect(container.innerHTML).not.toContain("al-chip-btn");
+    }
+
+    // Source-file CI guard on GuidedDemoLauncher.tsx
+    const launcherPath = path.resolve(
+      process.cwd(),
+      "src/components/GuidedDemoLauncher.tsx",
+    );
+    const launcherSource = fs.readFileSync(launcherPath, "utf8");
+    expect(launcherSource).not.toMatch(/al-glass/);
+    expect(launcherSource).not.toMatch(/backdrop-blur/);
+    expect(launcherSource).not.toMatch(/al-chip-btn/);
   });
 });

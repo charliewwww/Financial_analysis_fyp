@@ -21,9 +21,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildPaperEquityReportMarkdown,
   buildSimulatedCallLedger,
+  computePaperEquityRiskMetrics,
   computePaperEquitySimulation,
   filterCallsForSubset,
   PerformanceEquitySimulator,
+  type SimulatedCallLedgerRow,
 } from "@/components/PerformanceEquitySimulator";
 import type { PerformanceCall, PerformanceReport } from "@/lib/api";
 import { computeTradeFeeEstimate } from "@/lib/broker-fees";
@@ -2149,5 +2151,844 @@ describe("Cycle 123A: Hide $ Privacy Mask & Collapsible Simulated Audit Ledger",
     for (const block of useEffectBlocks) {
       expect(block).not.toMatch(/\bset[A-Z]\w*\s*\(/);
     }
+  });
+});
+
+// ── 6. Track 144C: Institutional Risk & Streak Diagnostics ───────────────────
+
+describe("Track 144C: Institutional Risk & Streak Diagnostics", () => {
+  const diagnosticCalls: PerformanceCall[] = [
+    // #1 2026-12-01 BULLISH conv 5: +12.0% WIN
+    makeCall({
+      id: 9101,
+      ticker: "NVDA",
+      direction: "BULLISH",
+      conviction: 5,
+      change_pct: 12.0,
+      excess_return_pct: 9.0,
+      correct: true,
+      created_at: "2026-12-01",
+      market: "us",
+    }),
+    // #2 2026-12-03 BULLISH conv 3: -4.0% LOSS
+    makeCall({
+      id: 9102,
+      ticker: "META",
+      direction: "BULLISH",
+      conviction: 3,
+      change_pct: -4.0,
+      excess_return_pct: -5.0,
+      correct: false,
+      created_at: "2026-12-03",
+      market: "us",
+    }),
+    // #3 2026-12-05 BEARISH conv 4: stock -8.0% -> +8.0% WIN
+    makeCall({
+      id: 9103,
+      ticker: "TSLA",
+      direction: "BEARISH",
+      conviction: 4,
+      change_pct: -8.0,
+      excess_return_pct: -6.0,
+      correct: true,
+      created_at: "2026-12-05",
+      market: "us",
+    }),
+    // #4 2026-12-08 BULLISH conv 4: +4.0% WIN (streak W2)
+    makeCall({
+      id: 9104,
+      ticker: "LLY",
+      direction: "BULLISH",
+      conviction: 4,
+      change_pct: 4.0,
+      excess_return_pct: 2.5,
+      correct: true,
+      created_at: "2026-12-08",
+      market: "us",
+    }),
+    // #5 2026-12-10 BULLISH conv 2: -6.0% LOSS
+    makeCall({
+      id: 9105,
+      ticker: "AMD",
+      direction: "BULLISH",
+      conviction: 2,
+      change_pct: -6.0,
+      excess_return_pct: -7.0,
+      correct: false,
+      created_at: "2026-12-10",
+      market: "us",
+    }),
+  ];
+
+  function makeLedgerRow(
+    overrides: Partial<SimulatedCallLedgerRow>,
+  ): SimulatedCallLedgerRow {
+    return {
+      id: 1,
+      ticker: "NVDA",
+      date: "2026-12-01",
+      direction: "BULLISH",
+      directionalReturnPct: 5.0,
+      pnlContribution: 100,
+      feeAmount: 0,
+      equityAfter: 10_100,
+      isWin: true,
+      ...overrides,
+    };
+  }
+
+  it("computePaperEquityRiskMetrics computes exact Profit Factor, Payoff Ratio, Avg Win/Loss %, Max Win/Loss Streaks, and Best/Worst Call for mixed trades", () => {
+    const ledger: SimulatedCallLedgerRow[] = [
+      makeLedgerRow({
+        id: 1,
+        ticker: "NVDA",
+        date: "2026-12-01",
+        directionalReturnPct: 14.2,
+        pnlContribution: 284,
+        isWin: true,
+      }),
+      makeLedgerRow({
+        id: 2,
+        ticker: "AMD",
+        date: "2026-12-03",
+        directionalReturnPct: -4.8,
+        pnlContribution: -98.73,
+        isWin: false,
+      }),
+      makeLedgerRow({
+        id: 3,
+        ticker: "MSFT",
+        date: "2026-12-05",
+        directionalReturnPct: -2.2,
+        pnlContribution: -44.82,
+        isWin: false,
+      }),
+      makeLedgerRow({
+        id: 4,
+        ticker: "TSLA",
+        date: "2026-12-08",
+        directionalReturnPct: 6.4,
+        pnlContribution: 129.8,
+        isWin: true,
+      }),
+      makeLedgerRow({
+        id: 5,
+        ticker: "LLY",
+        date: "2026-12-10",
+        directionalReturnPct: 3.4,
+        pnlContribution: 69.84,
+        isWin: true,
+      }),
+      makeLedgerRow({
+        id: 6,
+        ticker: "AAPL",
+        date: "2026-12-12",
+        directionalReturnPct: 1.6,
+        pnlContribution: 33.1,
+        isWin: true,
+      }),
+    ];
+
+    const metrics = computePaperEquityRiskMetrics(ledger);
+
+    // grossWinsPnl = 284 + 129.8 + 69.84 + 33.1 = 516.74
+    // grossLossesAbs = 98.73 + 44.82 = 143.55
+    // profitFactor = 516.74 / 143.55 = 3.5997 -> 3.6
+    expect(metrics.allWins).toBe(false);
+    expect(metrics.profitFactor).toBe(3.6);
+    // avgWinPct = (14.2 + 6.4 + 3.4 + 1.6) / 4 = 25.6 / 4 = 6.4
+    expect(metrics.avgWinPct).toBe(6.4);
+    // avgLossPct = (-4.8 + -2.2) / 2 = -3.5
+    expect(metrics.avgLossPct).toBe(-3.5);
+    // payoffRatio = 6.4 / 3.5 = 1.82857 -> 1.83
+    expect(metrics.payoffRatio).toBe(1.83);
+    expect(metrics.maxConsecutiveWins).toBe(3);
+    expect(metrics.maxConsecutiveLosses).toBe(2);
+    expect(metrics.bestCall).toEqual({
+      ticker: "NVDA",
+      date: "2026-12-01",
+      directionalReturnPct: 14.2,
+      pnlContribution: 284,
+    });
+    expect(metrics.worstCall).toEqual({
+      ticker: "AMD",
+      date: "2026-12-03",
+      directionalReturnPct: -4.8,
+      pnlContribution: -98.73,
+    });
+  });
+
+  it("computePaperEquityRiskMetrics handles all-wins gracefully with allWins: true and profitFactor: null (never NaN or Infinity)", () => {
+    const ledger: SimulatedCallLedgerRow[] = [
+      makeLedgerRow({
+        id: 1,
+        ticker: "NVDA",
+        date: "2026-12-01",
+        directionalReturnPct: 10.0,
+        pnlContribution: 200,
+        isWin: true,
+      }),
+      makeLedgerRow({
+        id: 2,
+        ticker: "LLY",
+        date: "2026-12-05",
+        directionalReturnPct: 4.0,
+        pnlContribution: 81.6,
+        isWin: true,
+      }),
+      makeLedgerRow({
+        id: 3,
+        ticker: "TSLA",
+        date: "2026-12-09",
+        directionalReturnPct: 7.0,
+        pnlContribution: 143.94,
+        isWin: true,
+      }),
+    ];
+
+    const metrics = computePaperEquityRiskMetrics(ledger);
+
+    expect(metrics.allWins).toBe(true);
+    expect(metrics.profitFactor).toBeNull();
+    expect(metrics.avgWinPct).toBe(7);
+    expect(metrics.avgLossPct).toBeNull();
+    expect(metrics.payoffRatio).toBeNull();
+    expect(metrics.maxConsecutiveWins).toBe(3);
+    expect(metrics.maxConsecutiveLosses).toBe(0);
+    expect(metrics.bestCall?.ticker).toBe("NVDA");
+    expect(metrics.bestCall?.directionalReturnPct).toBe(10);
+    expect(metrics.worstCall?.ticker).toBe("LLY");
+    expect(metrics.worstCall?.directionalReturnPct).toBe(4);
+  });
+
+  it("computePaperEquityRiskMetrics handles all-losses cleanly with profitFactor: 0 and allWins: false", () => {
+    const ledger: SimulatedCallLedgerRow[] = [
+      makeLedgerRow({
+        id: 1,
+        ticker: "9988.HK",
+        date: "2026-12-01",
+        directionalReturnPct: -5.5,
+        pnlContribution: -1100,
+        isWin: false,
+      }),
+      makeLedgerRow({
+        id: 2,
+        ticker: "0700.HK",
+        date: "2026-12-04",
+        directionalReturnPct: -2.5,
+        pnlContribution: -494.5,
+        isWin: false,
+      }),
+    ];
+
+    const metrics = computePaperEquityRiskMetrics(ledger);
+
+    expect(metrics.allWins).toBe(false);
+    expect(metrics.profitFactor).toBe(0);
+    expect(metrics.avgWinPct).toBeNull();
+    expect(metrics.avgLossPct).toBe(-4);
+    expect(metrics.payoffRatio).toBeNull();
+    expect(metrics.maxConsecutiveWins).toBe(0);
+    expect(metrics.maxConsecutiveLosses).toBe(2);
+    expect(metrics.bestCall?.ticker).toBe("0700.HK");
+    expect(metrics.bestCall?.directionalReturnPct).toBe(-2.5);
+    expect(metrics.worstCall?.ticker).toBe("9988.HK");
+    expect(metrics.worstCall?.directionalReturnPct).toBe(-5.5);
+  });
+
+  it("computePaperEquityRiskMetrics returns safe null/zero defaults for an empty ledger", () => {
+    expect(computePaperEquityRiskMetrics([])).toEqual({
+      profitFactor: null,
+      allWins: false,
+      avgWinPct: null,
+      avgLossPct: null,
+      payoffRatio: null,
+      maxConsecutiveWins: 0,
+      maxConsecutiveLosses: 0,
+      bestCall: null,
+      worstCall: null,
+    });
+  });
+
+  it("computePaperEquityRiskMetrics guards flat 0% losses against division by zero and reflects fee-dragged P&L in profitFactor", () => {
+    const flatLossLedger: SimulatedCallLedgerRow[] = [
+      makeLedgerRow({
+        id: 1,
+        ticker: "NVDA",
+        directionalReturnPct: 5.0,
+        pnlContribution: 100,
+        isWin: true,
+      }),
+      makeLedgerRow({
+        id: 2,
+        ticker: "META",
+        directionalReturnPct: 0,
+        pnlContribution: -4,
+        feeAmount: 4,
+        isWin: false,
+      }),
+    ];
+
+    const flatMetrics = computePaperEquityRiskMetrics(flatLossLedger);
+    expect(flatMetrics.avgWinPct).toBe(5);
+    expect(flatMetrics.avgLossPct).toBe(0);
+    expect(flatMetrics.payoffRatio).toBeNull();
+    expect(flatMetrics.profitFactor).toBe(25);
+    expect(flatMetrics.allWins).toBe(false);
+
+    // Fee drag lowers profitFactor compared to gross paper simulation
+    const grossLedger = buildSimulatedCallLedger({
+      calls: diagnosticCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    const netLedger = buildSimulatedCallLedger({
+      calls: diagnosticCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: true,
+      broker: "futu",
+      market: "us",
+    });
+    const grossMetrics = computePaperEquityRiskMetrics(grossLedger);
+    const netMetrics = computePaperEquityRiskMetrics(netLedger);
+
+    expect(grossMetrics.profitFactor).not.toBeNull();
+    expect(netMetrics.profitFactor).not.toBeNull();
+    expect(netMetrics.profitFactor!).toBeLessThan(grossMetrics.profitFactor!);
+  });
+
+  it("computePaperEquityRiskMetrics tracks global max win/loss streaks across alternating sequences", () => {
+    const pattern: boolean[] = [
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ];
+    const ledger: SimulatedCallLedgerRow[] = pattern.map((isWin, idx) =>
+      makeLedgerRow({
+        id: idx + 1,
+        ticker: `T${idx + 1}`,
+        date: `2026-12-${String(idx + 1).padStart(2, "0")}`,
+        directionalReturnPct: isWin ? 3.0 : -2.0,
+        pnlContribution: isWin ? 60 : -40,
+        isWin,
+      }),
+    );
+
+    const metrics = computePaperEquityRiskMetrics(ledger);
+    expect(metrics.maxConsecutiveWins).toBe(4);
+    expect(metrics.maxConsecutiveLosses).toBe(3);
+  });
+
+  it("renders perf-sim-risk-metrics-strip with all 4 solid editorial tiles below the primary KPI grid", () => {
+    render(<PerformanceEquitySimulator calls={diagnosticCalls} market="us" />);
+
+    const strip = screen.getByTestId("perf-sim-risk-metrics-strip");
+    expect(strip).toBeInTheDocument();
+    expect(strip.className).toContain("grid-cols-2");
+    expect(strip.className).toContain("lg:grid-cols-4");
+
+    const pfTile = screen.getByTestId("perf-sim-profit-factor");
+    const payoffTile = screen.getByTestId("perf-sim-payoff-ratio");
+    const streakTile = screen.getByTestId("perf-sim-streak");
+    const extremesTile = screen.getByTestId("perf-sim-extremes");
+
+    for (const tile of [pfTile, payoffTile, streakTile, extremesTile]) {
+      expect(strip).toContainElement(tile);
+      expect(tile.className).toContain("bg-slate-50");
+      expect(tile.className).toContain("dark:bg-[#0f172a]");
+      expect(tile.className).toContain("border-[var(--al-outline)]");
+      expect(tile.className).toContain("min-w-0");
+      expect(tile.className).not.toContain("al-glass");
+      expect(tile.className).not.toContain("backdrop-blur");
+    }
+
+    // diagnosticCalls gross: wins (+12%, +8%, +4% -> avg +8.0%), losses (-4%, -6% -> avg -5.0%), payoff 1.60×
+    expect(pfTile).toHaveTextContent("Profit Factor");
+    expect(pfTile.textContent).toMatch(/\d+\.\d{2}×/);
+    expect(payoffTile).toHaveTextContent("Payoff Ratio");
+    expect(payoffTile).toHaveTextContent("1.60×");
+    expect(payoffTile).toHaveTextContent("+8.0% / -5.0%");
+    expect(streakTile).toHaveTextContent("Max Streaks");
+    expect(streakTile).toHaveTextContent("W2 / L1");
+    expect(streakTile).toHaveTextContent("Max win / loss streak");
+    expect(extremesTile).toHaveTextContent("Best / Worst Call");
+    expect(extremesTile).toHaveTextContent("NVDA +12.0%");
+    expect(extremesTile).toHaveTextContent("AMD -6.0%");
+  });
+
+  it("hides perf-sim-risk-metrics-strip when 0 eligible calls match the active subset and restores it on All Calls", () => {
+    const bearishOnly: PerformanceCall[] = [
+      makeCall({
+        id: 9201,
+        ticker: "TSLA",
+        direction: "BEARISH",
+        conviction: 3,
+        change_pct: -6.0,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 9202,
+        ticker: "NIO",
+        direction: "BEARISH",
+        conviction: 2,
+        change_pct: 3.0,
+        correct: false,
+        created_at: "2026-12-05",
+      }),
+    ];
+
+    render(<PerformanceEquitySimulator calls={bearishOnly} market="us" />);
+    expect(screen.getByTestId("perf-sim-risk-metrics-strip")).toBeInTheDocument();
+
+    // Switch to Bullish Only (0 matches) -> strip hides cleanly
+    fireEvent.click(screen.getByTestId("perf-sim-subset-bullish"));
+    expect(
+      screen.queryByTestId("perf-sim-risk-metrics-strip"),
+    ).not.toBeInTheDocument();
+
+    // Reset back to All Calls -> strip reappears
+    fireEvent.click(screen.getByTestId("perf-sim-empty-reset-btn"));
+    expect(screen.getByTestId("perf-sim-risk-metrics-strip")).toBeInTheDocument();
+  });
+
+  it("styles Profit Factor across emerald (>=1.5 and all-wins ∞), brushed-gold (1.0–1.49), and rose (<1.0)", () => {
+    // 1. All wins -> ∞ + All wins + emerald
+    const allWinCalls: PerformanceCall[] = [
+      makeCall({
+        id: 9301,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 8.0,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 9302,
+        ticker: "LLY",
+        direction: "BULLISH",
+        change_pct: 4.0,
+        correct: true,
+        created_at: "2026-12-05",
+      }),
+    ];
+    const { rerender } = render(
+      <PerformanceEquitySimulator calls={allWinCalls} market="us" />,
+    );
+    let pfTile = screen.getByTestId("perf-sim-profit-factor");
+    expect(pfTile).toHaveTextContent("∞");
+    expect(pfTile).toHaveTextContent("All wins");
+    expect(pfTile.textContent).not.toContain("NaN");
+    expect(pfTile.textContent).not.toContain("Infinity");
+    expect(pfTile.innerHTML).toContain("text-emerald-700");
+
+    // 2. Brushed-gold band (1.0–1.49): +6% win vs -5% loss -> PF ≈ 1.19×
+    const goldCalls: PerformanceCall[] = [
+      makeCall({
+        id: 9303,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 6.0,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 9304,
+        ticker: "AMD",
+        direction: "BULLISH",
+        change_pct: -5.0,
+        correct: false,
+        created_at: "2026-12-05",
+      }),
+    ];
+    rerender(<PerformanceEquitySimulator calls={goldCalls} market="us" />);
+    pfTile = screen.getByTestId("perf-sim-profit-factor");
+    expect(pfTile).toHaveTextContent("1.19×");
+    expect(pfTile.innerHTML).toContain("text-[#9a6f00]");
+    expect(pfTile.innerHTML).toContain("dark:text-[#f5d57a]");
+
+    // 3. Rose band (<1.0): +2% win vs -6% loss -> PF ≈ 0.33×
+    const roseCalls: PerformanceCall[] = [
+      makeCall({
+        id: 9305,
+        ticker: "NVDA",
+        direction: "BULLISH",
+        change_pct: 2.0,
+        correct: true,
+        created_at: "2026-12-01",
+      }),
+      makeCall({
+        id: 9306,
+        ticker: "AMD",
+        direction: "BULLISH",
+        change_pct: -6.0,
+        correct: false,
+        created_at: "2026-12-05",
+      }),
+    ];
+    rerender(<PerformanceEquitySimulator calls={roseCalls} market="us" />);
+    pfTile = screen.getByTestId("perf-sim-profit-factor");
+    expect(pfTile).toHaveTextContent("0.33×");
+    expect(pfTile.innerHTML).toContain("text-rose-700");
+  });
+
+  it("highlights maxConsecutiveLosses >= 3 in amber (L3) and rose (L4+)", () => {
+    const threeLossCalls: PerformanceCall[] = [
+      makeCall({ id: 9401, ticker: "A", direction: "BULLISH", change_pct: 5.0, correct: true, created_at: "2026-12-01" }),
+      makeCall({ id: 9402, ticker: "B", direction: "BULLISH", change_pct: -3.0, correct: false, created_at: "2026-12-02" }),
+      makeCall({ id: 9403, ticker: "C", direction: "BULLISH", change_pct: -2.0, correct: false, created_at: "2026-12-03" }),
+      makeCall({ id: 9404, ticker: "D", direction: "BULLISH", change_pct: -4.0, correct: false, created_at: "2026-12-04" }),
+    ];
+
+    const { rerender } = render(
+      <PerformanceEquitySimulator calls={threeLossCalls} market="us" />,
+    );
+    let streakTile = screen.getByTestId("perf-sim-streak");
+    expect(streakTile).toHaveTextContent("W1 / L3");
+    expect(streakTile.innerHTML).toContain("text-amber-700");
+
+    const fourLossCalls: PerformanceCall[] = [
+      ...threeLossCalls,
+      makeCall({ id: 9405, ticker: "E", direction: "BULLISH", change_pct: -5.0, correct: false, created_at: "2026-12-05" }),
+    ];
+    rerender(<PerformanceEquitySimulator calls={fourLossCalls} market="us" />);
+    streakTile = screen.getByTestId("perf-sim-streak");
+    expect(streakTile).toHaveTextContent("W1 / L4");
+    expect(streakTile.innerHTML).toContain("text-rose-700");
+  });
+
+  it("recalculates all 4 diagnostic tiles live when toggling Bullish Only, High Conv ≥4, Slice %, and Include Fees", () => {
+    render(<PerformanceEquitySimulator calls={diagnosticCalls} market="us" />);
+
+    const pfTile = screen.getByTestId("perf-sim-profit-factor");
+    const payoffTile = screen.getByTestId("perf-sim-payoff-ratio");
+    const streakTile = screen.getByTestId("perf-sim-streak");
+    const extremesTile = screen.getByTestId("perf-sim-extremes");
+
+    // Baseline All Calls (Gross)
+    const grossAllPf = pfTile.textContent;
+    expect(payoffTile).toHaveTextContent("1.60×");
+    expect(streakTile).toHaveTextContent("W2 / L1");
+    expect(extremesTile).toHaveTextContent("NVDA +12.0%");
+    expect(extremesTile).toHaveTextContent("AMD -6.0%");
+
+    // 1. Toggle Include Fees ON -> profitFactor decreases live due to broker fee drag
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    const netAllPf = pfTile.textContent;
+    expect(netAllPf).not.toBe(grossAllPf);
+
+    // 2. Toggle Slice 10% (with fees ON) -> fixed per-trade fee drag alters profitFactor
+    fireEvent.click(screen.getByTestId("perf-sim-slice-10"));
+    const netSlice10Pf = pfTile.textContent;
+    expect(netSlice10Pf).not.toBe(netAllPf);
+
+    // Reset fees OFF and slice 20%
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    fireEvent.click(screen.getByTestId("perf-sim-slice-20"));
+
+    // 3. Toggle Bullish Only (excludes TSLA BEARISH +8.0%) -> avgWin drops from +8.0% to +8.0% (12 & 4 -> 8.0), streak W1 / L1
+    fireEvent.click(screen.getByTestId("perf-sim-subset-bullish"));
+    expect(streakTile).toHaveTextContent("W1 / L1");
+    expect(pfTile.textContent).not.toBe(grossAllPf);
+
+    // 4. Toggle High Conv ≥4 (NVDA +12%, TSLA +8%, LLY +4% -> ALL WINS!) -> ∞ / All wins, W3 / L0, worst call LLY +4.0%
+    fireEvent.click(screen.getByTestId("perf-sim-subset-high_conviction"));
+    expect(pfTile).toHaveTextContent("∞");
+    expect(pfTile).toHaveTextContent("All wins");
+    expect(payoffTile).toHaveTextContent("—");
+    expect(payoffTile).toHaveTextContent("+8.0% / —");
+    expect(streakTile).toHaveTextContent("W3 / L0");
+    expect(extremesTile).toHaveTextContent("NVDA +12.0%");
+    expect(extremesTile).toHaveTextContent("LLY +4.0%");
+  });
+
+  it("updates diagnostics live when switching between US and HKEX markets including HK tickers and HKEX stamp duty drag", () => {
+    const hkCalls: PerformanceCall[] = [
+      makeCall({
+        id: 9501,
+        ticker: "0700.HK",
+        direction: "BULLISH",
+        conviction: 5,
+        change_pct: 9.5,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "hk",
+      }),
+      makeCall({
+        id: 9502,
+        ticker: "9988.HK",
+        direction: "BULLISH",
+        conviction: 4,
+        change_pct: -4.8,
+        correct: false,
+        created_at: "2026-12-05",
+        market: "hk",
+      }),
+    ];
+
+    const { rerender } = render(
+      <PerformanceEquitySimulator calls={diagnosticCalls} market="us" />,
+    );
+    expect(screen.getByTestId("perf-sim-extremes")).toHaveTextContent(
+      "NVDA +12.0%",
+    );
+
+    rerender(<PerformanceEquitySimulator calls={hkCalls} market="hk" />);
+    expect(screen.getByTestId("perf-sim-extremes")).toHaveTextContent(
+      "0700.HK +9.5%",
+    );
+    expect(screen.getByTestId("perf-sim-extremes")).toHaveTextContent(
+      "9988.HK -4.8%",
+    );
+    expect(screen.getByTestId("perf-sim-payoff-ratio")).toHaveTextContent(
+      "1.98×",
+    );
+
+    const hkGrossPf = screen.getByTestId("perf-sim-profit-factor").textContent;
+    fireEvent.click(screen.getByTestId("perf-sim-fee-toggle"));
+    expect(screen.getByTestId("perf-sim-profit-factor").textContent).not.toBe(
+      hkGrossPf,
+    );
+  });
+
+  it("keeps all 4 risk diagnostic tiles 100% readable with zero raw dollar leaks when Hide $ privacy mask is active (US & HK)", () => {
+    const hkCalls: PerformanceCall[] = [
+      makeCall({
+        id: 9601,
+        ticker: "0700.HK",
+        direction: "BULLISH",
+        change_pct: 10.0,
+        correct: true,
+        created_at: "2026-12-01",
+        market: "hk",
+      }),
+      makeCall({
+        id: 9602,
+        ticker: "9988.HK",
+        direction: "BULLISH",
+        change_pct: -5.0,
+        correct: false,
+        created_at: "2026-12-05",
+        market: "hk",
+      }),
+    ];
+
+    const { rerender } = render(
+      <PerformanceEquitySimulator calls={diagnosticCalls} market="us" />,
+    );
+    fireEvent.click(screen.getByTestId("perf-sim-privacy-btn"));
+
+    // Equity is masked, but all 4 risk diagnostic tiles remain fully readable with ZERO "$"
+    expect(screen.getByTestId("perf-sim-equity-value")).toHaveTextContent("••••");
+    const strip = screen.getByTestId("perf-sim-risk-metrics-strip");
+    expect(strip.textContent).not.toContain("$");
+    expect(strip.textContent).not.toContain("••••");
+    expect(screen.getByTestId("perf-sim-profit-factor").textContent).toMatch(
+      /\d+\.\d{2}×/,
+    );
+    expect(screen.getByTestId("perf-sim-payoff-ratio")).toHaveTextContent(
+      "1.60×",
+    );
+    expect(screen.getByTestId("perf-sim-payoff-ratio")).toHaveTextContent(
+      "+8.0% / -5.0%",
+    );
+    expect(screen.getByTestId("perf-sim-streak")).toHaveTextContent("W2 / L1");
+    expect(screen.getByTestId("perf-sim-extremes")).toHaveTextContent(
+      "NVDA +12.0%",
+    );
+    expect(screen.getByTestId("perf-sim-extremes")).toHaveTextContent(
+      "AMD -6.0%",
+    );
+
+    // HK market under Hide $ -> zero "HK$" or "$" in strip
+    rerender(<PerformanceEquitySimulator calls={hkCalls} market="hk" />);
+    const hkStrip = screen.getByTestId("perf-sim-risk-metrics-strip");
+    expect(hkStrip.textContent).not.toContain("HK$");
+    expect(hkStrip.textContent).not.toContain("$");
+    expect(hkStrip).toHaveTextContent("0700.HK +10.0%");
+    expect(hkStrip).toHaveTextContent("9988.HK -5.0%");
+  });
+
+  it("buildPaperEquityReportMarkdown preserves 100% backward compatibility when riskMetrics is omitted, null, or eligibleCount is 0", () => {
+    const res = computePaperEquitySimulation({
+      calls: diagnosticCalls,
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+
+    const mdOmitted = buildPaperEquityReportMarkdown({
+      result: res,
+      market: "us",
+      subset: "all",
+      positionSlicePct: 20,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+    });
+    const mdNull = buildPaperEquityReportMarkdown({
+      result: res,
+      market: "us",
+      subset: "all",
+      positionSlicePct: 20,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+      riskMetrics: null,
+    });
+
+    expect(mdOmitted).toBe(mdNull);
+    expect(mdOmitted).not.toContain("## Risk & Streak Diagnostics");
+    expect(mdOmitted).not.toContain("Profit Factor");
+
+    // Empty eligibleCount with riskMetrics provided -> does not append diagnostics table
+    const emptyRes = computePaperEquitySimulation({
+      calls: [],
+      startingCapital: 10_000,
+      positionSlicePct: 20,
+      includeFees: false,
+      broker: "futu",
+      market: "us",
+    });
+    const emptyMetrics = computePaperEquityRiskMetrics([]);
+    const mdEmpty = buildPaperEquityReportMarkdown({
+      result: emptyRes,
+      market: "us",
+      subset: "all",
+      positionSlicePct: 20,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+      riskMetrics: emptyMetrics,
+    });
+    expect(mdEmpty).not.toContain("## Risk & Streak Diagnostics");
+  });
+
+  it("buildPaperEquityReportMarkdown appends privacy-safe Risk & Streak Diagnostics table for mixed trades and all-wins when riskMetrics is provided", () => {
+    const simInput = {
+      calls: diagnosticCalls,
+      startingCapital: 25_000,
+      positionSlicePct: 20 as const,
+      includeFees: false,
+      broker: "futu" as const,
+      market: "us" as const,
+    };
+    const res = computePaperEquitySimulation(simInput);
+    const ledger = buildSimulatedCallLedger(simInput);
+    const metrics = computePaperEquityRiskMetrics(ledger);
+
+    const md = buildPaperEquityReportMarkdown({
+      result: res,
+      market: "us",
+      subset: "all",
+      positionSlicePct: 20,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+      hideMoney: true,
+      riskMetrics: metrics,
+    });
+
+    expect(md).toContain("## Risk & Streak Diagnostics");
+    expect(md).toContain(`| Profit Factor | ${metrics.profitFactor!.toFixed(2)}× |`);
+    expect(md).toContain(
+      "| Payoff Ratio (Avg Win / Loss) | 1.60× (+8.0% / -5.0%) |",
+    );
+    expect(md).toContain("| Max Win / Loss Streak | W2 / L1 |");
+    expect(md).toContain("| Best / Worst Call | NVDA +12.0% / AMD -6.0% |");
+    expect(md).not.toContain("$");
+
+    // All-wins subset -> formats Profit Factor as ∞ (All wins)
+    const highConvInput = { ...simInput, subset: "high_conviction" as const };
+    const hcRes = computePaperEquitySimulation(highConvInput);
+    const hcMetrics = computePaperEquityRiskMetrics(
+      buildSimulatedCallLedger(highConvInput),
+    );
+    const hcMd = buildPaperEquityReportMarkdown({
+      result: hcRes,
+      market: "us",
+      subset: "high_conviction",
+      positionSlicePct: 20,
+      includeFees: false,
+      brokerLabel: "Futu / Moomoo",
+      riskMetrics: hcMetrics,
+    });
+    expect(hcMd).toContain("| Profit Factor | ∞ (All wins) |");
+    expect(hcMd).toContain("| Payoff Ratio (Avg Win / Loss) | — (+8.0% / —) |");
+    expect(hcMd).toContain("| Max Win / Loss Streak | W3 / L0 |");
+    expect(hcMd).toContain("| Best / Worst Call | NVDA +12.0% / LLY +4.0% |");
+  });
+
+  it("syncs live Risk & Streak Diagnostics into clipboard Markdown via Copy Report across subsets, fees, and Hide $ mode", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    render(<PerformanceEquitySimulator calls={diagnosticCalls} market="us" />);
+
+    // Copy on All Calls + Hide $ ON -> includes diagnostics & zero "$"
+    fireEvent.click(screen.getByTestId("perf-sim-privacy-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-copy-btn"));
+    });
+
+    const copiedMasked = copySpy.mock.calls.at(-1)?.[0] ?? "";
+    expect(copiedMasked).toContain("## Risk & Streak Diagnostics");
+    expect(copiedMasked).toContain("1.60× (+8.0% / -5.0%)");
+    expect(copiedMasked).toContain("W2 / L1");
+    expect(copiedMasked).toContain("NVDA +12.0% / AMD -6.0%");
+    expect(copiedMasked).not.toContain("$");
+
+    // Switch to High Conv ≥4 -> Copy Report updates live to ∞ (All wins) & W3 / L0
+    fireEvent.click(screen.getByTestId("perf-sim-subset-high_conviction"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("perf-sim-copy-btn"));
+    });
+
+    const copiedHighConv = copySpy.mock.calls.at(-1)?.[0] ?? "";
+    expect(copiedHighConv).toContain("## Risk & Streak Diagnostics");
+    expect(copiedHighConv).toContain("| Profit Factor | ∞ (All wins) |");
+    expect(copiedHighConv).toContain("| Max Win / Loss Streak | W3 / L0 |");
+    expect(copiedHighConv).not.toContain("$");
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero duplicate checkmarks, and DOM placement right below primary equity KPI grid", () => {
+    const { container } = render(
+      <PerformanceEquitySimulator calls={diagnosticCalls} market="us" />,
+    );
+
+    const primaryKpiGrid =
+      screen.getByTestId("perf-sim-kpi-equity").parentElement;
+    const riskStrip = screen.getByTestId("perf-sim-risk-metrics-strip");
+    const comparisonStrip = screen.getByTestId("perf-sim-comparison-strip");
+    const ledgerWrapper = screen.getByTestId("perf-sim-ledger-toggle")
+      .parentElement;
+    const disclaimer = screen.getByTestId("perf-sim-disclaimer");
+
+    // Placed right below primary KPI grid and above comparison/ledger/footer
+    expect(primaryKpiGrid?.nextElementSibling).toBe(riskStrip);
+    expect(riskStrip.nextElementSibling).toBe(comparisonStrip);
+    expect(ledgerWrapper?.nextElementSibling).toBe(disclaimer);
+
+    // Zero .al-glass, zero backdrop-blur, zero literal "✓"
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+    expect(riskStrip.textContent).not.toContain("✓");
+
+    const simSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/PerformanceEquitySimulator.tsx"),
+      "utf8",
+    );
+    expect(simSource).not.toMatch(/\bal-glass\b/);
+    expect(simSource).not.toMatch(/\bbackdrop-blur\b/);
   });
 });

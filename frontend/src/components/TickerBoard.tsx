@@ -1650,7 +1650,7 @@ function ChiefVerdictPanel({
       {data ? (
         <div className="mt-5 space-y-4">
           {showHorizons ? (
-            <HorizonCard horizons={data.horizons} title="House call by horizon" />
+            <HorizonCard horizons={data.horizons} title="House call by horizon" ticker={ticker} />
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Pill variant={actionVariant} className="text-sm">{data.action}</Pill>
@@ -4805,6 +4805,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               <HorizonCard
                 horizons={deskHorizons}
                 title="Multi-horizon trajectory"
+                ticker={visibleTicker}
               />
             ) : null}
             <div id="desk-specialist-cards" className="scroll-mt-28 space-y-4">

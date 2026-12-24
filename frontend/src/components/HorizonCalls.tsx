@@ -1,8 +1,14 @@
+"use client";
+
 import * as React from "react";
 import {
   ArrowRight,
+  Check,
+  Copy,
   HelpCircle,
+  MessageSquareText,
   Minus,
+  NotebookPen,
   ShieldAlert,
   TrendingDown,
   TrendingUp,
@@ -11,7 +17,14 @@ import {
 
 import { ConvictionPips, type IntuitionSignal } from "@/components/IntuitionSignals";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 import type { HorizonCall, HorizonMap } from "@/types/api";
 
@@ -20,6 +33,43 @@ const ORDER = [
   ["medium", "M", "1–3m", "1–3 months"],
   ["long", "L", "6–12m", "6–12 months"],
 ] as const;
+
+const FEEDBACK_RESET_MS = 2000;
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function escapeMarkdownTableCell(text: string): string {
+  return collapseWhitespace(text).replaceAll("|", "\\|");
+}
+
+function formatConviction(conviction: number | undefined): string {
+  if (typeof conviction !== "number" || !Number.isFinite(conviction)) {
+    return "—";
+  }
+  const clamped = Math.max(0, Math.min(5, Math.round(conviction)));
+  return `${clamped}/5`;
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const singleLine = collapseWhitespace(raw);
+  if (singleLine.length <= maxLength) return singleLine;
+  const budget = Math.max(1, maxLength - 1);
+  const sliced = singleLine.slice(0, budget).replace(/[\s·—–\-:,;]+$/u, "");
+  return `${sliced || singleLine.slice(0, budget).trimEnd()}…`;
+}
+
+function getActiveHorizonEntries(horizons: HorizonMap | null | undefined) {
+  return ORDER.flatMap(([key, letter, shortWindow, fullWindow]) => {
+    const call: HorizonCall | undefined = horizons?.[key];
+    if (!call?.stance) return [];
+    return [{ key, letter, shortWindow, fullWindow, call }];
+  });
+}
 
 export function stanceLabel(stance: string | undefined): string {
   if (stance === "BUY") return "Buy";
@@ -149,22 +199,145 @@ export function HorizonBadges({ horizons }: { horizons?: HorizonMap | null }) {
   );
 }
 
+/**
+ * Builds an institutional Markdown table summarizing all active horizons
+ * (`5d`, `1–3m`, `6–12m`), stripped of `[SOURCE: ...]` tags and preceded by
+ * a title and trajectory callout.
+ */
+export function buildHorizonMatrixMarkdown(
+  horizons: HorizonMap | null | undefined,
+  ticker?: string | null,
+): string {
+  const activeEntries = getActiveHorizonEntries(horizons);
+  if (activeEntries.length === 0) return "";
+
+  const cleanTicker = (ticker ?? "").trim().toUpperCase();
+  const titleLine = cleanTicker
+    ? `# ${cleanTicker} — Multi-Horizon Stance Matrix`
+    : "# Multi-Horizon Stance Matrix";
+  const trajectory = deriveTrajectorySummary(horizons);
+
+  const lines: string[] = [
+    titleLine,
+    "",
+    `> Trajectory: ${trajectory.label}`,
+    "",
+    "| Horizon | Stance | Conviction | Thesis | Invalidation |",
+    "| --- | --- | --- | --- | --- |",
+  ];
+
+  for (const { shortWindow, call } of activeEntries) {
+    const stance = stanceLabel(call.stance);
+    const conviction = formatConviction(call.conviction);
+    const cleanWhy = escapeMarkdownTableCell(stripCitationTags(call.why)) || "—";
+    const cleanInvalidation =
+      escapeMarkdownTableCell(stripCitationTags(call.invalidated_if)) || "—";
+    lines.push(
+      `| ${shortWindow} | ${stance} | ${conviction} | ${cleanWhy} | ${cleanInvalidation} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Builds a concise, single-line private ticker note summary strictly capped at
+ * `TICKER_NOTE_MAX_LENGTH` (200 chars), stripped of `[SOURCE: ...]` tags and
+ * cleanly truncated with `…` when needed.
+ */
+export function buildHorizonNoteSummary(
+  horizons: HorizonMap | null | undefined,
+  ticker?: string | null,
+): string {
+  const activeEntries = getActiveHorizonEntries(horizons);
+  if (activeEntries.length === 0) return "";
+
+  const cleanTicker = (ticker ?? "").trim().toUpperCase();
+  const prefix = cleanTicker ? `[Horizons · ${cleanTicker}]` : "[Horizons]";
+  const trajectory = deriveTrajectorySummary(horizons);
+
+  const stanceParts = activeEntries.map(({ shortWindow, call }) => {
+    const label = stanceLabel(call.stance);
+    const hasConv =
+      typeof call.conviction === "number" && Number.isFinite(call.conviction);
+    if (hasConv) {
+      const clamped = Math.max(
+        0,
+        Math.min(5, Math.round(call.conviction as number)),
+      );
+      return `${shortWindow}: ${label} (${clamped}/5)`;
+    }
+    return `${shortWindow}: ${label}`;
+  });
+
+  const core = `${prefix} ${stanceParts.join(" · ")} — ${trajectory.label}`;
+
+  let detail = "";
+  for (const { call } of activeEntries) {
+    const cleanedInvalidation = collapseWhitespace(
+      stripCitationTags(call.invalidated_if),
+    ).replace(/^invalidated\s+if\s*:?\s*/i, "");
+    if (cleanedInvalidation) {
+      detail = `Invalidated if ${cleanedInvalidation}`;
+      break;
+    }
+  }
+  if (!detail) {
+    for (const { call } of activeEntries) {
+      const cleanedWhy = collapseWhitespace(stripCitationTags(call.why));
+      if (cleanedWhy) {
+        detail = cleanedWhy;
+        break;
+      }
+    }
+  }
+
+  const full = detail ? `${core} · ${detail}` : core;
+  return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
+}
+
 export function HorizonCard({
   horizons,
   title = "By horizon",
+  ticker,
 }: {
   horizons?: HorizonMap | null;
   title?: string;
+  ticker?: string | null;
 }) {
+  const cleanTicker = (ticker ?? "").trim();
+  const scopeKey = cleanTicker.toUpperCase();
+  const [copiedScopeKey, setCopiedScopeKey] = React.useState<string | null>(
+    null,
+  );
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = React.useState<
+    string | null
+  >(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+  const saveNoteTimerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+    };
+  }, []);
+
   if (!hasHorizonCall(horizons)) return null;
 
-  const activeEntries = ORDER.flatMap(([key, letter, shortWindow, fullWindow]) => {
-    const call: HorizonCall | undefined = horizons?.[key];
-    if (!call?.stance) return [];
-    return [{ key, letter, shortWindow, fullWindow, call }];
-  });
-
+  const activeEntries = getActiveHorizonEntries(horizons);
   const trajectory = deriveTrajectorySummary(horizons);
+  const isCopied = copiedScopeKey === scopeKey;
+  const isSavedNote = savedNoteScopeKey === scopeKey;
   const gridColsClass =
     activeEntries.length === 1
       ? "md:grid-cols-1"
@@ -172,11 +345,65 @@ export function HorizonCard({
         ? "md:grid-cols-2"
         : "md:grid-cols-3";
 
+  async function handleCopyHorizons() {
+    const markdown = buildHorizonMatrixMarkdown(
+      horizons,
+      cleanTicker || undefined,
+    );
+    if (!markdown) return;
+    let copiedOk = false;
+    try {
+      copiedOk = await copyTextToClipboard(markdown);
+    } catch {
+      copiedOk = false;
+    }
+    if (!copiedOk || !mountedRef.current) return;
+    playDeskSound("tick");
+    const targetScope = scopeKey;
+    setCopiedScopeKey(targetScope);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedScopeKey((current) =>
+          current === targetScope ? null : current,
+        );
+      }
+      copyTimerRef.current = null;
+    }, FEEDBACK_RESET_MS);
+  }
+
+  function handleSaveHorizonNote() {
+    if (!cleanTicker) return;
+    const summary = buildHorizonNoteSummary(horizons, cleanTicker);
+    if (!summary) return;
+    const saved = saveTickerNote(cleanTicker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetScope = scopeKey;
+    setSavedNoteScopeKey(targetScope);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((current) =>
+          current === targetScope ? null : current,
+        );
+      }
+      saveNoteTimerRef.current = null;
+    }, FEEDBACK_RESET_MS);
+  }
+
   return (
-    <section className="space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
-      {/* Header + Trajectory Summary Badge */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-baseline gap-2.5">
+    <section
+      data-testid="horizon-card"
+      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+    >
+      {/* Header + Trajectory Summary Badge + Action Controls */}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
           <h2 className="font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
             {title}
           </h2>
@@ -185,16 +412,74 @@ export function HorizonCard({
           </span>
         </div>
 
-        <Pill variant={trajectory.variant} className="normal-case">
-          {trajectory.label}
-        </Pill>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <Pill variant={trajectory.variant} className="normal-case">
+            {trajectory.label}
+          </Pill>
+
+          <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="horizon-copy-btn"
+              data-copied={isCopied ? "true" : "false"}
+              onClick={() => void handleCopyHorizons()}
+              title={
+                cleanTicker
+                  ? `Copy ${cleanTicker} multi-horizon stance matrix as Markdown (.md)`
+                  : "Copy multi-horizon stance matrix as Markdown (.md)"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isCopied
+                  ? "border-emerald-600 bg-emerald-600 text-white hover:border-emerald-600 hover:bg-emerald-600 hover:text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950 dark:hover:border-emerald-500 dark:hover:bg-emerald-500 dark:hover:text-slate-950"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
+              )}
+            >
+              {isCopied ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy Horizons"}</span>
+            </button>
+
+            {cleanTicker ? (
+              <button
+                type="button"
+                data-testid="horizon-save-note-btn"
+                data-saved={isSavedNote ? "true" : "false"}
+                onClick={handleSaveHorizonNote}
+                title={`Save ${cleanTicker} multi-horizon summary to private ticker notebook`}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  isSavedNote
+                    ? "border-emerald-600 bg-emerald-600 text-white hover:border-emerald-600 hover:bg-emerald-600 hover:text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950 dark:hover:border-emerald-500 dark:hover:bg-emerald-500 dark:hover:text-slate-950"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
+                )}
+              >
+                {isSavedNote ? (
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{isSavedNote ? "Saved Note" : "Save Note"}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
 
       {/* Connected 3-Horizon Trajectory Rail (md+) */}
       {activeEntries.length >= 2 ? (
         <div
           aria-label="Horizon trajectory rail"
-          className="hidden items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 px-3.5 py-2 md:flex"
+          className="hidden items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2 md:flex"
         >
           {activeEntries.map((entry, idx) => {
             const meta = stanceVisualMeta(entry.call.stance);
@@ -234,7 +519,7 @@ export function HorizonCard({
       ) : null}
 
       {/* Connected Horizon Cards */}
-      <div className={cn("grid gap-3", gridColsClass)}>
+      <div className={cn("grid min-w-0 max-w-full gap-3", gridColsClass)}>
         {activeEntries.map(({ key, letter, fullWindow, call }) => {
           const meta = stanceVisualMeta(call.stance);
           const StanceIcon = meta.icon;
@@ -246,7 +531,7 @@ export function HorizonCard({
           return (
             <article
               key={key}
-              className="relative flex flex-col gap-2.5 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
+              className="relative flex min-w-0 max-w-full flex-col gap-2.5 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5"
             >
               {/* Semantic 2px top accent bar */}
               <span
@@ -257,9 +542,9 @@ export function HorizonCard({
 
               {/* Horizon label + directional icon */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs text-[var(--al-on-surface-muted)]">
+                <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--al-on-surface-muted)]">
                   <span
-                    className="inline-flex size-5 items-center justify-center rounded-md border font-mono text-[10px] font-bold"
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold"
                     style={{
                       backgroundColor: meta.bg,
                       color: meta.fg,
@@ -268,12 +553,12 @@ export function HorizonCard({
                   >
                     {letter}
                   </span>
-                  <span className="font-medium">{call.window || fullWindow}</span>
+                  <span className="truncate font-medium">{call.window || fullWindow}</span>
                 </div>
 
                 <span
                   aria-hidden="true"
-                  className="inline-flex size-6 items-center justify-center rounded-lg"
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
                   style={{ backgroundColor: meta.bg, color: meta.fg }}
                 >
                   <StanceIcon className="size-3.5" />
@@ -310,26 +595,54 @@ export function HorizonCard({
                 </p>
               ) : null}
 
-              {/* Styled Invalidated-if callout pill */}
+              {/* Styled Invalidated-if callout pill + per-horizon Ask Chat micro-button */}
               {cleanInvalidation ? (
                 <div
-                  className="mt-auto flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-relaxed"
+                  className="mt-auto flex min-w-0 max-w-full flex-col gap-2 rounded-lg border px-2.5 py-2 text-xs leading-relaxed"
                   style={{
                     borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
                     backgroundColor: "color-mix(in srgb, var(--al-red-bg) 42%, transparent)",
                   }}
                 >
-                  <ShieldAlert
-                    className="mt-0.5 size-3.5 shrink-0"
-                    style={{ color: "var(--al-bearish)" }}
-                    aria-hidden="true"
-                  />
-                  <p className="min-w-0 text-[var(--al-on-surface)]">
-                    <span className="font-bold" style={{ color: "var(--al-red-fg)" }}>
-                      Invalidated if{" "}
-                    </span>
-                    {cleanInvalidation}
-                  </p>
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert
+                      className="mt-0.5 size-3.5 shrink-0"
+                      style={{ color: "var(--al-bearish)" }}
+                      aria-hidden="true"
+                    />
+                    <p className="min-w-0 text-[var(--al-on-surface)]">
+                      <span className="font-bold" style={{ color: "var(--al-red-fg)" }}>
+                        Invalidated if{" "}
+                      </span>
+                      {cleanInvalidation}
+                    </p>
+                  </div>
+
+                  {cleanTicker ? (
+                    <div className="al-print-hide print:hidden flex flex-wrap items-center justify-end">
+                      <button
+                        type="button"
+                        data-testid={`horizon-ask-invalidation-${key}`}
+                        onClick={() => {
+                          playDeskSound("tick");
+                          openEvidenceChat({ ticker: cleanTicker });
+                        }}
+                        title={`Ask Evidence Chat about ${cleanTicker} ${fullWindow} invalidation`}
+                        className={cn(
+                          "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+                          "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
+                          "hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        )}
+                      >
+                        <MessageSquareText
+                          className="size-3 shrink-0 text-[var(--al-gold)]"
+                          aria-hidden="true"
+                        />
+                        <span>Ask Chat</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </article>
