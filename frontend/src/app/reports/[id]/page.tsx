@@ -1452,7 +1452,27 @@ function ReportPredPinButton({
   );
 }
 
+type DirectionalCallFilter = "all" | "BULLISH" | "BEARISH" | "NEUTRAL" | "in_book";
+
+const DIRECTIONAL_CALL_FILTER_PILL_BASE =
+  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55";
+
+const DIRECTIONAL_CALL_FILTER_PILL_ACTIVE =
+  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+
+const DIRECTIONAL_CALL_FILTER_PILL_INACTIVE =
+  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
+
+function normalizeCallDirection(raw: string | null | undefined): Signal {
+  const normalized = (raw ?? "NEUTRAL").trim().toUpperCase();
+  if (normalized === "BULLISH" || normalized === "BEARISH" || normalized === "NEUTRAL") {
+    return normalized;
+  }
+  return "NEUTRAL";
+}
+
 function DirectionalCallsTable({
+  reportId,
   predictions,
   parsedSignals,
   pricesByTicker,
@@ -1462,8 +1482,10 @@ function DirectionalCallsTable({
   activeLens,
   onCitationClick,
   pinnedTickerSet,
+  ownedTickerSet,
   onTogglePin,
 }: {
+  reportId: number;
   predictions: Prediction[];
   parsedSignals: ReturnType<typeof extractSignals>;
   pricesByTicker: Map<string, number>;
@@ -1473,11 +1495,167 @@ function DirectionalCallsTable({
   activeLens: ProvenanceCategory;
   onCitationClick: (label: string) => void;
   pinnedTickerSet: ReadonlySet<string>;
+  ownedTickerSet: ReadonlySet<string>;
   onTogglePin: (ticker: string) => void;
 }) {
+  const [selectedFilterState, setSelectedFilterState] = useState<{
+    reportId: number;
+    filter: DirectionalCallFilter;
+  }>({ reportId, filter: "all" });
+
   const hasPredictions = predictions.length > 0;
   const callCount = hasPredictions ? predictions.length : parsedSignals.length;
+
+  const {
+    bullishCount,
+    bearishCount,
+    neutralCount,
+    inBookCount,
+    distinctStanceCount,
+  } = useMemo(() => {
+    let bullish = 0;
+    let bearish = 0;
+    let neutral = 0;
+    let inBook = 0;
+
+    if (hasPredictions) {
+      for (const prediction of predictions) {
+        const direction = normalizeCallDirection(prediction.ai_direction);
+        if (direction === "BULLISH") bullish += 1;
+        else if (direction === "BEARISH") bearish += 1;
+        else neutral += 1;
+
+        const canonical = canonicalizeReportTicker(prediction.ticker);
+        if (canonical && ownedTickerSet.has(canonical)) {
+          inBook += 1;
+        }
+      }
+    } else {
+      for (const signal of parsedSignals) {
+        const direction = normalizeCallDirection(signal.direction);
+        if (direction === "BULLISH") bullish += 1;
+        else if (direction === "BEARISH") bearish += 1;
+        else neutral += 1;
+
+        const canonical = canonicalizeReportTicker(signal.ticker);
+        if (canonical && ownedTickerSet.has(canonical)) {
+          inBook += 1;
+        }
+      }
+    }
+
+    const distinctStances = [bullish, bearish, neutral].filter(
+      (n) => n > 0,
+    ).length;
+
+    return {
+      bullishCount: bullish,
+      bearishCount: bearish,
+      neutralCount: neutral,
+      inBookCount: inBook,
+      distinctStanceCount: distinctStances,
+    };
+  }, [hasPredictions, ownedTickerSet, parsedSignals, predictions]);
+
+  const showFilterBar =
+    callCount >= 2 && (distinctStanceCount >= 2 || inBookCount > 0);
+
+  const selectedFilter: DirectionalCallFilter =
+    selectedFilterState.reportId === reportId
+      ? selectedFilterState.filter
+      : "all";
+
+  const bucketCounts: Record<DirectionalCallFilter, number> = {
+    all: callCount,
+    BULLISH: bullishCount,
+    BEARISH: bearishCount,
+    NEUTRAL: neutralCount,
+    in_book: inBookCount,
+  };
+
+  const effectiveFilter: DirectionalCallFilter =
+    showFilterBar &&
+    selectedFilter !== "all" &&
+    bucketCounts[selectedFilter] > 0
+      ? selectedFilter
+      : "all";
+
+  const visiblePredictions = useMemo(() => {
+    if (!hasPredictions) return [];
+    if (effectiveFilter === "all") return predictions;
+    return predictions.filter((prediction) => {
+      if (effectiveFilter === "in_book") {
+        const canonical = canonicalizeReportTicker(prediction.ticker);
+        return Boolean(canonical && ownedTickerSet.has(canonical));
+      }
+      return normalizeCallDirection(prediction.ai_direction) === effectiveFilter;
+    });
+  }, [effectiveFilter, hasPredictions, ownedTickerSet, predictions]);
+
+  const visibleParsedSignals = useMemo(() => {
+    if (hasPredictions) return [];
+    if (effectiveFilter === "all") return parsedSignals;
+    return parsedSignals.filter((signal) => {
+      if (effectiveFilter === "in_book") {
+        const canonical = canonicalizeReportTicker(signal.ticker);
+        return Boolean(canonical && ownedTickerSet.has(canonical));
+      }
+      return normalizeCallDirection(signal.direction) === effectiveFilter;
+    });
+  }, [effectiveFilter, hasPredictions, ownedTickerSet, parsedSignals]);
+
   if (callCount === 0) return null;
+
+  const visibleCount = hasPredictions
+    ? visiblePredictions.length
+    : visibleParsedSignals.length;
+
+  const filterOptions: Array<{
+    id: DirectionalCallFilter;
+    testId: string;
+    label: string;
+    isInBookOption?: boolean;
+  }> = [
+    {
+      id: "all",
+      testId: "report-calls-filter-all",
+      label: `All (${callCount})`,
+    },
+  ];
+  if (bullishCount > 0) {
+    filterOptions.push({
+      id: "BULLISH",
+      testId: "report-calls-filter-bullish",
+      label: `Bullish (${bullishCount})`,
+    });
+  }
+  if (bearishCount > 0) {
+    filterOptions.push({
+      id: "BEARISH",
+      testId: "report-calls-filter-bearish",
+      label: `Bearish (${bearishCount})`,
+    });
+  }
+  if (neutralCount > 0) {
+    filterOptions.push({
+      id: "NEUTRAL",
+      testId: "report-calls-filter-neutral",
+      label: `Neutral (${neutralCount})`,
+    });
+  }
+  if (inBookCount > 0) {
+    filterOptions.push({
+      id: "in_book",
+      testId: "report-calls-filter-in-book",
+      label: `In Book (${inBookCount})`,
+      isInBookOption: true,
+    });
+  }
+
+  function handleSelectFilter(nextFilter: DirectionalCallFilter) {
+    setSelectedFilterState({ reportId, filter: nextFilter });
+    playDeskSound("tick");
+  }
 
   return (
     <section
@@ -1497,10 +1675,54 @@ function DirectionalCallsTable({
             One-Week Directional Calls
           </h2>
         </div>
-        <Pill variant="gray" className="normal-case tabular-nums">
-          {callCount} {callCount === 1 ? "call" : "calls"}
+        <Pill
+          data-testid="report-calls-count-pill"
+          variant="gray"
+          className="normal-case tabular-nums"
+        >
+          {effectiveFilter === "all"
+            ? `${callCount} ${callCount === 1 ? "call" : "calls"}`
+            : `Showing ${visibleCount} of ${callCount} calls`}
         </Pill>
       </div>
+
+      {showFilterBar ? (
+        <div
+          data-testid="report-calls-filter-bar"
+          role="group"
+          aria-label="Filter directional calls"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-b px-4 py-2.5 sm:px-5"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-surface)",
+          }}
+        >
+          {filterOptions.map((option) => {
+            const isActive = effectiveFilter === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                data-testid={option.testId}
+                aria-pressed={isActive}
+                data-active={isActive ? "true" : "false"}
+                onClick={() => handleSelectFilter(option.id)}
+                className={cn(
+                  DIRECTIONAL_CALL_FILTER_PILL_BASE,
+                  isActive
+                    ? DIRECTIONAL_CALL_FILTER_PILL_ACTIVE
+                    : DIRECTIONAL_CALL_FILTER_PILL_INACTIVE,
+                )}
+              >
+                {option.isInBookOption ? (
+                  <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+                ) : null}
+                <span>{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="max-w-full overflow-x-auto">
         {hasPredictions ? (
@@ -1522,8 +1744,8 @@ function DirectionalCallsTable({
               </tr>
             </thead>
             <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
-              {predictions.map((prediction) => {
-                const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
+              {visiblePredictions.map((prediction) => {
+                const direction = normalizeCallDirection(prediction.ai_direction);
                 const variant = SIGNAL_VARIANT[direction] ?? "gray";
                 const isHkd = isHkReport || prediction.ticker.toUpperCase().endsWith(".HK");
                 const result =
@@ -1537,6 +1759,9 @@ function DirectionalCallsTable({
                 const canonicalTicker = canonicalizeReportTicker(prediction.ticker);
                 const isPinned = Boolean(
                   canonicalTicker && pinnedTickerSet.has(canonicalTicker),
+                );
+                const isInBook = Boolean(
+                  canonicalTicker && ownedTickerSet.has(canonicalTicker),
                 );
                 const encodedTicker = encodeURIComponent(prediction.ticker);
                 const deskHref = `/tickers?ticker=${encodedTicker}`;
@@ -1558,16 +1783,27 @@ function DirectionalCallsTable({
                   >
                     <td className="whitespace-nowrap px-4 py-3">
                       <div className="flex flex-col items-start gap-1.5">
-                        <Link
-                          href={targetHref}
-                          className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                        >
-                          <span>{prediction.ticker}</span>
-                          <ArrowUpRight
-                            className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] print:hidden"
-                            aria-hidden
-                          />
-                        </Link>
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                          <Link
+                            href={targetHref}
+                            className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            <span>{prediction.ticker}</span>
+                            <ArrowUpRight
+                              className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] print:hidden"
+                              aria-hidden
+                            />
+                          </Link>
+                          {isInBook ? (
+                            <span
+                              data-testid={`report-call-in-book-${canonicalTicker}`}
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            >
+                              <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+                              <span>In Book</span>
+                            </span>
+                          ) : null}
+                        </div>
                         <div
                           data-testid={`directional-call-actions-${prediction.ticker}`}
                           className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1 print:hidden"
@@ -1695,12 +1931,16 @@ function DirectionalCallsTable({
               </tr>
             </thead>
             <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
-              {parsedSignals.map((signal) => {
+              {visibleParsedSignals.map((signal) => {
+                const direction = normalizeCallDirection(signal.direction);
                 const isHkd = isHkReport || signal.ticker.toUpperCase().endsWith(".HK");
                 const normalizedTicker = signal.ticker.trim().toUpperCase();
                 const canonicalTicker = canonicalizeReportTicker(signal.ticker);
                 const isPinned = Boolean(
                   canonicalTicker && pinnedTickerSet.has(canonicalTicker),
+                );
+                const isInBook = Boolean(
+                  canonicalTicker && ownedTickerSet.has(canonicalTicker),
                 );
                 const spot = pricesByTicker.get(normalizedTicker) ?? null;
                 const encodedTicker = encodeURIComponent(signal.ticker);
@@ -1719,16 +1959,27 @@ function DirectionalCallsTable({
                   >
                     <td className="whitespace-nowrap px-4 py-3">
                       <div className="flex flex-col items-start gap-1.5">
-                        <Link
-                          href={targetHref}
-                          className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                        >
-                          <span>{signal.ticker}</span>
-                          <ArrowUpRight
-                            className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] group-hover:text-[var(--al-gold)] print:hidden"
-                            aria-hidden
-                          />
-                        </Link>
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                          <Link
+                            href={targetHref}
+                            className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            <span>{signal.ticker}</span>
+                            <ArrowUpRight
+                              className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] group-hover:text-[var(--al-gold)] print:hidden"
+                              aria-hidden
+                            />
+                          </Link>
+                          {isInBook ? (
+                            <span
+                              data-testid={`report-call-in-book-${canonicalTicker}`}
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            >
+                              <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+                              <span>In Book</span>
+                            </span>
+                          ) : null}
+                        </div>
                         <div
                           data-testid={`directional-call-actions-${signal.ticker}`}
                           className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1 print:hidden"
@@ -1760,8 +2011,8 @@ function DirectionalCallsTable({
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
-                      <Pill variant={SIGNAL_VARIANT[signal.direction]}>
-                        {signal.direction.toLowerCase()}
+                      <Pill variant={SIGNAL_VARIANT[direction]}>
+                        {direction.toLowerCase()}
                       </Pill>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 font-mono tabular-nums text-[var(--al-on-surface)]">
@@ -2457,6 +2708,16 @@ export default function ReportDetailPage() {
     }
     return ordered;
   }, [parsed.parsedSignals, report?.predictions]);
+
+  const ownedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const holding of portfolio.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const canonical = canonicalizeReportTicker(holding.ticker);
+      if (canonical) set.add(canonical);
+    }
+    return set;
+  }, [portfolio.holdings]);
 
   const ownedMatches = useMemo(() => {
     if (mentionedReportTickers.length === 0 || portfolio.holdings.length === 0) {
@@ -3192,6 +3453,7 @@ export default function ReportDetailPage() {
 
       {/* Directional Calls & Ticker Highlights (Tabular Valuation & Outcome Distribution Style) */}
       <DirectionalCallsTable
+        reportId={report.id}
         predictions={predictions}
         parsedSignals={parsed.parsedSignals}
         pricesByTicker={pricesByTicker}
@@ -3201,6 +3463,7 @@ export default function ReportDetailPage() {
         activeLens={effectiveLens}
         onCitationClick={handleCitationClick}
         pinnedTickerSet={pinnedTickerSet}
+        ownedTickerSet={ownedTickerSet}
         onTogglePin={handleTogglePin}
       />
 

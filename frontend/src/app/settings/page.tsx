@@ -500,6 +500,23 @@ function formatBoardEstimateUsd(value: number): string {
   return formatCostUsd(Math.max(0, value));
 }
 
+type MonthlyBoardsPace = 10 | 30 | 60 | 150;
+
+const MONTHLY_BOARDS_PACES: readonly MonthlyBoardsPace[] = [10, 30, 60, 150] as const;
+
+function formatMonthlyEstimateUsd(value: number): string {
+  const safe = Number.isFinite(value) ? Math.max(0, value) : 0;
+  if (safe === 0) return "$0.00";
+  if (safe < 0.01) return `$${safe.toFixed(4)}`;
+  if (safe >= 1000) {
+    return `$${safe.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  return `$${safe.toFixed(2)}`;
+}
+
 interface DeskDiagnosticsInput {
   isCustomRouting: boolean;
   host: string;
@@ -640,6 +657,7 @@ export default function SettingsPage() {
   }, [savedRaw]);
 
   const [draft, setDraft] = useState<LlmCreds | null>(null);
+  const [monthlyBoardsPace, setMonthlyBoardsPace] = useState<MonthlyBoardsPace>(30);
   const [showKey, setShowKey] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -841,6 +859,11 @@ export default function SettingsPage() {
   function handleVerifyConfiguration() {
     playDeskSound("tick");
     setReadiness(evaluateConfiguration(creds));
+  }
+
+  function handleSelectMonthlyPace(pace: MonthlyBoardsPace) {
+    playDeskSound("tick");
+    setMonthlyBoardsPace(pace);
   }
 
   function handleSave() {
@@ -1502,6 +1525,92 @@ export default function SettingsPage() {
                 >
                   {liveCostEstimate.badgeLabel}
                 </Pill>
+              )}
+            </div>
+          </div>
+
+          <div
+            data-testid="settings-monthly-pace-strip"
+            className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2.5 dark:bg-[#161e2e]"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                Est. monthly pace
+              </span>
+              <div
+                role="group"
+                aria-label="Monthly board run pace"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                {MONTHLY_BOARDS_PACES.map((pace) => {
+                  const isSelected = monthlyBoardsPace === pace;
+                  return (
+                    <button
+                      key={pace}
+                      type="button"
+                      data-testid={`settings-pace-${pace}`}
+                      data-active={isSelected ? "true" : "false"}
+                      aria-pressed={isSelected}
+                      onClick={() => handleSelectMonthlyPace(pace)}
+                      className={
+                        isSelected
+                          ? "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 tabular-nums transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
+                      }
+                    >
+                      {pace}/mo
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              data-testid="settings-monthly-cost-readout"
+              className="flex min-w-0 max-w-full flex-col items-start gap-1 sm:items-end"
+            >
+              {liveCostEstimate.kind === "local" ? (
+                <>
+                  <Pill variant="green" className="normal-case tabular-nums font-bold">
+                    $0.00 / mo · Local
+                  </Pill>
+                  <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    {monthlyBoardsPace} boards/mo · zero cloud API spend
+                  </span>
+                </>
+              ) : liveCostEstimate.kind === "priced" && liveCostEstimate.costUsd !== null ? (
+                <>
+                  <Pill variant="gold" className="normal-case tabular-nums font-bold">
+                    ~
+                    <AnimatedNumber
+                      value={liveCostEstimate.costUsd * monthlyBoardsPace}
+                      format={formatMonthlyEstimateUsd}
+                      testId="settings-monthly-cost-odometer"
+                    />
+                    {" / mo"}
+                  </Pill>
+                  <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    {monthlyBoardsPace} boards/mo · est. cloud API spend
+                  </span>
+                </>
+              ) : liveCostEstimate.kind === "managed" ? (
+                <>
+                  <Pill variant="green" className="normal-case tabular-nums font-bold">
+                    Server quota · {monthlyBoardsPace} boards/mo
+                  </Pill>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Managed platform routing
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Pill variant="amber" className="normal-case tabular-nums font-bold">
+                    Custom pricing · {monthlyBoardsPace} boards/mo
+                  </Pill>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Billed at your provider&apos;s rate
+                  </span>
+                </>
               )}
             </div>
           </div>

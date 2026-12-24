@@ -55,6 +55,7 @@ import {
 
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { extractThesis, splitNamedSections, type NamedSection } from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
@@ -125,6 +126,7 @@ import {
   readPulseTradeSizerPrefs,
 } from "@/components/InstantThesisPulseModal";
 import { NOISY_SUPPLY_CHAIN_ENTITIES } from "@/components/SignalCard";
+import { canonicalizeInspectTicker } from "@/components/SignalQuickInspectDrawer";
 import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
 import {
   ConvictionPips,
@@ -2485,6 +2487,7 @@ export default function SignalDetailPage() {
   const journalEntries = useTradeJournal();
   const portfolioState = usePortfolioState();
   const pinnedTickers = usePinnedTickers();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
 
   useEffect(() => {
     return () => {
@@ -2672,6 +2675,24 @@ export default function SignalDetailPage() {
   const isPinned = Boolean(
     normalizedTicker && pinnedTickers.includes(normalizedTicker),
   );
+
+  const reviewedTargetTicker = useMemo(
+    () => canonicalizeInspectTicker(card?.ticker ?? ""),
+    [card?.ticker],
+  );
+
+  const matchingReviewedKeys = useMemo(() => {
+    if (!reviewedTargetTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalizeInspectTicker(raw) === reviewedTargetTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, reviewedTargetTicker]);
+
+  const isReviewedToday = matchingReviewedKeys.length > 0;
 
   const executionLevels = useMemo(() => {
     if (!card || !normalizedTicker) return null;
@@ -3072,6 +3093,19 @@ export default function SignalDetailPage() {
     playDeskSound("tick");
   }
 
+  function handleToggleReviewed() {
+    if (!reviewedTargetTicker) return;
+    if (isReviewedToday) {
+      for (const key of matchingReviewedKeys) {
+        toggleReviewed(key);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    toggleReviewed(reviewedTargetTicker);
+    playDeskSound("complete");
+  }
+
   function handleOpenBuyCheck() {
     if (!card || !hasBuyCheckSpot) return;
     playDeskSound("tick");
@@ -3299,6 +3333,40 @@ export default function SignalDetailPage() {
                   aria-hidden="true"
                 />
                 <span>{isPinned ? "Pinned" : "Pin"}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="signal-detail-reviewed-btn"
+                aria-pressed={isReviewedToday}
+                data-reviewed={isReviewedToday ? "true" : "false"}
+                disabled={!reviewedTargetTicker}
+                onClick={handleToggleReviewed}
+                title={
+                  isReviewedToday
+                    ? `${reviewedTargetTicker} marked reviewed today (HKT) — click to unmark`
+                    : reviewedTargetTicker
+                      ? `Mark ${reviewedTargetTicker} reviewed in today's HKT triage`
+                      : "Mark reviewed"
+                }
+                className={cn(
+                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 print:hidden",
+                  isReviewedToday
+                    ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                {isReviewedToday ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Reviewed</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Mark Reviewed</span>
+                  </>
+                )}
               </button>
 
               {hasBuyCheckSpot ? (
