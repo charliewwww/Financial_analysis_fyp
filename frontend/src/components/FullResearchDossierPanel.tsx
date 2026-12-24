@@ -23,12 +23,15 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
+  MessageSquareText,
   NotebookPen,
   Printer,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Star,
+  X,
 } from "lucide-react";
 
 import * as api from "@/lib/api";
@@ -53,7 +56,10 @@ import { ReadingProgressBar } from "@/components/ReadingProgressBar";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { openEvidenceChat } from "@/lib/chat-events";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import { roundToHkexTick } from "@/lib/hkex-ticks";
 import { upsertSingleLevelAlert } from "@/lib/level-alerts-store";
@@ -270,6 +276,109 @@ export interface DossierSectionTocItem {
   shortTitle: string;
   label: string;
   title: string;
+}
+
+export interface DossierSearchableSection {
+  id: string;
+  title: string;
+  content?: string | null;
+  summary?: string | null;
+  markdown?: string | null;
+  key_takeaway?: string | null;
+  metrics?: ReadonlyArray<Pick<DossierMetricItem, "label" | "value" | "sub">>;
+  tables?: ReadonlyArray<Pick<DossierTable, "title" | "columns" | "rows">>;
+  bullets?: ReadonlyArray<Pick<DossierBulletItem, "lead" | "detail">>;
+  columns?: ReadonlyArray<Pick<DossierColumnCard, "title" | "items">>;
+}
+
+function buildDossierSectionSearchHaystack(
+  section: DossierSearchableSection,
+): string {
+  const parts: string[] = [];
+  if (typeof section.title === "string" && section.title) {
+    parts.push(section.title);
+  }
+  if (typeof section.content === "string" && section.content) {
+    parts.push(section.content);
+  }
+  if (typeof section.summary === "string" && section.summary) {
+    parts.push(section.summary);
+  }
+  if (typeof section.markdown === "string" && section.markdown) {
+    parts.push(section.markdown);
+  }
+  if (typeof section.key_takeaway === "string" && section.key_takeaway) {
+    parts.push(section.key_takeaway);
+  }
+  if (Array.isArray(section.metrics)) {
+    for (const metric of section.metrics) {
+      if (metric.label) parts.push(metric.label);
+      if (metric.value) parts.push(metric.value);
+      if (metric.sub) parts.push(metric.sub);
+    }
+  }
+  if (Array.isArray(section.tables)) {
+    for (const table of section.tables) {
+      if (table.title) parts.push(table.title);
+      if (Array.isArray(table.columns)) {
+        for (const col of table.columns) {
+          if (col) parts.push(col);
+        }
+      }
+      if (Array.isArray(table.rows)) {
+        for (const row of table.rows) {
+          if (!Array.isArray(row)) continue;
+          for (const cell of row) {
+            if (cell) parts.push(cell);
+          }
+        }
+      }
+    }
+  }
+  if (Array.isArray(section.bullets)) {
+    for (const bullet of section.bullets) {
+      if (bullet.lead) parts.push(bullet.lead);
+      if (bullet.detail) parts.push(bullet.detail);
+    }
+  }
+  if (Array.isArray(section.columns)) {
+    for (const col of section.columns) {
+      if (col.title) parts.push(col.title);
+      if (Array.isArray(col.items)) {
+        for (const item of col.items) {
+          if (item) parts.push(item);
+        }
+      }
+    }
+  }
+  return parts.join(" ").toLowerCase();
+}
+
+/**
+ * Pure, non-mutating multi-token keyword filter over dossier sections.
+ * When `query.trim()` is empty, returns a shallow copy of `sections`.
+ * Otherwise every whitespace-separated token must appear case-insensitively
+ * across `section.title` and `section.content` (plus structured dossier fields
+ * when filtering persisted `DossierSection` records).
+ */
+export function filterDossierSections<T extends DossierSearchableSection>(
+  sections: readonly T[],
+  query: string,
+): T[] {
+  if (!Array.isArray(sections) || sections.length === 0) return [];
+  const trimmed = typeof query === "string" ? query.trim() : "";
+  if (!trimmed) return [...sections];
+
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return [...sections];
+
+  return sections.filter((section) => {
+    const haystack = buildDossierSectionSearchHaystack(section);
+    return tokens.every((token) => haystack.includes(token));
+  });
 }
 
 export function estimateDossierReadMinutes(
@@ -2122,6 +2231,85 @@ export function buildAuditClaimsMarkdown(
   return lines.join("\n");
 }
 
+function cleanSingleLineClaimField(
+  raw: string | null | undefined,
+  fallback = "—",
+): string {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = cleanDossierProse(raw)
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || fallback;
+}
+
+/**
+ * Builds a crisp single-line Evidence Chat challenge prompt naming the
+ * normalized ticker, audited claim, claimed value, observed value, and source.
+ */
+export function buildClaimChallengePrompt(
+  ticker: string,
+  claim: Pick<
+    DossierAuditClaim,
+    "claim" | "claimed_value" | "observed_value" | "source"
+  >,
+): string {
+  const symbol = normalizeTicker(ticker) || "TICKER";
+  const claimLabel = cleanSingleLineClaimField(claim.claim, "audited claim");
+  const claimedVal = cleanSingleLineClaimField(claim.claimed_value);
+  const observedVal = cleanSingleLineClaimField(claim.observed_value);
+  const sourceLabel = cleanSingleLineClaimField(claim.source, "stage-1 telemetry");
+
+  return `Verify and challenge this ${symbol} audited dossier claim: ${claimLabel} — claimed ${claimedVal} vs observed ${observedVal} (source: ${sourceLabel}). Explain any discrepancy and verify against primary filings or latest market telemetry.`;
+}
+
+/**
+ * Builds a single-line Evidence Chat audit prompt for a set of dossier claims.
+ * Focuses exclusively on non-VERIFIED warning claims when any exist (delegating
+ * to `buildClaimChallengePrompt` for a single warning), or cross-checks verified
+ * claims when all claims pass. Returns `""` when `claims` is empty.
+ */
+export function buildAuditClaimsAskPrompt(
+  ticker: string,
+  claims: readonly DossierAuditClaim[],
+): string {
+  if (!Array.isArray(claims) || claims.length === 0) return "";
+
+  const symbol = normalizeTicker(ticker) || "TICKER";
+  const warningClaims = filterAuditClaims(claims, "warning");
+  const targetClaims = warningClaims.length > 0 ? warningClaims : [...claims];
+
+  if (warningClaims.length === 1) {
+    return buildClaimChallengePrompt(symbol, warningClaims[0]);
+  }
+
+  const maxInline = 5;
+  const shown = targetClaims.slice(0, maxInline);
+  const remaining = targetClaims.length - shown.length;
+
+  const formattedItems = shown.map((item) => {
+    const claimLabel = cleanSingleLineClaimField(item.claim, "audited claim");
+    const claimedVal = cleanSingleLineClaimField(item.claimed_value);
+    const observedVal = cleanSingleLineClaimField(item.observed_value);
+    const sourceLabel = cleanSingleLineClaimField(
+      item.source,
+      "stage-1 telemetry",
+    );
+    return `${claimLabel} (claimed ${claimedVal} vs observed ${observedVal}; source: ${sourceLabel})`;
+  });
+
+  const overflowSuffix = remaining > 0 ? `; plus ${remaining} more` : "";
+
+  if (warningClaims.length > 0) {
+    return `Audit and reconcile ${warningClaims.length} flagged dossier claims for ${symbol}: ${formattedItems.join("; ")}${overflowSuffix}. Explain each discrepancy and verify against primary filings or latest market telemetry.`;
+  }
+
+  if (targetClaims.length === 1) {
+    return `Cross-check this verified ${symbol} dossier claim: ${formattedItems[0]}. Confirm alignment with primary filings and flag any stale telemetry or edge-case caveats.`;
+  }
+
+  return `Cross-check ${targetClaims.length} verified dossier claims for ${symbol}: ${formattedItems.join("; ")}${overflowSuffix}. Confirm alignment with primary filings and flag any stale telemetry or edge-case caveats.`;
+}
+
 function ClaimVerificationTable({
   ticker,
   claims,
@@ -2185,6 +2373,29 @@ function ClaimVerificationTable({
     },
     [effectiveFilter, symbol],
   );
+
+  const askClaimsPrompt = useMemo(() => {
+    if (claims.length === 0) return "";
+    if (warningCount > 0) {
+      return buildAuditClaimsAskPrompt(symbol, claims);
+    }
+    return buildAuditClaimsAskPrompt(symbol, visibleClaims);
+  }, [claims, symbol, visibleClaims, warningCount]);
+
+  const askClaimsLabel =
+    warningCount > 0
+      ? `Ask Chat (${warningCount} ${warningCount === 1 ? "Warning" : "Warnings"})`
+      : "Ask Chat on Claims";
+
+  const handleAskClaimsChat = useCallback(() => {
+    if (!askClaimsPrompt) return;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: symbol,
+      prompt: askClaimsPrompt,
+    };
+    openEvidenceChat(detail);
+    playDeskSound("tick");
+  }, [askClaimsPrompt, symbol]);
 
   const handleCopyClaims = useCallback(async () => {
     if (visibleClaims.length === 0) return;
@@ -2268,6 +2479,36 @@ function ClaimVerificationTable({
             <CheckCircle2 className="size-3.5" aria-hidden />
             {verifiedCount}/{claims.length} verified
           </span>
+          <button
+            type="button"
+            data-testid="dossier-ask-claims-btn"
+            data-warning-count={warningCount}
+            disabled={!askClaimsPrompt}
+            onClick={handleAskClaimsChat}
+            className={cn(
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              !askClaimsPrompt
+                ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-50"
+                : warningCount > 0
+                  ? "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+            )}
+            title={
+              askClaimsPrompt ||
+              `No audited claims available to inspect in Evidence Chat for ${symbol}`
+            }
+          >
+            <MessageSquareText
+              className="size-3 shrink-0"
+              style={
+                warningCount > 0 && askClaimsPrompt
+                  ? undefined
+                  : { color: "var(--al-gold)" }
+              }
+              aria-hidden="true"
+            />
+            <span>{askClaimsLabel}</span>
+          </button>
           <button
             type="button"
             data-testid="dossier-copy-claims-btn"
@@ -2795,6 +3036,10 @@ export function FullResearchDossierPanel({
   const [activeTab, setActiveTab] = useState<DossierTab>("report");
   const [activeSectionId, setActiveSectionId] = useState<string>("executive-summary");
   const [focusWidth, setFocusWidth] = useState(false);
+  const [sectionSearchState, setSectionSearchState] = useState<{
+    scope: string;
+    value: string;
+  }>({ scope: symbol, value: "" });
   const [collapsedSectionMap, setCollapsedSectionMap] = useState<
     Record<string, boolean>
   >({});
@@ -2905,6 +3150,36 @@ export function FullResearchDossierPanel({
         : [],
     [dossier],
   );
+  const sectionQuery =
+    sectionSearchState.scope === symbol ? sectionSearchState.value : "";
+  const effectiveSectionQuery = sectionQuery.trim();
+  const hasActiveSectionQuery = effectiveSectionQuery.length > 0;
+
+  const indexedSections = useMemo(
+    () =>
+      dossier
+        ? dossier.sections.map((section, originalIndex) => ({
+            section,
+            originalIndex,
+          }))
+        : [],
+    [dossier],
+  );
+
+  const visibleSections = useMemo(() => {
+    if (!dossier) return [];
+    if (!hasActiveSectionQuery) return indexedSections;
+    const matched = new Set(
+      filterDossierSections(dossier.sections, effectiveSectionQuery),
+    );
+    return indexedSections.filter((entry) => matched.has(entry.section));
+  }, [dossier, effectiveSectionQuery, hasActiveSectionQuery, indexedSections]);
+
+  const handleClearSectionSearch = useCallback(() => {
+    playDeskSound("tick");
+    setSectionSearchState({ scope: symbol, value: "" });
+  }, [symbol]);
+
   const allCollapsed = useMemo(
     () =>
       sectionKeys.length > 0 &&
@@ -2985,6 +3260,11 @@ export function FullResearchDossierPanel({
     (sectionId: string) => {
       playDeskSound("tick");
       setActiveSectionId(sectionId);
+      setSectionSearchState((prev) =>
+        prev.scope === symbol && prev.value === ""
+          ? prev
+          : { scope: symbol, value: "" },
+      );
       setCollapsedSectionMap((prev) => {
         const scopedKey = `${symbol}:${sectionId}`;
         if (!prev[scopedKey]) return prev;
@@ -3885,6 +4165,66 @@ export function FullResearchDossierPanel({
             onCopyScenarios={() => void handleCopyScenarios()}
           />
 
+          {/* Dossier Section Keyword Search Bar (shown when >= 2 sections) */}
+          {dossier.sections.length >= 2 ? (
+            <div
+              data-testid="dossier-section-search-bar"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="relative w-full min-w-0 max-w-full sm:w-72">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  data-testid="dossier-section-search-input"
+                  aria-label="Search dossier sections"
+                  value={sectionQuery}
+                  onChange={(event) =>
+                    setSectionSearchState({
+                      scope: symbol,
+                      value: event.target.value,
+                    })
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && sectionQuery.length > 0) {
+                      event.preventDefault();
+                      handleClearSectionSearch();
+                    }
+                  }}
+                  placeholder="Search dossier sections (e.g. margin, risk, SMA50)…"
+                  className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1.5 pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35"
+                />
+                {sectionQuery.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="dossier-section-search-clear"
+                    aria-label="Clear dossier section search"
+                    onClick={handleClearSectionSearch}
+                    className="absolute right-2 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-gray-bg)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+              <span
+                data-testid="dossier-section-search-count"
+                data-active={hasActiveSectionQuery ? "true" : "false"}
+                className={cn(
+                  "inline-flex w-fit max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors",
+                  hasActiveSectionQuery
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                )}
+              >
+                {hasActiveSectionQuery
+                  ? `Matching ${visibleSections.length} of ${dossier.sections.length} sections`
+                  : `${dossier.sections.length} sections`}
+              </span>
+            </div>
+          ) : null}
+
           {/* 6 Long-Form Institutional Sections */}
           <div
             data-testid="dossier-sections-container"
@@ -3893,16 +4233,43 @@ export function FullResearchDossierPanel({
               focusWidth ? "mx-auto max-w-3xl" : "max-w-none",
             )}
           >
-            {dossier.sections.map((section, idx) => {
+            {hasActiveSectionQuery && visibleSections.length === 0 ? (
+              <div
+                data-testid="dossier-section-search-empty"
+                className="al-print-hide print:hidden flex flex-col items-center justify-center gap-3 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-5 py-8 text-center"
+              >
+                <p className="text-sm font-semibold text-foreground">
+                  No dossier sections match &ldquo;{effectiveSectionQuery}&rdquo;
+                </p>
+                <p
+                  className="max-w-md text-xs leading-5"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Try a broader keyword like margin, risk, SMA50, or valuation, or reset the filter to restore all {dossier.sections.length} sections.
+                </p>
+                <button
+                  type="button"
+                  data-testid="dossier-section-search-reset-btn"
+                  onClick={handleClearSectionSearch}
+                  className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  <X className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Clear Search</span>
+                </button>
+              </div>
+            ) : (
+              visibleSections.map(({ section, originalIndex }) => {
               const isTechnicalSection =
                 section.id === "technical-geometry" ||
                 section.id.toLowerCase().includes("technical") ||
                 section.title.toLowerCase().includes("technical");
-              const sectionKey = section.id || String(idx);
+              const sectionKey = section.id || String(originalIndex);
               const scopedSectionKey = `${dossier.ticker}:${sectionKey}`;
               const isSectionCopied = copiedSectionKey === scopedSectionKey;
-              const isCollapsed = Boolean(collapsedSectionMap[`${symbol}:${sectionKey}`]);
-              const sectionNumber = String(idx + 1).padStart(2, "0");
+              const isCollapsed =
+                !hasActiveSectionQuery &&
+                Boolean(collapsedSectionMap[`${symbol}:${sectionKey}`]);
+              const sectionNumber = String(originalIndex + 1).padStart(2, "0");
               return (
                 <article
                   key={sectionKey}
@@ -3967,7 +4334,7 @@ export function FullResearchDossierPanel({
                       <button
                         type="button"
                         data-testid={`dossier-copy-section-${sectionKey}`}
-                        onClick={() => void handleCopySection(section, idx)}
+                        onClick={() => void handleCopySection(section, originalIndex)}
                         className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] print:hidden"
                         style={
                           isSectionCopied
@@ -4015,7 +4382,8 @@ export function FullResearchDossierPanel({
                   </div>
                 </article>
               );
-            })}
+            })
+            )}
           </div>
         </div>
       ) : null}

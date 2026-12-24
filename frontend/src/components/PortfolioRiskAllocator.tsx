@@ -25,6 +25,7 @@ import {
   LoaderCircle,
   NotebookPen,
   Receipt,
+  Search,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -1639,10 +1640,13 @@ export function computePortfolioAllocation(
 }
 
 export type AllocatorTableSortMode = "default" | "notional" | "risk" | "alpha";
+export type AllocatorTableSideFilter = "all" | "long" | "short";
 
 export interface FilterAndSortAllocatorRowsOptions {
   sizedOnly?: boolean;
   sortBy?: AllocatorTableSortMode;
+  side?: AllocatorTableSideFilter;
+  query?: string;
 }
 
 const ALLOCATOR_TABLE_SORT_OPTIONS: ReadonlyArray<{
@@ -1655,22 +1659,77 @@ const ALLOCATOR_TABLE_SORT_OPTIONS: ReadonlyArray<{
   { mode: "alpha", label: "A–Z" },
 ];
 
+const ALLOCATOR_SIDE_FILTER_OPTIONS: ReadonlyArray<{
+  side: AllocatorTableSideFilter;
+  label: string;
+}> = [
+  { side: "all", label: "All" },
+  { side: "long", label: "Long" },
+  { side: "short", label: "Short" },
+];
+
 function safeFiniteMetric(value: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
+function normalizeAllocatorHkexQuery(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const match = /^(?:HKEX:)?0*([1-9]\d{0,4})(?:\.HK)?$/.exec(cleaned);
+  if (!match) return null;
+  const digits = match[1];
+  const padded = digits.length <= 4 ? digits.padStart(4, "0") : digits;
+  return `${padded}.HK`;
+}
+
+function canonicalizeHkexTickerForSearch(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  const match = /^0*([1-9]\d{0,4})\.HK$/.exec(cleaned);
+  if (!match) return null;
+  const digits = match[1];
+  const padded = digits.length <= 4 ? digits.padStart(4, "0") : digits;
+  return `${padded}.HK`;
+}
+
 /**
- * Pure non-mutating filter & 4-lens sort helper for allocated candidate rows.
+ * Pure non-mutating filter (status, side, ticker/name/HKEX-shorthand search) &
+ * 4-lens sort helper for allocated candidate rows.
  * Preserves canonical engine order under `"default"` and always returns a fresh array.
  */
 export function filterAndSortAllocatedRows(
   rows: readonly AllocatedPositionRow[],
   options: FilterAndSortAllocatorRowsOptions = {},
 ): AllocatedPositionRow[] {
-  const { sizedOnly = false, sortBy = "default" } = options;
-  const filtered = sizedOnly
-    ? rows.filter((row) => row.status === "sized")
-    : [...rows];
+  const {
+    sizedOnly = false,
+    sortBy = "default",
+    side = "all",
+    query = "",
+  } = options;
+
+  const trimmedQuery = typeof query === "string" ? query.trim() : "";
+  const upperQuery = trimmedQuery.toUpperCase();
+  const hkexCanonicalQuery = upperQuery
+    ? normalizeAllocatorHkexQuery(upperQuery)
+    : null;
+
+  const filtered = rows.filter((row) => {
+    if (sizedOnly && row.status !== "sized") return false;
+    if (side === "long" && row.side !== "LONG") return false;
+    if (side === "short" && row.side !== "SHORT") return false;
+    if (upperQuery) {
+      const tickerUpper = (row.ticker ?? "").trim().toUpperCase();
+      const nameUpper = (row.name ?? "").trim().toUpperCase();
+      const directMatch =
+        tickerUpper.includes(upperQuery) || nameUpper.includes(upperQuery);
+      if (!directMatch) {
+        if (!hkexCanonicalQuery) return false;
+        const rowCanonicalHkex = canonicalizeHkexTickerForSearch(tickerUpper);
+        if (rowCanonicalHkex !== hkexCanonicalQuery) return false;
+      }
+    }
+    return true;
+  });
 
   if (sortBy === "default") {
     return filtered;
@@ -2607,6 +2666,18 @@ export function PortfolioRiskAllocator({
   const [sizedOnly, setSizedOnly] = useState(false);
   const [tableSortBy, setTableSortBy] =
     useState<AllocatorTableSortMode>("default");
+  const [sideFilterState, setSideFilterState] = useState<{
+    market: "us" | "hk";
+    side: AllocatorTableSideFilter;
+  }>({ market, side: "all" });
+  const sideFilter: AllocatorTableSideFilter =
+    sideFilterState.market === market ? sideFilterState.side : "all";
+  const [searchQueryState, setSearchQueryState] = useState<{
+    market: "us" | "hk";
+    query: string;
+  }>({ market, query: "" });
+  const searchQuery =
+    searchQueryState.market === market ? searchQueryState.query : "";
   const [customDraft, setCustomDraft] = useState<{
     market: "us" | "hk";
     value: string;
@@ -3051,13 +3122,44 @@ export function PortfolioRiskAllocator({
     sizedRowCount > 0 && sizedRowCount < displayRowList.length;
   const effectiveSizedOnly = sizedOnly && hasMixedRowStatuses;
 
+  const { longRowCount, shortRowCount } = useMemo(() => {
+    let longCount = 0;
+    let shortCount = 0;
+    for (const row of displayRowList) {
+      if (row.side === "SHORT") {
+        shortCount += 1;
+      } else {
+        longCount += 1;
+      }
+    }
+    return { longRowCount: longCount, shortRowCount: shortCount };
+  }, [displayRowList]);
+  const hasMixedSides = longRowCount > 0 && shortRowCount > 0;
+  const effectiveSideFilter: AllocatorTableSideFilter = hasMixedSides
+    ? sideFilter
+    : "all";
+  const showTableSearch = displayRowList.length >= 3;
+  const effectiveSearchQuery = showTableSearch ? searchQuery : "";
+  const hasActiveTableFilters =
+    effectiveSizedOnly ||
+    effectiveSideFilter !== "all" ||
+    effectiveSearchQuery.trim().length > 0;
+
   const visibleAllocatedRows = useMemo(
     () =>
       filterAndSortAllocatedRows(displayRowList, {
         sizedOnly: effectiveSizedOnly,
         sortBy: tableSortBy,
+        side: effectiveSideFilter,
+        query: effectiveSearchQuery,
       }),
-    [displayRowList, effectiveSizedOnly, tableSortBy],
+    [
+      displayRowList,
+      effectiveSizedOnly,
+      tableSortBy,
+      effectiveSideFilter,
+      effectiveSearchQuery,
+    ],
   );
 
   const stress = useMemo(
@@ -3364,6 +3466,26 @@ export function PortfolioRiskAllocator({
   function handleToggleSizedOnly() {
     if (!hasMixedRowStatuses) return;
     setSizedOnly((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleSelectSideFilter(nextSide: AllocatorTableSideFilter) {
+    if (!hasMixedSides) return;
+    if (nextSide === effectiveSideFilter) return;
+    setSideFilterState({ market, side: nextSide });
+    playDeskSound("tick");
+  }
+
+  function handleClearTableSearch() {
+    if (effectiveSearchQuery.length === 0) return;
+    setSearchQueryState({ market, query: "" });
+    playDeskSound("tick");
+  }
+
+  function handleResetTableFilters() {
+    setSizedOnly(false);
+    setSideFilterState({ market, side: "all" });
+    setSearchQueryState({ market, query: "" });
     playDeskSound("tick");
   }
 
@@ -4487,43 +4609,149 @@ export function PortfolioRiskAllocator({
         </div>
       ) : (
         <>
-          {/* Candidate Table Filter & 4-Lens Sort Strip */}
+          {/* Candidate Table Filter, Search & 4-Lens Sort Strip */}
           {displayRowList.length >= 2 ? (
             <div
               data-testid="allocator-table-controls"
-              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
             >
-              {hasMixedRowStatuses ? (
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="allocator-filter-sized-only"
-                    aria-pressed={effectiveSizedOnly}
-                    data-active={effectiveSizedOnly ? "true" : "false"}
-                    onClick={handleToggleSizedOnly}
-                    title={
-                      effectiveSizedOnly
-                        ? "Show all listed allocation candidates including unsized rows"
-                        : `Filter table to only the ${sizedRowCount} sized ${sizedRowCount === 1 ? "setup" : "setups"}`
-                    }
-                    className={cn(
-                      "inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                      effectiveSizedOnly
-                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
-                    )}
-                  >
-                    <span>{`Sized Only (${sizedRowCount})`}</span>
-                  </button>
-
-                  {effectiveSizedOnly ? (
-                    <span
-                      data-testid="allocator-table-count"
-                      className="font-mono text-[11px] font-medium tabular-nums"
-                      style={{ color: "var(--al-on-surface-muted)" }}
+              {showTableSearch ||
+              hasMixedSides ||
+              hasMixedRowStatuses ||
+              hasActiveTableFilters ? (
+                <div className="flex w-full min-w-0 max-w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+                  {showTableSearch ? (
+                    <div
+                      data-testid="allocator-search-wrapper"
+                      className="relative w-full min-w-0 max-w-full sm:w-44"
                     >
-                      {`Showing ${visibleAllocatedRows.length} of ${displayRowList.length}`}
-                    </span>
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        data-testid="allocator-search-input"
+                        value={effectiveSearchQuery}
+                        onChange={(event) => {
+                          setSearchQueryState({
+                            market,
+                            query: event.target.value,
+                          });
+                        }}
+                        onKeyDown={(event) => {
+                          if (
+                            event.key === "Escape" &&
+                            effectiveSearchQuery.length > 0
+                          ) {
+                            event.preventDefault();
+                            handleClearTableSearch();
+                          }
+                        }}
+                        placeholder={
+                          market === "hk"
+                            ? "Filter ticker, name, 700…"
+                            : "Filter ticker or name…"
+                        }
+                        aria-label="Filter allocation candidates by ticker or name"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className={cn(
+                          "h-8 w-full min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 pl-8 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:bg-[#1e293b]",
+                          effectiveSearchQuery.length > 0 ? "pr-7" : "pr-3",
+                        )}
+                      />
+                      {effectiveSearchQuery.length > 0 ? (
+                        <button
+                          type="button"
+                          data-testid="allocator-search-clear"
+                          aria-label="Clear candidate search"
+                          onClick={handleClearTableSearch}
+                          className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                        >
+                          <X className="size-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {hasMixedSides ||
+                  hasMixedRowStatuses ||
+                  hasActiveTableFilters ? (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                      {hasMixedSides ? (
+                        <div
+                          data-testid="allocator-side-filter"
+                          role="group"
+                          aria-label="Filter allocation candidates by side"
+                          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                        >
+                          {ALLOCATOR_SIDE_FILTER_OPTIONS.map((option) => {
+                            const isActive =
+                              effectiveSideFilter === option.side;
+                            const count =
+                              option.side === "all"
+                                ? displayRowList.length
+                                : option.side === "long"
+                                  ? longRowCount
+                                  : shortRowCount;
+                            return (
+                              <button
+                                key={option.side}
+                                type="button"
+                                data-testid={`allocator-side-${option.side}`}
+                                aria-pressed={isActive}
+                                data-active={isActive ? "true" : "false"}
+                                onClick={() =>
+                                  handleSelectSideFilter(option.side)
+                                }
+                                className={cn(
+                                  "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                  isActive
+                                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                                )}
+                              >
+                                {`${option.label} (${count})`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+
+                      {hasMixedRowStatuses ? (
+                        <button
+                          type="button"
+                          data-testid="allocator-filter-sized-only"
+                          aria-pressed={effectiveSizedOnly}
+                          data-active={effectiveSizedOnly ? "true" : "false"}
+                          onClick={handleToggleSizedOnly}
+                          title={
+                            effectiveSizedOnly
+                              ? "Show all listed allocation candidates including unsized rows"
+                              : `Filter table to only the ${sizedRowCount} sized ${sizedRowCount === 1 ? "setup" : "setups"}`
+                          }
+                          className={cn(
+                            "inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            effectiveSizedOnly
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                          )}
+                        >
+                          <span>{`Sized Only (${sizedRowCount})`}</span>
+                        </button>
+                      ) : null}
+
+                      {hasActiveTableFilters ? (
+                        <span
+                          data-testid="allocator-table-count"
+                          className="font-mono text-[11px] font-medium tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {`Showing ${visibleAllocatedRows.length} of ${displayRowList.length}`}
+                        </span>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               ) : null}
@@ -4565,7 +4793,36 @@ export function PortfolioRiskAllocator({
             </div>
           ) : null}
 
-          {/* Desktop Structured Table */}
+          {visibleAllocatedRows.length === 0 ? (
+            <div
+              data-testid="allocator-table-empty"
+              role="status"
+              aria-live="polite"
+              className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-7 text-center"
+            >
+              <p className="max-w-full break-words text-sm font-semibold text-[var(--al-on-surface)]">
+                {effectiveSearchQuery.trim().length > 0
+                  ? `No candidates match “${effectiveSearchQuery.trim()}” under the current filters.`
+                  : "No candidates match the active filters."}
+              </p>
+              <p
+                className="max-w-full text-xs leading-snug"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {`Showing 0 of ${displayRowList.length} listed ${displayRowList.length === 1 ? "candidate" : "candidates"}. Full-basket totals and actions remain active.`}
+              </p>
+              <button
+                type="button"
+                data-testid="allocator-table-reset-btn"
+                onClick={handleResetTableFilters}
+                className="inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-[#7c5a00] transition-colors hover:opacity-90 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                Reset Filters
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Desktop Structured Table */}
           <div
             data-testid="allocator-desktop-table"
             className="hidden overflow-x-auto rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] md:block"
@@ -5150,6 +5407,8 @@ export function PortfolioRiskAllocator({
               );
             })}
           </div>
+            </>
+          )}
         </>
       )}
 
