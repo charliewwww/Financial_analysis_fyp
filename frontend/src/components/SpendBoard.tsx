@@ -167,6 +167,65 @@ export interface ModelBreakdownItem {
   color: string;
 }
 
+export type SpendModelSortMode = "tokens" | "runs" | "evidence" | "cost";
+
+const MODEL_SORT_OPTIONS: readonly {
+  id: SpendModelSortMode;
+  label: string;
+}[] = [
+  { id: "tokens", label: "Tokens" },
+  { id: "runs", label: "Runs" },
+  { id: "evidence", label: "Evidence %" },
+  { id: "cost", label: "Cost" },
+];
+
+/**
+ * Pure, non-mutating sorter for Model Breakdown rows across 4 lenses:
+ * Tokens, Runs, Evidence %, and Cost. Always returns a fresh array.
+ */
+export function sortModelBreakdownItems(
+  items: readonly ModelBreakdownItem[],
+  sortBy: SpendModelSortMode = "tokens",
+): ModelBreakdownItem[] {
+  const copy = [...items];
+  if (copy.length <= 1) return copy;
+
+  const safeEvidence = (value: number | null): number =>
+    value != null && Number.isFinite(value) ? value : -1;
+  const safeCost = (value: number | null): number =>
+    value != null && Number.isFinite(value) ? value : 0;
+
+  return copy.sort((a, b) => {
+    if (sortBy === "runs") {
+      return (
+        b.runs - a.runs ||
+        b.totalTokens - a.totalTokens ||
+        a.model.localeCompare(b.model)
+      );
+    }
+    if (sortBy === "evidence") {
+      return (
+        safeEvidence(b.avgEvidencePct) - safeEvidence(a.avgEvidencePct) ||
+        safeEvidence(b.passRatePct) - safeEvidence(a.passRatePct) ||
+        b.totalTokens - a.totalTokens ||
+        a.model.localeCompare(b.model)
+      );
+    }
+    if (sortBy === "cost") {
+      return (
+        safeCost(b.estimatedCostUsd) - safeCost(a.estimatedCostUsd) ||
+        b.totalTokens - a.totalTokens ||
+        a.model.localeCompare(b.model)
+      );
+    }
+    return (
+      b.totalTokens - a.totalTokens ||
+      b.runs - a.runs ||
+      a.model.localeCompare(b.model)
+    );
+  });
+}
+
 const ACTIVE_SPEND_SCOPE_LABEL = "All Recorded Runs";
 
 type SpendTimeRange = "all" | "30d" | "7d" | "24h";
@@ -246,8 +305,17 @@ export type SavingsMonthlyPace = (typeof SAVINGS_MONTHLY_PACE_PRESETS)[number];
 
 const ANALYSTS_PER_TICKER = 4;
 const DEFAULT_SAVINGS_PACE_TICKERS: SavingsMonthlyPace = 30;
+const MIN_SAVINGS_PACE_TICKERS = 1;
+const MAX_SAVINGS_PACE_TICKERS = 500;
 const DEFAULT_USD_HKD_FX = 7.8;
 const MASKED_DOLLARS = "••••";
+
+function normalizeMonthlyPaceTickers(value: number): number {
+  if (!Number.isFinite(value) || value < MIN_SAVINGS_PACE_TICKERS) {
+    return DEFAULT_SAVINGS_PACE_TICKERS;
+  }
+  return Math.min(MAX_SAVINGS_PACE_TICKERS, Math.round(value));
+}
 
 export interface CloudSubscriptionTier {
   readonly id: "pro-20" | "ultra-200";
@@ -374,10 +442,7 @@ export function computeLocalOllamaSavings(
 ): LocalOllamaSavings {
   const rate = CLOUD_BENCHMARK_RATES[benchmarkId];
   const safeFx = Number.isFinite(usdHkdFx) && usdHkdFx > 0 ? usdHkdFx : DEFAULT_USD_HKD_FX;
-  const safeTickersPerMonth =
-    Number.isFinite(tickersPerMonth) && tickersPerMonth > 0
-      ? tickersPerMonth
-      : DEFAULT_SAVINGS_PACE_TICKERS;
+  const safeTickersPerMonth = normalizeMonthlyPaceTickers(tickersPerMonth);
   const monthlySpecialistRuns = safeTickersPerMonth * ANALYSTS_PER_TICKER;
 
   let localRuns = 0;
@@ -448,10 +513,7 @@ export function buildOllamaSavingsBriefMarkdown(
   const resolvedLabel = (benchmarkLabel ?? savings.benchmarkLabel).trim() || savings.benchmarkLabel;
   const runNoun = savings.localRuns === 1 ? "local run" : "local runs";
   const rateText = `$${savings.inputPer1M.toFixed(2)}/1M in · $${savings.outputPer1M.toFixed(2)}/1M out`;
-  const paceTickers =
-    Number.isFinite(savings.tickersPerMonth) && savings.tickersPerMonth > 0
-      ? savings.tickersPerMonth
-      : DEFAULT_SAVINGS_PACE_TICKERS;
+  const paceTickers = normalizeMonthlyPaceTickers(savings.tickersPerMonth);
 
   const estimatedSavedCell = redactDollars
     ? `${MASKED_DOLLARS} (~${MASKED_DOLLARS} at ${savings.usdHkdFx.toFixed(2)} USD/HKD)`
@@ -513,15 +575,11 @@ export function buildOllamaSavingsRoiMarkdown(
       ? savings.usdHkdFx
       : DEFAULT_USD_HKD_FX;
   const safeTickersPerMonth =
-    Number.isFinite(params.tickersPerMonth) && params.tickersPerMonth > 0
-      ? params.tickersPerMonth
-      : Number.isFinite(savings.tickersPerMonth) && savings.tickersPerMonth > 0
-        ? savings.tickersPerMonth
-        : DEFAULT_SAVINGS_PACE_TICKERS;
-  const basePace =
-    Number.isFinite(savings.tickersPerMonth) && savings.tickersPerMonth > 0
-      ? savings.tickersPerMonth
-      : DEFAULT_SAVINGS_PACE_TICKERS;
+    Number.isFinite(params.tickersPerMonth) &&
+    params.tickersPerMonth >= MIN_SAVINGS_PACE_TICKERS
+      ? Math.min(MAX_SAVINGS_PACE_TICKERS, Math.round(params.tickersPerMonth))
+      : normalizeMonthlyPaceTickers(savings.tickersPerMonth);
+  const basePace = normalizeMonthlyPaceTickers(savings.tickersPerMonth);
   const safeIn = Number.isFinite(params.usdPer1MIn) ? params.usdPer1MIn : savings.inputPer1M;
   const safeOut = Number.isFinite(params.usdPer1MOut) ? params.usdPer1MOut : savings.outputPer1M;
 
@@ -976,6 +1034,7 @@ function RunRow({
 
 export function SpendBoard() {
   const [hoveredModel, setHoveredModel] = useState<string | null>(null);
+  const [modelSortBy, setModelSortBy] = useState<SpendModelSortMode>("tokens");
   const [timeRange, setTimeRange] = useState<SpendTimeRange>("all");
   const [rangeCutoffMs, setRangeCutoffMs] = useState<number | null>(null);
   const [tierFilter, setTierFilter] = useState<SpendTierFilter>("all");
@@ -983,7 +1042,11 @@ export function SpendBoard() {
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const [savingsBenchmark, setSavingsBenchmark] = useState<CloudBenchmarkId>("gpt-4o");
-  const [monthlyPace, setMonthlyPace] = useState<SavingsMonthlyPace>(30);
+  const [monthlyPace, setMonthlyPace] = useState<number>(DEFAULT_SAVINGS_PACE_TICKERS);
+  const [lastPresetPace, setLastPresetPace] = useState<SavingsMonthlyPace>(
+    DEFAULT_SAVINGS_PACE_TICKERS,
+  );
+  const [customPaceInput, setCustomPaceInput] = useState<string>("");
   const [copiedSavingsProof, setCopiedSavingsProof] = useState(false);
   const copySavingsTimerRef = useRef<number | null>(null);
   const [copiedSavingsRoi, setCopiedSavingsRoi] = useState(false);
@@ -1052,6 +1115,48 @@ export function SpendBoard() {
         : [],
     [summary, filteredSignals],
   );
+
+  const sortedModelBreakdown = useMemo(
+    () => sortModelBreakdownItems(breakdown, modelSortBy),
+    [breakdown, modelSortBy],
+  );
+
+  const isCustomPaceActive = !(
+    SAVINGS_MONTHLY_PACE_PRESETS as readonly number[]
+  ).includes(monthlyPace);
+
+  function handleCustomPaceChange(raw: string) {
+    setCustomPaceInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setMonthlyPace(lastPresetPace);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < MIN_SAVINGS_PACE_TICKERS) {
+      setMonthlyPace(lastPresetPace);
+      return;
+    }
+    setMonthlyPace(Math.min(MAX_SAVINGS_PACE_TICKERS, Math.round(parsed)));
+  }
+
+  function handleCustomPaceBlur() {
+    const trimmed = customPaceInput.trim();
+    if (!trimmed) {
+      setCustomPaceInput("");
+      setMonthlyPace(lastPresetPace);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < MIN_SAVINGS_PACE_TICKERS) {
+      setCustomPaceInput("");
+      setMonthlyPace(lastPresetPace);
+      return;
+    }
+    const clamped = Math.min(MAX_SAVINGS_PACE_TICKERS, Math.round(parsed));
+    setMonthlyPace(clamped);
+    setCustomPaceInput(String(clamped));
+  }
 
   const localSavings = useMemo(
     () =>
@@ -1784,7 +1889,9 @@ export function SpendBoard() {
                           aria-pressed={active}
                           onClick={() => {
                             playDeskSound("tick");
+                            setLastPresetPace(preset);
                             setMonthlyPace(preset);
+                            setCustomPaceInput("");
                           }}
                           className={
                             active
@@ -1796,6 +1903,34 @@ export function SpendBoard() {
                         </button>
                       );
                     })}
+                    <div className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        data-testid="spend-savings-custom-pace-input"
+                        data-active={isCustomPaceActive ? "true" : "false"}
+                        min={MIN_SAVINGS_PACE_TICKERS}
+                        max={MAX_SAVINGS_PACE_TICKERS}
+                        step={5}
+                        value={customPaceInput}
+                        onChange={(event) => handleCustomPaceChange(event.target.value)}
+                        onBlur={handleCustomPaceBlur}
+                        aria-label="Custom monthly tickers pace"
+                        placeholder="Custom"
+                        className={
+                          isCustomPaceActive
+                            ? "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] placeholder:text-[#7c5a00]/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:placeholder:text-[#f5d57a]/60"
+                            : "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:placeholder:text-slate-400 dark:hover:border-slate-600"
+                        }
+                      />
+                      <span
+                        className="font-mono text-[11px] font-medium tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                        aria-hidden="true"
+                      >
+                        /mo
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2148,41 +2283,83 @@ export function SpendBoard() {
 
           {breakdown.length > 0 ? (
             <section
-              className="al-print-block min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+              className="al-print-block min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
               onMouseLeave={() => setHoveredModel(null)}
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="al-eyebrow">Model breakdown</div>
-                  <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
+              <div className="space-y-2.5">
+                <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="al-eyebrow">Model breakdown</div>
+                    <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
+                  </div>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                    {allZeroCost ? (
+                      <Pill variant="gray" className="normal-case">
+                        <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                        Zero-cost local / sandbox
+                      </Pill>
+                    ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
+                      <Pill variant="gold" className="normal-case tabular-nums">
+                        <Coins className="size-3 shrink-0" aria-hidden />
+                        Avg {hideDollars ? MASKED_DOLLARS : formatEfficiencyCost(avgCostPerRun)} / run
+                      </Pill>
+                    ) : null}
+                    {hasMixedLocalAndCloud ? (
+                      <Pill
+                        variant="gray"
+                        className="normal-case tabular-nums"
+                        title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
+                      >
+                        <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                        {localZeroCostPct}% zero-cost local runs
+                      </Pill>
+                    ) : null}
+                    <Pill variant="gray" className="normal-case tabular-nums">
+                      {breakdown.length.toLocaleString("en-US")} model
+                      {breakdown.length === 1 ? "" : "s"}
+                    </Pill>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {allZeroCost ? (
-                    <Pill variant="gray" className="normal-case">
-                      <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                      Zero-cost local / sandbox
-                    </Pill>
-                  ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
-                    <Pill variant="gold" className="normal-case tabular-nums">
-                      <Coins className="size-3 shrink-0" aria-hidden />
-                      Avg {hideDollars ? MASKED_DOLLARS : formatEfficiencyCost(avgCostPerRun)} / run
-                    </Pill>
-                  ) : null}
-                  {hasMixedLocalAndCloud ? (
-                    <Pill
-                      variant="gray"
-                      className="normal-case tabular-nums"
-                      title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
+
+                {breakdown.length >= 2 ? (
+                  <div
+                    data-testid="spend-model-sort-group"
+                    role="group"
+                    aria-label="Sort model breakdown"
+                    className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  >
+                    <span
+                      className="font-mono text-[11px] font-medium uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
                     >
-                      <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                      {localZeroCostPct}% zero-cost local runs
-                    </Pill>
-                  ) : null}
-                  <Pill variant="gray" className="normal-case tabular-nums">
-                    {breakdown.length.toLocaleString("en-US")} model
-                    {breakdown.length === 1 ? "" : "s"}
-                  </Pill>
-                </div>
+                      Sort:
+                    </span>
+                    {MODEL_SORT_OPTIONS.map((opt) => {
+                      const active = modelSortBy === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`spend-model-sort-${opt.id}`}
+                          data-active={active ? "true" : "false"}
+                          aria-pressed={active}
+                          onClick={() => {
+                            if (modelSortBy === opt.id) return;
+                            playDeskSound("tick");
+                            setModelSortBy(opt.id);
+                          }}
+                          className={
+                            active
+                              ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
 
               {/* Stacked Model Share Bar (aligned with /observability token-bar language) */}
@@ -2363,7 +2540,7 @@ export function SpendBoard() {
               ) : null}
 
               <div className="space-y-3.5">
-                {breakdown.map((item) => {
+                {sortedModelBreakdown.map((item) => {
                   const widthPct =
                     maxModelTokens > 0
                       ? Math.max(4, Math.round((item.totalTokens / maxModelTokens) * 100))
@@ -2373,6 +2550,8 @@ export function SpendBoard() {
                   return (
                     <div
                       key={item.model}
+                      data-testid="spend-model-row"
+                      data-model={item.model}
                       onMouseEnter={() => setHoveredModel(item.model)}
                       className="min-w-0 space-y-1.5 transition-opacity duration-150"
                       style={{ opacity: dimmed ? 0.55 : 1 }}

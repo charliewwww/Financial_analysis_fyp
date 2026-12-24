@@ -42,6 +42,58 @@ export interface QuickSharePreset {
   lots?: number;
 }
 
+export const US_BUDGET_QUICK_PRESETS = [2_500, 5_000, 10_000] as const;
+export const HK_BUDGET_QUICK_PRESETS = [20_000, 50_000, 100_000] as const;
+
+export function computeSharesForBudget({
+  budget,
+  unitPrice,
+  boardLotSize,
+}: {
+  budget: number;
+  unitPrice: number;
+  boardLotSize: number | null;
+}): number | null {
+  if (
+    !Number.isFinite(budget) ||
+    budget <= 0 ||
+    !Number.isFinite(unitPrice) ||
+    unitPrice <= 0
+  ) {
+    return null;
+  }
+  const rawShares = Math.floor((budget + 1e-9) / unitPrice);
+  if (
+    boardLotSize != null &&
+    Number.isFinite(boardLotSize) &&
+    boardLotSize > 0
+  ) {
+    return Math.floor(rawShares / boardLotSize) * boardLotSize;
+  }
+  return rawShares;
+}
+
+export function snapSharesToNearestBoardLot(
+  shares: number,
+  boardLotSize: number,
+): number | null {
+  if (
+    !Number.isFinite(shares) ||
+    shares <= 0 ||
+    !Number.isFinite(boardLotSize) ||
+    boardLotSize <= 0
+  ) {
+    return null;
+  }
+  return Math.max(1, Math.round(shares / boardLotSize)) * boardLotSize;
+}
+
+function formatBudgetPresetLabel(budget: number, isHk: boolean): string {
+  const prefix = isHk ? "HK$" : "$";
+  const inThousands = budget / 1000;
+  return `${prefix}${inThousands}k`;
+}
+
 export function getQuickSharePresets(
   ticker: string,
 ): Array<{ shares: number; label: string; lots?: number }> {
@@ -354,6 +406,9 @@ export function QuickPortfolioBadge({
     () => getQuickSharePresets(normalizedTicker),
     [normalizedTicker],
   );
+  const budgetPresets = isHk
+    ? HK_BUDGET_QUICK_PRESETS
+    : US_BUDGET_QUICK_PRESETS;
 
   const [openedForTicker, setOpenedForTicker] = useState<string | null>(null);
   const [popoverPos, setPopoverPos] =
@@ -389,6 +444,14 @@ export function QuickPortfolioBadge({
     hkexBoardLotSize != null &&
     parsedSharesPreview != null &&
     parsedSharesPreview % hkexBoardLotSize !== 0;
+  const snappedLotShares =
+    isOddLot && hkexBoardLotSize != null && parsedSharesPreview != null
+      ? snapSharesToNearestBoardLot(parsedSharesPreview, hkexBoardLotSize)
+      : null;
+  const snappedLots =
+    snappedLotShares != null && hkexBoardLotSize != null
+      ? Math.round(snappedLotShares / hkexBoardLotSize)
+      : null;
   const estimatedBasis =
     parsedSharesPreview != null && parsedAvgCostPreview != null
       ? parsedSharesPreview * parsedAvgCostPreview
@@ -776,7 +839,9 @@ export function QuickPortfolioBadge({
                         data-testid={`quick-share-preset-${preset.shares}`}
                         aria-pressed={isActive}
                         title={`${preset.shares.toLocaleString("en-US")} shares`}
-                        onClick={() => {
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
                           setSharesOverride(String(preset.shares));
                           setFormError(null);
                           playDeskSound("tick");
@@ -799,22 +864,104 @@ export function QuickPortfolioBadge({
                   })}
                 </div>
 
-                {hkexBoardLotSize != null ? (
-                  <p
-                    data-testid="quick-portfolio-lot-hint"
-                    className="min-w-0 max-w-full break-words text-[11px] leading-snug text-slate-500 dark:text-slate-400"
+                {parsedAvgCostPreview != null && parsedAvgCostPreview > 0 ? (
+                  <div
+                    role="group"
+                    aria-label="Quick budget presets"
+                    data-testid="quick-portfolio-budget-presets"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
                   >
-                    <span>
-                      HKEX board lot ·{" "}
-                      {hkexBoardLotSize.toLocaleString("en-US")} sh/lot
+                    <span className="shrink-0 text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                      Budget:
                     </span>
-                    {isOddLot ? (
-                      <span className="ml-1 font-medium text-amber-700 dark:text-amber-400">
-                        · Odd lot — HKEX trades in multiples of{" "}
-                        {hkexBoardLotSize}
+                    {budgetPresets.map((budget) => {
+                      const targetShares = computeSharesForBudget({
+                        budget,
+                        unitPrice: parsedAvgCostPreview,
+                        boardLotSize: hkexBoardLotSize,
+                      });
+                      const isDisabled =
+                        targetShares == null || targetShares <= 0;
+                      const isActive =
+                        !isDisabled && parsedSharesPreview === targetShares;
+                      const budgetLabel = formatBudgetPresetLabel(budget, isHk);
+                      return (
+                        <button
+                          key={budget}
+                          type="button"
+                          data-testid={`quick-budget-preset-${budget}`}
+                          disabled={isDisabled}
+                          aria-pressed={isActive}
+                          title={
+                            isDisabled
+                              ? hkexBoardLotSize != null
+                                ? "Below 1 board lot"
+                                : "Below 1 share"
+                              : `${targetShares.toLocaleString("en-US")} shares`
+                          }
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (isDisabled || targetShares == null) return;
+                            setSharesOverride(String(targetShares));
+                            setFormError(null);
+                            playDeskSound("tick");
+                          }}
+                          className={cn(
+                            "inline-flex min-w-0 max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                            isDisabled
+                              ? "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-50 dark:border-slate-700/70 dark:bg-[#0f172a] dark:text-slate-500"
+                              : isActive
+                                ? "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                          )}
+                        >
+                          <span>{budgetLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {hkexBoardLotSize != null ? (
+                  <div
+                    data-testid="quick-portfolio-lot-hint"
+                    className="min-w-0 max-w-full space-y-1.5 break-words text-[11px] leading-snug text-slate-500 dark:text-slate-400"
+                  >
+                    <p className="min-w-0 max-w-full break-words">
+                      <span>
+                        HKEX board lot ·{" "}
+                        {hkexBoardLotSize.toLocaleString("en-US")} sh/lot
                       </span>
+                      {isOddLot ? (
+                        <span className="ml-1 font-medium text-amber-700 dark:text-amber-400">
+                          · Odd lot — HKEX trades in multiples of{" "}
+                          {hkexBoardLotSize}
+                        </span>
+                      ) : null}
+                    </p>
+                    {isOddLot &&
+                    snappedLotShares != null &&
+                    snappedLots != null ? (
+                      <button
+                        type="button"
+                        data-testid="quick-portfolio-snap-lot-btn"
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSharesOverride(String(snappedLotShares));
+                          setFormError(null);
+                          playDeskSound("tick");
+                        }}
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
+                      >
+                        <span className="break-words">
+                          Snap to {snappedLotShares.toLocaleString("en-US")} sh (
+                          {snappedLots} {snappedLots === 1 ? "lot" : "lots"})
+                        </span>
+                      </button>
                     ) : null}
-                  </p>
+                  </div>
                 ) : null}
               </div>
 

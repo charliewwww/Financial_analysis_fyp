@@ -48,6 +48,59 @@ export interface PinnedIdeaMarkdownItem {
   note?: string | null;
 }
 
+export type PinnedIdeasSortMode = "pinned" | "conviction" | "alpha";
+
+export interface SortablePinnedIdeaRow {
+  ticker: string;
+  conviction: number | null;
+  evidencePct: number | null;
+}
+
+function safeSortMetric(value: number | null | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : -1;
+}
+
+/**
+ * Pure, non-mutating sorter for pinned stalking ideas.
+ * - `"pinned"`: preserves original input order.
+ * - `"conviction"`: descending numeric conviction (null/non-finite -> -1),
+ *   tie-break descending evidencePct (null/non-finite -> -1), then ascending ticker.
+ * - `"alpha"`: ascending ticker A–Z via localeCompare.
+ */
+export function sortPinnedIdeaRows<T extends SortablePinnedIdeaRow>(
+  rows: readonly T[],
+  sortBy: PinnedIdeasSortMode = "pinned",
+): T[] {
+  const copy = [...rows];
+  if (sortBy === "pinned" || copy.length <= 1) {
+    return copy;
+  }
+
+  if (sortBy === "alpha") {
+    return copy.sort((a, b) => a.ticker.localeCompare(b.ticker));
+  }
+
+  return copy.sort((a, b) => {
+    const convDiff =
+      safeSortMetric(b.conviction) - safeSortMetric(a.conviction);
+    if (convDiff !== 0) return convDiff;
+    const evDiff =
+      safeSortMetric(b.evidencePct) - safeSortMetric(a.evidencePct);
+    if (evDiff !== 0) return evDiff;
+    return a.ticker.localeCompare(b.ticker);
+  });
+}
+
+const PINNED_SORT_OPTIONS: readonly {
+  id: PinnedIdeasSortMode;
+  label: string;
+  testId: string;
+}[] = [
+  { id: "pinned", label: "Pinned", testId: "pinned-sort-pinned" },
+  { id: "conviction", label: "Conviction", testId: "pinned-sort-conviction" },
+  { id: "alpha", label: "A–Z", testId: "pinned-sort-alpha" },
+];
+
 function formatIsoDate(now?: Date): string {
   const safeDate =
     now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
@@ -319,6 +372,7 @@ export function PinnedIdeasRibbon({
   const [notedOnly, setNotedOnly] = React.useState(false);
   const [inBookOnly, setInBookOnly] = React.useState(false);
   const [unreviewedOnly, setUnreviewedOnly] = React.useState(false);
+  const [sortBy, setSortBy] = React.useState<PinnedIdeasSortMode>("pinned");
   const [copiedList, setCopiedList] = React.useState(false);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -463,7 +517,7 @@ export function PinnedIdeasRibbon({
     showNotedToggle || showInBookToggle || showUnreviewedToggle;
   const showFilterBar = hasBothMarkets || hasAttributeToggles;
 
-  const visibleRows = React.useMemo(() => {
+  const filteredRows = React.useMemo(() => {
     if (
       !effectiveNotedOnly &&
       !effectiveInBookOnly &&
@@ -488,6 +542,11 @@ export function PinnedIdeasRibbon({
     effectiveInBookOnly,
     effectiveUnreviewedOnly,
   ]);
+
+  const visibleRows = React.useMemo(
+    () => sortPinnedIdeaRows(filteredRows, sortBy),
+    [filteredRows, sortBy],
+  );
 
   const coveredPinnedTickers = React.useMemo(
     () => visibleRows.filter((row) => row.hasCoverage).map((row) => row.ticker),
@@ -557,6 +616,12 @@ export function PinnedIdeasRibbon({
     playDeskSound("tick");
   }
 
+  function handleSelectSortBy(next: PinnedIdeasSortMode) {
+    if (next === sortBy) return;
+    setSortBy(next);
+    playDeskSound("tick");
+  }
+
   function handleAskChat(ticker: string) {
     playDeskSound("tick");
     openEvidenceChat({ ticker });
@@ -608,6 +673,7 @@ export function PinnedIdeasRibbon({
     setNotedOnly(false);
     setInBookOnly(false);
     setUnreviewedOnly(false);
+    setSortBy("pinned");
     clearPinnedTickers();
     playDeskSound("tick");
   }
@@ -647,9 +713,51 @@ export function PinnedIdeasRibbon({
     ) {
       setUnreviewedOnly(false);
     }
+    if (resolvedRows.length <= 1) {
+      setSortBy("pinned");
+    }
     removePinnedTicker(ticker);
     playDeskSound("tick");
   }
+
+  const showSortGroup = visibleRows.length >= 2 || sortBy !== "pinned";
+
+  const sortGroup = showSortGroup ? (
+    <div
+      data-testid="pinned-ribbon-sort-group"
+      role="group"
+      aria-label="Sort pinned ideas"
+      className={cn(
+        "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5",
+        !showFilterBar && "mt-2",
+      )}
+    >
+      <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+        Sort:
+      </span>
+      {PINNED_SORT_OPTIONS.map((option) => {
+        const isActive = sortBy === option.id;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            data-testid={option.testId}
+            aria-pressed={isActive}
+            data-active={isActive ? "true" : "false"}
+            onClick={() => handleSelectSortBy(option.id)}
+            className={cn(
+              "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              isActive
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+            )}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
 
   return (
     <section
@@ -885,8 +993,20 @@ export function PinnedIdeasRibbon({
               <span>Unreviewed ({unreviewedInMarketCount})</span>
             </button>
           ) : null}
+
+          {showSortGroup ? (
+            <>
+              <span
+                aria-hidden="true"
+                className="hidden h-3.5 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
+              />
+              {sortGroup}
+            </>
+          ) : null}
         </div>
-      ) : null}
+      ) : (
+        sortGroup
+      )}
 
       {visibleRows.length === 0 ? (
         <div
