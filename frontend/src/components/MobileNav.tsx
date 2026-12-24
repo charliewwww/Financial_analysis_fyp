@@ -5,9 +5,12 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  ArrowUpDown,
   Bell,
   Briefcase,
+  CheckCircle2,
   Copy,
+  Flame,
   Menu,
   NotebookPen,
   Search,
@@ -28,20 +31,27 @@ import {
   formatAlertSubtitle,
   isHubActive,
   isToolItemActive,
+  normalizeQuickAlertTicker,
   usePortfolioHoldingsCount,
 } from "@/components/AppNav";
 import { MarketSessionPulseBar } from "@/components/MarketSessionPulseBar";
 import { fetchMarketQuotes } from "@/lib/api";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import {
   playDeskSound,
   toggleDeskSound,
   useDeskSoundEnabled,
 } from "@/lib/desk-audio";
 import {
+  computeDisciplineStreak,
+  useDisciplineHistory,
+} from "@/lib/discipline-streak-store";
+import {
   clearAllLevelAlerts,
   evaluateLevelAlerts,
   removeLevelAlert,
   useLevelAlerts,
+  type EvaluatedLevelAlert,
   type LevelAlertsEvaluation,
 } from "@/lib/level-alerts-store";
 import { usePinnedTickers } from "@/lib/pinned-tickers-store";
@@ -51,11 +61,86 @@ import { useTickerNotes } from "@/lib/ticker-notes-store";
 
 type AlertMarketFilter = "all" | "hk" | "us";
 
+export type MobileAlertSortMode = "nearest" | "alpha";
+
 const PERSONAL_WORKSPACE_PILL_CLASS =
   "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
 
 function isHkAlertTicker(ticker: string): boolean {
   return ticker.trim().toUpperCase().endsWith(".HK");
+}
+
+function matchesMobileAlertQuery(
+  item: EvaluatedLevelAlert & { note?: string | null },
+  normalizedQuery: string,
+  normalizedTickerQuery: string | null,
+): boolean {
+  const tickerLower = item.ticker.toLowerCase();
+  if (tickerLower.includes(normalizedQuery)) return true;
+  if (item.kind.toLowerCase().includes(normalizedQuery)) return true;
+  if ((item.label ?? "").toLowerCase().includes(normalizedQuery)) return true;
+  if (
+    typeof item.note === "string" &&
+    item.note.toLowerCase().includes(normalizedQuery)
+  ) {
+    return true;
+  }
+  if (normalizedTickerQuery) {
+    if (tickerLower === normalizedTickerQuery) return true;
+    const itemNormalized = normalizeQuickAlertTicker(item.ticker);
+    if (
+      itemNormalized &&
+      itemNormalized.ticker.toLowerCase() === normalizedTickerQuery
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure non-mutating search & sort helper for mobile drawer price level alerts.
+ * Supports ticker/kind/label/note substring matching plus HKEX numeric
+ * shorthand (e.g. "700" / "00700" -> "0700.HK").
+ * - "nearest" (default): preserves the exact urgency/nearest order from evaluateLevelAlerts.
+ * - "alpha": sorts alphabetically by ticker (localeCompare) then trigger price ascending.
+ */
+export function filterAndSortMobileAlerts<T extends EvaluatedLevelAlert>(
+  items: readonly T[],
+  options?: { query?: string; sortBy?: MobileAlertSortMode },
+): T[] {
+  const normalizedQuery = (options?.query ?? "").trim().toLowerCase();
+  const normalizedTickerQuery = normalizedQuery
+    ? (normalizeQuickAlertTicker(normalizedQuery)?.ticker.toLowerCase() ?? null)
+    : null;
+
+  const filtered = normalizedQuery
+    ? items.filter((item) =>
+        matchesMobileAlertQuery(
+          item as T & { note?: string | null },
+          normalizedQuery,
+          normalizedTickerQuery,
+        ),
+      )
+    : [...items];
+
+  const sortBy: MobileAlertSortMode = options?.sortBy ?? "nearest";
+  if (sortBy === "alpha") {
+    return filtered.sort((a, b) => {
+      const tickerCmp = a.ticker.localeCompare(b.ticker);
+      if (tickerCmp !== 0) return tickerCmp;
+      const aPrice = Number.isFinite(a.price)
+        ? a.price
+        : Number.POSITIVE_INFINITY;
+      const bPrice = Number.isFinite(b.price)
+        ? b.price
+        : Number.POSITIVE_INFINITY;
+      if (aPrice !== bPrice) return aPrice - bPrice;
+      return 0;
+    });
+  }
+
+  return filtered;
 }
 
 function copyWithFocusedTextareaFallback(text: string): boolean {
@@ -98,6 +183,10 @@ export function MobileNav() {
   const [alertsCopied, setAlertsCopied] = React.useState(false);
   const [marketFilter, setMarketFilter] =
     React.useState<AlertMarketFilter>("all");
+  const [alertSearch, setAlertSearch] = React.useState("");
+  const [alertSort, setAlertSort] =
+    React.useState<MobileAlertSortMode>("nearest");
+  const alertSearchInputRef = React.useRef<HTMLInputElement>(null);
   const copyAlertsTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
   const open = openedPath === pathname;
@@ -105,6 +194,8 @@ export function MobileNav() {
   const closeDrawer = React.useCallback(() => {
     setOpenedPath(null);
     setMarketFilter("all");
+    setAlertSearch("");
+    setAlertSort("nearest");
   }, []);
 
   React.useEffect(() => {
@@ -124,12 +215,23 @@ export function MobileNav() {
   const portfolio = usePortfolioState();
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
+  const disciplineHistory = useDisciplineHistory();
+  const { reviewedTickers } = useCommuteReviewed();
 
   const holdingsCount = portfolio.holdings.filter((h) => h.shares > 0).length;
   const pinnedCount = pinnedTickers.length;
   const notesCount = Object.keys(tickerNotes).length;
+  const streakDays = React.useMemo(
+    () => computeDisciplineStreak(disciplineHistory).currentStreakDays,
+    [disciplineHistory],
+  );
+  const reviewedTodayCount = reviewedTickers.size;
   const hasPersonalPills =
-    holdingsCount > 0 || pinnedCount > 0 || notesCount > 0;
+    holdingsCount > 0 ||
+    pinnedCount > 0 ||
+    notesCount > 0 ||
+    streakDays > 0 ||
+    reviewedTodayCount > 0;
 
   const handlePersonalPillClick = React.useCallback(() => {
     playDeskSound("tick");
@@ -206,6 +308,30 @@ export function MobileNav() {
       totalCount: items.length,
     };
   }, [evaluatedAlerts, effectiveMarketFilter]);
+  const showAlertSearchSort =
+    marketScopedAlerts.items.length >= 2 || alertSearch.trim().length > 0;
+  const visibleAlertItems = React.useMemo(
+    () =>
+      filterAndSortMobileAlerts(marketScopedAlerts.items, {
+        query: alertSearch,
+        sortBy: alertSort,
+      }),
+    [marketScopedAlerts.items, alertSearch, alertSort],
+  );
+  const visibleAlertsEvaluation = React.useMemo<LevelAlertsEvaluation>(() => {
+    let triggeredCount = 0;
+    let approachingCount = 0;
+    for (const item of visibleAlertItems) {
+      if (item.status === "triggered") triggeredCount += 1;
+      else if (item.status === "approaching") approachingCount += 1;
+    }
+    return {
+      items: visibleAlertItems,
+      triggeredCount,
+      approachingCount,
+      totalCount: visibleAlertItems.length,
+    };
+  }, [visibleAlertItems]);
   const badgeCountLabel =
     evaluatedAlerts.totalCount > 9 ? "9+" : String(evaluatedAlerts.totalCount);
   const alertsSummaryText =
@@ -234,9 +360,39 @@ export function MobileNav() {
     [effectiveMarketFilter],
   );
 
+  const handleAlertSearchChange = React.useCallback((nextValue: string) => {
+    setAlertSearch(nextValue);
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+  }, []);
+
+  const handleClearAlertSearch = React.useCallback(() => {
+    setAlertSearch("");
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+    playDeskSound("tick");
+    alertSearchInputRef.current?.focus();
+  }, []);
+
+  const handleToggleAlertSort = React.useCallback(() => {
+    setAlertSort((prev) => (prev === "nearest" ? "alpha" : "nearest"));
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+    playDeskSound("tick");
+  }, []);
+
   const handleCopyAlerts = React.useCallback(async () => {
-    if (marketScopedAlerts.items.length === 0) return;
-    const markdown = buildLevelAlertsChecklistMarkdown(marketScopedAlerts);
+    if (visibleAlertsEvaluation.items.length === 0) return;
+    const markdown = buildLevelAlertsChecklistMarkdown(visibleAlertsEvaluation);
     if (!markdown) return;
 
     let copied = false;
@@ -261,7 +417,7 @@ export function MobileNav() {
       }
       copyAlertsTimerRef.current = null;
     }, 2000);
-  }, [marketScopedAlerts]);
+  }, [visibleAlertsEvaluation]);
 
   const handleClearTriggeredAlerts = React.useCallback(() => {
     const triggered = evaluatedAlerts.items.filter(
@@ -283,6 +439,12 @@ export function MobileNav() {
     );
     if (!remainingHasHk || !remainingHasUs) {
       setMarketFilter("all");
+    }
+    if (remaining.length < 2) {
+      setAlertSort("nearest");
+    }
+    if (remaining.length === 0) {
+      setAlertSearch("");
     }
     setAlertsCopied(false);
     if (copyAlertsTimerRef.current != null) {
@@ -306,6 +468,12 @@ export function MobileNav() {
       if (!remainingHasHk || !remainingHasUs) {
         setMarketFilter("all");
       }
+      if (remaining.length < 2) {
+        setAlertSort("nearest");
+      }
+      if (remaining.length === 0) {
+        setAlertSearch("");
+      }
       setAlertsCopied(false);
       if (copyAlertsTimerRef.current != null) {
         window.clearTimeout(copyAlertsTimerRef.current);
@@ -318,6 +486,8 @@ export function MobileNav() {
   const handleClearAllAlerts = React.useCallback(() => {
     clearAllLevelAlerts();
     setMarketFilter("all");
+    setAlertSearch("");
+    setAlertSort("nearest");
     setAlertsCopied(false);
     if (copyAlertsTimerRef.current != null) {
       window.clearTimeout(copyAlertsTimerRef.current);
@@ -394,6 +564,8 @@ export function MobileNav() {
         }
         onClick={() => {
           setMarketFilter("all");
+          setAlertSearch("");
+          setAlertSort("nearest");
           setOpenedPath(pathname);
         }}
         className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/70 transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:bg-muted/50 active:scale-95"
@@ -516,6 +688,36 @@ export function MobileNav() {
                           aria-hidden="true"
                         />
                         <span>Notes ({notesCount})</span>
+                      </Link>
+                    ) : null}
+                    {streakDays > 0 ? (
+                      <Link
+                        data-testid="mobile-nav-pill-streak"
+                        href="/profile#discipline-heatmap"
+                        onClick={handlePersonalPillClick}
+                        className={PERSONAL_WORKSPACE_PILL_CLASS}
+                      >
+                        <Flame
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>{`Streak (${streakDays}d)`}</span>
+                      </Link>
+                    ) : null}
+                    {reviewedTodayCount > 0 ? (
+                      <Link
+                        data-testid="mobile-nav-pill-triaged"
+                        href="/"
+                        onClick={handlePersonalPillClick}
+                        className={PERSONAL_WORKSPACE_PILL_CLASS}
+                      >
+                        <CheckCircle2
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>{`Triaged (${reviewedTodayCount})`}</span>
                       </Link>
                     ) : null}
                   </div>
@@ -827,81 +1029,180 @@ export function MobileNav() {
                     </div>
                   ) : null}
 
-                  <ul
-                    aria-label="Armed price level alerts"
-                    className="max-h-56 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 dark:divide-slate-700 dark:border-slate-700 dark:bg-[#1e293b]"
-                  >
-                    {marketScopedAlerts.items.map((alert) => {
-                      const statusMeta = alertStatusMeta(alert);
-                      const kindLabel = alertKindLabel(alert.kind);
-                      const dirSymbol = alert.direction === "below" ? "≤" : "≥";
-                      return (
-                        <li
-                          key={alert.id}
-                          data-testid={`mobile-nav-alert-row-${alert.id}`}
-                          className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                              <Link
-                                href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
-                                onClick={closeDrawer}
-                                className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
-                              >
-                                {alert.ticker}
-                              </Link>
-                              <span
-                                className="text-[11px] font-semibold"
-                                style={{ color: alertKindColor(alert.kind) }}
-                              >
-                                {kindLabel}
-                              </span>
-                              <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]">
-                                {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-                              <span
-                                title={formatAlertSubtitle(alert)}
-                                className="min-w-0 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums"
-                              >
-                                {formatAlertSubtitle(alert)}
-                              </span>
-                              <Link
-                                href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`}
-                                data-testid={`mobile-nav-alert-plan-link-${alert.id}`}
-                                aria-label={`Open ${alert.ticker} Trade Plan`}
-                                title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
-                                onClick={closeDrawer}
-                                className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                              >
-                                Plan →
-                              </Link>
-                            </div>
-                          </div>
+                  {showAlertSearchSort ? (
+                    <div
+                      data-testid="mobile-nav-alerts-search-sort"
+                      className="flex min-w-0 max-w-full flex-col gap-1.5 px-1 pb-2 print:hidden"
+                    >
+                      <div className="relative flex w-full min-w-0 max-w-full items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/40 dark:border-slate-700 dark:bg-[#0f172a]">
+                        <Search
+                          className="mr-1.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                          aria-hidden="true"
+                        />
+                        <input
+                          ref={alertSearchInputRef}
+                          type="search"
+                          data-testid="mobile-nav-alerts-search"
+                          value={alertSearch}
+                          onChange={(e) =>
+                            handleAlertSearchChange(e.target.value)
+                          }
+                          placeholder="Filter ticker (e.g. 700, NVDA)…"
+                          aria-label="Filter armed alerts"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="w-full min-w-0 bg-transparent text-xs font-medium leading-4 text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+                        />
+                        {alertSearch.length > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="mobile-nav-alerts-search-clear"
+                            aria-label="Clear alert search"
+                            title="Clear search"
+                            onClick={handleClearAlertSearch}
+                            className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                          >
+                            <X className="size-2.5" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
 
-                          <div className="flex shrink-0 items-center gap-1">
-                            <span
-                              data-status={alert.status}
-                              className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
-                              style={statusMeta.style}
-                            >
-                              {statusMeta.label}
-                            </span>
-                            <button
-                              type="button"
-                              data-testid={`mobile-nav-alert-dismiss-${alert.id}`}
-                              aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
-                              onClick={() => handleDismissAlert(alert.id)}
-                              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                            >
-                              <X className="size-3.5" aria-hidden />
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                      <div className="flex w-full min-w-0 max-w-full items-center justify-between gap-2">
+                        <span className="min-w-0 truncate font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                          {alertSearch.trim().length > 0
+                            ? `${visibleAlertItems.length} of ${marketScopedAlerts.items.length} shown`
+                            : `${marketScopedAlerts.items.length} alerts`}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="mobile-nav-alerts-sort-toggle"
+                          data-sort={alertSort}
+                          aria-pressed={alertSort === "alpha"}
+                          aria-label={
+                            alertSort === "alpha"
+                              ? "Sorted A–Z, tap to sort by nearest"
+                              : "Sorted by nearest, tap to sort A–Z"
+                          }
+                          title={
+                            alertSort === "alpha"
+                              ? "Sorted A–Z · tap to sort by nearest"
+                              : "Sorted by nearest · tap to sort A–Z"
+                          }
+                          onClick={handleToggleAlertSort}
+                          className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                            alertSort === "alpha"
+                              ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                          }`}
+                        >
+                          <ArrowUpDown
+                            className="size-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {alertSort === "alpha" ? "A–Z" : "Nearest"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {visibleAlertItems.length === 0 &&
+                  alertSearch.trim().length > 0 ? (
+                    <div
+                      data-testid="mobile-nav-alerts-empty-search"
+                      className="flex min-w-0 max-w-full flex-col items-start gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-3 dark:border-slate-600 dark:bg-[#1e293b]"
+                    >
+                      <p className="min-w-0 max-w-full break-words text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                        {`No alerts match "${alertSearch.trim()}".`}
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="mobile-nav-alerts-clear-search"
+                        onClick={handleClearAlertSearch}
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold text-[#7c5a00] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      >
+                        Clear search
+                      </button>
+                    </div>
+                  ) : (
+                    <ul
+                      aria-label="Armed price level alerts"
+                      className="max-h-56 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 dark:divide-slate-700 dark:border-slate-700 dark:bg-[#1e293b]"
+                    >
+                      {visibleAlertItems.map((alert) => {
+                        const statusMeta = alertStatusMeta(alert);
+                        const kindLabel = alertKindLabel(alert.kind);
+                        const dirSymbol =
+                          alert.direction === "below" ? "≤" : "≥";
+                        return (
+                          <li
+                            key={alert.id}
+                            data-testid={`mobile-nav-alert-row-${alert.id}`}
+                            className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                <Link
+                                  href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
+                                  onClick={closeDrawer}
+                                  className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
+                                >
+                                  {alert.ticker}
+                                </Link>
+                                <span
+                                  className="text-[11px] font-semibold"
+                                  style={{ color: alertKindColor(alert.kind) }}
+                                >
+                                  {kindLabel}
+                                </span>
+                                <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]">
+                                  {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                                <span
+                                  title={formatAlertSubtitle(alert)}
+                                  className="min-w-0 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums"
+                                >
+                                  {formatAlertSubtitle(alert)}
+                                </span>
+                                <Link
+                                  href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`}
+                                  data-testid={`mobile-nav-alert-plan-link-${alert.id}`}
+                                  aria-label={`Open ${alert.ticker} Trade Plan`}
+                                  title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
+                                  onClick={closeDrawer}
+                                  className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                >
+                                  Plan →
+                                </Link>
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              <span
+                                data-status={alert.status}
+                                className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
+                                style={statusMeta.style}
+                              >
+                                {statusMeta.label}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`mobile-nav-alert-dismiss-${alert.id}`}
+                                aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
+                                onClick={() => handleDismissAlert(alert.id)}
+                                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              >
+                                <X className="size-3.5" aria-hidden />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </section>
               )}
 

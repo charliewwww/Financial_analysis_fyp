@@ -17,6 +17,8 @@ import {
   Coins,
   Compass,
   Copy,
+  Eye,
+  EyeOff,
   GitBranch,
   Keyboard,
   Pencil,
@@ -299,6 +301,47 @@ export function formatAlertPrice(price: number, prefix: string): string {
   })}`;
 }
 
+export const MASKED_ALERT_PRICE = "••••";
+
+/**
+ * Formats an alert trigger or spot price with optional privacy masking.
+ * When `hidePrices` is true, returns `"••••"` with zero currency prefix leaks.
+ */
+export function formatAlertTriggerPrice(
+  price: number,
+  prefix: string,
+  hidePrices = false,
+): string {
+  if (hidePrices) return MASKED_ALERT_PRICE;
+  return formatAlertPrice(price, prefix);
+}
+
+export type NavAlertKindFilter = "all" | "stop" | "target" | "entry";
+
+/**
+ * Maps a `LevelAlertKind` onto one of the three canonical filter buckets.
+ */
+export function classifyAlertKindBucket(
+  kind: LevelAlertKind,
+): Exclude<NavAlertKindFilter, "all"> {
+  if (kind === "stop") return "stop";
+  if (kind === "target") return "target";
+  return "entry";
+}
+
+/**
+ * Pure, non-mutating filter for Global Armed Alerts by kind bucket.
+ */
+export function filterNavAlertsByKind<T extends { kind: LevelAlertKind }>(
+  items: readonly T[],
+  kindFilter: NavAlertKindFilter = "all",
+): T[] {
+  if (kindFilter === "all") return [...items];
+  return items.filter(
+    (item) => classifyAlertKindBucket(item.kind) === kindFilter,
+  );
+}
+
 export function alertKindLabel(kind: LevelAlertKind): string {
   if (kind === "entry") return "Entry";
   if (kind === "stop") return "Stop";
@@ -576,14 +619,17 @@ export function alertStatusMeta(alert: EvaluatedLevelAlert): {
   };
 }
 
-export function formatAlertSubtitle(alert: EvaluatedLevelAlert): string {
+export function formatAlertSubtitle(
+  alert: EvaluatedLevelAlert,
+  hidePrices = false,
+): string {
   if (alert.quoteDiverged && alert.armedSpot != null) {
-    return `Plan anchor ${formatAlertPrice(alert.armedSpot, alert.currencyPrefix)} · quote feed differs`;
+    return `Plan anchor ${formatAlertTriggerPrice(alert.armedSpot, alert.currencyPrefix, hidePrices)} · quote feed differs`;
   }
   if (alert.spot != null) {
     return alert.status === "triggered"
-      ? `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · level hit`
-      : `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · ${alert.distancePct?.toFixed(1)}% away`;
+      ? `Spot ${formatAlertTriggerPrice(alert.spot, alert.currencyPrefix, hidePrices)} · level hit`
+      : `Spot ${formatAlertTriggerPrice(alert.spot, alert.currencyPrefix, hidePrices)} · ${alert.distancePct?.toFixed(1)}% away`;
   }
   return alert.label;
 }
@@ -592,13 +638,19 @@ function escapeMarkdownTableCell(value: string): string {
   return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
 }
 
+export interface BuildLevelAlertsChecklistOptions {
+  hidePrices?: boolean;
+}
+
 /**
  * Pure helper generating a concise broker-ready Markdown alert checklist
  * from the currently evaluated armed price level alerts.
  */
 export function buildLevelAlertsChecklistMarkdown(
   evaluatedAlerts: LevelAlertsEvaluation,
+  options?: BuildLevelAlertsChecklistOptions,
 ): string {
+  const hidePrices = Boolean(options?.hidePrices);
   const lines: string[] = [
     `# MarketPulse Armed Price Level Alerts (${evaluatedAlerts.totalCount} active · ${evaluatedAlerts.triggeredCount} triggered)`,
     "",
@@ -614,14 +666,14 @@ export function buildLevelAlertsChecklistMarkdown(
       const ticker = escapeMarkdownTableCell(alert.ticker);
       const level = escapeMarkdownTableCell(alert.label || alertKindLabel(alert.kind));
       const dirText = alert.direction === "below" ? "<=" : ">=";
-      const trigger = `${dirText} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`;
+      const trigger = `${dirText} ${formatAlertTriggerPrice(alert.price, alert.currencyPrefix, hidePrices)}`;
       const spotCell =
         alert.quoteDiverged && alert.armedSpot != null
-          ? `${formatAlertPrice(alert.armedSpot, alert.currencyPrefix)} (anchor)`
+          ? `${formatAlertTriggerPrice(alert.armedSpot, alert.currencyPrefix, hidePrices)} (anchor)`
           : alert.spot != null
-            ? formatAlertPrice(alert.spot, alert.currencyPrefix)
+            ? formatAlertTriggerPrice(alert.spot, alert.currencyPrefix, hidePrices)
             : alert.armedSpot != null
-              ? `${formatAlertPrice(alert.armedSpot, alert.currencyPrefix)} (anchor)`
+              ? `${formatAlertTriggerPrice(alert.armedSpot, alert.currencyPrefix, hidePrices)} (anchor)`
               : "—";
 
       let statusCell: string;
@@ -704,6 +756,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     React.useState<AlertStatusFilter>("all");
   const [marketFilter, setMarketFilter] =
     React.useState<AlertMarketFilter>("all");
+  const [kindFilter, setKindFilter] =
+    React.useState<NavAlertKindFilter>("all");
+  const [hideAlertPrices, setHideAlertPrices] = React.useState(false);
   const [alertSearch, setAlertSearch] = React.useState("");
   const [alertSort, setAlertSort] =
     React.useState<NavAlertSortMode>("nearest");
@@ -764,6 +819,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     setEditingError(null);
     setAlertFilter("all");
     setMarketFilter("all");
+    setKindFilter("all");
     setAlertSearch("");
     setAlertSort("nearest");
   }, []);
@@ -839,16 +895,68 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     };
   }, [evaluatedAlerts, effectiveMarketFilter]);
 
+  const { stopCount, targetCount, entryCount, distinctKindBuckets } =
+    React.useMemo(() => {
+      let stops = 0;
+      let targets = 0;
+      let entries = 0;
+      for (const item of marketScopedAlerts.items) {
+        const bucket = classifyAlertKindBucket(item.kind);
+        if (bucket === "stop") stops += 1;
+        else if (bucket === "target") targets += 1;
+        else entries += 1;
+      }
+      const distinct =
+        (stops > 0 ? 1 : 0) + (targets > 0 ? 1 : 0) + (entries > 0 ? 1 : 0);
+      return {
+        stopCount: stops,
+        targetCount: targets,
+        entryCount: entries,
+        distinctKindBuckets: distinct,
+      };
+    }, [marketScopedAlerts.items]);
+
+  const showKindFilter = distinctKindBuckets >= 2;
+  const effectiveKindFilter: NavAlertKindFilter = !showKindFilter
+    ? "all"
+    : kindFilter === "stop" && stopCount === 0
+      ? "all"
+      : kindFilter === "target" && targetCount === 0
+        ? "all"
+        : kindFilter === "entry" && entryCount === 0
+          ? "all"
+          : kindFilter;
+
+  const kindScopedAlerts = React.useMemo<LevelAlertsEvaluation>(() => {
+    if (effectiveKindFilter === "all") return marketScopedAlerts;
+    const items = filterNavAlertsByKind(
+      marketScopedAlerts.items,
+      effectiveKindFilter,
+    );
+    let triggeredCount = 0;
+    let approachingCount = 0;
+    for (const item of items) {
+      if (item.status === "triggered") triggeredCount += 1;
+      else if (item.status === "approaching") approachingCount += 1;
+    }
+    return {
+      items,
+      triggeredCount,
+      approachingCount,
+      totalCount: items.length,
+    };
+  }, [marketScopedAlerts, effectiveKindFilter]);
+
   const showAlertFilterBar =
-    marketScopedAlerts.totalCount >= 2 &&
-    (marketScopedAlerts.triggeredCount > 0 ||
-      marketScopedAlerts.approachingCount > 0);
+    kindScopedAlerts.totalCount >= 2 &&
+    (kindScopedAlerts.triggeredCount > 0 ||
+      kindScopedAlerts.approachingCount > 0);
   const effectiveAlertFilter: AlertStatusFilter = !showAlertFilterBar
     ? "all"
-    : alertFilter === "triggered" && marketScopedAlerts.triggeredCount === 0
+    : alertFilter === "triggered" && kindScopedAlerts.triggeredCount === 0
       ? "all"
       : alertFilter === "approaching" &&
-          marketScopedAlerts.approachingCount === 0
+          kindScopedAlerts.approachingCount === 0
         ? "all"
         : alertFilter;
   const showAlertSearch = alerts.length >= 3;
@@ -860,11 +968,11 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     : "nearest";
 
   const statusFilteredAlerts = React.useMemo(() => {
-    if (effectiveAlertFilter === "all") return marketScopedAlerts.items;
-    return marketScopedAlerts.items.filter(
+    if (effectiveAlertFilter === "all") return kindScopedAlerts.items;
+    return kindScopedAlerts.items.filter(
       (item) => item.status === effectiveAlertFilter,
     );
-  }, [marketScopedAlerts.items, effectiveAlertFilter]);
+  }, [kindScopedAlerts.items, effectiveAlertFilter]);
 
   const visibleAlerts = React.useMemo(
     () =>
@@ -1087,6 +1195,40 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     [effectiveMarketFilter],
   );
 
+  const handleSelectKindFilter = React.useCallback(
+    (next: NavAlertKindFilter) => {
+      setKindFilter(next);
+      if (next !== effectiveKindFilter) {
+        setEditingAlertId(null);
+        setEditingPriceInput("");
+        setEditingError(null);
+        setAlertsCopied(false);
+        if (copyAlertsTimerRef.current != null) {
+          window.clearTimeout(copyAlertsTimerRef.current);
+          copyAlertsTimerRef.current = null;
+        }
+        playDeskSound("tick");
+      }
+    },
+    [effectiveKindFilter],
+  );
+
+  const handleToggleHideAlertPrices = React.useCallback(() => {
+    const next = !hideAlertPrices;
+    setHideAlertPrices(next);
+    if (next) {
+      setEditingAlertId(null);
+      setEditingPriceInput("");
+      setEditingError(null);
+    }
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+    playDeskSound("tick");
+  }, [hideAlertPrices]);
+
   const handleAlertSearchChange = React.useCallback((nextValue: string) => {
     setAlertSearch(nextValue);
     setAlertsCopied(false);
@@ -1272,7 +1414,10 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const handleCopyAlerts = React.useCallback(async () => {
     if (visibleAlertsEvaluation.items.length === 0) return;
     playDeskSound("tick");
-    const markdown = buildLevelAlertsChecklistMarkdown(visibleAlertsEvaluation);
+    const markdown = buildLevelAlertsChecklistMarkdown(
+      visibleAlertsEvaluation,
+      { hidePrices: hideAlertPrices },
+    );
     try {
       await copyTextToClipboard(markdown);
     } catch {
@@ -1289,7 +1434,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       }
       copyAlertsTimerRef.current = null;
     }, 2000);
-  }, [visibleAlertsEvaluation]);
+  }, [visibleAlertsEvaluation, hideAlertPrices]);
 
   const handleClearTriggeredAlerts = React.useCallback(() => {
     const triggered = evaluatedAlerts.items.filter(
@@ -1316,6 +1461,15 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     if (!remainingHasHk || !remainingHasUs) {
       setMarketFilter("all");
     }
+    const remainingBuckets = new Set(
+      remaining.map((alert) => classifyAlertKindBucket(alert.kind)),
+    );
+    if (
+      remainingBuckets.size < 2 ||
+      (kindFilter !== "all" && !remainingBuckets.has(kindFilter))
+    ) {
+      setKindFilter("all");
+    }
     if (remaining.length < 3) {
       setAlertSearch("");
     }
@@ -1333,7 +1487,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       window.clearTimeout(copyAlertsTimerRef.current);
       copyAlertsTimerRef.current = null;
     }
-  }, [editingAlertId, evaluatedAlerts.items]);
+  }, [editingAlertId, evaluatedAlerts.items, kindFilter]);
 
   const handleClearAllAlerts = React.useCallback(() => {
     clearAllLevelAlerts();
@@ -1341,6 +1495,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     setQuotesBusy(false);
     setAlertFilter("all");
     setMarketFilter("all");
+    setKindFilter("all");
     setAlertSearch("");
     setAlertSort("nearest");
     setEditingAlertId(null);
@@ -1719,11 +1874,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                       data-testid="nav-alerts-copy-btn"
                       onClick={() => void handleCopyAlerts()}
                       title={
-                        effectiveMarketFilter === "hk"
-                          ? "Copy HKEX armed alerts Markdown checklist"
-                          : effectiveMarketFilter === "us"
-                            ? "Copy US armed alerts Markdown checklist"
-                            : "Copy broker-ready Markdown checklist of armed alerts"
+                        hideAlertPrices
+                          ? "Copy privacy-masked armed alerts Markdown checklist"
+                          : effectiveMarketFilter === "hk"
+                            ? "Copy HKEX armed alerts Markdown checklist"
+                            : effectiveMarketFilter === "us"
+                              ? "Copy US armed alerts Markdown checklist"
+                              : "Copy broker-ready Markdown checklist of armed alerts"
                       }
                       className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap bg-slate-50 px-2.5 py-1 text-[11px] text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b]"
                       style={
@@ -1743,6 +1900,40 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                         <>
                           <Copy className="size-3 shrink-0" aria-hidden />
                           <span>Copy Alerts</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="nav-alerts-privacy-btn"
+                      aria-pressed={hideAlertPrices}
+                      data-active={hideAlertPrices ? "true" : "false"}
+                      aria-label={
+                        hideAlertPrices
+                          ? "Show alert prices"
+                          : "Hide alert prices"
+                      }
+                      title={
+                        hideAlertPrices
+                          ? "Show alert prices"
+                          : "Hide alert prices for screen-sharing"
+                      }
+                      onClick={handleToggleHideAlertPrices}
+                      className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                        hideAlertPrices
+                          ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                      }`}
+                    >
+                      {hideAlertPrices ? (
+                        <>
+                          <Eye className="size-3 shrink-0" aria-hidden />
+                          <span>Show $</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="size-3 shrink-0" aria-hidden />
+                          <span>Hide $</span>
                         </>
                       )}
                     </button>
@@ -1815,6 +2006,65 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                   </div>
                 ) : null}
 
+                {showKindFilter ? (
+                  <div
+                    data-testid="nav-alerts-kind-filter"
+                    role="group"
+                    aria-label="Filter alerts by type"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pt-0.5"
+                  >
+                    {(
+                      [
+                        {
+                          id: "all" as const,
+                          label: `All Types (${marketScopedAlerts.totalCount})`,
+                          testId: "nav-alerts-kind-all",
+                          show: true,
+                        },
+                        {
+                          id: "stop" as const,
+                          label: `Stops (${stopCount})`,
+                          testId: "nav-alerts-kind-stop",
+                          show: stopCount > 0,
+                        },
+                        {
+                          id: "target" as const,
+                          label: `Targets (${targetCount})`,
+                          testId: "nav-alerts-kind-target",
+                          show: targetCount > 0,
+                        },
+                        {
+                          id: "entry" as const,
+                          label: `Entries (${entryCount})`,
+                          testId: "nav-alerts-kind-entry",
+                          show: entryCount > 0,
+                        },
+                      ] as const
+                    )
+                      .filter((chip) => chip.show)
+                      .map((chip) => {
+                        const isActive = effectiveKindFilter === chip.id;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            data-testid={chip.testId}
+                            aria-pressed={isActive}
+                            data-active={isActive ? "true" : "false"}
+                            onClick={() => handleSelectKindFilter(chip.id)}
+                            className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                              isActive
+                                ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                  </div>
+                ) : null}
+
                 {showAlertFilterBar ? (
                   <div
                     data-testid="nav-alerts-filter-bar"
@@ -1844,9 +2094,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                           : undefined
                       }
                     >
-                      {`All (${marketScopedAlerts.totalCount})`}
+                      {`All (${kindScopedAlerts.totalCount})`}
                     </button>
-                    {marketScopedAlerts.triggeredCount > 0 ? (
+                    {kindScopedAlerts.triggeredCount > 0 ? (
                       <button
                         type="button"
                         role="tab"
@@ -1869,10 +2119,10 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                             : undefined
                         }
                       >
-                        {`Triggered (${marketScopedAlerts.triggeredCount})`}
+                        {`Triggered (${kindScopedAlerts.triggeredCount})`}
                       </button>
                     ) : null}
-                    {marketScopedAlerts.approachingCount > 0 ? (
+                    {kindScopedAlerts.approachingCount > 0 ? (
                       <button
                         type="button"
                         role="tab"
@@ -1895,7 +2145,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                             : undefined
                         }
                       >
-                        {`Approaching (${marketScopedAlerts.approachingCount})`}
+                        {`Approaching (${kindScopedAlerts.approachingCount})`}
                       </button>
                     ) : null}
                   </div>
@@ -2187,6 +2437,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                       <li
                         key={alert.id}
                         data-testid={`nav-alert-row-${alert.id}`}
+                        data-price-masked={hideAlertPrices ? "true" : "false"}
                         className="bg-slate-50 px-3.5 py-2.5 transition-colors hover:bg-slate-100 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -2206,15 +2457,18 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                                 {kindLabel}
                               </span>
                               <span className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]">
-                                {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
+                                {`${dirSymbol} ${formatAlertTriggerPrice(alert.price, alert.currencyPrefix, hideAlertPrices)}`}
                               </span>
                             </div>
                             <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                               <span
-                                title={formatAlertSubtitle(alert)}
+                                title={formatAlertSubtitle(
+                                  alert,
+                                  hideAlertPrices,
+                                )}
                                 className="min-w-0 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums"
                               >
-                                {formatAlertSubtitle(alert)}
+                                {formatAlertSubtitle(alert, hideAlertPrices)}
                               </span>
                               <Link
                                 href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`}
@@ -2230,8 +2484,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                                 <button
                                   type="button"
                                   data-testid={`nav-alert-rearm-${alert.id}`}
-                                  title={`Re-arm ${alert.ticker} ${kindLabel} at ${formatAlertPrice(rearmPrice, alert.currencyPrefix)} (${rearmStepLabel} from spot)`}
-                                  aria-label={`Re-arm ${alert.ticker} ${kindLabel} ${rearmStepLabel} to ${formatAlertPrice(rearmPrice, alert.currencyPrefix)}`}
+                                  title={`Re-arm ${alert.ticker} ${kindLabel} at ${formatAlertTriggerPrice(rearmPrice, alert.currencyPrefix, hideAlertPrices)} (${rearmStepLabel} from spot)`}
+                                  aria-label={`Re-arm ${alert.ticker} ${kindLabel} ${rearmStepLabel} to ${formatAlertTriggerPrice(rearmPrice, alert.currencyPrefix, hideAlertPrices)}`}
                                   onClick={() => handleRearmAlert(alert)}
                                   className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-3 tabular-nums transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                                   style={{
@@ -2291,6 +2545,18 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                                 );
                                 if (!remainingHasHk || !remainingHasUs) {
                                   setMarketFilter("all");
+                                }
+                                const remainingBuckets = new Set(
+                                  remaining.map((item) =>
+                                    classifyAlertKindBucket(item.kind),
+                                  ),
+                                );
+                                if (
+                                  remainingBuckets.size < 2 ||
+                                  (kindFilter !== "all" &&
+                                    !remainingBuckets.has(kindFilter))
+                                ) {
+                                  setKindFilter("all");
                                 }
                                 if (remaining.length < 3) {
                                   setAlertSearch("");
