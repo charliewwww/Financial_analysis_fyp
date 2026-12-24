@@ -315,9 +315,13 @@ describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
     expect(modal.className).not.toContain("al-glass");
     expect(modal.className).not.toContain("backdrop-blur");
 
-    // Verify all 8 live Superhuman shortcuts are rendered cleanly
+    // Verify all 10 live Superhuman & 30s Blitz shortcuts are rendered cleanly
     const list = within(modal).getByRole("list", { name: /available keyboard shortcuts/i });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(8);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(10);
+    expect(within(list).getByText(/Pin \/ Unpin Stock Inside 30s Blitz/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Open Anti-FOMO Buy Check Inside 30s Blitz/i)).toBeInTheDocument();
+    expect(screen.getByTestId("keyboard-shortcuts-backdrop").className).not.toContain("backdrop-blur");
+    expect(within(modal).getByTestId("shortcuts-scope-filter")).toBeInTheDocument();
 
     expect(within(list).getByText("⌘K")).toBeInTheDocument();
     expect(within(list).getByText("Ctrl+K")).toBeInTheDocument();
@@ -434,13 +438,17 @@ describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
     expect(modal.className).not.toContain("backdrop-blur");
     expect(modal.style.isolation).toBe("isolate");
 
-    // Contains BOTH Workspace & 60s Blitz commands (including R and ←/→) AND Quick Navigation Chords (G then H/D/L/R/P/A/S)
+    // Contains BOTH Workspace & 60s Blitz commands (including R, U, P, B and ←/→) AND Quick Navigation Chords (G then H/D/L/R/P/A/S)
     const commandsList = within(modal).getByRole("list", {
       name: /available keyboard shortcuts/i,
     });
-    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(8);
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(10);
     expect(within(commandsList).getByText("R")).toBeInTheDocument();
     expect(within(commandsList).getByText("U")).toBeInTheDocument();
+    expect(within(commandsList).getByText("P")).toBeInTheDocument();
+    expect(within(commandsList).getByText("B")).toBeInTheDocument();
+    expect(within(modal).getByTestId("shortcuts-scope-blitz")).toBeInTheDocument();
+    expect(screen.getByTestId("keyboard-shortcuts-backdrop").className).not.toContain("backdrop-blur");
     expect(within(commandsList).getByText("←")).toBeInTheDocument();
     expect(within(commandsList).getByText("→")).toBeInTheDocument();
 

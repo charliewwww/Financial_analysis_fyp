@@ -404,11 +404,13 @@ describe("KeyboardShortcuts unified solid-opaque documentation", () => {
     expect(dialog.className).not.toContain("backdrop-blur");
     expect(dialog.style.isolation).toBe("isolate");
 
-    // Workspace & 60s Blitz commands include J, K, I, R, U, ←, →
+    // Workspace & 60s Blitz commands include J, K, I, R, U, P, B, ←, →
     const commandsList = within(dialog).getByRole("list", {
       name: /available keyboard shortcuts/i,
     });
-    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(8);
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(10);
+    expect(within(commandsList).getByText("P")).toBeInTheDocument();
+    expect(within(commandsList).getByText("B")).toBeInTheDocument();
     expect(within(commandsList).getByText("J")).toBeInTheDocument();
     expect(within(commandsList).getByText("K")).toBeInTheDocument();
     expect(within(commandsList).getByText("I")).toBeInTheDocument();

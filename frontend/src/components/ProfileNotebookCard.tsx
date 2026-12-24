@@ -14,12 +14,15 @@ import {
   Star,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker } from "@/lib/market-context";
 import {
+  removePinnedTicker,
   togglePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
@@ -35,6 +38,9 @@ import {
   type TickerNoteEntry,
 } from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
+import type { SignalCard } from "@/types/api";
+
+const EMPTY_PULSE_CARDS: SignalCard[] = [];
 
 export interface ProfileNotebookCardProps {
   /** Optional fixed Date override for deterministic export timestamps in tests. */
@@ -97,7 +103,7 @@ export const NOTEBOOK_TEMPLATE_CHIPS: readonly NotebookTemplateChip[] = [
   { id: "risk", label: "Thesis Risk", prefix: "Key invalidation risk: " },
 ] as const;
 
-type NotebookMarketFilter = "all" | "hk" | "us" | "in_book";
+type NotebookMarketFilter = "all" | "hk" | "us" | "in_book" | "pinned";
 
 function applyNotebookTemplatePrefix(current: string, prefix: string): string {
   const trimmedStart = current.trimStart();
@@ -204,6 +210,8 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const [copiedNotebook, setCopiedNotebook] = useState(false);
   const [downloadedNotebook, setDownloadedNotebook] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [blitzTicker, setBlitzTicker] = useState<string | null>(null);
+  const [blitzQueue, setBlitzQueue] = useState<string[] | null>(null);
 
   const addTextInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
@@ -249,36 +257,59 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     return set;
   }, [portfolio.holdings]);
 
-  const pinnedTickerSet = useMemo(
-    () => new Set(pinnedTickers),
-    [pinnedTickers],
-  );
+  const pinnedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const raw of pinnedTickers) {
+      const sym = normalizeNoteTicker(raw);
+      if (sym) {
+        set.add(sym);
+      }
+    }
+    return set;
+  }, [pinnedTickers]);
 
   const marketCounts = useMemo(() => {
     let hk = 0;
     let us = 0;
     let inBook = 0;
+    let pinned = 0;
     for (const entry of notes) {
+      const canonical = normalizeNoteTicker(entry.ticker);
       if (marketForTicker(entry.ticker) === "hk") {
         hk += 1;
       } else {
         us += 1;
       }
-      if (ownedTickerSet.has(normalizeNoteTicker(entry.ticker))) {
+      if (ownedTickerSet.has(canonical)) {
         inBook += 1;
       }
+      if (pinnedTickerSet.has(canonical)) {
+        pinned += 1;
+      }
     }
-    return { all: notes.length, hk, us, inBook };
-  }, [notes, ownedTickerSet]);
+    return { all: notes.length, hk, us, inBook, pinned };
+  }, [notes, ownedTickerSet, pinnedTickerSet]);
 
   const ownedNoteCount = marketCounts.inBook;
+  const pinnedNoteCount = marketCounts.pinned;
+
+  const [prevPinnedNoteCount, setPrevPinnedNoteCount] =
+    useState(pinnedNoteCount);
+  if (prevPinnedNoteCount !== pinnedNoteCount) {
+    setPrevPinnedNoteCount(pinnedNoteCount);
+    if (pinnedNoteCount === 0 && marketFilter === "pinned") {
+      setMarketFilter("all");
+    }
+  }
 
   const effectiveMarketFilter: NotebookMarketFilter =
     notes.length < 2
       ? "all"
       : marketFilter === "in_book" && ownedNoteCount === 0
         ? "all"
-        : marketFilter;
+        : marketFilter === "pinned" && pinnedNoteCount === 0
+          ? "all"
+          : marketFilter;
 
   const filteredNotes = useMemo(() => {
     const byMarket =
@@ -288,11 +319,15 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
           ? notes.filter((entry) =>
               ownedTickerSet.has(normalizeNoteTicker(entry.ticker)),
             )
-          : notes.filter((entry) =>
-              effectiveMarketFilter === "hk"
-                ? marketForTicker(entry.ticker) === "hk"
-                : marketForTicker(entry.ticker) !== "hk",
-            );
+          : effectiveMarketFilter === "pinned"
+            ? notes.filter((entry) =>
+                pinnedTickerSet.has(normalizeNoteTicker(entry.ticker)),
+              )
+            : notes.filter((entry) =>
+                effectiveMarketFilter === "hk"
+                  ? marketForTicker(entry.ticker) === "hk"
+                  : marketForTicker(entry.ticker) !== "hk",
+              );
 
     const rawQuery = searchQuery.trim();
     if (!rawQuery || notes.length < 2) return byMarket;
@@ -313,7 +348,25 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
       }
       return false;
     });
-  }, [notes, effectiveMarketFilter, ownedTickerSet, searchQuery]);
+  }, [
+    notes,
+    effectiveMarketFilter,
+    ownedTickerSet,
+    pinnedTickerSet,
+    searchQuery,
+  ]);
+
+  const visibleNoteTickers = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of filteredNotes) {
+      const sym = normalizeNoteTicker(entry.ticker);
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      out.push(sym);
+    }
+    return out;
+  }, [filteredNotes]);
 
   const normalizedAddPreview = useMemo(
     () => normalizeNoteTicker(addTicker),
@@ -440,6 +493,8 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     setEditDraft("");
     setSearchQuery("");
     setMarketFilter("all");
+    setBlitzTicker(null);
+    setBlitzQueue(null);
   }, [confirmingClear, notes.length]);
 
   const handleCancelClearAll = useCallback(() => {
@@ -496,9 +551,42 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     playDeskSound("tick");
   }, []);
 
-  const handleTogglePin = useCallback((ticker: string) => {
-    togglePinnedTicker(ticker);
+  const handleTogglePin = useCallback(
+    (ticker: string) => {
+      const canonical = normalizeNoteTicker(ticker);
+      if (!canonical) return;
+      const matchingRaw = pinnedTickers.filter(
+        (raw) => normalizeNoteTicker(raw) === canonical,
+      );
+      if (matchingRaw.length > 0) {
+        for (const raw of matchingRaw) {
+          removePinnedTicker(raw);
+        }
+      } else {
+        togglePinnedTicker(canonical);
+      }
+      playDeskSound("tick");
+    },
+    [pinnedTickers],
+  );
+
+  const handleStartBlitz = useCallback(() => {
+    if (visibleNoteTickers.length === 0) return;
+    const snapshot = [...visibleNoteTickers];
     playDeskSound("tick");
+    setBlitzQueue(snapshot);
+    setBlitzTicker(snapshot[0] ?? null);
+  }, [visibleNoteTickers]);
+
+  const handleNavigateBlitz = useCallback((nextTicker: string) => {
+    const cleaned = nextTicker.trim().toUpperCase();
+    if (!cleaned) return;
+    setBlitzTicker(cleaned);
+  }, []);
+
+  const handleCloseBlitz = useCallback(() => {
+    setBlitzTicker(null);
+    setBlitzQueue(null);
   }, []);
 
   const filterPills = useMemo((): ReadonlyArray<{
@@ -592,6 +680,19 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
 
           {notes.length > 0 ? (
             <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 print:hidden">
+              {visibleNoteTickers.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="notebook-blitz-btn"
+                  onClick={handleStartBlitz}
+                  title={`Open 30s Instant Thesis Blitz across ${visibleNoteTickers.length} visible noted ${visibleNoteTickers.length === 1 ? "ticker" : "tickers"}`}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                >
+                  <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Blitz Noted ({visibleNoteTickers.length})</span>
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 data-testid="notebook-copy-btn"
@@ -802,9 +903,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                     type="button"
                     data-testid={pill.testId}
                     aria-pressed={isActive}
+                    data-active={isActive ? "true" : "false"}
                     onClick={() => handleSelectMarketFilter(pill.id)}
                     className={cn(
-                      "inline-flex max-w-full cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -814,6 +916,37 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   </button>
                 );
               })}
+
+              {pinnedNoteCount > 0 ? (
+                <button
+                  type="button"
+                  data-testid="notebook-filter-pinned"
+                  aria-pressed={effectiveMarketFilter === "pinned"}
+                  data-active={
+                    effectiveMarketFilter === "pinned" ? "true" : "false"
+                  }
+                  onClick={() =>
+                    handleSelectMarketFilter(
+                      effectiveMarketFilter === "pinned" ? "all" : "pinned",
+                    )
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    effectiveMarketFilter === "pinned"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  )}
+                >
+                  <Star
+                    className={cn(
+                      "size-3 shrink-0",
+                      effectiveMarketFilter === "pinned" && "fill-current",
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>Pinned ({pinnedNoteCount})</span>
+                </button>
+              ) : null}
             </div>
 
             <div className="al-print-hide print:hidden relative flex min-w-0 max-w-full items-center">
@@ -873,7 +1006,9 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   ? "No HKEX notes saved yet."
                   : effectiveMarketFilter === "us"
                     ? "No US notes saved yet."
-                    : "No In Book notes saved yet."}
+                    : effectiveMarketFilter === "pinned"
+                      ? "No pinned notes saved yet."
+                      : "No In Book notes saved yet."}
             </span>
             <button
               type="button"
@@ -895,7 +1030,9 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               const isInBook = ownedTickerSet.has(
                 normalizeNoteTicker(entry.ticker),
               );
-              const isPinned = pinnedTickerSet.has(entry.ticker);
+              const isPinned = pinnedTickerSet.has(
+                normalizeNoteTicker(entry.ticker),
+              );
               const updatedIso = formatUpdatedIsoDate(entry.updatedAt);
 
               return (
@@ -1088,6 +1225,14 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
           </div>
         )}
       </div>
+
+      <InstantThesisPulseModal
+        ticker={blitzTicker}
+        cards={EMPTY_PULSE_CARDS}
+        tickerQueue={blitzQueue ?? undefined}
+        onNavigateTicker={handleNavigateBlitz}
+        onClose={handleCloseBlitz}
+      />
     </section>
   );
 }

@@ -4,7 +4,18 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, Copy, Menu, Search, Volume2, VolumeX, X } from "lucide-react";
+import {
+  Bell,
+  Briefcase,
+  Copy,
+  Menu,
+  NotebookPen,
+  Search,
+  Star,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 
 import {
   HUB_NAV_LINKS,
@@ -33,9 +44,15 @@ import {
   useLevelAlerts,
   type LevelAlertsEvaluation,
 } from "@/lib/level-alerts-store";
+import { usePinnedTickers } from "@/lib/pinned-tickers-store";
+import { usePortfolioState } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { useTickerNotes } from "@/lib/ticker-notes-store";
 
 type AlertMarketFilter = "all" | "hk" | "us";
+
+const PERSONAL_WORKSPACE_PILL_CLASS =
+  "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
 
 function isHkAlertTicker(ticker: string): boolean {
   return ticker.trim().toUpperCase().endsWith(".HK");
@@ -104,6 +121,20 @@ export function MobileNav() {
   const alerts = useLevelAlerts();
   const soundOn = useDeskSoundEnabled();
   const portfolioHoldingsCount = usePortfolioHoldingsCount();
+  const portfolio = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
+
+  const holdingsCount = portfolio.holdings.filter((h) => h.shares > 0).length;
+  const pinnedCount = pinnedTickers.length;
+  const notesCount = Object.keys(tickerNotes).length;
+  const hasPersonalPills =
+    holdingsCount > 0 || pinnedCount > 0 || notesCount > 0;
+
+  const handlePersonalPillClick = React.useCallback(() => {
+    playDeskSound("tick");
+    closeDrawer();
+  }, [closeDrawer]);
 
   const handleToggleDeskSound = React.useCallback(() => {
     const next = toggleDeskSound();
@@ -391,7 +422,7 @@ export function MobileNav() {
             <button
               type="button"
               aria-label="Close navigation menu"
-              className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+              className="absolute inset-0 bg-black/50 dark:bg-black/65"
               onClick={closeDrawer}
             />
             <nav
@@ -437,6 +468,58 @@ export function MobileNav() {
                     ⌘K
                   </kbd>
                 </button>
+                {hasPersonalPills ? (
+                  <div
+                    data-testid="mobile-nav-personal-pills"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  >
+                    {holdingsCount > 0 ? (
+                      <Link
+                        data-testid="mobile-nav-pill-portfolio"
+                        href="/portfolio"
+                        onClick={handlePersonalPillClick}
+                        className={PERSONAL_WORKSPACE_PILL_CLASS}
+                      >
+                        <Briefcase
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>Book ({holdingsCount})</span>
+                      </Link>
+                    ) : null}
+                    {pinnedCount > 0 ? (
+                      <Link
+                        data-testid="mobile-nav-pill-pinned"
+                        href="/list"
+                        onClick={handlePersonalPillClick}
+                        className={PERSONAL_WORKSPACE_PILL_CLASS}
+                      >
+                        <Star
+                          className="size-3 shrink-0 fill-current"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>Pinned ({pinnedCount})</span>
+                      </Link>
+                    ) : null}
+                    {notesCount > 0 ? (
+                      <Link
+                        data-testid="mobile-nav-pill-notes"
+                        href="/profile#private-notebook"
+                        onClick={handlePersonalPillClick}
+                        className={PERSONAL_WORKSPACE_PILL_CLASS}
+                      >
+                        <NotebookPen
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>Notes ({notesCount})</span>
+                      </Link>
+                    ) : null}
+                  </div>
+                ) : null}
                 <MarketSessionPulseBar />
                 <button
                   type="button"

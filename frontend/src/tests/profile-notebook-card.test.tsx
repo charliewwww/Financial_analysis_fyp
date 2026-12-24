@@ -14,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +31,7 @@ import { MarketProvider } from "@/lib/market-context";
 import {
   clearPinnedTickers,
   readPinnedTickers,
+  removePinnedTicker,
   togglePinnedTicker,
 } from "@/lib/pinned-tickers-store";
 import {
@@ -40,6 +42,7 @@ import {
 import {
   clearTickerNotes,
   readTickerNotes,
+  removeTickerNote,
   saveTickerNote,
   TICKER_NOTE_MAX_LENGTH,
   type TickerNoteEntry,
@@ -1483,5 +1486,595 @@ describe("Cycle 120 Track 120B: Live portfolio In Book badges, In Book filter pi
       expect(inBookBadge.className).not.toContain("print:hidden");
       expect(inBookBadge.textContent).not.toContain("✓");
     }
+  });
+});
+
+// ── 9. Cycle 139 Track 139A: Conditional Pinned (N) Filter & 1-Click Blitz Noted (N) Launcher ──
+
+describe("Cycle 139 Track 139A: Conditional Pinned (N) filter & 1-Click Blitz Noted (N) launcher", () => {
+  it("hides notebook-filter-pinned when 0 pinned notes match and renders beside In Book with exact count for US + HKEX .HK normalized pins", () => {
+    saveTickerNote(
+      "0700.HK",
+      "Core HKEX internet compounder",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "Add on 20d SMA retest",
+      new Date("2026-12-22T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "LLY",
+      "Keep under 1% risk budget",
+      new Date("2026-12-21T09:00:00.000Z"),
+    );
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 135,
+      currency: "USD",
+    });
+
+    render(<ProfileNotebookCard />);
+
+    // 0 pins -> filter pill hidden
+    expect(screen.getByTestId("notebook-filter-in-book")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-filter-pinned")).toBeNull();
+
+    // Pin an unrelated ticker without a saved note -> still 0 pinned notes -> pill remains hidden
+    act(() => {
+      togglePinnedTicker("AAPL");
+    });
+    expect(screen.queryByTestId("notebook-filter-pinned")).toBeNull();
+
+    // Pin unpadded HKEX "700.HK" + US "NVDA" -> normalizes via normalizeNoteTicker to count 2
+    act(() => {
+      togglePinnedTicker("700.HK");
+      togglePinnedTicker("NVDA");
+    });
+
+    const inBookBtn = screen.getByTestId("notebook-filter-in-book");
+    const pinnedBtn = screen.getByTestId("notebook-filter-pinned");
+    expect(inBookBtn.nextElementSibling).toBe(pinnedBtn);
+    expect(pinnedBtn).toHaveTextContent("Pinned (2)");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedBtn).toHaveAttribute("data-active", "false");
+    expect(pinnedBtn.className).toContain("al-print-hide");
+    expect(pinnedBtn.className).toContain("print:hidden");
+    expect(pinnedBtn.className).toContain("whitespace-nowrap");
+    expect(pinnedBtn.querySelector("svg")).not.toBeNull();
+    expect(
+      pinnedBtn.querySelector("svg")?.getAttribute("class") ?? "",
+    ).not.toContain("fill-current");
+
+    // Also verify bare numeric "700" pin deduplicates cleanly with "700.HK" against 0700.HK
+    act(() => {
+      togglePinnedTicker("700");
+    });
+    expect(screen.getByTestId("notebook-filter-pinned")).toHaveTextContent(
+      "Pinned (2)",
+    );
+  });
+
+  it("filters notes via notebook-filter-pinned with brushed-gold active state, filled Star, tick cue, search composition, and 1-click toggle off", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    saveTickerNote(
+      "0700.HK",
+      "HKEX buy zone HK$480",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "AI data-center leader",
+      new Date("2026-12-22T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "LLY",
+      "GLP-1 pipeline watch",
+      new Date("2026-12-21T09:00:00.000Z"),
+    );
+    togglePinnedTicker("700.HK");
+    togglePinnedTicker("NVDA");
+
+    render(<ProfileNotebookCard />);
+
+    const allBtn = screen.getByTestId("notebook-filter-all");
+    const pinnedBtn = screen.getByTestId("notebook-filter-pinned");
+
+    // Toggle Pinned ON
+    soundSpy.mockClear();
+    fireEvent.click(pinnedBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinnedBtn).toHaveAttribute("data-active", "true");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedBtn.className).toContain("border-[var(--al-gold)]");
+    expect(pinnedBtn.className).toContain("bg-[#fef9eb]");
+    expect(pinnedBtn.className).toContain("text-[#7c5a00]");
+    expect(pinnedBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(pinnedBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(
+      pinnedBtn.querySelector("svg")?.getAttribute("class") ?? "",
+    ).toContain("fill-current");
+
+    expect(screen.getByTestId("notebook-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("notebook-row-NVDA")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-row-LLY")).toBeNull();
+
+    // Compose with live search query
+    const searchInput = screen.getByTestId("notebook-search-input");
+    fireEvent.change(searchInput, { target: { value: "700" } });
+    expect(screen.getByTestId("notebook-row-0700.HK")).toBeInTheDocument();
+    expect(screen.queryByTestId("notebook-row-NVDA")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("notebook-search-clear"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+
+    // Toggle Pinned OFF by clicking it again -> returns to All with tick cue
+    soundSpy.mockClear();
+    fireEvent.click(pinnedBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedBtn).toHaveAttribute("data-active", "false");
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("auto-falls back cleanly to All when the last pinned note is unpinned live (row button, external store clear, or note deletion)", () => {
+    saveTickerNote(
+      "0700.HK",
+      "Core HKEX thesis",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "Core US AI thesis",
+      new Date("2026-12-22T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "LLY",
+      "Watchlist healthcare thesis",
+      new Date("2026-12-21T09:00:00.000Z"),
+    );
+    // Unpadded HKEX pin to verify row unpin matches normalized canonical ticker
+    togglePinnedTicker("700.HK");
+
+    render(<ProfileNotebookCard />);
+
+    fireEvent.click(screen.getByTestId("notebook-filter-pinned"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByTestId("notebook-row-0700.HK")).toBeInTheDocument();
+
+    // 1. Unpin last pinned note via row button -> hides pill & restores all 3 notes
+    fireEvent.click(screen.getByTestId("notebook-pin-btn-0700.HK"));
+    expect(screen.queryByTestId("notebook-filter-pinned")).toBeNull();
+    expect(screen.getByTestId("notebook-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByTestId("notebook-search-empty")).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+
+    // 2. External removePinnedTicker / clearPinnedTickers while Pinned filter active -> derives fallback to All
+    act(() => {
+      togglePinnedTicker("NVDA");
+    });
+    fireEvent.click(screen.getByTestId("notebook-filter-pinned"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+
+    act(() => {
+      removePinnedTicker("NVDA");
+    });
+    expect(screen.queryByTestId("notebook-filter-pinned")).toBeNull();
+    expect(screen.getByTestId("notebook-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+
+    // 3. Deleting the last pinned note while Pinned filter active -> derives fallback to All
+    act(() => {
+      togglePinnedTicker("NVDA");
+    });
+    fireEvent.click(screen.getByTestId("notebook-filter-pinned"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+
+    act(() => {
+      removeTickerNote("NVDA");
+    });
+    expect(screen.queryByTestId("notebook-filter-pinned")).toBeNull();
+    expect(screen.getByTestId("notebook-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByTestId("notebook-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("notebook-row-LLY")).toBeInTheDocument();
+  });
+
+  it("hides notebook-blitz-btn when 0 visible notes exist and renders brushed-gold pill beside Copy Notebook when >= 1 visible note", () => {
+    render(<ProfileNotebookCard />);
+
+    // 0 saved notes -> hidden
+    expect(screen.queryByTestId("notebook-blitz-btn")).toBeNull();
+
+    // 1 saved note -> appears beside Copy Notebook with exact brushed-gold classes
+    act(() => {
+      saveTickerNote("NVDA", "Hold above 50d SMA");
+    });
+
+    const blitzBtn = screen.getByTestId("notebook-blitz-btn");
+    const copyBtn = screen.getByTestId("notebook-copy-btn");
+    expect(blitzBtn.nextElementSibling).toBe(copyBtn);
+    expect(blitzBtn).toHaveTextContent("Blitz Noted (1)");
+    expect(blitzBtn.querySelector("svg")).not.toBeNull();
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("whitespace-nowrap");
+    expect(blitzBtn.className).toContain("border-[var(--al-gold)]");
+    expect(blitzBtn.className).toContain("bg-[#fef9eb]");
+    expect(blitzBtn.className).toContain("text-[#7c5a00]");
+    expect(blitzBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(blitzBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Add 2nd US note -> switching to HKEX (0 visible) hides Blitz Noted while keeping Copy Notebook visible
+    act(() => {
+      saveTickerNote("LLY", "Keep under 1% risk");
+    });
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (2)",
+    );
+
+    fireEvent.click(screen.getByTestId("notebook-filter-hk"));
+    expect(screen.queryByTestId("notebook-blitz-btn")).toBeNull();
+    expect(screen.getByTestId("notebook-copy-btn")).toBeInTheDocument();
+
+    // Return to All -> search yielding 0 matches also hides Blitz Noted
+    fireEvent.click(screen.getByTestId("notebook-filter-all"));
+    fireEvent.change(screen.getByTestId("notebook-search-input"), {
+      target: { value: "no-match-xyz" },
+    });
+    expect(screen.queryByTestId("notebook-blitz-btn")).toBeNull();
+
+    // Clearing search restores Blitz Noted (2)
+    fireEvent.click(screen.getByTestId("notebook-search-clear"));
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (2)",
+    );
+  });
+
+  it("updates notebook-blitz-btn count dynamically across All, HKEX, US, In Book, Pinned, and live search filters", () => {
+    saveTickerNote(
+      "0700.HK",
+      "HKEX gaming moat",
+      new Date("2026-12-24T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "9988.HK",
+      "Cloud margin recovery",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "AI semiconductor leader",
+      new Date("2026-12-22T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "LLY",
+      "Metabolic franchise",
+      new Date("2026-12-21T09:00:00.000Z"),
+    );
+
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 135,
+      currency: "USD",
+    });
+
+    togglePinnedTicker("700.HK");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("LLY");
+
+    render(<ProfileNotebookCard />);
+
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (4)",
+    );
+
+    fireEvent.click(screen.getByTestId("notebook-filter-hk"));
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (2)",
+    );
+
+    fireEvent.click(screen.getByTestId("notebook-filter-us"));
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (2)",
+    );
+
+    fireEvent.click(screen.getByTestId("notebook-filter-in-book"));
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (2)",
+    );
+
+    fireEvent.click(screen.getByTestId("notebook-filter-pinned"));
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (3)",
+    );
+
+    fireEvent.change(screen.getByTestId("notebook-search-input"), {
+      target: { value: "NVDA" },
+    });
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (1)",
+    );
+
+    fireEvent.click(screen.getByTestId("notebook-search-clear"));
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (3)",
+    );
+  });
+
+  it("launches InstantThesisPulseModal on visibleNoteTickers[0] with exact filtered tickerQueue, steps strictly through filtered notes, and plays desk tick", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    saveTickerNote(
+      "0700.HK",
+      "HKEX buy zone HK$480",
+      new Date("2026-12-24T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "Wait for 20d SMA retest",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "9988.HK",
+      "Watch cloud margin expansion",
+      new Date("2026-12-22T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "LLY",
+      "Hold under 1% risk budget",
+      new Date("2026-12-21T09:00:00.000Z"),
+    );
+
+    // Pin 0700.HK and LLY only -> filtered Pinned order is strictly ["0700.HK", "LLY"]
+    togglePinnedTicker("700.HK");
+    togglePinnedTicker("LLY");
+
+    render(<ProfileNotebookCard />);
+
+    fireEvent.click(screen.getByTestId("notebook-filter-pinned"));
+    const blitzBtn = screen.getByTestId("notebook-blitz-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz Noted (2)");
+
+    soundSpy.mockClear();
+    fireEvent.click(blitzBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+    expect(
+      within(drawer).getByTestId("pulse-saved-note-preview"),
+    ).toHaveTextContent("HKEX buy zone HK$480");
+
+    // Step forward -> advances strictly to LLY (never visits NVDA or 9988.HK)
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("heading", { name: "LLY" }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("2 / 2");
+    expect(
+      within(drawer).getByTestId("pulse-saved-note-preview"),
+    ).toHaveTextContent("Hold under 1% risk budget");
+
+    // Step forward again -> wraps cleanly back to 0700.HK
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("heading", { name: "0700.HK" }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+  });
+
+  it("snapshots visibleNoteTickers while Blitz modal is open and resets cleanly on Escape close", async () => {
+    saveTickerNote(
+      "0700.HK",
+      "HKEX flagship",
+      new Date("2026-12-24T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "US AI compute",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "LLY",
+      "US biotech leader",
+      new Date("2026-12-22T09:00:00.000Z"),
+    );
+    togglePinnedTicker("0700.HK");
+    togglePinnedTicker("NVDA");
+
+    render(<ProfileNotebookCard />);
+
+    // Filter to Pinned (2) and launch Blitz snapshot ["0700.HK", "NVDA"]
+    fireEvent.click(screen.getByTestId("notebook-filter-pinned"));
+    fireEvent.click(screen.getByTestId("notebook-blitz-btn"));
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+
+    // Clearing pins live widens the underlying card back to All (3 notes),
+    // while the open Blitz modal remains locked to its 2-ticker snapshot
+    act(() => {
+      clearPinnedTickers();
+    });
+    expect(screen.getByTestId("notebook-blitz-btn")).toHaveTextContent(
+      "Blitz Noted (3)",
+    );
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("2 / 2");
+
+    // Escape closes cleanly and clears the snapshot queue
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).toBeNull();
+    });
+
+    // Launching Blitz again picks up the live 3-ticker queue cleanly
+    fireEvent.click(screen.getByTestId("notebook-blitz-btn"));
+    const reopened = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(reopened).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(
+      within(reopened).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 3");
+  });
+
+  it("launches single-ticker Blitz cleanly from search-narrowed view and closes on Escape", async () => {
+    saveTickerNote(
+      "0700.HK",
+      "HKEX flagship",
+      new Date("2026-12-24T09:00:00.000Z"),
+    );
+    saveTickerNote(
+      "NVDA",
+      "Single search thesis note",
+      new Date("2026-12-23T09:00:00.000Z"),
+    );
+
+    render(<ProfileNotebookCard />);
+
+    fireEvent.change(screen.getByTestId("notebook-search-input"), {
+      target: { value: "NVDA" },
+    });
+    const blitzBtn = screen.getByTestId("notebook-blitz-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz Noted (1)");
+
+    fireEvent.click(blitzBtn);
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("pulse-saved-note-preview"),
+    ).toHaveTextContent("Single search thesis note");
+    expect(within(drawer).queryByTestId("instant-brief-stepper")).toBeNull();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).toBeNull();
+    });
+  });
+
+  it("enforces Cycle 139A craft invariants: zero .al-glass/backdrop-blur, zero useEffect setState, zero duplicate icons/checkmarks, print:hidden, and mobile-safe flex-wrap classes", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/ProfileNotebookCard.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+
+    const effectMatches =
+      source.match(/useEffect\s*\([\s\S]*?\}\s*,\s*\[[^\]]*\]\s*\)/g) ?? [];
+    expect(effectMatches.length).toBe(1);
+    for (const effectBlock of effectMatches) {
+      expect(effectBlock).not.toMatch(/\bset[A-Z][A-Za-z0-9_]*\s*\(/);
+    }
+
+    saveTickerNote("0700.HK", "Core HKEX holding");
+    saveTickerNote("NVDA", "Core US AI holding");
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 135,
+      currency: "USD",
+    });
+    togglePinnedTicker("0700.HK");
+
+    const { container } = render(<ProfileNotebookCard />);
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector('[class*="backdrop-blur"]')).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    // Zero duplicate checkmarks / stars alongside SVG icons
+    for (const el of container.querySelectorAll("button, span")) {
+      if (el.querySelector("svg")) {
+        expect(el.textContent ?? "").not.toContain("✓");
+        expect(el.textContent ?? "").not.toContain("★");
+      }
+    }
+
+    const pinnedBtn = screen.getByTestId("notebook-filter-pinned");
+    expect(pinnedBtn.className).toContain("al-print-hide");
+    expect(pinnedBtn.className).toContain("print:hidden");
+    expect(pinnedBtn.className).toContain("whitespace-nowrap");
+    expect(pinnedBtn.className).toContain("max-w-full");
+    expect(pinnedBtn.className).toContain("shrink-0");
+    expect(pinnedBtn.className).not.toContain("al-chip-btn");
+    expect(pinnedBtn.className).not.toContain("al-glass");
+    expect(pinnedBtn.className).not.toContain("backdrop-blur");
+
+    const blitzBtn = screen.getByTestId("notebook-blitz-btn");
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("whitespace-nowrap");
+    expect(blitzBtn.className).toContain("max-w-full");
+    expect(blitzBtn.className).toContain("shrink-0");
+    expect(blitzBtn.className).not.toContain("al-chip-btn");
+    expect(blitzBtn.className).not.toContain("al-glass");
+    expect(blitzBtn.className).not.toContain("backdrop-blur");
+
+    // Mobile-safe wrapping parents
+    const actionBar = blitzBtn.parentElement;
+    expect(actionBar?.className).toContain("min-w-0");
+    expect(actionBar?.className).toContain("max-w-full");
+    expect(actionBar?.className).toContain("flex-wrap");
+    expect(actionBar?.className).toContain("print:hidden");
+
+    const filterGroup = screen.getByTestId("notebook-market-filter-group");
+    expect(filterGroup.className).toContain("min-w-0");
+    expect(filterGroup.className).toContain("max-w-full");
+    expect(filterGroup.className).toContain("flex-wrap");
+    expect(filterGroup.className).toContain("print:hidden");
   });
 });

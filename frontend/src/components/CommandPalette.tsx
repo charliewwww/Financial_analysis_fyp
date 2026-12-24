@@ -1317,6 +1317,9 @@ const GUIDED_DEMO_START_KEYWORDS = [
   "guided",
   "sample",
   "示範",
+  "範例",
+  "示范",
+  "范例",
   "試玩",
   "體驗",
   "一鍵體驗示範",
@@ -1329,6 +1332,9 @@ const GUIDED_DEMO_RESET_KEYWORDS = [
   "reset",
   "clear",
   "示範",
+  "範例",
+  "示范",
+  "范例",
   "試玩",
   "重置",
   "重置示範",
@@ -1857,9 +1863,12 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const handleClearPinnedItems = React.useCallback(() => {
     clearPinnedTickers();
     playDeskSound("tick");
+    if (matchesPinnedIdeasQuery(query.trim().toLowerCase())) {
+      setQuery("");
+    }
     setActiveIndex(0);
     inputRef.current?.focus();
-  }, []);
+  }, [query]);
 
   // Global Cmd+K / Ctrl+K shortcut & Escape dismissal.
   React.useEffect(() => {
@@ -2579,8 +2588,19 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   };
 
   const activeItemId = clampedIndex >= 0 ? orderedItems[clampedIndex]?.id : undefined;
+  const normalizedQuery = query.trim().toLowerCase();
+  const isPinnedFilterActive =
+    pinnedTickers.length > 0 && matchesPinnedIdeasQuery(normalizedQuery);
   const showQuickChips =
-    query.trim() === "" && (levelAlerts.length > 0 || savedNotesCount > 0);
+    (levelAlerts.length > 0 || savedNotesCount > 0 || pinnedTickers.length > 0) &&
+    (normalizedQuery === "" || isPinnedFilterActive);
+  const showEmptyDemoStrip =
+    normalizedQuery === "" &&
+    !guidedDemoActive &&
+    portfolioHoldings.length === 0 &&
+    levelAlerts.length === 0 &&
+    pinnedTickers.length === 0 &&
+    savedNotesCount === 0;
 
   return (
     <>
@@ -2621,7 +2641,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         isClient &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-3 pt-[10vh] backdrop-blur-sm dark:bg-black/65 sm:px-4"
+            data-testid="cmdk-backdrop"
+            className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-3 pt-[10vh] dark:bg-black/65 sm:px-4"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) {
                 closePalette();
@@ -2702,7 +2723,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                 </button>
               </div>
 
-              {/* Contextual Personal Quick-Filter Chips Bar (empty query + armed alerts or saved notes only) */}
+              {/* Contextual Personal Quick-Filter Chips Bar (alerts, notes, or pinned ideas) */}
               {showQuickChips && (
                 <div
                   data-testid="cmdk-quick-chips"
@@ -2756,6 +2777,37 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     </button>
                   )}
 
+                  {pinnedTickers.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="cmdk-chip-pinned"
+                      aria-pressed={isPinnedFilterActive}
+                      onClick={() => {
+                        setQuery(isPinnedFilterActive ? "" : "pinned");
+                        setActiveIndex(0);
+                        playDeskSound("tick");
+                        inputRef.current?.focus();
+                      }}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
+                        "transition-colors duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isPinnedFilterActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                      )}
+                    >
+                      <Star
+                        className={cn(
+                          "size-3 shrink-0",
+                          isPinnedFilterActive ? "fill-current" : "text-[var(--al-gold)]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>Pinned ({pinnedTickers.length})</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     data-testid="cmdk-chip-audio"
@@ -2780,6 +2832,35 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       <VolumeX className="size-3 shrink-0" aria-hidden />
                     )}
                     <span>{soundOn ? "Audio: On" : "Audio: Muted"}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Contextual Empty-Workspace Guided Demo Quick Strip (only when workspace is completely empty) */}
+              {showEmptyDemoStrip && (
+                <div
+                  data-testid="cmdk-empty-demo-strip"
+                  role="toolbar"
+                  aria-label="Guided demo quick start"
+                  className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-slate-700 dark:bg-[#0f172a]"
+                >
+                  <span className="min-w-0 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    First time here? Explore sample HK/US desk data
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="cmdk-chip-demo"
+                    onClick={() => executeAction("start-guided-demo")}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
+                      "transition-colors duration-150 active:scale-[0.985]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fcf2d2]",
+                      "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]",
+                    )}
+                  >
+                    <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Try Guided Demo</span>
                   </button>
                 </div>
               )}

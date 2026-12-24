@@ -201,6 +201,23 @@ const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
     accent: true,
   },
   {
+    id: "commute-blitz-pin",
+    keys: ["P"],
+    title: "Pin / Unpin Stock Inside 30s Blitz",
+    detail:
+      "Toggle ★ Pin on the active ticker inside the 30s Instant Brief drawer without leaving your queue",
+    scope: "30s Drawer",
+  },
+  {
+    id: "commute-blitz-buy-check",
+    keys: ["B"],
+    title: "Open Anti-FOMO Buy Check Inside 30s Blitz",
+    detail:
+      "Launch the 5-check Buy Reality Check modal directly for the active stock inside the 30s Instant Brief drawer",
+    scope: "30s Drawer",
+    accent: true,
+  },
+  {
     id: "drawer-step",
     keys: ["←", "→"],
     separator: "/",
@@ -447,6 +464,9 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
   const [filterQuery, setFilterQuery] = React.useState("");
   const filterQueryRef = React.useRef("");
+  const [scopeFilter, setScopeFilter] = React.useState<
+    "all" | "global" | "blitz" | "desk"
+  >("all");
   const [copiedCheatSheet, setCopiedCheatSheet] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
 
@@ -466,6 +486,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
   const closeModal = React.useCallback(
     (forNavigation = false) => {
       updateFilterQuery("");
+      setScopeFilter("all");
       clearCopyState();
       if (forNavigation) {
         closeKeyboardShortcutsModalForNavigation();
@@ -586,31 +607,48 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
   const normalizedQuery = filterQuery.trim().toLowerCase();
   const filteredWorkspaceShortcuts = React.useMemo(
     () =>
-      WORKSPACE_BLITZ_SHORTCUTS.filter((entry) =>
-        matchesUnifiedShortcutEntry(entry, normalizedQuery),
-      ),
-    [normalizedQuery],
+      WORKSPACE_BLITZ_SHORTCUTS.filter((entry) => {
+        if (scopeFilter === "global") {
+          if (entry.scope !== "Global" && entry.scope !== "/ · /list · /signals") {
+            return false;
+          }
+        } else if (scopeFilter === "blitz") {
+          if (entry.scope !== "30s Blitz · HKT" && entry.scope !== "30s Drawer") {
+            return false;
+          }
+        } else if (scopeFilter === "desk") {
+          return false;
+        }
+        return matchesUnifiedShortcutEntry(entry, normalizedQuery);
+      }),
+    [normalizedQuery, scopeFilter],
   );
   const filteredDeskShortcuts = React.useMemo(
     () =>
-      DECISION_DESK_SHORTCUTS.filter((entry) =>
-        matchesUnifiedShortcutEntry(entry, normalizedQuery),
-      ),
-    [normalizedQuery],
+      scopeFilter === "all" || scopeFilter === "desk"
+        ? DECISION_DESK_SHORTCUTS.filter((entry) =>
+            matchesUnifiedShortcutEntry(entry, normalizedQuery),
+          )
+        : [],
+    [normalizedQuery, scopeFilter],
   );
   const filteredNotesShortcuts = React.useMemo(
     () =>
-      PRIVATE_NOTES_SHORTCUTS.filter((entry) =>
-        matchesUnifiedShortcutEntry(entry, normalizedQuery),
-      ),
-    [normalizedQuery],
+      scopeFilter === "all" || scopeFilter === "desk"
+        ? PRIVATE_NOTES_SHORTCUTS.filter((entry) =>
+            matchesUnifiedShortcutEntry(entry, normalizedQuery),
+          )
+        : [],
+    [normalizedQuery, scopeFilter],
   );
   const filteredGoToShortcuts = React.useMemo(
     () =>
-      GO_TO_SHORTCUTS.filter((item) =>
-        matchesGoToShortcut(item, normalizedQuery),
-      ),
-    [normalizedQuery],
+      scopeFilter === "all" || scopeFilter === "global"
+        ? GO_TO_SHORTCUTS.filter((item) =>
+            matchesGoToShortcut(item, normalizedQuery),
+          )
+        : [],
+    [normalizedQuery, scopeFilter],
   );
   const totalMatches =
     filteredWorkspaceShortcuts.length +
@@ -637,13 +675,13 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
-      {/* Separate backdrop button with blur so the solid modal card never uses backdrop-filter */}
+      {/* Crisp solid translucent scrim — zero backdrop-blur */}
       <button
         type="button"
         aria-label="Close keyboard shortcuts backdrop"
         data-testid="keyboard-shortcuts-backdrop"
         onClick={() => closeModal(false)}
-        className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
+        className="fixed inset-0 cursor-default bg-black/45 dark:bg-black/65"
       />
 
       {/* 100% Solid-surface institutional modal dialog (Light & Dark) */}
@@ -739,21 +777,68 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
             ) : null}
           </div>
 
+          {/* 1-Click Category Scope Filter Pills */}
+          <div
+            data-testid="shortcuts-scope-filter"
+            role="group"
+            aria-label="Filter shortcuts by scope"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "global", label: "Global & List" },
+                { id: "blitz", label: "30s Blitz" },
+                { id: "desk", label: "Desk & Notes" },
+              ] as const
+            ).map((opt) => {
+              const active = scopeFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`shortcuts-scope-${opt.id}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (scopeFilter !== opt.id) {
+                      setScopeFilter(opt.id);
+                      playDeskSound("tick");
+                    }
+                  }}
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
           {totalMatches === 0 ? (
             <div
               data-testid="shortcuts-filter-empty"
               className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center dark:border-slate-700 dark:bg-[#1e293b]"
             >
               <p className="text-xs font-semibold text-[var(--al-on-surface)]">
-                No shortcuts matching &ldquo;{filterQuery.trim()}&rdquo;
+                No shortcuts matching{" "}
+                {filterQuery.trim()
+                  ? `“${filterQuery.trim()}”`
+                  : "the active scope"}
               </p>
               <p className="text-[11px] text-[var(--al-on-surface-muted)]">
-                Try searching by key (U, R, B, ⌘K), route (/tickers, /signals), or action.
+                Try searching by key (U, R, P, B, ⌘K), route (/tickers, /signals), or action.
               </p>
               <button
                 type="button"
                 data-testid="shortcuts-filter-reset"
-                onClick={() => updateFilterQuery("")}
+                onClick={() => {
+                  updateFilterQuery("");
+                  setScopeFilter("all");
+                }}
                 className="inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 Reset filter

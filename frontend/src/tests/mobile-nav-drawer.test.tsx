@@ -7,6 +7,8 @@
  * - Desk audio toggle cue wiring and mobile width-safety checks
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -26,6 +28,7 @@ import {
 import { CommandPalette } from "@/components/CommandPalette";
 import { MobileNav } from "@/components/MobileNav";
 import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   DESK_SOUND_STORAGE_KEY,
   isDeskSoundEnabled,
@@ -38,11 +41,49 @@ import {
   upsertSingleLevelAlert,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPinnedTickers,
+  removePinnedTicker,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  PORTFOLIO_CHANGE_EVENT,
+  PORTFOLIO_STORAGE_KEY,
+  clearPortfolioState,
+  removePortfolioHolding,
+  setPortfolioIdleCash,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  removeTickerNote,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 
 let mockedPathname = "/";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => mockedPathname,
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    onClick,
+    children,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a
+      href={href}
+      onClick={(event) => {
+        event.preventDefault();
+        onClick?.(event);
+      }}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -188,6 +229,9 @@ beforeEach(() => {
   mockedPathname = "/";
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   setDeskSoundEnabled(false);
   document.body.style.overflow = "";
   vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
@@ -208,6 +252,9 @@ afterEach(() => {
   cleanup();
   setDeskSoundEnabled(false);
   clearAllLevelAlerts();
+  clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   window.localStorage.clear();
   document.body.style.overflow = "";
   vi.clearAllMocks();
@@ -1021,5 +1068,433 @@ describe("MobileNav drawer (Cycle 128 Track 128C)", () => {
     } finally {
       audio.restore();
     }
+  });
+});
+
+describe("MobileNav personal workspace quick-pills & zero-blur overlay (Cycle 139 Track 139C)", () => {
+  it("hides mobile-nav-personal-pills completely when holdings, pins, and notes are all 0 (including idle-cash-only portfolios)", () => {
+    render(<MobileNav />);
+    const drawer = openMobileDrawer();
+
+    expect(
+      within(drawer).queryByTestId("mobile-nav-personal-pills"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(drawer).queryByTestId("mobile-nav-pill-portfolio"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(drawer).queryByTestId("mobile-nav-pill-pinned"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(drawer).queryByTestId("mobile-nav-pill-notes"),
+    ).not.toBeInTheDocument();
+
+    // Idle cash alone (0 holdings) keeps personal pills completely hidden
+    act(() => {
+      setPortfolioIdleCash({ idleCashUsd: 15_000, idleCashHkd: 80_000 });
+    });
+
+    expect(
+      within(drawer).queryByTestId("mobile-nav-personal-pills"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders all three personal pills with exact live counts (Book (2), Pinned (1), Notes (3)) directly below mobile-nav-search-btn", () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 135 });
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350 });
+    togglePinnedTicker("MSFT");
+    saveTickerNote("NVDA", "Watch next earnings gross margin guide");
+    saveTickerNote("0700.HK", "Core HKEX gaming + WeChat compounder");
+    saveTickerNote("MSFT", "Cloud + Copilot renewal cadence");
+
+    render(<MobileNav />);
+    const drawer = openMobileDrawer();
+
+    const searchBtn = within(drawer).getByTestId("mobile-nav-search-btn");
+    const pillsRow = within(drawer).getByTestId("mobile-nav-personal-pills");
+
+    // Directly follows mobile-nav-search-btn in the top drawer utility stack
+    expect(searchBtn.nextElementSibling).toBe(pillsRow);
+    expect(pillsRow.className).toContain("min-w-0");
+    expect(pillsRow.className).toContain("max-w-full");
+    expect(pillsRow.className).toContain("flex-wrap");
+
+    const portfolioPill = within(pillsRow).getByTestId(
+      "mobile-nav-pill-portfolio",
+    );
+    const pinnedPill = within(pillsRow).getByTestId("mobile-nav-pill-pinned");
+    const notesPill = within(pillsRow).getByTestId("mobile-nav-pill-notes");
+
+    expect(portfolioPill).toHaveTextContent("Book (2)");
+    expect(portfolioPill).toHaveAttribute("href", "/portfolio");
+    expect(pinnedPill).toHaveTextContent("Pinned (1)");
+    expect(pinnedPill).toHaveAttribute("href", "/list");
+    expect(notesPill).toHaveTextContent("Notes (3)");
+    expect(notesPill).toHaveAttribute("href", "/profile#private-notebook");
+
+    // Solid non-glass brushed-gold pill styling & gold SVG icons
+    for (const pill of [portfolioPill, pinnedPill, notesPill]) {
+      expect(pill.className).toContain("border-[var(--al-gold)]/45");
+      expect(pill.className).toContain("bg-[#fef9eb]");
+      expect(pill.className).toContain("dark:bg-[#241d0c]");
+      expect(pill.className).toContain("tabular-nums");
+      expect(pill.className).toContain("max-w-full");
+      expect(pill.className).toContain("whitespace-nowrap");
+      const icon = pill.querySelector("svg");
+      expect(icon).not.toBeNull();
+      expect(icon?.getAttribute("aria-hidden")).toBe("true");
+      expect((icon as SVGElement).style.color).toBe("var(--al-gold)");
+    }
+    expect(pinnedPill.querySelector("svg")?.getAttribute("class")).toContain(
+      "fill-current",
+    );
+  });
+
+  it("renders only non-zero pills for partial personal workspace combinations", () => {
+    togglePinnedTicker("0700.HK");
+    togglePinnedTicker("9988.HK");
+
+    render(<MobileNav />);
+    const drawer = openMobileDrawer();
+    const pillsRow = within(drawer).getByTestId("mobile-nav-personal-pills");
+
+    expect(
+      within(pillsRow).queryByTestId("mobile-nav-pill-portfolio"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-pinned"),
+    ).toHaveTextContent("Pinned (2)");
+    expect(
+      within(pillsRow).queryByTestId("mobile-nav-pill-notes"),
+    ).not.toBeInTheDocument();
+
+    // Add a note only -> Pinned + Notes show, Book remains hidden
+    act(() => {
+      saveTickerNote("0700.HK", "Hold through dividend ex-date");
+    });
+
+    expect(
+      within(pillsRow).queryByTestId("mobile-nav-pill-portfolio"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-pinned"),
+    ).toHaveTextContent("Pinned (2)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-notes"),
+    ).toHaveTextContent("Notes (1)");
+  });
+
+  it("updates personal pill counts reactively on live store mutations and hides the row cleanly when all return to 0", () => {
+    render(<MobileNav />);
+    const drawer = openMobileDrawer();
+
+    expect(
+      within(drawer).queryByTestId("mobile-nav-personal-pills"),
+    ).not.toBeInTheDocument();
+
+    let holdingId = "";
+    act(() => {
+      const saved = upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 10,
+        avgCost: 140,
+      });
+      holdingId = saved?.id ?? "";
+      togglePinnedTicker("AAPL");
+      saveTickerNote("AAPL", "Services margin floor");
+    });
+
+    const pillsRow = within(drawer).getByTestId("mobile-nav-personal-pills");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-portfolio"),
+    ).toHaveTextContent("Book (1)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-pinned"),
+    ).toHaveTextContent("Pinned (1)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-notes"),
+    ).toHaveTextContent("Notes (1)");
+
+    // Mutate counts upward
+    act(() => {
+      upsertPortfolioHolding({ ticker: "MSFT", shares: 4, avgCost: 420 });
+      togglePinnedTicker("0700.HK");
+      saveTickerNote("NVDA", "Rack scale ramp");
+    });
+
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-portfolio"),
+    ).toHaveTextContent("Book (2)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-pinned"),
+    ).toHaveTextContent("Pinned (2)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-notes"),
+    ).toHaveTextContent("Notes (2)");
+
+    // Remove items incrementally down to 0
+    act(() => {
+      removePortfolioHolding(holdingId);
+      removePinnedTicker("AAPL");
+      removeTickerNote("AAPL");
+    });
+
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-portfolio"),
+    ).toHaveTextContent("Book (1)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-pinned"),
+    ).toHaveTextContent("Pinned (1)");
+    expect(
+      within(pillsRow).getByTestId("mobile-nav-pill-notes"),
+    ).toHaveTextContent("Notes (1)");
+
+    act(() => {
+      clearPortfolioState();
+      clearPinnedTickers();
+      clearTickerNotes();
+    });
+
+    expect(
+      within(drawer).queryByTestId("mobile-nav-personal-pills"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ignores holdings with shares <= 0 across store helpers and raw localStorage payloads", () => {
+    // 1. Store upsert ignores 0 / negative shares
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 12, avgCost: 130 });
+    upsertPortfolioHolding({ ticker: "ZERO", shares: 0, avgCost: 50 });
+    upsertPortfolioHolding({ ticker: "NEGA", shares: -5, avgCost: 90 });
+
+    render(<MobileNav />);
+    const drawer = openMobileDrawer();
+
+    expect(
+      within(drawer).getByTestId("mobile-nav-pill-portfolio"),
+    ).toHaveTextContent("Book (1)");
+
+    // 2. Raw localStorage containing positive + zero + negative shares counts ONLY shares > 0
+    act(() => {
+      window.localStorage.setItem(
+        PORTFOLIO_STORAGE_KEY,
+        JSON.stringify({
+          holdings: [
+            {
+              id: "h-nvda",
+              ticker: "NVDA",
+              shares: 8,
+              avgCost: 130,
+              currency: "USD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              id: "h-0700",
+              ticker: "0700.HK",
+              shares: 100,
+              avgCost: 360,
+              currency: "HKD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              id: "h-zero",
+              ticker: "AAPL",
+              shares: 0,
+              avgCost: 185,
+              currency: "USD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              id: "h-neg",
+              ticker: "TSLA",
+              shares: -3,
+              avgCost: 220,
+              currency: "USD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+          idleCashUsd: 5000,
+          idleCashHkd: 0,
+        }),
+      );
+      window.dispatchEvent(new Event(PORTFOLIO_CHANGE_EVENT));
+    });
+
+    expect(
+      within(drawer).getByTestId("mobile-nav-pill-portfolio"),
+    ).toHaveTextContent("Book (2)");
+
+    // 3. Raw localStorage with ONLY shares <= 0 hides the portfolio pill completely
+    act(() => {
+      window.localStorage.setItem(
+        PORTFOLIO_STORAGE_KEY,
+        JSON.stringify({
+          holdings: [
+            {
+              id: "h-zero-only",
+              ticker: "AAPL",
+              shares: 0,
+              avgCost: 185,
+              currency: "USD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              id: "h-neg-only",
+              ticker: "TSLA",
+              shares: -10,
+              avgCost: 220,
+              currency: "USD",
+              addedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+          idleCashUsd: 0,
+          idleCashHkd: 0,
+        }),
+      );
+      window.dispatchEvent(new Event(PORTFOLIO_CHANGE_EVENT));
+    });
+
+    expect(
+      within(drawer).queryByTestId("mobile-nav-pill-portfolio"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(drawer).queryByTestId("mobile-nav-personal-pills"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clicks mobile-nav-pill-portfolio to target /portfolio, fire playDeskSound('tick'), and close the mobile drawer cleanly", () => {
+    const audio = installMockAudioContext();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      setDeskSoundEnabled(true);
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 10, avgCost: 140 });
+      upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350 });
+
+      render(<MobileNav />);
+      const drawer = openMobileDrawer();
+      const pill = within(drawer).getByTestId("mobile-nav-pill-portfolio");
+
+      expect(pill).toHaveAttribute("href", "/portfolio");
+      expect(pill).toHaveTextContent("Book (2)");
+
+      fireEvent.click(pill);
+
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+      expect(document.getElementById("mobile-nav-drawer")).toBeNull();
+      expect(document.body.style.overflow).toBe("");
+    } finally {
+      soundSpy.mockRestore();
+      audio.restore();
+    }
+  });
+
+  it("clicks mobile-nav-pill-pinned to target /list, fire playDeskSound('tick'), and close the mobile drawer cleanly", () => {
+    const audio = installMockAudioContext();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      setDeskSoundEnabled(true);
+      togglePinnedTicker("0700.HK");
+
+      render(<MobileNav />);
+      const drawer = openMobileDrawer();
+      const pill = within(drawer).getByTestId("mobile-nav-pill-pinned");
+
+      expect(pill).toHaveAttribute("href", "/list");
+      expect(pill).toHaveTextContent("Pinned (1)");
+
+      fireEvent.click(pill);
+
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+      expect(document.getElementById("mobile-nav-drawer")).toBeNull();
+      expect(document.body.style.overflow).toBe("");
+    } finally {
+      soundSpy.mockRestore();
+      audio.restore();
+    }
+  });
+
+  it("clicks mobile-nav-pill-notes to target /profile#private-notebook, fire playDeskSound('tick'), and close the mobile drawer cleanly", () => {
+    const audio = installMockAudioContext();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      setDeskSoundEnabled(true);
+      saveTickerNote("NVDA", "Check hyperscaler capex");
+      saveTickerNote("MSFT", "Azure AI seat expansion");
+      saveTickerNote("0700.HK", "Buyback pace");
+
+      render(<MobileNav />);
+      const drawer = openMobileDrawer();
+      const pill = within(drawer).getByTestId("mobile-nav-pill-notes");
+
+      expect(pill).toHaveAttribute("href", "/profile#private-notebook");
+      expect(pill).toHaveTextContent("Notes (3)");
+
+      fireEvent.click(pill);
+
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+      expect(document.getElementById("mobile-nav-drawer")).toBeNull();
+      expect(document.body.style.overflow).toBe("");
+    } finally {
+      soundSpy.mockRestore();
+      audio.restore();
+    }
+  });
+
+  it("enforces strict zero .al-glass and zero backdrop-blur across rendered drawer + backdrop overlay and MobileNav.tsx source, with mobile-safe wrapping", () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 5, avgCost: 130 });
+    togglePinnedTicker("0700.HK");
+    saveTickerNote("MSFT", "Core cloud thesis");
+
+    render(<MobileNav />);
+    const drawer = openMobileDrawer();
+    const dialog = screen.getByRole("dialog", { name: "Navigation" });
+    const backdrop = dialog.firstElementChild as HTMLButtonElement | null;
+
+    expect(backdrop).not.toBeNull();
+    expect(backdrop?.tagName).toBe("BUTTON");
+    expect(backdrop?.className).toContain("bg-black/50");
+    expect(backdrop?.className).toContain("dark:bg-black/65");
+    expect(backdrop?.className).not.toContain("backdrop-blur");
+
+    // Zero .al-glass and zero backdrop-blur across the ENTIRE dialog (backdrop + drawer + personal pills)
+    expect(dialog.outerHTML).not.toMatch(/\bal-glass\b/);
+    expect(dialog.outerHTML).not.toContain("backdrop-blur");
+
+    // Mobile-safe layout classes on personal pills row (0px horizontal overflow at 390x844)
+    const pillsRow = within(drawer).getByTestId("mobile-nav-personal-pills");
+    expect(pillsRow.className).toContain("min-w-0");
+    expect(pillsRow.className).toContain("max-w-full");
+    expect(pillsRow.className).toContain("flex-wrap");
+
+    // Clicking backdrop closes the drawer cleanly
+    fireEvent.click(backdrop!);
+    expect(document.getElementById("mobile-nav-drawer")).toBeNull();
+    expect(document.body.style.overflow).toBe("");
+
+    // Source-level audit: ZERO .al-glass and ZERO backdrop-blur anywhere in MobileNav.tsx
+    const mobileNavPath = path.resolve(__dirname, "../components/MobileNav.tsx");
+    const mobileNavSource = fs.readFileSync(mobileNavPath, "utf8");
+    expect(mobileNavSource).not.toMatch(/\bal-glass\b/);
+    expect(mobileNavSource).not.toContain("backdrop-blur");
   });
 });

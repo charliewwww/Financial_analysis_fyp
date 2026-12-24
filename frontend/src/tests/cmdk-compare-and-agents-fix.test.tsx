@@ -11,8 +11,11 @@
  *       whitespace stretching on Playbook expand + transition-shadow on chips.
  */
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -30,8 +33,25 @@ import {
   seedGuidedHkUsDemoWorkspace,
 } from "@/lib/demo-workspace-seed";
 import { getDisciplineHistory } from "@/lib/discipline-streak-store";
+import {
+  clearAllLevelAlerts,
+  upsertSingleLevelAlert,
+} from "@/lib/level-alerts-store";
 import { MarketProvider, useMarket } from "@/lib/market-context";
-import { getPortfolioState } from "@/lib/portfolio-store";
+import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  getPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import { readTradeJournal } from "@/lib/trade-journal-store";
 import type { AgentSummary, SignalCard } from "@/types/api";
 import type { PerformanceReport } from "@/lib/api";
@@ -1459,5 +1479,424 @@ describe("AgentGallery Cycle 10 P1 & P2 defect fixes", () => {
     expect(
       within(sandbox).getByTestId("signal-compass-needle").getAttribute("data-angle"),
     ).toBe("0");
+  });
+});
+
+// ── Cycle 139 Track 139B: Zero-Blur Scrim, ★ Pinned Chip & Empty-Workspace Demo Chip ──
+
+describe("Cycle 139B: CommandPalette zero-blur scrim, ★ Pinned quick-filter chip & empty-workspace Guided Demo chip", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    deskAudio.setDeskSoundEnabled(false);
+    resetGuidedDemoWorkspace();
+    clearPortfolioState();
+    clearPinnedTickers();
+    clearAllLevelAlerts();
+    clearTickerNotes();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    deskAudio.setDeskSoundEnabled(false);
+    resetGuidedDemoWorkspace();
+    clearPortfolioState();
+    clearPinnedTickers();
+    clearAllLevelAlerts();
+    clearTickerNotes();
+    window.localStorage.clear();
+    document.body.style.overflow = "";
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("hides cmdk-chip-pinned when 0 tickers are pinned (even when alerts show cmdk-quick-chips) and reveals it reactively once pinned", () => {
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+
+    expect(within(dialog).queryByTestId("cmdk-chip-pinned")).not.toBeInTheDocument();
+
+    // Arm an alert -> cmdk-quick-chips appears, but cmdk-chip-pinned remains hidden with 0 pins
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "NVDA:stop",
+        ticker: "NVDA",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 175.0,
+        direction: "below",
+        currencyPrefix: "$",
+      });
+    });
+
+    const chipsBar = within(dialog).getByTestId("cmdk-quick-chips");
+    expect(within(chipsBar).getByTestId("cmdk-chip-alerts")).toBeInTheDocument();
+    expect(within(chipsBar).queryByTestId("cmdk-chip-pinned")).not.toBeInTheDocument();
+
+    // Pin a ticker reactively -> cmdk-chip-pinned appears beside Alerts with accurate count
+    act(() => {
+      togglePinnedTicker("0700.HK");
+    });
+
+    const pinnedChip = within(chipsBar).getByTestId("cmdk-chip-pinned");
+    expect(pinnedChip).toHaveTextContent("Pinned (1)");
+    expect(pinnedChip).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("renders Pinned (N) when pins exist, clicks to filter cleanly to PINNED IDEAS with zero bogus Analyze pinned row, focuses input, and plays tick", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("0700.HK");
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    const chipsBar = within(dialog).getByTestId("cmdk-quick-chips");
+    const pinnedChip = within(chipsBar).getByTestId("cmdk-chip-pinned");
+    expect(pinnedChip).toHaveTextContent("Pinned (2)");
+    expect(pinnedChip).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedChip).toHaveClass("border-slate-200", "bg-white");
+    expect(pinnedChip).not.toHaveClass("bg-[#fef9eb]", "border-[var(--al-gold)]");
+
+    const starSvg = pinnedChip.querySelector("svg");
+    expect(starSvg).not.toBeNull();
+    expect(starSvg?.getAttribute("class") ?? "").not.toContain("fill-current");
+
+    soundSpy.mockClear();
+    fireEvent.click(pinnedChip);
+
+    expect(input).toHaveValue("pinned");
+    expect(document.activeElement).toBe(input);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    const pinnedGroup = within(dialog).getByTestId("cmdk-pinned-group");
+    expect(pinnedGroup).toHaveTextContent("PINNED IDEAS (2)");
+    const rows = within(pinnedGroup).getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("★ 0700.HK");
+    expect(rows[0]).toHaveAttribute("aria-selected", "true");
+    expect(rows[1]).toHaveTextContent("★ NVDA");
+    expect(within(dialog).queryByText(/Analyze PINNED/i)).not.toBeInTheDocument();
+  });
+
+  it("applies brushed-gold active styling + filled Star while filtering pinned and toggles cleanly back to empty query on second click", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("0700.HK");
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    const pinnedChip = within(dialog).getByTestId("cmdk-chip-pinned");
+
+    // 1st click -> activates brushed-gold filter
+    soundSpy.mockClear();
+    fireEvent.click(pinnedChip);
+
+    expect(pinnedChip).toHaveAttribute("aria-pressed", "true");
+    expect(pinnedChip).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+    expect(pinnedChip.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+      "fill-current",
+    );
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      within(dialog).queryByRole("group", { name: "Workspaces" }),
+    ).not.toBeInTheDocument();
+
+    // 2nd click -> toggles query back to "", restores slate inactive style & default sections
+    soundSpy.mockClear();
+    fireEvent.click(pinnedChip);
+
+    expect(input).toHaveValue("");
+    expect(document.activeElement).toBe(input);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pinnedChip).toHaveAttribute("aria-pressed", "false");
+    expect(pinnedChip).toHaveClass("border-slate-200", "bg-white");
+    expect(pinnedChip).not.toHaveClass("bg-[#fef9eb]", "border-[var(--al-gold)]");
+    expect(pinnedChip.querySelector("svg")?.getAttribute("class") ?? "").not.toContain(
+      "fill-current",
+    );
+    expect(
+      within(dialog).getByRole("group", { name: "Workspaces" }),
+    ).toBeInTheDocument();
+  });
+
+  it("syncs cmdk-chip-pinned reactively with bilingual pinned queries (書籤), live count updates, and clearing pins", () => {
+    togglePinnedTicker("NVDA");
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    expect(within(dialog).getByTestId("cmdk-chip-pinned")).toHaveTextContent(
+      "Pinned (1)",
+    );
+
+    // Bilingual query "書籤" activates the Pinned chip in brushed gold
+    fireEvent.change(input, { target: { value: "書籤" } });
+    const activeChip = within(dialog).getByTestId("cmdk-chip-pinned");
+    expect(activeChip).toHaveAttribute("aria-pressed", "true");
+    expect(activeChip).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+
+    // Live pin addition updates chip count immediately while open
+    act(() => {
+      togglePinnedTicker("LLY");
+    });
+    expect(activeChip).toHaveTextContent("Pinned (2)");
+
+    // Clicking Clear inside PINNED IDEAS wipes pins, clears query, and removes chip cleanly
+    const clearBtn = within(dialog).getByTestId("cmdk-pinned-clear-btn");
+    fireEvent.click(clearBtn);
+
+    expect(readPinnedTickers()).toEqual([]);
+    expect(input).toHaveValue("");
+    expect(within(dialog).queryByTestId("cmdk-chip-pinned")).not.toBeInTheDocument();
+  });
+
+  it("renders 1-click cmdk-chip-demo on a completely empty workspace, seeds HK/US demo with 'complete' audio, closes palette, and hides on reopen", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    renderWithProviders(<CommandPalette />);
+    const openTrigger = screen.getByRole("button", { name: /open command palette/i });
+    fireEvent.click(openTrigger);
+
+    let dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Clean empty workspace -> cmdk-chip-demo visible, cmdk-quick-chips stays absent
+    expect(within(dialog).queryByTestId("cmdk-quick-chips")).not.toBeInTheDocument();
+    const demoStrip = within(dialog).getByTestId("cmdk-empty-demo-strip");
+    expect(demoStrip).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
+
+    const demoChip = within(demoStrip).getByTestId("cmdk-chip-demo");
+    expect(demoChip).toHaveTextContent("Try Guided Demo");
+    expect(demoChip.className).toContain("border-[var(--al-gold)]");
+    expect(demoChip.className).toContain("bg-[#fef9eb]");
+    expect(demoChip.className).toContain("text-[#7c5a00]");
+    expect(demoChip.className).toContain("dark:bg-[#241d0c]");
+    expect(demoChip.className).toContain("dark:text-[#f5d57a]");
+    expect(demoChip.className).toContain("min-w-0");
+    expect(demoChip.className).toContain("max-w-full");
+
+    // Typing a query hides the empty-workspace demo strip; clearing restores it
+    fireEvent.change(input, { target: { value: "NVDA" } });
+    expect(within(dialog).queryByTestId("cmdk-chip-demo")).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(within(dialog).getByTestId("cmdk-chip-demo")).toBeInTheDocument();
+
+    // Clicking cmdk-chip-demo seeds Guided Demo workspace, plays 'complete', and closes palette
+    soundSpy.mockClear();
+    fireEvent.click(within(dialog).getByTestId("cmdk-chip-demo"));
+
+    expect(isGuidedDemoActive()).toBe(true);
+    expect(getPortfolioState().holdings).toHaveLength(4);
+    expect(readPinnedTickers()).toHaveLength(2);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(
+      screen.queryByRole("dialog", { name: /command palette/i }),
+    ).not.toBeInTheDocument();
+
+    // Reopening shows personal quick chips (Alerts / Notes / Pinned) and hides cmdk-chip-demo
+    fireEvent.click(openTrigger);
+    dialog = screen.getByRole("dialog", { name: /command palette/i });
+    expect(within(dialog).queryByTestId("cmdk-chip-demo")).not.toBeInTheDocument();
+    const chipsBar = within(dialog).getByTestId("cmdk-quick-chips");
+    expect(within(chipsBar).getByTestId("cmdk-chip-alerts")).toHaveTextContent(
+      "Alerts (2)",
+    );
+    expect(within(chipsBar).getByTestId("cmdk-chip-notes")).toHaveTextContent(
+      "Notes (3)",
+    );
+    expect(within(chipsBar).getByTestId("cmdk-chip-pinned")).toHaveTextContent(
+      "Pinned (2)",
+    );
+  });
+
+  it("hides cmdk-chip-demo immediately whenever portfolio holdings, pinned tickers, private notes, or armed alerts exist", () => {
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+
+    expect(within(dialog).getByTestId("cmdk-chip-demo")).toBeInTheDocument();
+
+    // 1. Portfolio holding hides cmdk-chip-demo
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 10,
+        avgCost: 140,
+        currency: "USD",
+      });
+    });
+    expect(within(dialog).queryByTestId("cmdk-chip-demo")).not.toBeInTheDocument();
+    act(() => {
+      clearPortfolioState();
+    });
+    expect(within(dialog).getByTestId("cmdk-chip-demo")).toBeInTheDocument();
+
+    // 2. Pinned ticker hides cmdk-chip-demo and surfaces cmdk-chip-pinned
+    act(() => {
+      togglePinnedTicker("0700.HK");
+    });
+    expect(within(dialog).queryByTestId("cmdk-chip-demo")).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId("cmdk-chip-pinned")).toHaveTextContent(
+      "Pinned (1)",
+    );
+    act(() => {
+      clearPinnedTickers();
+    });
+    expect(within(dialog).getByTestId("cmdk-chip-demo")).toBeInTheDocument();
+
+    // 3. Private note hides cmdk-chip-demo
+    act(() => {
+      saveTickerNote("NVDA", "Wait for 20d SMA pullback");
+    });
+    expect(within(dialog).queryByTestId("cmdk-chip-demo")).not.toBeInTheDocument();
+    act(() => {
+      clearTickerNotes();
+    });
+    expect(within(dialog).getByTestId("cmdk-chip-demo")).toBeInTheDocument();
+
+    // 4. Armed alert hides cmdk-chip-demo
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "NVDA:stop",
+        ticker: "NVDA",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 170.0,
+        direction: "below",
+        currencyPrefix: "$",
+      });
+    });
+    expect(within(dialog).queryByTestId("cmdk-chip-demo")).not.toBeInTheDocument();
+  });
+
+  it("matches expanded bilingual Guided Demo terms (demo, guided, 示範, 範例, 示范, 范例) in both start and reset states without bogus Analyze rows", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    renderWithProviders(<CommandPalette />);
+    const openTrigger = screen.getByRole("button", { name: /open command palette/i });
+    fireEvent.click(openTrigger);
+
+    let dialog = screen.getByRole("dialog", { name: /command palette/i });
+    let input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    for (const term of ["demo", "guided", "示範", "範例", "示范", "范例"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const startOpt = within(dialog).getByTestId("cmdk-action-start-demo");
+      expect(startOpt).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // Activate via Traditional Chinese "範例"
+    fireEvent.change(input, { target: { value: "範例" } });
+    soundSpy.mockClear();
+    fireEvent.click(within(dialog).getByTestId("cmdk-action-start-demo"));
+
+    expect(isGuidedDemoActive()).toBe(true);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    // Reopen while active -> "範例" & "示範" cleanly surface Reset Guided Demo
+    fireEvent.click(openTrigger);
+    dialog = screen.getByRole("dialog", { name: /command palette/i });
+    input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    for (const term of ["範例", "示範", "范例", "demo", "guided"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const resetOpt = within(dialog).getByTestId("cmdk-action-reset-demo");
+      expect(resetOpt).toHaveAttribute("aria-selected", "true");
+      expect(within(dialog).queryByTestId("cmdk-action-start-demo")).not.toBeInTheDocument();
+    }
+  });
+
+  it("enforces crisp bg-black/45 dark:bg-black/65 scrim, zero backdrop-blur, zero .al-glass, and zero duplicate checkmarks across the entire CommandPalette portal", () => {
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+
+    const assertPortalClean = () => {
+      const backdrop = screen.getByTestId("cmdk-backdrop");
+      expect(backdrop.className).toContain("bg-black/45");
+      expect(backdrop.className).toContain("dark:bg-black/65");
+      expect(backdrop.className).not.toContain("backdrop-blur");
+      expect(backdrop.className).not.toContain("al-glass");
+      expect(backdrop.querySelector(".al-glass")).toBeNull();
+
+      const allNodes = [backdrop, ...Array.from(backdrop.querySelectorAll("*"))];
+      for (const node of allNodes) {
+        const cls = node.getAttribute("class") ?? "";
+        expect(cls).not.toContain("backdrop-blur");
+        expect(cls).not.toContain("al-glass");
+      }
+
+      for (const btn of within(backdrop).getAllByRole("button")) {
+        expect(btn.textContent ?? "").not.toContain("✓");
+      }
+    };
+
+    // 1. Empty workspace portal state (with cmdk-empty-demo-strip + cmdk-chip-demo)
+    assertPortalClean();
+
+    // 2. Populated workspace state (Alerts + Notes + Pinned + Audio chips)
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "0700.HK:stop",
+        ticker: "0700.HK",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 318.0,
+        direction: "below",
+        currencyPrefix: "HK$",
+      });
+      saveTickerNote("NVDA", "Hold core position");
+      togglePinnedTicker("LLY");
+    });
+    assertPortalClean();
+
+    // 3. Active brushed-gold Pinned chip state
+    fireEvent.click(screen.getByTestId("cmdk-chip-pinned"));
+    assertPortalClean();
+  });
+
+  it("audits CommandPalette.tsx source directly for strict zero backdrop-blur and zero al-glass tokens", () => {
+    const sourcePath = path.resolve(
+      process.cwd(),
+      "src/components/CommandPalette.tsx",
+    );
+    const source = readFileSync(sourcePath, "utf8");
+
+    expect(source).not.toContain("backdrop-blur");
+    expect(source).not.toContain("al-glass");
   });
 });
