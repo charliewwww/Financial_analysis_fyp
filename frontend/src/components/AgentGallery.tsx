@@ -70,6 +70,44 @@ export type RegimePhilosophyId =
   | "risk_first"
   | "accuracy_weighted"
   | "active";
+
+export interface AgentMakerStarterTemplate {
+  id: "hkex_southbound" | "earnings_tone" | "options_flow";
+  label: string;
+  name: string;
+  description: string;
+  skillContent: string;
+}
+
+export const AGENT_MAKER_STARTER_TEMPLATES: readonly AgentMakerStarterTemplate[] = [
+  {
+    id: "hkex_southbound",
+    label: "HKEX Southbound Flow",
+    name: "HKEX Southbound Flow Analyst",
+    description:
+      "Tracks Stock Connect net inflows, short-selling ratios, and HKD liquidity shifts.",
+    skillContent:
+      "Analyze HKEX Southbound Stock Connect net buying trends, top active turnover rank, short-interest ratio changes, and CNH/HKD liquidity catalysts. Highlight institutional accumulation versus retail crowding and state explicit invalidation levels in HK$.",
+  },
+  {
+    id: "earnings_tone",
+    label: "Earnings & Guidance Tone",
+    name: "Earnings Guidance Tone Analyst",
+    description:
+      "Audits management guidance revisions, gross-margin commentary, and capex tone.",
+    skillContent:
+      "Compare management's latest quarterly revenue and gross-margin guidance against consensus expectations and prior-quarter filings. Flag subtle hedging language, capex acceleration or deceleration, inventory commentary, and exact beat/raise or miss/cut triggers.",
+  },
+  {
+    id: "options_flow",
+    label: "Options & Volatility Flow",
+    name: "Options Volatility Analyst",
+    description:
+      "Monitors implied volatility rank, skew shifts, and pre-earnings expected moves.",
+    skillContent:
+      "Evaluate implied volatility rank, put/call skew shifts, unusual near-dated call or put volume, and options-implied earnings move versus historical realized volatility. Identify crowded positioning and asymmetric risk/reward levels.",
+  },
+] as const;
 type TopDeskBadgeMode = "none" | "unique" | "partial_tie" | "evenly_matched";
 type SignalCardWithAgentName = SignalCard & { agent_name?: string | null };
 
@@ -292,6 +330,33 @@ function normalizeTickerKey(raw: string): string {
   if (!norm) return "";
   const hkDigits = /^0*(\d{1,4})\.HK$/.exec(norm);
   return hkDigits ? `${hkDigits[1].padStart(4, "0")}.HK` : norm;
+}
+
+export function filterCoveredSandboxTickers<T extends { ticker: string }>(
+  entries: readonly T[],
+  ownedNormalizedKeys: ReadonlySet<string>,
+  inBookOnly: boolean,
+): T[] {
+  if (!inBookOnly) {
+    return [...entries];
+  }
+  if (ownedNormalizedKeys.size === 0) {
+    return [];
+  }
+  const canonicalOwned = new Set<string>();
+  for (const rawKey of ownedNormalizedKeys) {
+    const normalized = normalizeTickerKey(rawKey);
+    if (normalized) {
+      canonicalOwned.add(normalized);
+    }
+  }
+  if (canonicalOwned.size === 0) {
+    return [];
+  }
+  return entries.filter((entry) => {
+    const key = normalizeTickerKey(entry.ticker);
+    return key ? canonicalOwned.has(key) : false;
+  });
 }
 
 function weightsMatch(a: DeskWeights, b: DeskWeights): boolean {
@@ -999,6 +1064,7 @@ export function AgentGallery() {
     market: MarketId;
     ticker: string;
   } | null>(null);
+  const [sandboxInBookOnly, setSandboxInBookOnly] = useState(false);
   const [weightState, setWeightState] = useState<DeskWeightState>(
     createInitialDeskWeightState,
   );
@@ -1024,6 +1090,11 @@ export function AgentGallery() {
     }
     return map;
   }, [portfolio.holdings]);
+
+  const ownedNormalizedKeys = useMemo(
+    () => new Set<string>(ownedHoldingsByTicker.keys()),
+    [ownedHoldingsByTicker],
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1304,14 +1375,43 @@ export function AgentGallery() {
     return entries;
   }, [items, market, signals.data]);
 
+  const inBookCoveredCount = useMemo(() => {
+    if (coveredTickers.length === 0 || ownedNormalizedKeys.size === 0) return 0;
+    let count = 0;
+    for (const entry of coveredTickers) {
+      const normKey = normalizeTickerKey(entry.ticker);
+      if (normKey && ownedNormalizedKeys.has(normKey)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [coveredTickers, ownedNormalizedKeys]);
+
+  const hasMixedCoveredBook =
+    inBookCoveredCount > 0 && inBookCoveredCount < coveredTickers.length;
+
+  const effectiveSandboxInBookOnly = sandboxInBookOnly && hasMixedCoveredBook;
+
+  const visibleCoveredTickers = useMemo(
+    () =>
+      filterCoveredSandboxTickers(
+        coveredTickers,
+        ownedNormalizedKeys,
+        effectiveSandboxInBookOnly,
+      ),
+    [coveredTickers, ownedNormalizedKeys, effectiveSandboxInBookOnly],
+  );
+
   const activeTickerEntry = useMemo(() => {
-    if (coveredTickers.length === 0) return null;
+    if (visibleCoveredTickers.length === 0) return null;
     if (tickerSelection && tickerSelection.market === market) {
-      const matched = coveredTickers.find((entry) => entry.ticker === tickerSelection.ticker);
+      const matched = visibleCoveredTickers.find(
+        (entry) => entry.ticker === tickerSelection.ticker,
+      );
       if (matched) return matched;
     }
-    return coveredTickers[0];
-  }, [coveredTickers, market, tickerSelection]);
+    return visibleCoveredTickers[0];
+  }, [visibleCoveredTickers, market, tickerSelection]);
 
   const accuracyWeights = useMemo(
     () => computeAccuracyWeights(items, statsByAgent),
@@ -1501,6 +1601,13 @@ export function AgentGallery() {
     name.trim().length >= 3 &&
     trimmedSkillLen >= MIN_INSTRUCTIONS_CHARS &&
     !createSkill.isPending;
+
+  function handleApplyStarterTemplate(template: AgentMakerStarterTemplate) {
+    setName(template.name);
+    setDescription(template.description);
+    setSkillContent(template.skillContent);
+    playDeskSound("tick");
+  }
 
   function submitSkill(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2232,7 +2339,43 @@ export function AgentGallery() {
               aria-label="Covered tickers"
               className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
             >
-              {coveredTickers.map((entry) => {
+              {hasMixedCoveredBook ? (
+                <button
+                  type="button"
+                  data-testid="agent-sandbox-inbook-filter"
+                  aria-pressed={effectiveSandboxInBookOnly}
+                  data-active={effectiveSandboxInBookOnly ? "true" : "false"}
+                  title={
+                    effectiveSandboxInBookOnly
+                      ? "Showing held portfolio tickers only — click to show all covered tickers"
+                      : `Filter covered tickers to the ${inBookCoveredCount} held in your portfolio`
+                  }
+                  onClick={() => {
+                    playDeskSound("tick");
+                    clearSavedRegimeNoteFeedback();
+                    setSandboxInBookOnly(!effectiveSandboxInBookOnly);
+                  }}
+                  className={cn(
+                    "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98] print:hidden",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    effectiveSandboxInBookOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "inline-block size-1.5 shrink-0 rounded-full",
+                      effectiveSandboxInBookOnly
+                        ? "bg-[var(--al-gold)]"
+                        : "bg-[var(--al-gold)]/70",
+                    )}
+                  />
+                  <span>In Book ({inBookCoveredCount})</span>
+                </button>
+              ) : null}
+              {visibleCoveredTickers.map((entry) => {
                 const isSelected = entry.ticker === activeTickerEntry.ticker;
                 const normKey = normalizeTickerKey(entry.ticker);
                 const isInBook = normKey
@@ -2877,7 +3020,7 @@ export function AgentGallery() {
 
       <section
         {...magneticCardProps}
-        className="al-magnetic-card relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 pb-16 shadow-[var(--al-shadow-premium)] sm:p-6 sm:pb-6"
+        className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 pb-16 shadow-[var(--al-shadow-premium)] sm:p-6 sm:pb-6"
       >
         <span
           aria-hidden
@@ -2901,6 +3044,45 @@ export function AgentGallery() {
             </div>
           </div>
           <Pill variant="green" className="normal-case">Custom agent</Pill>
+        </div>
+
+        <div
+          data-testid="agent-maker-templates"
+          role="group"
+          aria-label="Starter specialist templates"
+          className="al-print-hide mt-4 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+        >
+          <span
+            className="text-[11px] font-semibold tracking-wide"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Quick Templates:
+          </span>
+          {AGENT_MAKER_STARTER_TEMPLATES.map((tpl) => {
+            const isActive =
+              name === tpl.name && skillContent === tpl.skillContent;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                data-testid={`agent-template-${tpl.id}`}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                title={`Pre-fill ${tpl.name}`}
+                onClick={() => handleApplyStarterTemplate(tpl)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{tpl.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <form onSubmit={submitSkill} className="mt-5 grid gap-4 lg:grid-cols-[0.85fr_1.15fr]">

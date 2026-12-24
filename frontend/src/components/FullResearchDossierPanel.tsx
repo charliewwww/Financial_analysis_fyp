@@ -2054,6 +2054,74 @@ function EvidenceMathBlock({
   );
 }
 
+export type AuditClaimFilterMode = "all" | "verified" | "warning";
+
+/**
+ * Pure, non-mutating filter over Stage-2 audited telemetry claims.
+ * `"verified"` matches case-insensitive `VERIFIED`; `"warning"` matches any
+ * non-verified claim status (`WARNING`, `UNVERIFIED`, `MISMATCH`, etc.).
+ */
+export function filterAuditClaims(
+  claims: readonly DossierAuditClaim[],
+  filter: AuditClaimFilterMode = "all",
+): DossierAuditClaim[] {
+  if (!Array.isArray(claims) || claims.length === 0) return [];
+  if (filter === "verified") {
+    return claims.filter(
+      (claim) => String(claim.status ?? "").trim().toUpperCase() === "VERIFIED",
+    );
+  }
+  if (filter === "warning") {
+    return claims.filter(
+      (claim) => String(claim.status ?? "").trim().toUpperCase() !== "VERIFIED",
+    );
+  }
+  return [...claims];
+}
+
+function escapeAuditClaimCell(raw: string | null | undefined): string {
+  if (raw == null) return "—";
+  const cleaned = cleanDossierProse(String(raw))
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replaceAll("|", "\\|")
+    .trim();
+  return cleaned || "—";
+}
+
+/**
+ * Formats audited telemetry claims into an institutional Markdown receipt table
+ * with pipe- and newline-escaping for clean pasting into Notion, Slack, or memos.
+ * Returns `""` when `claims` is empty.
+ */
+export function buildAuditClaimsMarkdown(
+  ticker: string,
+  claims: readonly DossierAuditClaim[],
+  filterLabel?: string,
+): string {
+  if (!Array.isArray(claims) || claims.length === 0) return "";
+  const symbol = normalizeTicker(ticker) || "TICKER";
+  const lines: string[] = [`# ${symbol} — Audit Claim Verification Receipt`];
+  const cleanSubtitle =
+    typeof filterLabel === "string"
+      ? filterLabel.replace(/\r?\n+/g, " ").trim()
+      : "";
+  if (cleanSubtitle) {
+    lines.push(`_Filter: ${cleanSubtitle}_`);
+  }
+  lines.push(
+    "",
+    "| Claim | Claimed | Observed | Delta | Rule | Status |",
+    "| --- | --- | --- | --- | --- | --- |",
+  );
+  for (const claim of claims) {
+    lines.push(
+      `| ${escapeAuditClaimCell(claim.claim)} | ${escapeAuditClaimCell(claim.claimed_value)} | ${escapeAuditClaimCell(claim.observed_value)} | ${escapeAuditClaimCell(claim.delta)} | ${escapeAuditClaimCell(claim.tolerance_rule)} | ${escapeAuditClaimCell(claim.status)} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
 function ClaimVerificationTable({
   ticker,
   claims,
@@ -2061,6 +2129,117 @@ function ClaimVerificationTable({
   ticker: string;
   claims: DossierAuditClaim[];
 }) {
+  const symbol = normalizeTicker(ticker) || ticker;
+  const [claimFilterState, setClaimFilterState] = useState<{
+    scope: string;
+    mode: AuditClaimFilterMode;
+  }>({ scope: symbol, mode: "all" });
+  const [copiedScope, setCopiedScope] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const claimFilter: AuditClaimFilterMode =
+    claimFilterState.scope === symbol ? claimFilterState.mode : "all";
+
+  const verifiedCount = useMemo(
+    () => filterAuditClaims(claims, "verified").length,
+    [claims],
+  );
+  const warningCount = claims.length - verifiedCount;
+  const hasMixedClaimStatuses = verifiedCount > 0 && warningCount > 0;
+  const effectiveFilter: AuditClaimFilterMode = hasMixedClaimStatuses
+    ? claimFilter
+    : "all";
+
+  const visibleClaims = useMemo(
+    () => filterAuditClaims(claims, effectiveFilter),
+    [claims, effectiveFilter],
+  );
+
+  const copyScopeKey = `${symbol}:${effectiveFilter}`;
+  const copiedClaims = copiedScope === copyScopeKey;
+
+  const filterLabel =
+    effectiveFilter === "verified"
+      ? `Verified (${visibleClaims.length} of ${claims.length})`
+      : effectiveFilter === "warning"
+        ? `Warnings (${visibleClaims.length} of ${claims.length})`
+        : `All (${claims.length})`;
+
+  const handleSelectFilter = useCallback(
+    (nextMode: AuditClaimFilterMode) => {
+      if (nextMode === effectiveFilter) return;
+      playDeskSound("tick");
+      setClaimFilterState({ scope: symbol, mode: nextMode });
+    },
+    [effectiveFilter, symbol],
+  );
+
+  const handleCopyClaims = useCallback(async () => {
+    if (visibleClaims.length === 0) return;
+    const markdown = buildAuditClaimsMarkdown(ticker, visibleClaims, filterLabel);
+    if (!markdown) return;
+
+    let copiedOk = false;
+    try {
+      copiedOk = await copyTextToClipboard(markdown);
+    } catch {
+      copiedOk = false;
+    }
+
+    if (!copiedOk) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedScope(copyScopeKey);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedScope((current) =>
+          current === copyScopeKey ? null : current,
+        );
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }, [copyScopeKey, filterLabel, ticker, visibleClaims]);
+
+  const filterOptions: ReadonlyArray<{
+    id: AuditClaimFilterMode;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      id: "all",
+      label: `All (${claims.length})`,
+      testId: "dossier-claims-filter-all",
+    },
+    {
+      id: "verified",
+      label: `Verified (${verifiedCount})`,
+      testId: "dossier-claims-filter-verified",
+    },
+    {
+      id: "warning",
+      label: `Warnings (${warningCount})`,
+      testId: "dossier-claims-filter-warning",
+    },
+  ];
+
   return (
     <div
       className="al-print-block overflow-hidden rounded-2xl border"
@@ -2070,25 +2249,98 @@ function ClaimVerificationTable({
       }}
     >
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
         style={{ borderColor: "var(--al-outline)" }}
       >
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Show the Receipts · Cross-Checked Telemetry</div>
           <h3 className="mt-0.5 text-base font-bold">Claim-by-Claim Verification Table</h3>
         </div>
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums"
+            style={{
+              borderColor: "var(--al-outline)",
+              background: "var(--al-gray-bg)",
+              color: "var(--al-on-surface-muted)",
+            }}
+          >
+            <CheckCircle2 className="size-3.5" aria-hidden />
+            {verifiedCount}/{claims.length} verified
+          </span>
+          <button
+            type="button"
+            data-testid="dossier-copy-claims-btn"
+            data-copied={copiedClaims ? "true" : "false"}
+            disabled={visibleClaims.length === 0}
+            onClick={() => void handleCopyClaims()}
+            className={cn(
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              visibleClaims.length === 0
+                ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-50"
+                : copiedClaims
+                  ? "cursor-pointer border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950 dark:text-emerald-200"
+                  : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+            )}
+            title={
+              visibleClaims.length === 0
+                ? "No audited claims available to copy"
+                : `Copy ${visibleClaims.length} audited ${visibleClaims.length === 1 ? "claim" : "claims"} for ${symbol} as Markdown`
+            }
+          >
+            {copiedClaims ? (
+              <>
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Claims (.md)</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {hasMixedClaimStatuses ? (
+        <div
+          data-testid="dossier-claims-filter-group"
+          role="group"
+          aria-label="Filter audited claims"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-b px-4 py-2.5"
           style={{
             borderColor: "var(--al-outline)",
-            background: "var(--al-gray-bg)",
-            color: "var(--al-on-surface-muted)",
+            background: "var(--al-surface)",
           }}
         >
-          <CheckCircle2 className="size-3.5" aria-hidden />
-          {claims.filter((c) => c.status === "VERIFIED").length}/{claims.length} verified
-        </span>
-      </div>
+          {filterOptions.map((option) => {
+            const isActive = effectiveFilter === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                data-testid={option.testId}
+                aria-pressed={isActive}
+                data-active={isActive ? "true" : "false"}
+                onClick={() => handleSelectFilter(option.id)}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] border-collapse text-left text-xs">
@@ -2110,69 +2362,84 @@ function ClaimVerificationTable({
             </tr>
           </thead>
           <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
-            {claims.map((row, idx) => (
-              <tr key={`${row.claim}-${idx}`} className="align-middle">
-                <td className="px-4 py-2.5 font-medium text-foreground">
-                  <div>{row.claim}</div>
-                  <div
-                    className="mt-0.5 text-[11px]"
+            {visibleClaims.map((row, idx) => {
+              const isWarning =
+                String(row.status ?? "").trim().toUpperCase() !== "VERIFIED";
+              const challengePrompt = `Verify or challenge this audited claim for ${symbol}: ${row.claim} (claimed ${row.claimed_value} vs observed ${row.observed_value}).`;
+              return (
+                <tr
+                  key={`${row.claim}-${row.status}-${idx}`}
+                  data-testid="dossier-audit-claim-row"
+                  data-claim-status={row.status}
+                  className="align-middle"
+                >
+                  <td className="px-4 py-2.5 font-medium text-foreground">
+                    <div>{row.claim}</div>
+                    <div
+                      className="mt-0.5 text-[11px]"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {row.source}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums">{row.claimed_value}</td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums">{row.observed_value}</td>
+                  <td
+                    className="px-3 py-2.5 font-mono tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {row.source}
-                  </div>
-                </td>
-                <td className="px-3 py-2.5 font-mono tabular-nums">{row.claimed_value}</td>
-                <td className="px-3 py-2.5 font-mono tabular-nums">{row.observed_value}</td>
-                <td
-                  className="px-3 py-2.5 font-mono tabular-nums"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  {row.delta}
-                </td>
-                <td
-                  className="px-3 py-2.5 text-[11px]"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  {row.tolerance_rule}
-                </td>
-                <td className="px-3 py-2.5">
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
-                    style={
-                      row.status === "WARNING"
-                        ? {
-                            borderColor: "var(--al-amber-bold)",
-                            background: "var(--al-amber-bg)",
-                            color: "var(--al-amber-fg)",
-                          }
-                        : {
-                            borderColor: "var(--al-outline)",
-                            background: "var(--al-gray-bg)",
-                            color: "var(--al-on-surface-muted)",
-                          }
-                    }
+                    {row.delta}
+                  </td>
+                  <td
+                    className="px-3 py-2.5 text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    <CheckCircle2 className="size-3" aria-hidden />
-                    {row.status}
-                  </span>
-                </td>
-                <td className="px-4 py-2.5 text-right print:hidden">
-                  <button
-                    type="button"
-                    onClick={() => openEvidenceChat({ ticker })}
-                    className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
-                    style={{
-                      borderColor: "var(--al-outline)",
-                      color: "var(--al-on-surface-muted)",
-                    }}
-                    title={`Challenge "${row.claim}" in Evidence Chat`}
-                  >
-                    <MessageSquare className="size-3" aria-hidden />
-                    Challenge
-                  </button>
-                </td>
-              </tr>
-            ))}
+                    {row.tolerance_rule}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                      style={
+                        isWarning
+                          ? {
+                              borderColor: "var(--al-amber-bold)",
+                              background: "var(--al-amber-bg)",
+                              color: "var(--al-amber-fg)",
+                            }
+                          : {
+                              borderColor: "var(--al-outline)",
+                              background: "var(--al-gray-bg)",
+                              color: "var(--al-on-surface-muted)",
+                            }
+                      }
+                    >
+                      {isWarning ? (
+                        <AlertCircle className="size-3" aria-hidden />
+                      ) : (
+                        <CheckCircle2 className="size-3" aria-hidden />
+                      )}
+                      {row.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-right print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => openEvidenceChat({ ticker })}
+                      data-challenge-prompt={challengePrompt}
+                      className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                      style={{
+                        borderColor: "var(--al-outline)",
+                        color: "var(--al-on-surface-muted)",
+                      }}
+                      title={challengePrompt}
+                    >
+                      <MessageSquare className="size-3" aria-hidden />
+                      Challenge
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

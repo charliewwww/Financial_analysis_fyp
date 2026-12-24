@@ -169,6 +169,114 @@ export interface SpecialistVoteSlot {
   conviction: number | null;
 }
 
+export interface CompareDeskDivergenceSummary {
+  divergentDeskKeys: string[];
+  alignedDeskKeys: string[];
+  comparedCount: number;
+  divergenceCount: number;
+  allAligned: boolean;
+}
+
+function normalizeDeskMatchLabel(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+/**
+ * Compare specialist desk votes across Primary and Peer legs and partition
+ * covered desks into divergent vs aligned sets without mutating inputs.
+ */
+export function computeCompareDeskDivergences(
+  primaryVotes: readonly SpecialistVoteSlot[],
+  peerVotes: readonly SpecialistVoteSlot[],
+): CompareDeskDivergenceSummary {
+  const divergentDeskKeys: string[] = [];
+  const alignedDeskKeys: string[] = [];
+  const matchedPeerIndices = new Set<number>();
+
+  const findMatchingPeerIndex = (slot: SpecialistVoteSlot): number => {
+    const slotKey = slot.key.trim();
+    if (slotKey) {
+      for (let i = 0; i < peerVotes.length; i += 1) {
+        if (matchedPeerIndices.has(i)) continue;
+        if (peerVotes[i].key.trim() === slotKey) {
+          return i;
+        }
+      }
+    }
+    const slotLabel = normalizeDeskMatchLabel(slot.label);
+    if (slotLabel) {
+      for (let i = 0; i < peerVotes.length; i += 1) {
+        if (matchedPeerIndices.has(i)) continue;
+        if (normalizeDeskMatchLabel(peerVotes[i].label) === slotLabel) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  };
+
+  const evaluatePair = (
+    deskKey: string,
+    primarySlot: SpecialistVoteSlot | null,
+    peerSlot: SpecialistVoteSlot | null,
+  ) => {
+    const primarySignal = primarySlot?.signal ?? null;
+    const peerSignal = peerSlot?.signal ?? null;
+
+    if (primarySignal == null && peerSignal == null) {
+      return;
+    }
+
+    const primaryConv = primarySlot?.conviction;
+    const peerConv = peerSlot?.conviction;
+    const bothFiniteConviction =
+      typeof primaryConv === "number" &&
+      Number.isFinite(primaryConv) &&
+      typeof peerConv === "number" &&
+      Number.isFinite(peerConv);
+
+    const isDivergent =
+      primarySignal !== peerSignal ||
+      (bothFiniteConviction && Math.abs(primaryConv - peerConv) >= 2);
+
+    if (isDivergent) {
+      divergentDeskKeys.push(deskKey);
+    } else {
+      alignedDeskKeys.push(deskKey);
+    }
+  };
+
+  for (const primarySlot of primaryVotes) {
+    const peerIdx = findMatchingPeerIndex(primarySlot);
+    let peerSlot: SpecialistVoteSlot | null = null;
+    if (peerIdx >= 0) {
+      matchedPeerIndices.add(peerIdx);
+      peerSlot = peerVotes[peerIdx];
+    }
+    const deskKey = primarySlot.key || primarySlot.label;
+    evaluatePair(deskKey, primarySlot, peerSlot);
+  }
+
+  for (let i = 0; i < peerVotes.length; i += 1) {
+    if (matchedPeerIndices.has(i)) continue;
+    const peerSlot = peerVotes[i];
+    const deskKey = peerSlot.key || peerSlot.label;
+    evaluatePair(deskKey, null, peerSlot);
+  }
+
+  const divergenceCount = divergentDeskKeys.length;
+  const comparedCount = divergenceCount + alignedDeskKeys.length;
+  const allAligned = comparedCount > 0 && divergenceCount === 0;
+
+  return {
+    divergentDeskKeys,
+    alignedDeskKeys,
+    comparedCount,
+    divergenceCount,
+    allAligned,
+  };
+}
+
 export interface ColumnMetrics {
   ticker: string;
   subtitle: string;
@@ -2276,6 +2384,8 @@ function CompareColumnCard({
   ownedHolding = null,
   isPinned = false,
   savedNote = null,
+  divergentDeskKeySet,
+  differencesOnly = false,
   loading = false,
   onSelectPrimary,
   onOpenTradePlan,
@@ -2289,6 +2399,8 @@ function CompareColumnCard({
   ownedHolding?: PortfolioHolding | null;
   isPinned?: boolean;
   savedNote?: TickerNoteEntry | null;
+  divergentDeskKeySet?: ReadonlySet<string>;
+  differencesOnly?: boolean;
   loading?: boolean;
   onSelectPrimary?: (ticker: string) => void;
   onOpenTradePlan: (
@@ -2298,6 +2410,15 @@ function CompareColumnCard({
 }) {
   const isPrimary = role === "primary";
   const hasCards = metrics.cards.length > 0;
+  const isSlotDivergent = (slot: SpecialistVoteSlot): boolean =>
+    Boolean(
+      divergentDeskKeySet &&
+        (divergentDeskKeySet.has(slot.key) ||
+          divergentDeskKeySet.has(slot.label)),
+    );
+  const visibleSpecialistVotes = differencesOnly
+    ? metrics.specialistVotes.filter(isSlotDivergent)
+    : metrics.specialistVotes;
   const currencyPrefix = resolveCurrencyPrefix(metrics);
   const spotRr = resolveLegSpotRr(metrics);
   const minTicketLabel = formatCompareMinTicket(
@@ -2962,29 +3083,42 @@ function CompareColumnCard({
 
           {/* 4-Specialist Vote Alignment Row */}
           <div className="space-y-1.5">
-            <div className="al-eyebrow">Specialist alignment</div>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+              <div className="al-eyebrow">Specialist alignment</div>
+              {differencesOnly ? (
+                <span className="tabular-nums text-[10px] font-semibold uppercase tracking-wider text-[var(--al-gold)]">
+                  Divergent only
+                </span>
+              ) : null}
+            </div>
             <div
               role="list"
               aria-label={`${metrics.ticker} specialist alignment`}
               className="grid grid-cols-2 gap-1.5"
             >
-              {metrics.specialistVotes.map((slot) => {
+              {visibleSpecialistVotes.map((slot) => {
                 const vis = voteSlotVisuals(slot.signal);
+                const isDivergent = isSlotDivergent(slot);
                 return (
                   <div
                     key={slot.key}
                     role="listitem"
                     data-desk={slot.label}
+                    data-desk-key={slot.key}
                     data-signal={slot.signal ?? "NONE"}
+                    data-divergent={isDivergent ? "true" : "false"}
                     title={
                       slot.signal
-                        ? `${slot.label}: ${slot.signal}${slot.conviction != null ? ` ${slot.conviction}/5` : ""}`
-                        : `${slot.label}: no card`
+                        ? `${slot.label}: ${slot.signal}${slot.conviction != null ? ` ${slot.conviction}/5` : ""}${isDivergent ? " (diverges vs peer)" : ""}`
+                        : `${slot.label}: no card${isDivergent ? " (diverges vs peer)" : ""}`
                     }
-                    className="flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-[11px]"
+                    className={cn(
+                      "flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-[11px]",
+                      isDivergent && "ring-1 ring-[var(--al-gold)]/45",
+                    )}
                     style={{
                       backgroundColor: vis.bg,
-                      borderColor: vis.border,
+                      borderColor: isDivergent ? "var(--al-gold)" : vis.border,
                       color: vis.fg,
                     }}
                   >
@@ -3175,6 +3309,7 @@ export function TickerComparePanel({
     peer: string;
   } | null>(null);
   const [customPeerDraft, setCustomPeerDraft] = useState("");
+  const [differencesOnly, setDifferencesOnly] = useState<boolean>(false);
 
   const peerTicker = useMemo(() => {
     const chosen =
@@ -3772,6 +3907,34 @@ export function TickerComparePanel({
     return summarizeHeadToHeadEdge(primaryMetrics, peerMetrics);
   }, [primaryLoading, peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
 
+  const deskDivergence = useMemo(
+    () =>
+      computeCompareDeskDivergences(
+        primaryMetrics.specialistVotes,
+        peerMetrics.specialistVotes,
+      ),
+    [primaryMetrics.specialistVotes, peerMetrics.specialistVotes],
+  );
+  const bothLegsHaveCoverage =
+    !primaryLoading &&
+    !peerSignalsQuery.isLoading &&
+    primaryMetrics.cards.length > 0 &&
+    peerMetrics.cards.length > 0;
+  const showDeskDivergenceBar =
+    bothLegsHaveCoverage && deskDivergence.comparedCount > 0;
+  const canFilterDifferences =
+    showDeskDivergenceBar &&
+    deskDivergence.divergenceCount > 0 &&
+    deskDivergence.alignedDeskKeys.length > 0;
+  const effectiveDifferencesOnly = differencesOnly && canFilterDifferences;
+  const divergentDeskKeySet = useMemo(
+    () =>
+      new Set<string>(
+        showDeskDivergenceBar ? deskDivergence.divergentDeskKeys : [],
+      ),
+    [showDeskDivergenceBar, deskDivergence.divergentDeskKeys],
+  );
+
   const winnerTicker = edgeSummary?.winnerTicker ?? null;
   const winnerPinned = Boolean(
     winnerTicker && pinnedSet.has(normalizePinnedTicker(winnerTicker)),
@@ -4362,6 +4525,67 @@ export function TickerComparePanel({
         </div>
       ) : null}
 
+      {/* Specialist Desk Divergence Spotlight & Differences Only Filter */}
+      {showDeskDivergenceBar ? (
+        <div
+          data-testid="compare-desk-divergence-bar"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <span className="al-eyebrow shrink-0">Specialist Desks</span>
+            <span
+              data-testid="compare-divergence-summary"
+              data-all-aligned={deskDivergence.allAligned ? "true" : "false"}
+              data-divergence-count={String(deskDivergence.divergenceCount)}
+              data-compared-count={String(deskDivergence.comparedCount)}
+              className={cn(
+                "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
+                deskDivergence.allAligned
+                  ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-green-fg)]"
+                  : "border-[var(--al-gold)]/55 bg-[#fef9eb] text-[#7c5a00] dark:border-[#d4af37]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]",
+              )}
+            >
+              {deskDivergence.allAligned ? (
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <Scale className="size-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {deskDivergence.allAligned
+                  ? `All ${deskDivergence.comparedCount} desks aligned`
+                  : `${deskDivergence.divergenceCount}/${deskDivergence.comparedCount} desks diverge`}
+              </span>
+            </span>
+          </div>
+
+          {canFilterDifferences ? (
+            <button
+              type="button"
+              data-testid="compare-differences-only-toggle"
+              aria-pressed={effectiveDifferencesOnly}
+              data-active={effectiveDifferencesOnly ? "true" : "false"}
+              onClick={() => {
+                playDeskSound("tick");
+                setDifferencesOnly((prev) => !prev);
+              }}
+              title={
+                effectiveDifferencesOnly
+                  ? "Show all specialist desks on both legs"
+                  : `Filter both legs to the ${deskDivergence.divergenceCount} divergent specialist ${deskDivergence.divergenceCount === 1 ? "desk" : "desks"}`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                effectiveDifferencesOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <span>{`Differences Only (${deskDivergence.divergenceCount})`}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* 2-Column Side-by-Side Comparison Grid */}
       <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
         <CompareColumnCard
@@ -4374,6 +4598,8 @@ export function TickerComparePanel({
           ownedHolding={primaryHolding}
           isPinned={primaryPinned}
           savedNote={primarySavedNote}
+          divergentDeskKeySet={divergentDeskKeySet}
+          differencesOnly={effectiveDifferencesOnly}
           loading={primaryLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}
@@ -4388,6 +4614,8 @@ export function TickerComparePanel({
           ownedHolding={peerHolding}
           isPinned={peerPinned}
           savedNote={peerSavedNote}
+          divergentDeskKeySet={divergentDeskKeySet}
+          differencesOnly={effectiveDifferencesOnly}
           loading={peerSignalsQuery.isLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}
