@@ -28,9 +28,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
 import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  clearTickerNotes,
+  getTickerNote,
+} from "@/lib/ticker-notes-store";
 import type { AgentSummary, SignalCard } from "@/types/api";
 import type {
   MarketSectorsResponse,
@@ -62,6 +72,7 @@ vi.mock("@/lib/api", () => ({
 import * as api from "@/lib/api";
 import {
   AgentGallery,
+  buildAgentRegimeNoteSummary,
   buildAgentSandboxMarkdown,
   computeRegimeSensitivityMatrix,
 } from "@/components/AgentGallery";
@@ -211,12 +222,16 @@ function makePerformanceReport(
 beforeEach(() => {
   localStorage.clear();
   clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   mockedPathname = "/agents";
 });
 
 afterEach(() => {
   cleanup();
   clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   vi.clearAllMocks();
 });
 
@@ -2227,5 +2242,510 @@ describe("Cycle 107A: 4-Philosophy Regime Sensitivity Matrix", () => {
     );
     expect(source).not.toMatch(/\bal-glass\b/);
     expect(source).not.toMatch(/\bbackdrop-blur\b/);
+  });
+});
+
+// ── Cycle 124C: Regime Note Summary Helper, 1-Click Save to Note & Pin ───────
+
+describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime Matrix Header", () => {
+  function mockUsRegimeActionApi() {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // NVDA (Weight-Sensitive):
+        // Equal: +21 (BULLISH), Risk-First: -6 (MIXED), Accuracy: +58 (BULLISH) -> spread 64
+        makeSignalCard({
+          id: 12401,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.86,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 12402,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          confidence: 0.8,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 12403,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          confidence: 0.74,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 12404,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          confidence: 0.78,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        // MSFT (Unanimous BEARISH across all regimes: -100, spread 0)
+        makeSignalCard({
+          id: 12405,
+          ticker: "MSFT",
+          agent_id: 3,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:30:00Z",
+        }),
+      ],
+      total: 5,
+      page: 1,
+      page_size: 40,
+    });
+  }
+
+  function mockHkRegimeActionApi() {
+    localStorage.setItem("marketpulse-market", "hk");
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport({
+        by_market: [{ key: "hk", n: 4, correct: 3, hit_rate: 0.75 }],
+      }),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 12421,
+          ticker: "0700.HK",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 12422,
+          ticker: "0700.HK",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 12423,
+          ticker: "0700.HK",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 12424,
+          ticker: "0700.HK",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        makeSignalCard({
+          id: 12425,
+          ticker: "9988.HK",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:45:00Z",
+        }),
+      ],
+      total: 5,
+      page: 1,
+      page_size: 40,
+    });
+  }
+
+  it("buildAgentRegimeNoteSummary formats crisp single-line unanimous Equal Weight notes cleanly", () => {
+    const note = buildAgentRegimeNoteSummary({
+      ticker: " nvda ",
+      presetLabel: "Equal Weight",
+      posture: "BULLISH",
+      score: 48,
+      isUnanimous: true,
+      scoreSpread: 0,
+      weights: { supply_chain: 1, momentum: 1, value: 1, risk: 1 },
+    });
+
+    expect(note).toBe(
+      "[Desk Regime · Equal Weight] NVDA · BULLISH (+48) · Unanimous across 4 regimes · Weights SC 25%/Mom 25%/Val 25%/Risk 25%",
+    );
+    expect(note).not.toMatch(/[\r\n]/);
+    expect(note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+  });
+
+  it("buildAgentRegimeNoteSummary formats weight-sensitive HKEX notes with Δ spread and Risk-First shares", () => {
+    const note = buildAgentRegimeNoteSummary({
+      ticker: "700.hk",
+      presetLabel: "Risk-First",
+      posture: "MIXED",
+      score: 10,
+      isUnanimous: false,
+      scoreSpread: 34,
+      weights: { supply_chain: 1, momentum: 1, value: 1, risk: 2 },
+    });
+
+    expect(note).toBe(
+      "[Desk Regime · Risk-First] 0700.HK · MIXED (+10) · Weight-Sensitive Δ34 · Weights SC 20%/Mom 20%/Val 20%/Risk 40%",
+    );
+    expect(note).not.toMatch(/[\r\n]/);
+    expect(note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    const bearishNote = buildAgentRegimeNoteSummary({
+      ticker: "MSFT",
+      presetLabel: "Equal Weight",
+      posture: "BEARISH",
+      score: -100,
+      isUnanimous: true,
+      scoreSpread: 0,
+      weights: { supply_chain: 1, momentum: 1, value: 1, risk: 1 },
+    });
+    expect(bearishNote).toContain("MSFT · BEARISH (-100)");
+  });
+
+  it("buildAgentRegimeNoteSummary normalizes custom weights cleanly and strictly caps output at TICKER_NOTE_MAX_LENGTH with ellipsis", () => {
+    const accuracyNote = buildAgentRegimeNoteSummary({
+      ticker: "NVDA",
+      presetLabel: "Accuracy-Weighted",
+      posture: "BULLISH",
+      score: 58,
+      isUnanimous: false,
+      scoreSpread: 64,
+      weights: { supply_chain: 1.75, momentum: 1.5, value: 1.0, risk: 0.5 },
+    });
+    expect(accuracyNote).toBe(
+      "[Desk Regime · Accuracy-Weighted] NVDA · BULLISH (+58) · Weight-Sensitive Δ64 · Weights SC 37%/Mom 32%/Val 21%/Risk 11%",
+    );
+
+    // Zero/invalid weights fall back cleanly to 25% each
+    const zeroWeightNote = buildAgentRegimeNoteSummary({
+      ticker: "AAPL",
+      presetLabel: "Custom Mix",
+      posture: "NEUTRAL",
+      score: 0,
+      isUnanimous: true,
+      scoreSpread: 0,
+      weights: { supply_chain: 0, momentum: 0, value: 0, risk: 0 },
+    });
+    expect(zeroWeightNote).toContain(
+      "AAPL · NEUTRAL (0) · Unanimous across 4 regimes · Weights SC 25%/Mom 25%/Val 25%/Risk 25%",
+    );
+
+    // Oversized preset label with embedded newlines strictly truncates to <= 200 chars with "…"
+    const longNote = buildAgentRegimeNoteSummary({
+      ticker: "NVDA",
+      presetLabel: `Institutional Multi-Desk Stress\nScenario ${"Alpha ".repeat(35)}`,
+      posture: "BULLISH",
+      score: 48,
+      isUnanimous: false,
+      scoreSpread: 64,
+      weights: { supply_chain: 1.5, momentum: 1.25, value: 0.75, risk: 0.5 },
+    });
+    expect(longNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(longNote.endsWith("…")).toBe(true);
+    expect(longNote).not.toMatch(/[\r\n]/);
+    expect(longNote).not.toMatch(/\s…$/);
+  });
+
+  it("agents-save-regime-note-btn saves active ticker regime summary to ticker-notes-store, plays complete chime, displays solid emerald <Check /> Saved (zero duplicate ✓) for 2000ms, and cleans timer on unmount", async () => {
+    mockUsRegimeActionApi();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const view = renderWithProviders(<AgentGallery />);
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+
+      const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
+      expect(saveNoteBtn).toHaveClass("al-print-hide", "print:hidden", "shrink-0");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+      expect(saveNoteBtn).toHaveTextContent("Save to Note");
+      expect(saveNoteBtn.querySelector("svg")).not.toBeNull();
+      expect(getTickerNote("NVDA")).toBeNull();
+
+      vi.useFakeTimers();
+      soundSpy.mockClear();
+
+      fireEvent.click(saveNoteBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      // Stored cleanly in private ticker notebook
+      const savedEntry = getTickerNote("NVDA");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry?.note).toBe(
+        "[Desk Regime · Equal Weight] NVDA · BULLISH (+21) · Weight-Sensitive Δ64 · Weights SC 25%/Mom 25%/Val 25%/Risk 25%",
+      );
+
+      // Solid emerald Saved confirmation with SVG <Check /> and ZERO literal "✓"
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      expect(saveNoteBtn.textContent).not.toContain("✓");
+      expect(saveNoteBtn.querySelector("svg")).not.toBeNull();
+      expect(saveNoteBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveNoteBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Holds emerald Saved for 2000ms then reverts cleanly
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveNoteBtn).toHaveTextContent("Save to Note");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+      expect(saveNoteBtn.style.backgroundColor).toBe("");
+
+      // Trigger again and unmount while timer is pending -> zero console errors
+      fireEvent.click(saveNoteBtn);
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      view.unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("agents-save-regime-note-btn updates saved summary dynamically across preset & ticker switches and immediately resets emerald Saved on ticker switch", async () => {
+    mockUsRegimeActionApi();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<AgentGallery />);
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+      const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
+
+      // 1. Switch to Risk-First preset -> save NVDA Risk-First summary
+      fireEvent.click(within(sandbox).getByRole("button", { name: "Risk-First" }));
+      soundSpy.mockClear();
+      fireEvent.click(saveNoteBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      expect(getTickerNote("NVDA")?.note).toBe(
+        "[Desk Regime · Risk-First] NVDA · MIXED (-6) · Weight-Sensitive Δ64 · Weights SC 20%/Mom 20%/Val 20%/Risk 40%",
+      );
+
+      // 2. Immediately switch active ticker to MSFT -> Saved state resets cleanly without waiting 2000ms
+      const tickerGroup = within(sandbox).getByRole("group", {
+        name: /Covered tickers/i,
+      });
+      fireEvent.click(within(tickerGroup).getByRole("button", { name: /MSFT/i }));
+      expect(saveNoteBtn).toHaveTextContent("Save to Note");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+
+      // 3. Save MSFT (unanimous BEARISH -100 under Risk-First) -> stored under MSFT without clobbering NVDA
+      soundSpy.mockClear();
+      fireEvent.click(saveNoteBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveNoteBtn).toHaveTextContent("Saved");
+      expect(getTickerNote("MSFT")?.note).toBe(
+        "[Desk Regime · Risk-First] MSFT · BEARISH (-100) · Unanimous across 4 regimes · Weights SC 20%/Mom 20%/Val 20%/Risk 40%",
+      );
+      expect(getTickerNote("NVDA")?.note).toContain("NVDA · MIXED (-6)");
+
+      // 4. Switch preset to Equal Weight on MSFT -> resets feedback & updates saved note when clicked
+      fireEvent.click(within(sandbox).getByRole("button", { name: "Equal Weight" }));
+      expect(saveNoteBtn).toHaveTextContent("Save to Note");
+      fireEvent.click(saveNoteBtn);
+      expect(getTickerNote("MSFT")?.note).toBe(
+        "[Desk Regime · Equal Weight] MSFT · BEARISH (-100) · Unanimous across 4 regimes · Weights SC 25%/Mom 25%/Val 25%/Risk 25%",
+      );
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("agents-pin-ticker-btn toggles US ticker in pinned-tickers-store with aria-pressed, data-pinned, brushed-gold active styling, filled star, and tick audio", async () => {
+    mockUsRegimeActionApi();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<AgentGallery />);
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+
+      const pinBtn = within(matrix).getByTestId("agents-pin-ticker-btn");
+      expect(pinBtn).toHaveClass("al-print-hide", "print:hidden", "shrink-0");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+      expect(pinBtn.querySelector("svg")).toHaveAttribute("fill", "none");
+      expect(readPinnedTickers()).toEqual([]);
+
+      // Click to pin NVDA
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(pinBtn.className).toContain("bg-[#fef9eb]");
+      expect(pinBtn.className).toContain("text-[#7c5a00]");
+      expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+      const pinnedStar = pinBtn.querySelector("svg");
+      expect(pinnedStar).not.toBeNull();
+      expect(pinnedStar).toHaveAttribute("fill", "currentColor");
+      expect(pinnedStar?.getAttribute("class")).toContain("fill-current");
+
+      // Click again to unpin NVDA
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual([]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+      expect(pinBtn.querySelector("svg")).toHaveAttribute("fill", "none");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("agents-pin-ticker-btn syncs live across ticker switches and external pinned-tickers-store updates", async () => {
+    mockUsRegimeActionApi();
+
+    renderWithProviders(<AgentGallery />);
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+    const tickerGroup = within(sandbox).getByRole("group", {
+      name: /Covered tickers/i,
+    });
+    const pinBtn = within(matrix).getByTestId("agents-pin-ticker-btn");
+
+    // Pin NVDA via button
+    fireEvent.click(pinBtn);
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+
+    // Switch to MSFT -> reflects unpinned state
+    fireEvent.click(within(tickerGroup).getByRole("button", { name: /MSFT/i }));
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveTextContent("Pin");
+
+    // External store pin of MSFT live-syncs button immediately
+    act(() => {
+      togglePinnedTicker("MSFT");
+    });
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn.className).toContain("bg-[#fef9eb]");
+
+    // Switch back to NVDA -> still pinned
+    fireEvent.click(within(tickerGroup).getByRole("button", { name: /NVDA/i }));
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+  });
+
+  it("supports HKEX tickers (0700.HK & 9988.HK) for both 1-click pinning (including 700.HK canonical sync) and saving regime notes", async () => {
+    mockHkRegimeActionApi();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      // Pre-pin unpadded "700.HK" externally -> 0700.HK must detect as Pinned & unpin cleanly
+      togglePinnedTicker("700.HK");
+
+      renderWithProviders(<AgentGallery />);
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+      const pinBtn = within(matrix).getByTestId("agents-pin-ticker-btn");
+      const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
+
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+
+      // Unpin 0700.HK removes the canonical match cleanly
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual([]);
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+
+      // Re-pin 0700.HK stores canonical "0700.HK"
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+
+      // Save 0700.HK Risk-First regime note
+      fireEvent.click(within(sandbox).getByRole("button", { name: "Risk-First" }));
+      soundSpy.mockClear();
+      fireEvent.click(saveNoteBtn);
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(getTickerNote("0700.HK")?.note).toBe(
+        "[Desk Regime · Risk-First] 0700.HK · MIXED (-6) · Weight-Sensitive Δ64 · Weights SC 20%/Mom 20%/Val 20%/Risk 40%",
+      );
+
+      // Switch to 9988.HK and pin it
+      const tickerGroup = within(sandbox).getByRole("group", {
+        name: /Covered tickers/i,
+      });
+      fireEvent.click(within(tickerGroup).getByRole("button", { name: /9988\.HK/i }));
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual(["9988.HK", "0700.HK"]);
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces mobile-responsive flex-wrap grouping next to agents-sensitivity-badge and preserves zero .al-glass / backdrop-blur / useEffect setState", async () => {
+    mockUsRegimeActionApi();
+
+    const { container } = renderWithProviders(<AgentGallery />);
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+
+    const badge = within(matrix).getByTestId("agents-sensitivity-badge");
+    const pinBtn = within(matrix).getByTestId("agents-pin-ticker-btn");
+    const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
+
+    // Badge, Pin, and Save to Note share the same mobile-safe flex-wrap container
+    expect(pinBtn.parentElement).toBe(badge.parentElement);
+    expect(saveNoteBtn.parentElement).toBe(badge.parentElement);
+    expect(badge.parentElement?.className).toContain("flex");
+    expect(badge.parentElement?.className).toContain("min-w-0");
+    expect(badge.parentElement?.className).toContain("max-w-full");
+    expect(badge.parentElement?.className).toContain("flex-wrap");
+    expect(badge.parentElement?.className).toContain("gap-1.5");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/AgentGallery.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+    expect(source).not.toMatch(/useEffect\([\s\S]{0,400}\bset[A-Z]\w*\(/);
   });
 });

@@ -6494,3 +6494,613 @@ describe("Cycle 116B: Edge Autopsy 1-Click Copy (.md) & 0.5% Defensive Risk Cap"
     expect(activePill.className).not.toContain("al-glass");
   });
 });
+
+// ── Cycle 124B: 1-Click Hide $ Privacy Mask & Masked Markdown Brief ─────────
+
+describe("Cycle 124B: 1-Click Hide $ Privacy Mask & Masked Markdown Brief", () => {
+  function makePrivacyTestEntries(): TradeJournalEntry[] {
+    return [
+      {
+        id: "c124b-nvda-open",
+        createdAt: "2026-12-20T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1,
+        note: "Open USD breakout",
+        lesson: "Waited for 20d SMA | kept hard stop",
+        status: "open",
+      },
+      {
+        id: "c124b-hk-win",
+        createdAt: "2026-12-19T08:00:00Z",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 520,
+        stopPrice: 510,
+        targetPrice: 545,
+        plannedRr: 2.5,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 52000,
+        riskAmount: 1000,
+        riskPct: 1,
+        note: "HKEX disciplined breakout",
+        lesson: "Held full target | zero early trim",
+        status: "hit_target",
+      },
+      {
+        id: "c124b-tsla-stop",
+        createdAt: "2026-12-18T08:00:00Z",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 280,
+        stopPrice: 270,
+        targetPrice: 305,
+        plannedRr: 2.5,
+        shares: 50,
+        lots: null,
+        lotSize: null,
+        notional: 14000,
+        riskAmount: 500,
+        riskPct: 2,
+        note: "Oversized US entry",
+        lesson: "Cut cleanly at stop | cap risk at 1%",
+        status: "stopped",
+      },
+    ];
+  }
+
+  function mockMixedOpenQuotesAndFx() {
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 497, // (497 - 500) * 200 = -HK$600.00 (-0.6%)
+              change_1d_pct: -0.6,
+              change_1w_pct: -1.1,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 148, // (148 - 140) * 40 = +$320.00 (+5.7%)
+            change_1d_pct: 2.1,
+            change_1w_pct: 5.7,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USDHKD",
+      rate: 7.8,
+      inverse_rate: 0.1282,
+      as_of: "2026-12-24T00:00:00Z",
+      source: "yfinance",
+      cached: false,
+    });
+  }
+
+  function seedMixedOpenPositions() {
+    addTradeJournalEntry({
+      id: "c124b-mix-usd",
+      createdAt: "2026-12-20T09:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "Open USD NVDA",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "c124b-mix-hk",
+      createdAt: "2026-12-20T09:05:00Z",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 495,
+      targetPrice: 525,
+      plannedRr: 5,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 100000,
+      riskAmount: 1000,
+      riskPct: 0.5,
+      note: "Open HKEX 2-lot",
+      status: "open",
+    });
+  }
+
+  it("buildTradeJournalBriefMarkdown with hideMoney: true masks dollar notional, max risk, and open P&L to [Hidden] while preserving prices, shares, R-multiples, win rate, expectancy, Edge Autopsy, and lessons", () => {
+    const entries = makePrivacyTestEntries();
+    const masked = buildTradeJournalBriefMarkdown(entries, {
+      currencyFilter: "all",
+      statusFilter: "all",
+      livePricesByTicker: { NVDA: 214 }, // +$350.00 (+7.0%) · +1.4R
+      now: new Date("2026-12-24T00:00:00Z"),
+      hideMoney: true,
+    });
+
+    expect(masked).toContain(
+      "| Dollar Sizing & P&L | [Hidden] (Privacy Mask Active) |",
+    );
+    expect(masked).toContain(
+      "| NVDA | LONG | $200.00 | $190.00 | $225.00 | 25 shares · Notional [Hidden] · Risk [Hidden] (1.0%) | Open | Live [Hidden] (+7.0%) · +1.4R | Waited for 20d SMA \\| kept hard stop |",
+    );
+    expect(masked).toContain(
+      "| 0700.HK | LONG | HK$520.00 | HK$510.00 | HK$545.00 | 100 sh (1 lot) · Notional [Hidden] · Risk [Hidden] (1.0%) | Hit Target | +2.5R | Held full target \\| zero early trim |",
+    );
+    expect(masked).toContain(
+      "| TSLA | LONG | $280.00 | $270.00 | $305.00 | 50 shares · Notional [Hidden] · Risk [Hidden] (2.0%) | Stopped | -1.0R | Cut cleanly at stop \\| cap risk at 1% |",
+    );
+
+    // Discipline percentages, R-multiples & Edge Autopsy remain intact
+    expect(masked).toContain("| Defined Stop % | 100% (Avg 1.33% risk/trade) |");
+    expect(masked).toContain("| Closed Win Rate | 50% (1/2 hit target) |");
+    expect(masked).toContain(
+      "| Realized Expectancy | +0.75R avg (+1.5R net) |",
+    );
+    expect(masked).toContain("- **Discipline Grade B** (2 closed trades)");
+
+    // Raw dollar sizing & P&L totals must NEVER leak
+    expect(masked).not.toContain("+$350.00");
+    expect(masked).not.toContain("$5,000");
+    expect(masked).not.toContain("$250");
+    expect(masked).not.toContain("HK$52,000");
+    expect(masked).not.toContain("HK$1,000");
+    expect(masked).not.toContain("$14,000");
+    expect(masked).not.toContain("$500");
+  });
+
+  it("buildTradeJournalBriefMarkdown stays 100% backward-compatible when hideMoney is omitted or false", () => {
+    const entries = makePrivacyTestEntries();
+    const omitted = buildTradeJournalBriefMarkdown(entries, {
+      currencyFilter: "all",
+      statusFilter: "all",
+      livePricesByTicker: { NVDA: 214 },
+      now: new Date("2026-12-24T00:00:00Z"),
+    });
+    const explicitFalse = buildTradeJournalBriefMarkdown(entries, {
+      currencyFilter: "all",
+      statusFilter: "all",
+      livePricesByTicker: { NVDA: 214 },
+      now: new Date("2026-12-24T00:00:00Z"),
+      hideMoney: false,
+    });
+
+    expect(explicitFalse).toBe(omitted);
+    expect(omitted).toContain("| 25 shares | Open | Live +$350.00 (+7.0%) · +1.4R |");
+    expect(omitted).not.toContain("[Hidden]");
+    expect(omitted).not.toContain("Dollar Sizing & P&L");
+  });
+
+  it("hides journal-privacy-toggle-btn when the journal is empty and mounts it in the header toolbar with default Hide $ solid non-glass styling when entries exist", () => {
+    const emptyRender = render(<TradeJournalPanel />);
+    expect(
+      screen.queryByTestId("journal-privacy-toggle-btn"),
+    ).not.toBeInTheDocument();
+    emptyRender.unmount();
+
+    addTradeJournalEntry(makePrivacyTestEntries()[1]);
+    const { container } = render(<TradeJournalPanel />);
+
+    const btn = screen.getByTestId("journal-privacy-toggle-btn");
+    expect(btn).toHaveTextContent("Hide $");
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveAttribute("data-hidden", "false");
+    expect(btn.querySelector("svg")).not.toBeNull();
+    expect(btn.className).toContain("print:hidden");
+    expect(btn.className).toContain("max-w-full");
+    expect(btn.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(btn.className).not.toContain("al-glass");
+    expect(btn.className).not.toContain("backdrop-blur");
+    expect(btn.parentElement?.className).toContain("flex-wrap");
+    expect(btn.parentElement?.className).toContain("min-w-0");
+    expect(btn.parentElement?.className).toContain("max-w-full");
+    expect(container.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("toggles journal-privacy-toggle-btn between Hide $ and Show $ with high-contrast Light & Dark brushed-gold active pill styling and plays tick sound", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      addTradeJournalEntry(makePrivacyTestEntries()[1]);
+      const { container } = render(<TradeJournalPanel />);
+
+      const btn = screen.getByTestId("journal-privacy-toggle-btn");
+      expect(btn).toHaveTextContent("Hide $");
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+      expect(btn).toHaveAttribute("data-hidden", "false");
+
+      // Activate privacy mask
+      fireEvent.click(btn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn).toHaveTextContent("Show $");
+      expect(btn).toHaveAttribute("aria-pressed", "true");
+      expect(btn).toHaveAttribute("data-hidden", "true");
+      expect(btn.className).toContain("border-[var(--al-gold)]");
+      expect(btn.className).toContain("bg-[#fef9eb]");
+      expect(btn.className).toContain("text-[#7c5a00]");
+      expect(btn.className).toContain("dark:bg-[#241d0c]");
+      expect(btn.className).toContain("dark:text-[#f5d57a]");
+      expect(btn.className).not.toContain("al-glass");
+      expect(btn.className).not.toContain("backdrop-blur");
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      // Deactivate privacy mask
+      soundSpy.mockClear();
+      fireEvent.click(btn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(btn).toHaveTextContent("Hide $");
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+      expect(btn).toHaveAttribute("data-hidden", "false");
+      expect(btn.className).toContain("bg-[var(--al-surface-elevated)]");
+      expect(btn.className).not.toContain("bg-[#fef9eb]");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("masks desktop & mobile row notional, max risk $, and per-row live open P&L $ to •••• while preserving prices, shares, risk %, live % & R, Win Rate, Expectancy, Streak, Adherence %, R-Curve, and Edge Autopsy Grade", async () => {
+    for (const entry of makePrivacyTestEntries()) {
+      addTradeJournalEntry(entry);
+    }
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766200000,
+      count: 1,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["ai_semiconductors"],
+          price: 214, // +$350.00 (+7.0%) · +1.4R
+          change_1d_pct: 2.5,
+          change_1w_pct: 7.0,
+          volume: 45000000,
+          error: null,
+        },
+      ],
+    });
+
+    render(<TradeJournalPanel />);
+    await screen.findByTestId("journal-live-pnl-NVDA");
+
+    // Pre-mask sanity checks
+    expect(screen.getByTestId("journal-notional-c124b-nvda-open")).toHaveTextContent(
+      "$5,000",
+    );
+    expect(screen.getByTestId("journal-risk-c124b-nvda-open")).toHaveTextContent(
+      "-$250 · 1.0%",
+    );
+    expect(screen.getByTestId("journal-live-pnl-NVDA")).toHaveTextContent(
+      "Live +$350.00 (+7.0%)",
+    );
+
+    // Toggle Hide $
+    fireEvent.click(screen.getByTestId("journal-privacy-toggle-btn"));
+
+    // Desktop & mobile row notional masked, shares kept
+    expect(screen.getByTestId("journal-notional-c124b-nvda-open")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("journal-notional-c124b-hk-win")).toHaveTextContent(
+      "••••",
+    );
+    expect(
+      screen.getByTestId("journal-mobile-notional-c124b-nvda-open"),
+    ).toHaveTextContent("25 shares · ••••");
+    expect(
+      screen.getByTestId("journal-mobile-notional-c124b-hk-win"),
+    ).toHaveTextContent("100 sh (1 lot) · ••••");
+
+    // Desktop & mobile max risk $ masked, % risk kept
+    expect(screen.getByTestId("journal-risk-c124b-nvda-open")).toHaveTextContent(
+      "•••• · 1.0%",
+    );
+    expect(screen.getByTestId("journal-risk-c124b-hk-win")).toHaveTextContent(
+      "•••• · 1.0%",
+    );
+    expect(
+      screen.getByTestId("journal-mobile-risk-c124b-nvda-open"),
+    ).toHaveTextContent("•••• · 1.0%");
+    expect(
+      screen.getByTestId("journal-mobile-risk-c124b-tsla-stop"),
+    ).toHaveTextContent("•••• · 2.0%");
+
+    // Per-row open P&L $ masked on desktop & mobile, % return & live R kept
+    const desktopLive = screen.getByTestId("journal-live-pnl-NVDA");
+    expect(desktopLive).toHaveTextContent("Live •••• (+7.0%)");
+    expect(desktopLive).toHaveTextContent("+1.4R");
+    expect(desktopLive).not.toHaveTextContent("+$350.00");
+
+    const mobileLive = screen.getByTestId("journal-mobile-live-pnl-NVDA");
+    expect(mobileLive).toHaveTextContent("Live •••• (+7.0%)");
+    expect(mobileLive).toHaveTextContent("+1.4R");
+    expect(mobileLive).not.toHaveTextContent("+$350.00");
+
+    // Entry / Stop / Target prices remain visible in rows
+    const nvdaRow = screen.getByTestId("journal-row-c124b-nvda-open");
+    expect(nvdaRow).toHaveTextContent("$200.00");
+    expect(nvdaRow).toHaveTextContent("$190.00");
+    expect(nvdaRow).toHaveTextContent("$225.00");
+    expect(nvdaRow).toHaveTextContent("25 shares");
+    expect(nvdaRow).not.toHaveTextContent("$5,000");
+    expect(nvdaRow).not.toHaveTextContent("-$250");
+
+    // Realized R, Win Rate, Expectancy, Streak, Adherence %, R-Curve, Edge Autopsy Grade all stay 100% visible
+    expect(screen.getByTestId("journal-realized-r-c124b-hk-win")).toHaveTextContent(
+      "+2.5R",
+    );
+    expect(
+      screen.getByTestId("journal-realized-r-c124b-tsla-stop"),
+    ).toHaveTextContent("-1.0R");
+    expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent("50%");
+    expect(screen.getByTestId("journal-kpi-expectancy")).toHaveTextContent(
+      "Exp +0.75R",
+    );
+    expect(screen.getByTestId("journal-size-discipline")).toHaveTextContent(
+      "2/3 sized ≤1.5% (67%)",
+    );
+    expect(screen.getByTestId("journal-current-streak")).toHaveTextContent(
+      "1W Streak",
+    );
+    expect(screen.getByTestId("journal-r-curve-net")).toHaveTextContent(
+      "+1.50R",
+    );
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade B",
+    );
+  });
+
+  it("masks single-currency Aggregated Open P&L banner (USD and HKD scopes) to •••• while keeping open trade counts visible", async () => {
+    seedMixedOpenPositions();
+    mockMixedOpenQuotesAndFx();
+
+    render(<TradeJournalPanel />);
+    await screen.findByTestId("journal-open-pnl-summary");
+
+    // Switch to USD-only scope
+    fireEvent.click(screen.getByTestId("journal-currency-usd"));
+    expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent(
+      "+$320.00",
+    );
+
+    fireEvent.click(screen.getByTestId("journal-privacy-toggle-btn"));
+    expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent("••••");
+    expect(screen.getByTestId("journal-open-pnl-summary")).toHaveTextContent(
+      "1 open trade · live quotes",
+    );
+    expect(
+      screen.getByTestId("journal-open-pnl-summary"),
+    ).not.toHaveTextContent("+$320.00");
+
+    // Switch to HKD-only scope while Hide $ stays active
+    fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+    expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent("••••");
+    expect(screen.getByTestId("journal-open-pnl-summary")).toHaveTextContent(
+      "1 open trade · live quotes",
+    );
+    expect(
+      screen.getByTestId("journal-open-pnl-summary"),
+    ).not.toHaveTextContent("-HK$600.00");
+  });
+
+  it("masks mixed-currency Aggregated Open P&L (USD, HKD, and unified FX Combined readout) in both HK$ Equiv and US$ Equiv modes", async () => {
+    seedMixedOpenPositions();
+    mockMixedOpenQuotesAndFx();
+
+    render(<TradeJournalPanel />);
+    const unified = await screen.findByTestId("journal-unified-pnl");
+    // 320 * 7.80 - 600 = +HK$1,896.00
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveTextContent(
+      "+HK$1,896.00",
+    );
+
+    fireEvent.click(screen.getByTestId("journal-privacy-toggle-btn"));
+
+    expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent("••••");
+    expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent("••••");
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("journal-open-pnl-summary")).toHaveTextContent(
+      "2 open trades · live quotes",
+    );
+    expect(unified).toHaveTextContent("@ 7.80 USD/HKD");
+    expect(unified).not.toHaveTextContent("+HK$1,896.00");
+
+    // Flipping unified FX equivalent to US$ Equiv keeps value masked without leaking converted USD figure
+    fireEvent.click(screen.getByTestId("journal-unified-currency-toggle"));
+    expect(
+      screen.getByTestId("journal-unified-currency-toggle"),
+    ).toHaveTextContent("US$ Equiv");
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveTextContent(
+      "••••",
+    );
+    expect(unified).not.toHaveTextContent("+$243.08");
+  });
+
+  it("toggling Show $ back off restores exact dollar notional, max risk, per-row live P&L, and aggregated/unified Open P&L readouts cleanly", async () => {
+    seedMixedOpenPositions();
+    mockMixedOpenQuotesAndFx();
+
+    render(<TradeJournalPanel />);
+    await screen.findByTestId("journal-unified-pnl");
+
+    const toggleBtn = screen.getByTestId("journal-privacy-toggle-btn");
+    const panel = screen.getByTestId("trade-journal-panel");
+
+    // Turn Hide $ ON
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("Show $");
+    expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent("••••");
+    expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent("••••");
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("journal-notional-c124b-mix-usd")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("journal-risk-c124b-mix-usd")).toHaveTextContent(
+      "•••• · 1.0%",
+    );
+    expect(screen.getByTestId("journal-live-pnl-NVDA")).toHaveTextContent(
+      "Live •••• (+5.7%)",
+    );
+
+    // Turn Show $ back OFF -> all exact dollar readouts restored
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("Hide $");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveAttribute("data-hidden", "false");
+    expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent(
+      "+$320.00",
+    );
+    expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent(
+      "-HK$600.00",
+    );
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveTextContent(
+      "+HK$1,896.00",
+    );
+    expect(screen.getByTestId("journal-notional-c124b-mix-usd")).toHaveTextContent(
+      "$5,600",
+    );
+    expect(screen.getByTestId("journal-risk-c124b-mix-usd")).toHaveTextContent(
+      "-$400 · 1.0%",
+    );
+    expect(screen.getByTestId("journal-live-pnl-NVDA")).toHaveTextContent(
+      "Live +$320.00 (+5.7%)",
+    );
+    expect(panel.textContent).not.toContain("••••");
+  });
+
+  it("clicking Copy Brief while Hide $ is active copies [Hidden]-masked Markdown without leaking raw dollar totals, and reverts cleanly when Show $ is toggled off", async () => {
+    const originalClipboard = navigator.clipboard;
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      for (const entry of makePrivacyTestEntries()) {
+        addTradeJournalEntry(entry);
+      }
+
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 214, // +$350.00 (+7.0%) · +1.4R
+            change_1d_pct: 2.5,
+            change_1w_pct: 7.0,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      });
+
+      render(<TradeJournalPanel />);
+      await screen.findByTestId("journal-live-pnl-NVDA");
+
+      const privacyBtn = screen.getByTestId("journal-privacy-toggle-btn");
+      const copyBtn = screen.getByTestId("journal-copy-brief-btn");
+
+      // Activate Hide $ then click Copy Brief
+      fireEvent.click(privacyBtn);
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const maskedBrief = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(maskedBrief).toContain(
+        "| Dollar Sizing & P&L | [Hidden] (Privacy Mask Active) |",
+      );
+      expect(maskedBrief).toContain("Notional [Hidden] · Risk [Hidden] (1.0%)");
+      expect(maskedBrief).toContain("Live [Hidden] (+7.0%) · +1.4R");
+      expect(maskedBrief).toContain("$200.00");
+      expect(maskedBrief).toContain("$190.00");
+      expect(maskedBrief).toContain("$225.00");
+      expect(maskedBrief).toContain("25 shares");
+      expect(maskedBrief).toContain("+2.5R");
+      expect(maskedBrief).toContain("-1.0R");
+      expect(maskedBrief).toContain("Waited for 20d SMA \\| kept hard stop");
+      expect(maskedBrief).not.toContain("+$350.00");
+      expect(maskedBrief).not.toContain("$5,000");
+      expect(maskedBrief).not.toContain("$250");
+      expect(maskedBrief).not.toContain("HK$52,000");
+      expect(maskedBrief).not.toContain("HK$1,000");
+      expect(maskedBrief).not.toContain("$14,000");
+      expect(maskedBrief).not.toContain("$500");
+
+      // Toggle Show $ back off and copy again -> unmasked brief restored
+      fireEvent.click(privacyBtn);
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(2);
+      const unmaskedBrief = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(unmaskedBrief).toContain("Live +$350.00 (+7.0%) · +1.4R");
+      expect(unmaskedBrief).not.toContain("[Hidden]");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});

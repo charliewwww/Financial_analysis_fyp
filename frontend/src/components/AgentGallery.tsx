@@ -14,6 +14,7 @@ import {
   Copy,
   Crown,
   FilePenLine,
+  NotebookPen,
   PlayCircle,
   Printer,
   RotateCcw,
@@ -22,6 +23,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Trash2,
   Workflow,
   type LucideIcon,
@@ -37,6 +39,15 @@ import {
   usePortfolioState,
   type PortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  normalizeNoteTicker,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
@@ -766,6 +777,52 @@ function weightPresetLabel(preset: WeightPresetId): string {
   return "Custom Mix";
 }
 
+export interface AgentRegimeNoteSummaryInput {
+  ticker: string;
+  presetLabel: string;
+  posture: SandboxPosture;
+  score: number;
+  isUnanimous: boolean;
+  scoreSpread: number;
+  weights: DeskWeights;
+}
+
+export function buildAgentRegimeNoteSummary(
+  params: AgentRegimeNoteSummaryInput,
+): string {
+  const ticker =
+    normalizeNoteTicker(params.ticker) ||
+    params.ticker.trim().toUpperCase() ||
+    "UNKNOWN";
+  const presetLabel =
+    params.presetLabel
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim() || "Equal Weight";
+  const safeScore = Number.isFinite(params.score)
+    ? Math.round(params.score)
+    : 0;
+  const safeSpread = Number.isFinite(params.scoreSpread)
+    ? Math.max(0, Math.round(params.scoreSpread))
+    : 0;
+  const stabilitySegment = params.isUnanimous
+    ? "Unanimous across 4 regimes"
+    : `Weight-Sensitive Δ${safeSpread}`;
+  const normalized = normalizeDeskWeights(params.weights);
+  const sc = Math.round(normalized.supply_chain * 100);
+  const mom = Math.round(normalized.momentum * 100);
+  const val = Math.round(normalized.value * 100);
+  const risk = Math.round(normalized.risk * 100);
+
+  const raw = `[Desk Regime · ${presetLabel}] ${ticker} · ${params.posture} (${formatSignedScore(safeScore)}) · ${stabilitySegment} · Weights SC ${sc}%/Mom ${mom}%/Val ${val}%/Risk ${risk}%`;
+  const singleLine = raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+
+  if (singleLine.length <= TICKER_NOTE_MAX_LENGTH) {
+    return singleLine;
+  }
+  return `${singleLine.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`;
+}
+
 function escapeMarkdownTableCell(value: string): string {
   return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
 }
@@ -931,6 +988,7 @@ function agentRoleMeta(
 export function AgentGallery() {
   const { market } = useMarket();
   const portfolio = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -946,9 +1004,13 @@ export function AgentGallery() {
   );
   const { activePreset, customWeights, hasSavedWeights } = weightState;
   const [savedWeightsFeedback, setSavedWeightsFeedback] = useState(false);
+  const [savedRegimeNoteTicker, setSavedRegimeNoteTicker] = useState<
+    string | null
+  >(null);
   const [copiedWeights, setCopiedWeights] = useState(false);
   const copyWeightsTimerRef = useRef<number | null>(null);
   const saveWeightsTimerRef = useRef<number | null>(null);
+  const saveRegimeNoteTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
@@ -974,6 +1036,10 @@ export function AgentGallery() {
       if (saveWeightsTimerRef.current !== null) {
         window.clearTimeout(saveWeightsTimerRef.current);
         saveWeightsTimerRef.current = null;
+      }
+      if (saveRegimeNoteTimerRef.current !== null) {
+        window.clearTimeout(saveRegimeNoteTimerRef.current);
+        saveRegimeNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -1321,8 +1387,17 @@ export function AgentGallery() {
     }));
   }
 
+  function clearSavedRegimeNoteFeedback() {
+    if (saveRegimeNoteTimerRef.current !== null) {
+      window.clearTimeout(saveRegimeNoteTimerRef.current);
+      saveRegimeNoteTimerRef.current = null;
+    }
+    setSavedRegimeNoteTicker(null);
+  }
+
   function handlePresetSelect(preset: Exclude<WeightPresetId, "custom">) {
     playDeskSound("tick");
+    clearSavedRegimeNoteFeedback();
     const nextWeights =
       preset === "equal"
         ? EQUAL_WEIGHTS
@@ -1338,6 +1413,7 @@ export function AgentGallery() {
 
   function handleSliderChange(deskKey: DeskKey, nextValue: number) {
     const snapped = clampWeight(nextValue);
+    clearSavedRegimeNoteFeedback();
     setWeightState((prev) => ({
       ...prev,
       activePreset: "custom",
@@ -1443,9 +1519,62 @@ export function AgentGallery() {
   }
 
   const activePresetLabel = weightPresetLabel(activePreset);
+  const activeTickerCanonicalKey = activeTickerEntry
+    ? normalizeTickerKey(activeTickerEntry.ticker)
+    : "";
+  const matchedPinnedSymbol = useMemo(() => {
+    if (!activeTickerCanonicalKey) return null;
+    return (
+      pinnedTickers.find(
+        (sym) => normalizeTickerKey(sym) === activeTickerCanonicalKey,
+      ) ?? null
+    );
+  }, [pinnedTickers, activeTickerCanonicalKey]);
+  const isActiveTickerPinned = matchedPinnedSymbol !== null;
+  const isRegimeNoteSaved =
+    activeTickerEntry !== null &&
+    savedRegimeNoteTicker !== null &&
+    savedRegimeNoteTicker === activeTickerEntry.ticker;
+
   const printDateStamp = new Date().toISOString().slice(0, 10);
   const printMarketLabel =
     market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
+
+  function handleTogglePinActiveTicker() {
+    if (!activeTickerEntry) return;
+    togglePinnedTicker(matchedPinnedSymbol ?? activeTickerEntry.ticker);
+    playDeskSound("tick");
+  }
+
+  function handleSaveRegimeNote() {
+    if (!activeTickerEntry || !sandboxVerdicts || !regimeMatrix) return;
+    const summary = buildAgentRegimeNoteSummary({
+      ticker: activeTickerEntry.ticker,
+      presetLabel: activePresetLabel,
+      posture: sandboxVerdicts.weighted.posture,
+      score: sandboxVerdicts.weighted.score,
+      isUnanimous: regimeMatrix.isUnanimous,
+      scoreSpread: regimeMatrix.scoreSpread,
+      weights: effectiveWeights,
+    });
+    if (!summary) return;
+    const saved = saveTickerNote(activeTickerEntry.ticker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    if (!isMountedRef.current) return;
+    const savedForTicker = activeTickerEntry.ticker;
+    setSavedRegimeNoteTicker(savedForTicker);
+    if (saveRegimeNoteTimerRef.current !== null) {
+      window.clearTimeout(saveRegimeNoteTimerRef.current);
+    }
+    saveRegimeNoteTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setSavedRegimeNoteTicker((current) =>
+        current === savedForTicker ? null : current,
+      );
+      saveRegimeNoteTimerRef.current = null;
+    }, 2000);
+  }
 
   async function handleCopyDeskWeights() {
     if (!activeTickerEntry || !sandboxVerdicts) return;
@@ -2118,6 +2247,7 @@ export function AgentGallery() {
                     data-in-book={isInBook ? "true" : undefined}
                     onClick={() => {
                       playDeskSound("tick");
+                      clearSavedRegimeNoteFeedback();
                       setTickerSelection({ market, ticker: entry.ticker });
                     }}
                     className="al-chip-btn max-w-full shrink-0 font-mono transition-shadow duration-150"
@@ -2537,7 +2667,7 @@ export function AgentGallery() {
               data-testid="agents-preset-comparison"
               className="mt-4 min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
             >
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <span className="al-eyebrow">REGIME SENSITIVITY MATRIX</span>
                   <span
@@ -2547,16 +2677,91 @@ export function AgentGallery() {
                     {activeTickerEntry.ticker} · Click a philosophy to apply
                   </span>
                 </div>
-                <Pill
-                  data-testid="agents-sensitivity-badge"
-                  variant={regimeMatrix.isUnanimous ? "green" : "amber"}
-                  title={regimeMatrix.stabilityLabel}
-                  className="shrink-0 normal-case font-mono tabular-nums"
-                >
-                  {regimeMatrix.isUnanimous
-                    ? "Unanimous across regimes"
-                    : `Weight-Sensitive · Δ${regimeMatrix.scoreSpread}`}
-                </Pill>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                  <Pill
+                    data-testid="agents-sensitivity-badge"
+                    variant={regimeMatrix.isUnanimous ? "green" : "amber"}
+                    title={regimeMatrix.stabilityLabel}
+                    className="shrink-0 normal-case font-mono tabular-nums"
+                  >
+                    {regimeMatrix.isUnanimous
+                      ? "Unanimous across regimes"
+                      : `Weight-Sensitive · Δ${regimeMatrix.scoreSpread}`}
+                  </Pill>
+                  <button
+                    type="button"
+                    data-testid="agents-pin-ticker-btn"
+                    aria-pressed={isActiveTickerPinned}
+                    data-pinned={isActiveTickerPinned ? "true" : "false"}
+                    onClick={handleTogglePinActiveTicker}
+                    title={
+                      isActiveTickerPinned
+                        ? `Unpin ${activeTickerEntry.ticker} from pinned watchlist`
+                        : `Pin ${activeTickerEntry.ticker} to pinned watchlist`
+                    }
+                    className={cn(
+                      "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97] print:hidden",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      isActiveTickerPinned
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    <Star
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        isActiveTickerPinned && "fill-current",
+                      )}
+                      fill={isActiveTickerPinned ? "currentColor" : "none"}
+                      style={
+                        isActiveTickerPinned
+                          ? undefined
+                          : { color: "var(--al-gold)" }
+                      }
+                      aria-hidden="true"
+                    />
+                    <span>{isActiveTickerPinned ? "Pinned" : "Pin"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="agents-save-regime-note-btn"
+                    data-saved={isRegimeNoteSaved ? "true" : "false"}
+                    onClick={handleSaveRegimeNote}
+                    title={`Save ${activeTickerEntry.ticker} ${activePresetLabel} regime summary to private ticker notebook`}
+                    className={cn(
+                      "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97] print:hidden",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      !isRegimeNoteSaved &&
+                        "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                    )}
+                    style={
+                      isRegimeNoteSaved
+                        ? {
+                            borderColor:
+                              "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                            backgroundColor: "var(--al-green-bg)",
+                            color: "var(--al-green-fg)",
+                          }
+                        : undefined
+                    }
+                  >
+                    {isRegimeNoteSaved ? (
+                      <>
+                        <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Saved</span>
+                      </>
+                    ) : (
+                      <>
+                        <NotebookPen
+                          className="size-3.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>Save to Note</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">

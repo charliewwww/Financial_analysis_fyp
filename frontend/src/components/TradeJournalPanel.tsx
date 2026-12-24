@@ -14,6 +14,8 @@ import {
   Compass,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Flame,
   ImageDown,
   NotebookPen,
@@ -417,6 +419,8 @@ export interface TradeJournalBriefOptions {
     | Readonly<Record<string, number>>;
   /** Optional date override for deterministic ISO YYYY-MM-DD stamping (defaults to `new Date()`). */
   now?: Date;
+  /** When true, masks dollar Notional, Max Risk, and Open P&L values with `[Hidden]` while preserving prices, shares, R-multiples, % metrics, and lessons. */
+  hideMoney?: boolean;
 }
 
 const CURRENCY_SCOPE_LABELS: Record<JournalCurrencyFilter, string> = {
@@ -1500,6 +1504,7 @@ function formatEntryOutcomeCell(
   livePricesByTicker?:
     | ReadonlyMap<string, number>
     | Readonly<Record<string, number>>,
+  hideMoney = false,
 ): string {
   const realizedR = computeEntryRealizedR(entry);
   if (realizedR != null) {
@@ -1510,8 +1515,11 @@ function formatEntryOutcomeCell(
     const livePrice = lookupLivePrice(livePricesByTicker, entry.ticker);
     const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
     if (livePnl) {
+      const pnlDisplay = hideMoney
+        ? "[Hidden]"
+        : fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix);
       const parts: string[] = [
-        `Live ${fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (${fmtSignedPct(livePnl.pnlPct)})`,
+        `Live ${pnlDisplay} (${fmtSignedPct(livePnl.pnlPct)})`,
       ];
       if (livePnl.rMultiple != null) {
         parts.push(fmtSignedR(livePnl.rMultiple));
@@ -1539,6 +1547,7 @@ export function buildTradeJournalBriefMarkdown(
 ): string {
   const currencyFilter: JournalCurrencyFilter = options?.currencyFilter ?? "all";
   const statusFilter: JournalFilter = options?.statusFilter ?? "all";
+  const hideMoney = options?.hideMoney === true;
   const currencyScopeLabel = CURRENCY_SCOPE_LABELS[currencyFilter];
   const statusFilterLabel = STATUS_FILTER_LABELS[statusFilter];
   const stampDate =
@@ -1595,6 +1604,12 @@ export function buildTradeJournalBriefMarkdown(
     );
   }
 
+  if (hideMoney) {
+    lines.push(
+      `| Dollar Sizing & P&L | [Hidden] (Privacy Mask Active) |`,
+    );
+  }
+
   const edgeAutopsy = computeJournalEdgeAutopsy(kpiEntries);
   if (edgeAutopsy) {
     lines.push(
@@ -1630,10 +1645,13 @@ export function buildTradeJournalBriefMarkdown(
         entry.targetPrice != null
           ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
           : "—";
-      const sizeCell = escapeMarkdownTableCell(formatSizeLabel(entry));
+      const sizeDisplay = hideMoney
+        ? `${formatSizeLabel(entry)} · Notional [Hidden] · Risk [Hidden] (${fmtRiskPct(entry.riskPct)}%)`
+        : formatSizeLabel(entry);
+      const sizeCell = escapeMarkdownTableCell(sizeDisplay);
       const statusCell = STATUS_DISPLAY_LABELS[entry.status];
       const outcomeCell = escapeMarkdownTableCell(
-        formatEntryOutcomeCell(entry, options?.livePricesByTicker),
+        formatEntryOutcomeCell(entry, options?.livePricesByTicker, hideMoney),
       );
       const rawLesson =
         (typeof entry.lesson === "string" && entry.lesson.trim()) ||
@@ -1686,11 +1704,13 @@ function LivePnlBadge({
   entry,
   livePrice,
   livePnl,
+  hideMoney = false,
   testId,
 }: {
   entry: TradeJournalEntry;
   livePrice: number;
   livePnl: OpenUnrealizedPnl;
+  hideMoney?: boolean;
   testId: string;
 }) {
   return (
@@ -1701,8 +1721,11 @@ function LivePnlBadge({
       style={livePnlPillStyle(livePnl.pnlAmount)}
     >
       <span>
-        Live {fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (
-        {fmtSignedPct(livePnl.pnlPct)})
+        Live{" "}
+        {hideMoney
+          ? "••••"
+          : fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)}{" "}
+        ({fmtSignedPct(livePnl.pnlPct)})
       </span>
       {livePnl.rMultiple != null ? (
         <>
@@ -3163,6 +3186,7 @@ export function TradeJournalPanel() {
   const levelAlerts = useLevelAlerts();
   const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
+  const [hideMoney, setHideMoney] = useState(false);
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
@@ -3465,6 +3489,7 @@ export function TradeJournalPanel() {
       currencyFilter,
       statusFilter: filter,
       livePricesByTicker,
+      hideMoney,
     });
     if (!markdown) return;
 
@@ -3816,6 +3841,41 @@ export function TradeJournalPanel() {
             <Plus className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Log Trade</span>
           </button>
+          {entries.length > 0 ? (
+            <button
+              type="button"
+              data-testid="journal-privacy-toggle-btn"
+              aria-pressed={hideMoney}
+              data-hidden={hideMoney ? "true" : "false"}
+              onClick={() => {
+                playDeskSound("tick");
+                setHideMoney((prev) => !prev);
+              }}
+              title={
+                hideMoney
+                  ? "Show personal dollar sizing & P&L amounts"
+                  : "Hide personal dollar sizing & P&L amounts while keeping R-multiples & % visible"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                hideMoney
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50",
+              )}
+            >
+              {hideMoney ? (
+                <>
+                  <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Show $</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Hide $</span>
+                </>
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="journal-copy-brief-btn"
@@ -4054,7 +4114,9 @@ export function TradeJournalPanel() {
                     className="font-bold"
                     style={{ color: pnlValueColor(aggregatedOpenPnl.usdPnl) }}
                   >
-                    {fmtSignedMoney(aggregatedOpenPnl.usdPnl, "$")}
+                    {hideMoney
+                      ? "••••"
+                      : fmtSignedMoney(aggregatedOpenPnl.usdPnl, "$")}
                   </span>
                 ) : null}
                 {aggregatedOpenPnl.usdPnl != null &&
@@ -4076,7 +4138,9 @@ export function TradeJournalPanel() {
                     className="font-bold"
                     style={{ color: pnlValueColor(aggregatedOpenPnl.hkdPnl) }}
                   >
-                    {fmtSignedMoney(aggregatedOpenPnl.hkdPnl, "HK$")}
+                    {hideMoney
+                      ? "••••"
+                      : fmtSignedMoney(aggregatedOpenPnl.hkdPnl, "HK$")}
                   </span>
                 ) : null}
               </div>{" "}
@@ -4112,10 +4176,12 @@ export function TradeJournalPanel() {
                     className="font-bold"
                     style={{ color: pnlValueColor(unifiedCombinedPnl) }}
                   >
-                    {fmtSignedMoney(
-                      unifiedCombinedPnl,
-                      unifiedCurrency === "hkd" ? "HK$" : "$",
-                    )}
+                    {hideMoney
+                      ? "••••"
+                      : fmtSignedMoney(
+                          unifiedCombinedPnl,
+                          unifiedCurrency === "hkd" ? "HK$" : "$",
+                        )}
                   </span>{" "}
                   <span
                     className="text-[11px]"
@@ -4569,16 +4635,24 @@ export function TradeJournalPanel() {
                   </div>
 
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
-                    <span className="font-semibold text-[var(--al-on-surface)]">
+                    <span
+                      data-testid={`journal-mobile-notional-${entry.id}`}
+                      className="font-semibold text-[var(--al-on-surface)]"
+                    >
                       {formatSizeLabel(entry)} ·{" "}
-                      {fmtCash(entry.notional, entry.currencyPrefix)}
+                      {hideMoney
+                        ? "••••"
+                        : fmtCash(entry.notional, entry.currencyPrefix)}
                     </span>
                     <span
+                      data-testid={`journal-mobile-risk-${entry.id}`}
                       className="font-bold"
                       style={{ color: "var(--al-red-fg)" }}
                     >
-                      -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
-                      {fmtRiskPct(entry.riskPct)}%
+                      {hideMoney
+                        ? "••••"
+                        : `-${fmtCash(entry.riskAmount, entry.currencyPrefix)}`}{" "}
+                      · {fmtRiskPct(entry.riskPct)}%
                     </span>
                   </div>
 
@@ -4588,6 +4662,7 @@ export function TradeJournalPanel() {
                         entry={entry}
                         livePrice={livePrice}
                         livePnl={livePnl}
+                        hideMoney={hideMoney}
                         testId={`journal-mobile-live-pnl-${entry.ticker}`}
                       />
                     </div>
@@ -4794,10 +4869,13 @@ export function TradeJournalPanel() {
                             <span>{formatSizeLabel(entry)}</span>
                           </div>
                           <div
+                            data-testid={`journal-notional-${entry.id}`}
                             className="font-mono text-[11px] tabular-nums"
                             style={{ color: "var(--al-on-surface-muted)" }}
                           >
-                            {fmtCash(entry.notional, entry.currencyPrefix)}
+                            {hideMoney
+                              ? "••••"
+                              : fmtCash(entry.notional, entry.currencyPrefix)}
                           </div>
                           {entry.note ? (
                             <div
@@ -4862,15 +4940,21 @@ export function TradeJournalPanel() {
                       {/* Risk / Live Unrealized P&L */}
                       <td className="px-2.5 py-3 font-mono font-bold tabular-nums">
                         <div className="flex min-w-0 max-w-full flex-col items-start gap-1">
-                          <span style={{ color: "var(--al-red-fg)" }}>
-                            -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
-                            {fmtRiskPct(entry.riskPct)}%
+                          <span
+                            data-testid={`journal-risk-${entry.id}`}
+                            style={{ color: "var(--al-red-fg)" }}
+                          >
+                            {hideMoney
+                              ? "••••"
+                              : `-${fmtCash(entry.riskAmount, entry.currencyPrefix)}`}{" "}
+                            · {fmtRiskPct(entry.riskPct)}%
                           </span>
                           {livePnl && livePrice != null ? (
                             <LivePnlBadge
                               entry={entry}
                               livePrice={livePrice}
                               livePnl={livePnl}
+                              hideMoney={hideMoney}
                               testId={`journal-live-pnl-${entry.ticker}`}
                             />
                           ) : realizedR != null ? (

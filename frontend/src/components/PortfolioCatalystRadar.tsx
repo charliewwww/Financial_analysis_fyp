@@ -11,6 +11,8 @@ import {
   CalendarPlus,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   NotebookPen,
   ShieldCheck,
 } from "lucide-react";
@@ -35,6 +37,7 @@ export const AMBUSH_RISK_WINDOW_DAYS = 14;
 export const PORTFOLIO_CATALYST_CACHE_TTL_MS = 10 * 60 * 1000;
 const EARNINGS_MOVE_ESTIMATE_PCT = 0.08;
 const MAX_CATALYST_TICKERS = 20;
+const MONEY_MASK = "••••";
 
 export interface PortfolioCatalystHoldingInput {
   ticker: string;
@@ -618,16 +621,25 @@ function formatMarkdownEventType(event: HoldingCatalystEvent): string {
     : "Ex-Div";
 }
 
+export interface PortfolioCatalystMarkdownOptions {
+  hideMoney?: boolean;
+}
+
 /**
  * Pure Markdown catalyst brief builder for personal holdings catalysts.
  * Emits a `# MarketPulse Holdings Catalyst Calendar (YYYY-MM-DD)` heading
  * followed by a scannable Markdown table with countdown, position value,
  * illustrative ±8% earnings stakes (`—` for dividends), and stop status.
+ *
+ * Pass `{ hideMoney: true }` to redact dollar/HK$ values as `[Hidden]` while
+ * preserving Date, Countdown, Ticker, Event, Shares, and Stop Status.
  */
 export function buildPortfolioCatalystMarkdown(
   events: readonly HoldingCatalystEvent[],
   now?: Date,
+  options?: PortfolioCatalystMarkdownOptions,
 ): string {
+  const hideMoney = Boolean(options?.hideMoney);
   const effectiveNow = now && !Number.isNaN(now.getTime()) ? now : new Date();
   const isoDate = formatHktDateStamp(effectiveNow);
   const lines: string[] = [
@@ -650,10 +662,15 @@ export function buildPortfolioCatalystMarkdown(
     const countdownCell = formatMarkdownCountdown(event.daysAway);
     const tickerCell = escapeMarkdownTableCell(event.ticker);
     const eventCell = escapeMarkdownTableCell(formatMarkdownEventType(event));
-    const positionCell = `${event.shares.toLocaleString("en-US")} sh (${fmtWholeMoney(event.positionValueLocal, event.currencyPrefix)})`;
+    const positionValueText = hideMoney
+      ? "[Hidden]"
+      : fmtWholeMoney(event.positionValueLocal, event.currencyPrefix);
+    const positionCell = `${event.shares.toLocaleString("en-US")} sh (${positionValueText})`;
     const stakesCell =
       event.type === "earnings" && event.estimatedMove8PctLocal != null
-        ? `±${fmtWholeMoney(event.estimatedMove8PctLocal, event.currencyPrefix)}`
+        ? hideMoney
+          ? "[Hidden]"
+          : `±${fmtWholeMoney(event.estimatedMove8PctLocal, event.currencyPrefix)}`
         : "—";
     const stopCell = event.hasStopArmed ? "Stop Armed" : "Unprotected";
 
@@ -728,6 +745,8 @@ export function PortfolioCatalystRadar({
     Record<string, PortfolioCatalystCacheEntry>
   >(() => readFreshPortfolioCatalystsSnapshot());
   const [activeFilter, setActiveFilter] = useState<CatalystRadarFilter>("all");
+  const [hideMoney, setHideMoney] = useState(false);
+  const [armedAllCount, setArmedAllCount] = useState<number | null>(null);
   const [savedIcs, setSavedIcs] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [savedRowKey, setSavedRowKey] = useState<string | null>(null);
@@ -735,6 +754,7 @@ export function PortfolioCatalystRadar({
   const icsTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const saveNoteTimerRef = useRef<number | null>(null);
+  const armAllTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -752,6 +772,10 @@ export function PortfolioCatalystRadar({
       if (saveNoteTimerRef.current !== null) {
         window.clearTimeout(saveNoteTimerRef.current);
         saveNoteTimerRef.current = null;
+      }
+      if (armAllTimerRef.current !== null) {
+        window.clearTimeout(armAllTimerRef.current);
+        armAllTimerRef.current = null;
       }
     };
   }, []);
@@ -1073,6 +1097,47 @@ export function PortfolioCatalystRadar({
               )
             : events;
 
+  const unprotectedVisibleTickers: string[] = [];
+  const seenUnprotectedTickers = new Set<string>();
+  for (const event of visibleEvents) {
+    if (event.hasStopArmed) continue;
+    if (seenUnprotectedTickers.has(event.ticker)) continue;
+    seenUnprotectedTickers.add(event.ticker);
+    unprotectedVisibleTickers.push(event.ticker);
+  }
+
+  const showArmAllBtn =
+    typeof onArmStop === "function" &&
+    (unprotectedVisibleTickers.length > 0 || armedAllCount !== null);
+
+  function handleToggleHideMoney() {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleArmAllUnprotected() {
+    if (typeof onArmStop !== "function") return;
+    if (unprotectedVisibleTickers.length === 0) return;
+
+    const tickersToArm = [...unprotectedVisibleTickers];
+    for (const ticker of tickersToArm) {
+      onArmStop(ticker);
+    }
+    playDeskSound("arm");
+
+    if (!mountedRef.current) return;
+    setArmedAllCount(tickersToArm.length);
+    if (armAllTimerRef.current !== null) {
+      window.clearTimeout(armAllTimerRef.current);
+    }
+    armAllTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setArmedAllCount(null);
+      }
+      armAllTimerRef.current = null;
+    }, 2000);
+  }
+
   function handleSelectFilter(nextFilter: CatalystRadarFilter) {
     if (nextFilter === effectiveFilter) {
       if (activeFilter !== nextFilter) {
@@ -1106,7 +1171,9 @@ export function PortfolioCatalystRadar({
 
   async function handleCopyBrief() {
     if (visibleEvents.length === 0) return;
-    const markdown = buildPortfolioCatalystMarkdown(visibleEvents, now);
+    const markdown = buildPortfolioCatalystMarkdown(visibleEvents, now, {
+      hideMoney,
+    });
     playDeskSound("tick");
 
     let copied = false;
@@ -1208,8 +1275,84 @@ export function PortfolioCatalystRadar({
           </div>
         </div>
 
-        {/* 1-Click Copy Brief (.md) & RFC-5545 .ics Export */}
-        <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
+        {/* Header Action Bar: Arm All (conditional), Hide $, Copy Brief (.md), RFC-5545 .ics Export */}
+        <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          {showArmAllBtn && (
+            <button
+              type="button"
+              data-testid="catalyst-radar-arm-all-btn"
+              data-armed={armedAllCount !== null ? "true" : "false"}
+              onClick={handleArmAllUnprotected}
+              title={
+                armedAllCount !== null
+                  ? `Armed stop alerts for ${armedAllCount} visible holding${armedAllCount === 1 ? "" : "s"}`
+                  : `Arm stop alerts for all ${unprotectedVisibleTickers.length} unprotected visible holding${unprotectedVisibleTickers.length === 1 ? "" : "s"}`
+              }
+              className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                armedAllCount !== null
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {armedAllCount !== null ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Armed {armedAllCount}</span>
+                </>
+              ) : (
+                <>
+                  <Bell
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Arm All ({unprotectedVisibleTickers.length})</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="catalyst-radar-privacy-btn"
+            aria-pressed={hideMoney}
+            data-hidden={hideMoney ? "true" : "false"}
+            onClick={handleToggleHideMoney}
+            title={
+              hideMoney
+                ? "Show dollar & HK$ position values and ±8% stakes"
+                : "Mask dollar & HK$ position values and ±8% stakes on screen and in copied brief"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             data-testid="catalyst-radar-copy-btn"
@@ -1398,19 +1541,23 @@ export function PortfolioCatalystRadar({
                   {isEarnings && event.estimatedMove8PctLocal != null ? (
                     <span>
                       Hold {event.shares.toLocaleString("en-US")} sh · ±8% move
-                      ≈ ±
-                      {fmtWholeMoney(
-                        event.estimatedMove8PctLocal,
-                        event.currencyPrefix,
-                      )}
+                      ≈{" "}
+                      {hideMoney
+                        ? MONEY_MASK
+                        : `±${fmtWholeMoney(
+                            event.estimatedMove8PctLocal,
+                            event.currencyPrefix,
+                          )}`}
                     </span>
                   ) : (
                     <span>
                       Hold {event.shares.toLocaleString("en-US")} sh · Position{" "}
-                      {fmtWholeMoney(
-                        event.positionValueLocal,
-                        event.currencyPrefix,
-                      )}
+                      {hideMoney
+                        ? MONEY_MASK
+                        : fmtWholeMoney(
+                            event.positionValueLocal,
+                            event.currencyPrefix,
+                          )}
                     </span>
                   )}
                 </div>
