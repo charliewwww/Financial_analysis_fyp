@@ -401,6 +401,192 @@ export function sortPortfolioHoldingRows<T extends SortablePortfolioHoldingRow>(
   return copy;
 }
 
+export type CashRecMarketFilter = "all" | "hkex" | "us";
+
+export type CashDeploymentRecommendation = IdleCashRecommendation;
+
+function isHkexCashRec(rec: {
+  ticker: string;
+  currency?: string;
+  market?: string;
+}): boolean {
+  if (rec.ticker.trim().toUpperCase().endsWith(".HK")) return true;
+  if (
+    typeof rec.currency === "string" &&
+    rec.currency.trim().toUpperCase() === "HKD"
+  ) {
+    return true;
+  }
+  if (
+    typeof rec.market === "string" &&
+    rec.market.trim().toUpperCase() === "HKEX"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pure, non-mutating dual-market filter for idle-cash deployment ideas.
+ * Uses canonical HKEX detection (`*.HK`, `currency === "HKD"`, or `market === "HKEX"`).
+ */
+export function filterCashDeploymentRecsByMarket<
+  T extends { ticker: string; currency?: string; market?: string },
+>(recs: readonly T[], marketFilter: CashRecMarketFilter = "all"): T[] {
+  if (marketFilter === "all") return [...recs];
+  if (marketFilter === "hkex") {
+    return recs.filter((rec) => isHkexCashRec(rec));
+  }
+  return recs.filter((rec) => !isHkexCashRec(rec));
+}
+
+function escapeCashMdCell(text: string): string {
+  return text
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replaceAll("|", "\\|");
+}
+
+function redactMoneyTokens(text: string): string {
+  return text
+    .replace(/(?:HK)?\$[\d,]+(?:\.\d+)?/gi, MONEY_MASK)
+    .replace(/HK\$/gi, MONEY_MASK)
+    .replace(/\$/g, MONEY_MASK);
+}
+
+/**
+ * Pure, privacy-safe institutional Markdown table builder for Idle-Cash Deployment ideas.
+ * When `hideMoney === true`, masks all monetary costs, levels, and share/lot figures
+ * to `••••` with zero `$` or `HK$` leaks anywhere in the output.
+ */
+export function buildCashDeploymentMarkdown(input: {
+  recs: readonly CashDeploymentRecommendation[];
+  marketFilter: CashRecMarketFilter;
+  hideMoney?: boolean;
+  now?: Date;
+}): string {
+  const scopedRecs = filterCashDeploymentRecsByMarket(
+    input.recs,
+    input.marketFilter,
+  );
+  const hideMoney = Boolean(input.hideMoney);
+  const validDate =
+    input.now instanceof Date && !Number.isNaN(input.now.getTime())
+      ? input.now
+      : new Date();
+  const dateStamp = validDate.toISOString().slice(0, 10);
+
+  const marketScopeLabel =
+    input.marketFilter === "hkex"
+      ? "HKEX Only"
+      : input.marketFilter === "us"
+        ? "US Only"
+        : "All Markets (HKEX + US)";
+
+  const countLabel = `${scopedRecs.length} ${scopedRecs.length === 1 ? "idea" : "ideas"}`;
+  const scopeNote = hideMoney
+    ? `> Scope: ${marketScopeLabel} · ${countLabel} · Privacy mask active`
+    : `> Scope: ${marketScopeLabel} · ${countLabel}`;
+
+  const lines: string[] = [
+    `# MarketPulse Idle-Cash Deployment Plan (${dateStamp})`,
+    "",
+    scopeNote,
+    "",
+    "| Ticker | Market | Signal | Conviction | Suggested Ticket | Action |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+
+  if (scopedRecs.length === 0) {
+    lines.push("| — | — | — | — | — | No matching deployment ideas |");
+  } else {
+    for (const rec of scopedRecs) {
+      const isHkex = isHkexCashRec(rec);
+      const tickerCell = escapeCashMdCell(rec.ticker.trim().toUpperCase());
+      const marketCell = isHkex ? "HKEX" : "US";
+      const signalCell = escapeCashMdCell(rec.consensusSignal ?? "—");
+
+      const hasEvid =
+        typeof rec.evidencePct === "number" &&
+        Number.isFinite(rec.evidencePct);
+      const hasRr =
+        typeof rec.riskReward === "number" && Number.isFinite(rec.riskReward);
+      const convictionCell =
+        hasEvid && hasRr
+          ? `${Math.round(rec.evidencePct!)}% evid · ${rec.riskReward!.toFixed(1)}:1 R:R`
+          : hasEvid
+            ? `${Math.round(rec.evidencePct!)}% evid`
+            : hasRr
+              ? `${rec.riskReward!.toFixed(1)}:1 R:R`
+              : "—";
+
+      const prefix: "$" | "HK$" =
+        rec.currencyPrefix || (isHkex ? "HK$" : "$");
+
+      let suggestedTicketCell: string;
+      if (hideMoney) {
+        suggestedTicketCell = MONEY_MASK;
+      } else {
+        const safeShares = Number.isFinite(rec.suggestedShares)
+          ? Math.max(0, Math.round(rec.suggestedShares))
+          : 0;
+        const sizeLabel =
+          rec.boardLots != null &&
+          Number.isFinite(rec.boardLots) &&
+          rec.boardLotSize != null &&
+          Number.isFinite(rec.boardLotSize)
+            ? `${Math.round(rec.boardLots)} ${Math.round(rec.boardLots) === 1 ? "lot" : "lots"} (${safeShares.toLocaleString("en-US")} sh)`
+            : `${safeShares.toLocaleString("en-US")} sh`;
+        suggestedTicketCell = `${sizeLabel} · Est. ${fmtWholeMoney(rec.estimatedCost, prefix)}`;
+      }
+
+      const upsidePct =
+        rec.targetPrice != null &&
+        Number.isFinite(rec.targetPrice) &&
+        Number.isFinite(rec.pullbackEntry) &&
+        rec.pullbackEntry > 0 &&
+        rec.targetPrice > rec.pullbackEntry
+          ? ((rec.targetPrice - rec.pullbackEntry) / rec.pullbackEntry) * 100
+          : null;
+      const tagRaw = rec.diversificationTag?.trim() || "Stage pullback";
+      const tagSafe = hideMoney ? redactMoneyTokens(tagRaw) : tagRaw;
+      const upsidePart =
+        upsidePct != null ? ` (+${upsidePct.toFixed(1)}% upside)` : "";
+      const earningsPart =
+        rec.daysToEarnings != null &&
+        Number.isFinite(rec.daysToEarnings) &&
+        rec.daysToEarnings >= 0 &&
+        rec.daysToEarnings <= 14
+          ? ` · Earnings ${Math.round(rec.daysToEarnings)}d`
+          : "";
+
+      const levelPart = hideMoney
+        ? rec.stopPrice != null && Number.isFinite(rec.stopPrice)
+          ? `Entry ${MONEY_MASK} / Stop ${MONEY_MASK}`
+          : `Entry ${MONEY_MASK}`
+        : rec.stopPrice != null && Number.isFinite(rec.stopPrice)
+          ? `Entry ${fmtPrice(rec.pullbackEntry, prefix)} / Stop ${fmtPrice(rec.stopPrice, prefix)}`
+          : `Entry ${fmtPrice(rec.pullbackEntry, prefix)}`;
+
+      const actionCell = escapeCashMdCell(
+        `${tagSafe} · ${levelPart}${upsidePart}${earningsPart}`,
+      );
+
+      lines.push(
+        `| ${tickerCell} | ${marketCell} | ${signalCell} | ${convictionCell} | ${escapeCashMdCell(suggestedTicketCell)} | ${actionCell} |`,
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse Personal Portfolio Co-Pilot.",
+  );
+
+  return lines.join("\n");
+}
+
 export function PortfolioCopilotPanel() {
   const portfolio = usePortfolioState();
   const levelAlerts = useLevelAlerts();
@@ -431,6 +617,7 @@ export function PortfolioCopilotPanel() {
 
   // Copy Plan, Export CSV, Template CSV & Arm All Missing Stops feedback state
   const [copiedPlan, setCopiedPlan] = useState(false);
+  const [copiedCashPlan, setCopiedCashPlan] = useState(false);
   const [savedCsv, setSavedCsv] = useState(false);
   const [savedTemplate, setSavedTemplate] = useState(false);
   const [justArmedAllStops, setJustArmedAllStops] = useState(false);
@@ -438,11 +625,16 @@ export function PortfolioCopilotPanel() {
     Record<string, boolean>
   >({});
   const copyTimerRef = useRef<number | null>(null);
+  const copyCashPlanTimerRef = useRef<number | null>(null);
   const csvTimerRef = useRef<number | null>(null);
   const templateTimerRef = useRef<number | null>(null);
   const armAllTimerRef = useRef<number | null>(null);
   const logJournalTimersRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
+
+  // Idle-cash deployment dual-market filter state
+  const [recMarketFilter, setRecMarketFilter] =
+    useState<CashRecMarketFilter>("all");
 
   // Inline buy-thesis tag & anti-panic note editor state
   const [editingThesis, setEditingThesis] = useState<{
@@ -485,6 +677,10 @@ export function PortfolioCopilotPanel() {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (copyCashPlanTimerRef.current !== null) {
+        window.clearTimeout(copyCashPlanTimerRef.current);
+        copyCashPlanTimerRef.current = null;
       }
       if (csvTimerRef.current !== null) {
         window.clearTimeout(csvTimerRef.current);
@@ -793,6 +989,30 @@ export function PortfolioCopilotPanel() {
       fxRate,
       evaluation.weightByTicker,
     ],
+  );
+
+  const { hkRecCount, usRecCount } = useMemo(() => {
+    let hk = 0;
+    let us = 0;
+    for (const rec of recommendations) {
+      if (isHkexCashRec(rec)) hk += 1;
+      else us += 1;
+    }
+    return { hkRecCount: hk, usRecCount: us };
+  }, [recommendations]);
+
+  const hasBothRecMarkets = hkRecCount > 0 && usRecCount > 0;
+  const effectiveRecMarketFilter: CashRecMarketFilter = hasBothRecMarkets
+    ? recMarketFilter
+    : "all";
+
+  const visibleCashRecs = useMemo(
+    () =>
+      filterCashDeploymentRecsByMarket(
+        recommendations,
+        effectiveRecMarketFilter,
+      ),
+    [recommendations, effectiveRecMarketFilter],
   );
 
   const armedStopByTicker = useMemo(() => {
@@ -1453,6 +1673,43 @@ export function PortfolioCopilotPanel() {
       armedSpot: rec.spotPrice,
     });
     playDeskSound("arm");
+  }
+
+  function handleSelectRecMarketFilter(next: CashRecMarketFilter) {
+    if (next === effectiveRecMarketFilter) return;
+    setRecMarketFilter(next);
+    playDeskSound("tick");
+  }
+
+  async function handleCopyCashPlan() {
+    if (visibleCashRecs.length === 0) return;
+    const markdown = buildCashDeploymentMarkdown({
+      recs: visibleCashRecs,
+      marketFilter: effectiveRecMarketFilter,
+      hideMoney,
+    });
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    setCopiedCashPlan(true);
+    if (copyCashPlanTimerRef.current !== null) {
+      window.clearTimeout(copyCashPlanTimerRef.current);
+    }
+    copyCashPlanTimerRef.current = window.setTimeout(() => {
+      copyCashPlanTimerRef.current = null;
+      if (mountedRef.current) {
+        setCopiedCashPlan(false);
+      }
+    }, 2000);
   }
 
   async function handleCopyPlan() {
@@ -2130,6 +2387,12 @@ export function PortfolioCopilotPanel() {
                     armAllTimerRef.current = null;
                   }
                   setJustArmedAllStops(false);
+                  if (copyCashPlanTimerRef.current !== null) {
+                    window.clearTimeout(copyCashPlanTimerRef.current);
+                    copyCashPlanTimerRef.current = null;
+                  }
+                  setCopiedCashPlan(false);
+                  setRecMarketFilter("all");
                   setEditingThesis(null);
                   setFrozenRowOrder(null);
                   setHoldingsFilter("all");
@@ -2171,6 +2434,7 @@ export function PortfolioCopilotPanel() {
                 onClick={() => {
                   setHoldingsFilter("all");
                   setHoldingsSearch("");
+                  setRecMarketFilter("all");
                   loadSampleHkUsPortfolio();
                   playDeskSound("complete");
                 }}
@@ -3180,7 +3444,7 @@ export function PortfolioCopilotPanel() {
         aria-label="Best Use of Idle Cash"
         className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-5 sm:p-6 shadow-xs space-y-4"
       >
-        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
             <Wallet
               className="mt-0.5 size-4 shrink-0"
@@ -3201,28 +3465,116 @@ export function PortfolioCopilotPanel() {
             </div>
           </div>
 
-          <div
-            data-testid="portfolio-rec-cash-summary"
-            className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            <span>
-              US Cash:{" "}
-              <strong className="text-[var(--al-on-surface)]">
-                {hideMoney
-                  ? MONEY_MASK
-                  : fmtWholeMoney(portfolio.idleCashUsd, "$")}
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              HK Cash:{" "}
-              <strong className="text-[var(--al-on-surface)]">
-                {hideMoney
-                  ? MONEY_MASK
-                  : fmtWholeMoney(portfolio.idleCashHkd, "HK$")}
-              </strong>
-            </span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+            <div
+              data-testid="portfolio-rec-cash-summary"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              <span>
+                US Cash:{" "}
+                <strong className="text-[var(--al-on-surface)]">
+                  {hideMoney
+                    ? MONEY_MASK
+                    : fmtWholeMoney(portfolio.idleCashUsd, "$")}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                HK Cash:{" "}
+                <strong className="text-[var(--al-on-surface)]">
+                  {hideMoney
+                    ? MONEY_MASK
+                    : fmtWholeMoney(portfolio.idleCashHkd, "HK$")}
+                </strong>
+              </span>
+            </div>
+
+            {hasBothRecMarkets && (
+              <div
+                data-testid="portfolio-rec-market-filter"
+                role="group"
+                aria-label="Filter cash deployment ideas by market"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                {(
+                  [
+                    {
+                      id: "all" as const,
+                      label: `All (${recommendations.length})`,
+                      testId: "portfolio-rec-market-all",
+                    },
+                    {
+                      id: "hkex" as const,
+                      label: `HKEX (${hkRecCount})`,
+                      testId: "portfolio-rec-market-hkex",
+                    },
+                    {
+                      id: "us" as const,
+                      label: `US (${usRecCount})`,
+                      testId: "portfolio-rec-market-us",
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = effectiveRecMarketFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={opt.testId}
+                      aria-pressed={active}
+                      data-active={active ? "true" : "false"}
+                      onClick={() => handleSelectRecMarketFilter(opt.id)}
+                      className={cn(
+                        "inline-flex max-w-full cursor-pointer items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        active
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-slate-300 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-slate-600",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {visibleCashRecs.length > 0 && (
+              <button
+                type="button"
+                data-testid="portfolio-rec-copy-btn"
+                data-copied={copiedCashPlan ? "true" : "false"}
+                aria-label={
+                  copiedCashPlan
+                    ? "Copied cash deployment plan"
+                    : "Copy cash deployment plan"
+                }
+                title={
+                  hideMoney
+                    ? "Copy privacy-masked cash deployment plan as Markdown"
+                    : "Copy cash deployment plan as Markdown"
+                }
+                onClick={() => void handleCopyCashPlan()}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  copiedCashPlan
+                    ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                    : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60",
+                )}
+              >
+                {copiedCashPlan ? (
+                  <>
+                    <Check className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copied Plan</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copy Cash Plan</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -3239,7 +3591,7 @@ export function PortfolioCopilotPanel() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {recommendations.map((rec) => {
+            {visibleCashRecs.map((rec) => {
               const pullbackArmed = hasArmedEntry(rec.ticker, levelAlerts);
               const sizeText =
                 rec.boardLots != null && rec.boardLotSize != null

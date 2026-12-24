@@ -181,6 +181,29 @@ export const SCALED_TRANCHE_PRESETS: readonly ScaledTranchePresetConfig[] = [
   },
 ] as const;
 
+export type TrancheSpacingMode = "tight" | "standard" | "deep";
+
+export const TRANCHE_SPACING_OPTIONS = [
+  {
+    id: "tight",
+    label: "Tight 0.7×",
+    multiplier: 0.7,
+    description: "Shallow pullbacks for low-beta HKEX blue chips",
+  },
+  {
+    id: "standard",
+    label: "Std 1.0×",
+    multiplier: 1.0,
+    description: "Balanced entry-to-stop spacing",
+  },
+  {
+    id: "deep",
+    label: "Deep 1.35×",
+    multiplier: 1.35,
+    description: "Wider dip rungs for high-beta swing setups",
+  },
+] as const;
+
 export interface ScaledTrancheLeg {
   index: number;
   label: string;
@@ -211,11 +234,13 @@ export interface ScaledEntryPlanInput {
   preset: ScaledTranchePreset;
   direction?: ScaledEntryDirection;
   snapHkexTicks?: boolean;
+  spacingMode?: TrancheSpacingMode;
 }
 
 export interface ScaledEntryPlanResult {
   preset: ScaledTranchePreset;
   presetLabel: string;
+  spacingMode: TrancheSpacingMode;
   direction: ScaledEntryDirection;
   isHkex: boolean;
   boardLot: number | null;
@@ -375,6 +400,40 @@ function resolvePresetConfig(
   );
 }
 
+const MIN_SCALED_TRANCHE_OFFSET = 0.05;
+const MAX_SCALED_TRANCHE_OFFSET = 0.85;
+
+function resolveSpacingOption(
+  spacingMode: TrancheSpacingMode = "standard",
+): (typeof TRANCHE_SPACING_OPTIONS)[number] {
+  return (
+    TRANCHE_SPACING_OPTIONS.find((item) => item.id === spacingMode) ??
+    TRANCHE_SPACING_OPTIONS[1]
+  );
+}
+
+/**
+ * Scales a tranche's entry-to-stop offset fraction by the selected ladder
+ * spacing depth (`tight` 0.7×, `standard` 1.0×, `deep` 1.35×).
+ *
+ * - Keeps anchor rungs (`baseOffset <= 0`) strictly pinned at `0`.
+ * - Clamps all deeper rungs strictly inside `[0.05, 0.85]` so no limit order
+ *   ever touches or crosses the shared hard stop.
+ */
+export function scaleTrancheOffsetFraction(
+  baseOffset: number,
+  spacingMode: TrancheSpacingMode = "standard",
+): number {
+  if (!Number.isFinite(baseOffset) || baseOffset <= 0) return 0;
+  const { multiplier } = resolveSpacingOption(spacingMode);
+  const scaled = baseOffset * multiplier;
+  const clamped = Math.min(
+    MAX_SCALED_TRANCHE_OFFSET,
+    Math.max(MIN_SCALED_TRANCHE_OFFSET, scaled),
+  );
+  return normalizeZero(Math.round(clamped * 1_000_000) / 1_000_000);
+}
+
 /**
  * Computes a risk-capped 1-, 2-, or 3-tranche scaled limit entry plan supporting
  * US LONG, US SHORT, and HKEX `.HK` board-lot snapping.
@@ -430,6 +489,9 @@ export function computeScaledEntryPlan(
   const lotUnit = resolvedBoardLot ?? 1;
 
   const presetConfig = resolvePresetConfig(preset);
+  const resolvedSpacingMode: TrancheSpacingMode = resolveSpacingOption(
+    input.spacingMode,
+  ).id;
   const bandSpan = safeEntry - safeStop; // positive for LONG, negative for SHORT
   const hkexTickMode: HkexTickRoundMode =
     direction === "SHORT" ? "up" : "down";
@@ -453,7 +515,11 @@ export function computeScaledEntryPlan(
   }
 
   const working: WorkingTranche[] = presetConfig.specs.map((spec, idx) => {
-    const rawLimit = safeEntry - spec.offsetFraction * bandSpan;
+    const effectiveOffsetFraction = scaleTrancheOffsetFraction(
+      spec.offsetFraction,
+      resolvedSpacingMode,
+    );
+    const rawLimit = safeEntry - effectiveOffsetFraction * bandSpan;
     const clampedRawLimit = Math.max(0.01, rawLimit);
     const roundedLimit = round2(clampedRawLimit);
     const snappedTickLimit = isHkex
@@ -495,7 +561,7 @@ export function computeScaledEntryPlan(
       role: direction === "SHORT" ? spec.shortRole : spec.longRole,
       weight: spec.weight,
       weightPct: spec.weightPct,
-      offsetFraction: spec.offsetFraction,
+      offsetFraction: effectiveOffsetFraction,
       limitPrice,
       hkexTickSize: legHkexTickSize,
       hkexSnappedLimitPrice,
@@ -657,6 +723,7 @@ export function computeScaledEntryPlan(
   return {
     preset: presetConfig.id,
     presetLabel: presetConfig.shortLabel,
+    spacingMode: resolvedSpacingMode,
     direction,
     isHkex,
     boardLot: resolvedBoardLot,
@@ -1200,6 +1267,8 @@ export function ScaledEntryTrancheCard({
     riskProfile.preferredBroker;
 
   const [preset, setPreset] = useState<ScaledTranchePreset>("single");
+  const [spacingMode, setSpacingMode] =
+    useState<TrancheSpacingMode>("standard");
   const [hideMoney, setHideMoney] = useState(false);
   const [partialFillSelection, setPartialFillSelection] = useState<{
     preset: ScaledTranchePreset;
@@ -1251,6 +1320,7 @@ export function ScaledEntryTrancheCard({
         preset,
         direction,
         snapHkexTicks,
+        spacingMode,
       }),
     [
       entryPrice,
@@ -1263,17 +1333,19 @@ export function ScaledEntryTrancheCard({
       preset,
       direction,
       snapHkexTicks,
+      spacingMode,
     ],
   );
 
   if (!plan) return null;
 
   const isExpanded = preset !== "single";
+  const activeSpacingOption = resolveSpacingOption(spacingMode);
   const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
   const resolvedCurrencyPrefix =
     currencyPrefix.trim() ||
     (plan.isHkex || normalizedTicker.endsWith(".HK") ? "HK$" : "$");
-  const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}|${hideMoney ? "hidden" : "visible"}`;
+  const activeCopyKey = `${normalizedTicker}|${preset}|${spacingMode}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}|${hideMoney ? "hidden" : "visible"}`;
   const isCopied = copiedKey === activeCopyKey;
   const isLadderCopied = copiedLadderKey === activeCopyKey;
 
@@ -1302,7 +1374,7 @@ export function ScaledEntryTrancheCard({
 
   const activeNoteKey = `${activeCopyKey}|${isPartialFillActive ? effectiveFilledCount : "all"}`;
   const isNoteSaved = savedNoteKey === activeNoteKey;
-  const activeLogKey = `${normalizedTicker}|${preset}|${plan.direction}|${plan.blendedEntryPrice}|${plan.stopPrice}|${plan.targetPrice}|${plan.totalShares}|${isPartialFillActive ? effectiveFilledCount : "all"}`;
+  const activeLogKey = `${normalizedTicker}|${preset}|${spacingMode}|${plan.direction}|${plan.blendedEntryPrice}|${plan.stopPrice}|${plan.targetPrice}|${plan.totalShares}|${isPartialFillActive ? effectiveFilledCount : "all"}`;
   const isLogged = loggedKey === activeLogKey;
 
   const pullbackTranche =
@@ -1371,6 +1443,32 @@ export function ScaledEntryTrancheCard({
     setCopiedLadderKey(null);
     setSavedNoteKey(null);
     setLoggedKey(null);
+    if (logTimerRef.current) {
+      clearTimeout(logTimerRef.current);
+      logTimerRef.current = null;
+    }
+    playDeskSound("tick");
+  }
+
+  function handleSelectSpacingMode(nextMode: TrancheSpacingMode) {
+    if (nextMode === spacingMode) return;
+    setSpacingMode(nextMode);
+    setCopiedKey(null);
+    setCopiedLadderKey(null);
+    setSavedNoteKey(null);
+    setLoggedKey(null);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (copyLadderTimerRef.current) {
+      clearTimeout(copyLadderTimerRef.current);
+      copyLadderTimerRef.current = null;
+    }
+    if (saveNoteTimerRef.current) {
+      clearTimeout(saveNoteTimerRef.current);
+      saveNoteTimerRef.current = null;
+    }
     if (logTimerRef.current) {
       clearTimeout(logTimerRef.current);
       logTimerRef.current = null;
@@ -1595,6 +1693,7 @@ export function ScaledEntryTrancheCard({
     <div
       data-testid="scaled-entry-tranche-card"
       data-preset={preset}
+      data-spacing={spacingMode}
       data-expanded={isExpanded ? "true" : "false"}
       data-direction={plan.direction}
       aria-label={`Scaled Entry Planner for ${normalizedTicker}`}
@@ -1900,6 +1999,51 @@ export function ScaledEntryTrancheCard({
               </span>
             </div>
           ) : null}
+
+          {/* Ladder Spacing Depth Tuner (Tight / Standard / Deep) */}
+          <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-2 sm:px-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="al-eyebrow whitespace-nowrap">
+                Ladder Spacing
+              </span>
+              <span
+                className="min-w-0 truncate text-[11px] font-medium"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {activeSpacingOption.description}
+              </span>
+            </div>
+
+            <div
+              data-testid="tranche-spacing-bar"
+              role="group"
+              aria-label="Tranche ladder spacing depth"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {TRANCHE_SPACING_OPTIONS.map((option) => {
+                const active = spacingMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-testid={`tranche-spacing-${option.id}`}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    title={option.description}
+                    onClick={() => handleSelectSpacingMode(option.id)}
+                    className={cn(
+                      "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Partial-Fill What-If Bar (only when >= 2 active tranches) */}
           {activeTranches.length >= 2 ? (

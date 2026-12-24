@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   ImageDown,
+  MessageSquareText,
   Receipt,
   ShieldAlert,
   ShieldCheck,
@@ -39,6 +40,10 @@ import {
   resolveBrokerFeeProfile,
   type TradeFeeEstimate,
 } from "@/lib/broker-fees";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import { roundToHkexTick } from "@/lib/hkex-ticks";
 import {
@@ -225,6 +230,75 @@ export interface BuyCheckVerdictMarkdownInput {
   hideMoney?: boolean;
   feeEstimate?: TradeFeeEstimate | null;
   feeBrokerLabel?: string | null;
+}
+
+export interface BuyCheckFlaggedCriterionInput {
+  label: string;
+  status: string;
+  metric?: string | null;
+}
+
+export interface BuyCheckFlagsPromptInput {
+  ticker: string;
+  verdict: string;
+  flaggedCriteria: readonly BuyCheckFlaggedCriterionInput[];
+}
+
+const PRIVATE_CURRENCY_METRIC_RE =
+  /(?:(?:HK|US)\$\s*\d|\$\s*\d|\b\d[\d,.]*\s*(?:USD|HKD)\b)/i;
+
+/**
+ * Filters Buy Check decision gate criteria to flagged checks only (`caution` or `fail`),
+ * or returns a shallow copy of all criteria in original order when `flagsOnly` is false.
+ */
+export function filterBuyCheckCriteria<T extends { status: BuyCheckStatus }>(
+  criteria: readonly T[],
+  flagsOnly: boolean,
+): T[] {
+  if (!flagsOnly) {
+    return [...criteria];
+  }
+  return criteria.filter((criterion) => criterion.status !== "pass");
+}
+
+/**
+ * Builds a concise, privacy-safe Evidence Chat interrogation prompt naming the
+ * ticker, verdict, and each flagged check (`label` + `metric` + `status`).
+ * Never includes personal account dollars, ticket budgets, or cash totals.
+ */
+export function buildBuyCheckFlagsPrompt(
+  input: BuyCheckFlagsPromptInput,
+): string {
+  const cleanTicker = normalizeTickerSymbol(input.ticker) || "this ticker";
+  const cleanVerdict = input.verdict.trim() || "FLAGGED";
+
+  const formattedFlags: string[] = [];
+  for (const item of input.flaggedCriteria) {
+    const cleanLabel = item.label.trim();
+    if (!cleanLabel) continue;
+    const cleanStatus = item.status.trim().toUpperCase() || "FLAG";
+    const rawMetric =
+      typeof item.metric === "string" ? item.metric.trim() : "";
+    const safeMetric =
+      rawMetric &&
+      rawMetric !== "—" &&
+      rawMetric !== "-" &&
+      !PRIVATE_CURRENCY_METRIC_RE.test(rawMetric)
+        ? rawMetric
+        : "";
+    formattedFlags.push(
+      safeMetric
+        ? `${cleanLabel} (${safeMetric}, ${cleanStatus})`
+        : `${cleanLabel} (${cleanStatus})`,
+    );
+  }
+
+  if (formattedFlags.length === 0) {
+    return `Buy Check flagged ${cleanTicker} (${cleanVerdict}). What concrete catalyst or pullback level would improve the entry setup?`;
+  }
+
+  const flagNoun = formattedFlags.length === 1 ? "this flag" : "these flags";
+  return `Buy Check flagged ${cleanTicker} (${cleanVerdict}): ${formattedFlags.join("; ")}. What concrete catalyst or pullback level would resolve ${flagNoun}?`;
 }
 
 const TECH_CLUSTER_SECTOR_SET = new Set<PortfolioSectorName>(
@@ -1663,6 +1737,7 @@ export function BuyRealityCheckModal({
   const [savedNote, setSavedNote] = React.useState(false);
   const [copiedVerdict, setCopiedVerdict] = React.useState(false);
   const [hideMoney, setHideMoney] = React.useState(false);
+  const [flagsOnly, setFlagsOnly] = React.useState(false);
   const [limitPreset, setLimitPreset] =
     React.useState<PullbackLimitPresetId>("recommended");
   const [customLimitDraft, setCustomLimitDraft] = React.useState<string>("");
@@ -1691,6 +1766,7 @@ export function BuyRealityCheckModal({
       setSavedNote(false);
       setCopiedVerdict(false);
       setHideMoney(false);
+      setFlagsOnly(false);
       setLimitPreset("recommended");
       setCustomLimitDraft("");
       if (isPositiveFinite(initialBudget)) {
@@ -1706,6 +1782,7 @@ export function BuyRealityCheckModal({
 
   if (prevTicker !== normalizedTicker) {
     setPrevTicker(normalizedTicker);
+    setFlagsOnly(false);
     setLimitPreset("recommended");
     setCustomLimitDraft("");
     setSavedNote(false);
@@ -1884,6 +1961,21 @@ export function BuyRealityCheckModal({
       macroPosture,
       resolvedExistingWeightPct,
     ],
+  );
+
+  const flaggedCriteria = React.useMemo(
+    () => filterBuyCheckCriteria(result.criteria, true),
+    [result.criteria],
+  );
+  const passCount = result.criteria.reduce(
+    (count, criterion) => (criterion.status === "pass" ? count + 1 : count),
+    0,
+  );
+  const canFilterFlags = flaggedCriteria.length > 0 && passCount > 0;
+  const effectiveFlagsOnly = flagsOnly && canFilterFlags;
+  const visibleCriteria = React.useMemo(
+    () => filterBuyCheckCriteria(result.criteria, effectiveFlagsOnly),
+    [result.criteria, effectiveFlagsOnly],
   );
 
   const existingEntryAlert = React.useMemo(
@@ -2153,6 +2245,32 @@ export function BuyRealityCheckModal({
   function handleTogglePrivacyMask() {
     setHideMoney((prev) => !prev);
     playDeskSound("tick");
+  }
+
+  function handleToggleFlagsOnly() {
+    if (!canFilterFlags) return;
+    setFlagsOnly((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleAskChatOnFlags() {
+    if (flaggedCriteria.length === 0) return;
+    const prompt = buildBuyCheckFlagsPrompt({
+      ticker: normalizedTicker,
+      verdict: result.verdictLabel,
+      flaggedCriteria: flaggedCriteria.map((criterion) => ({
+        label: criterion.label,
+        status: criterion.status,
+        metric: criterion.metric,
+      })),
+    });
+    const chatDetail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: normalizedTicker,
+      prompt,
+    };
+    openEvidenceChat(chatDetail);
+    playDeskSound("tick");
+    onClose();
   }
 
   function handleLimitPresetClick(nextPreset: PullbackLimitPresetId) {
@@ -3200,6 +3318,36 @@ export function BuyRealityCheckModal({
             className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#161e2e]"
           >
             <div
+              data-testid="buy-check-criteria-toolbar"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/75 bg-slate-50 px-3 py-2 dark:bg-[#0f172a]"
+            >
+              <span
+                data-testid="buy-check-criteria-summary"
+                className="min-w-0 font-mono text-[10px] font-bold uppercase tracking-wider tabular-nums text-[var(--al-on-surface-muted)]"
+              >
+                {effectiveFlagsOnly
+                  ? `Showing ${visibleCriteria.length} flagged of ${result.criteria.length}`
+                  : `${result.criteria.length} Gate Checks`}
+              </span>
+              {canFilterFlags ? (
+                <button
+                  type="button"
+                  data-testid="buy-check-flags-only-btn"
+                  aria-pressed={effectiveFlagsOnly}
+                  data-active={effectiveFlagsOnly ? "true" : "false"}
+                  onClick={handleToggleFlagsOnly}
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    effectiveFlagsOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:border-slate-600 dark:bg-[#161e2e] dark:text-slate-200",
+                  )}
+                >
+                  <span>{`Flags Only (${flaggedCriteria.length})`}</span>
+                </button>
+              ) : null}
+            </div>
+            <div
               aria-hidden="true"
               className="hidden border-b border-[var(--al-outline)]/75 bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)] dark:bg-[#0f172a] sm:grid sm:grid-cols-[175px_minmax(0,1fr)_auto] sm:items-center sm:gap-3"
             >
@@ -3212,7 +3360,7 @@ export function BuyRealityCheckModal({
               aria-label="Anti-FOMO decision criteria"
               className="divide-y divide-[var(--al-outline)]/75"
             >
-              {result.criteria.map((criterion) => (
+              {visibleCriteria.map((criterion) => (
                 <div
                   key={criterion.id}
                   role="listitem"
@@ -3418,6 +3566,24 @@ export function BuyRealityCheckModal({
                 </>
               )}
             </button>
+            {flaggedCriteria.length > 0 ? (
+              <button
+                type="button"
+                data-testid="buy-check-ask-flags-btn"
+                onClick={handleAskChatOnFlags}
+                title={`Interrogate ${normalizedTicker} flagged gate checks in Evidence Chat`}
+                className="al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-600 dark:bg-[#161e2e] sm:flex-1"
+              >
+                <MessageSquareText
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {`Ask Chat (${flaggedCriteria.length} ${flaggedCriteria.length === 1 ? "Flag" : "Flags"})`}
+                </span>
+              </button>
+            ) : null}
           </div>
           <p className="text-center text-[10px] leading-4 text-[var(--al-on-surface-muted)]">
             Math-only anti-FOMO discipline gate — not financial advice.
