@@ -14,7 +14,9 @@ import {
   Eye,
   EyeOff,
   NotebookPen,
+  Search,
   ShieldCheck,
+  X,
 } from "lucide-react";
 
 import * as api from "@/lib/api";
@@ -72,6 +74,15 @@ export type CatalystRadarFilter =
   | "dividend"
   | "urgent"
   | "unprotected";
+export type CatalystSortMode = "soonest" | "alpha";
+
+const CATALYST_SORT_OPTIONS: ReadonlyArray<{
+  id: CatalystSortMode;
+  label: string;
+}> = [
+  { id: "soonest", label: "Soonest" },
+  { id: "alpha", label: "Ticker A–Z" },
+];
 
 export interface HoldingCatalystEvent {
   ticker: string;
@@ -453,6 +464,106 @@ export function buildHoldingsCatalystEvents(
   return events;
 }
 
+function finiteDaysAway(daysAway: number): number {
+  return typeof daysAway === "number" && Number.isFinite(daysAway)
+    ? daysAway
+    : Number.POSITIVE_INFINITY;
+}
+
+function normalizeHkexCatalystQueryTicker(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const match = cleaned.match(/^(?:HKEX:)?0*(\d{1,5})(?:\.HK)?$/);
+  if (!match) return null;
+  const digits = match[1];
+  if (!digits) return null;
+  return `${digits.padStart(4, "0")}.hk`;
+}
+
+function matchesCatalystEventQuery(
+  event: HoldingCatalystEvent,
+  normalizedQuery: string,
+  normalizedHkexTicker: string | null,
+): boolean {
+  const tickerLower = event.ticker.toLowerCase();
+  if (tickerLower.includes(normalizedQuery)) return true;
+  if (event.type.toLowerCase().includes(normalizedQuery)) return true;
+  if (event.date.toLowerCase().includes(normalizedQuery)) return true;
+
+  const eventLabelLower = (
+    event.eventLabel ??
+    (event.type === "earnings"
+      ? "Earnings"
+      : event.dividendKind === "dividend"
+        ? "Dividend"
+        : "Ex-Div")
+  ).toLowerCase();
+  if (eventLabelLower.includes(normalizedQuery)) return true;
+
+  if (event.dividendKind) {
+    const kindLower = event.dividendKind.toLowerCase();
+    if (
+      kindLower.includes(normalizedQuery) ||
+      kindLower.replaceAll("_", "-").includes(normalizedQuery)
+    ) {
+      return true;
+    }
+  }
+
+  if (normalizedHkexTicker && tickerLower === normalizedHkexTicker) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Pure non-mutating search & 2-lens sort helper for personal holdings catalysts.
+ * - Filters by trimmed case-insensitive query across ticker (including HKEX
+ *   numeric shorthands such as `700` / `00700` / `HKEX:700`), event type/label,
+ *   and ISO date.
+ * - Sorts either by chronological urgency (`"soonest"`, preserving default
+ *   `daysAway` asc → earnings before dividend → `ticker` asc order) or
+ *   alphabetically (`"alpha"`: `ticker` asc → `daysAway` asc → `type` asc).
+ */
+export function filterAndSortCatalystEvents<T extends HoldingCatalystEvent>(
+  events: readonly T[],
+  query: string,
+  sortBy: CatalystSortMode = "soonest",
+): T[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedHkexTicker = normalizedQuery
+    ? normalizeHkexCatalystQueryTicker(normalizedQuery)
+    : null;
+
+  const filtered = normalizedQuery
+    ? events.filter((event) =>
+        matchesCatalystEventQuery(event, normalizedQuery, normalizedHkexTicker),
+      )
+    : [...events];
+
+  if (sortBy === "alpha") {
+    return filtered.sort((a, b) => {
+      const tickerCmp = a.ticker.localeCompare(b.ticker);
+      if (tickerCmp !== 0) return tickerCmp;
+      const daysDiff = finiteDaysAway(a.daysAway) - finiteDaysAway(b.daysAway);
+      if (daysDiff !== 0) return daysDiff;
+      const typeCmp = a.type.localeCompare(b.type);
+      if (typeCmp !== 0) return typeCmp;
+      return a.date.localeCompare(b.date);
+    });
+  }
+
+  return filtered.sort((a, b) => {
+    const daysDiff = finiteDaysAway(a.daysAway) - finiteDaysAway(b.daysAway);
+    if (daysDiff !== 0) return daysDiff;
+    if (a.type !== b.type) return a.type === "earnings" ? -1 : 1;
+    const tickerCmp = a.ticker.localeCompare(b.ticker);
+    if (tickerCmp !== 0) return tickerCmp;
+    return a.date.localeCompare(b.date);
+  });
+}
+
 // ── RFC-5545 Holdings Catalyst Calendar (.ics) Export ────────────────────────
 
 function escapeIcsText(value: string): string {
@@ -772,6 +883,8 @@ export function PortfolioCatalystRadar({
     Record<string, PortfolioCatalystCacheEntry>
   >(() => readFreshPortfolioCatalystsSnapshot());
   const [activeFilter, setActiveFilter] = useState<CatalystRadarFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortMode, setSortMode] = useState<CatalystSortMode>("soonest");
   const [hideMoney, setHideMoney] = useState(false);
   const [armedAllCount, setArmedAllCount] = useState<number | null>(null);
   const [savedIcs, setSavedIcs] = useState(false);
@@ -1151,7 +1264,7 @@ export function PortfolioCatalystRadar({
             ? "all"
             : activeFilter;
 
-  const visibleEvents =
+  const chipFilteredEvents =
     effectiveFilter === "earnings"
       ? events.filter((event) => event.type === "earnings")
       : effectiveFilter === "dividend"
@@ -1163,6 +1276,22 @@ export function PortfolioCatalystRadar({
                 (event) => event.type === "earnings" && !event.hasStopArmed,
               )
             : events;
+
+  // Show live search & 2-lens sort controls whenever horizon-scoped events has >1 row
+  const showSearchAndSort = events.length > 1;
+  const effectiveSearchQuery = showSearchAndSort ? searchQuery : "";
+  const effectiveSortMode: CatalystSortMode = showSearchAndSort
+    ? sortMode
+    : "soonest";
+  const trimmedSearchQuery = effectiveSearchQuery.trim();
+
+  const visibleEvents = filterAndSortCatalystEvents(
+    chipFilteredEvents,
+    effectiveSearchQuery,
+    effectiveSortMode,
+  );
+  const showEmptySearchState =
+    visibleEvents.length === 0 && trimmedSearchQuery.length > 0;
 
   const unprotectedVisibleTickers: string[] = [];
   const seenUnprotectedTickers = new Set<string>();
@@ -1213,6 +1342,18 @@ export function PortfolioCatalystRadar({
       return;
     }
     setActiveFilter(nextFilter);
+    playDeskSound("tick");
+  }
+
+  function handleClearSearch() {
+    if (searchQuery.length === 0) return;
+    setSearchQuery("");
+    playDeskSound("tick");
+  }
+
+  function handleSelectSort(nextSort: CatalystSortMode) {
+    if (sortMode === nextSort) return;
+    setSortMode(nextSort);
     playDeskSound("tick");
   }
 
@@ -1423,9 +1564,10 @@ export function PortfolioCatalystRadar({
           <button
             type="button"
             data-testid="catalyst-radar-copy-btn"
+            disabled={visibleEvents.length === 0}
             onClick={() => void handleCopyBrief()}
             title="Copy visible holdings catalyst calendar as Markdown table"
-            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50"
             style={
               copiedBrief
                 ? {
@@ -1523,8 +1665,99 @@ export function PortfolioCatalystRadar({
         )}
       </div>
 
-      {/* Per-Event Crisp Rows */}
-      <div className="space-y-2">
+      {/* Live Ticker Search & 2-Lens Sort Controls */}
+      {showSearchAndSort && (
+        <div
+          data-testid="catalyst-radar-search-and-sort"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+        >
+          <div className="relative flex min-w-0 max-w-full flex-1 basis-48 items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/40 dark:bg-[#1e293b]">
+            <Search
+              className="mr-1.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              data-testid="catalyst-radar-search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter ticker or event…"
+              aria-label="Filter catalysts by ticker or type"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full min-w-0 bg-transparent text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+            />
+            {searchQuery.length > 0 && (
+              <button
+                type="button"
+                data-testid="catalyst-radar-search-clear"
+                aria-label="Clear catalyst search"
+                onClick={handleClearSearch}
+                className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+              >
+                <X className="size-3 shrink-0" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div
+            data-testid="catalyst-radar-sort-bar"
+            role="group"
+            aria-label="Sort holdings catalysts"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
+          >
+            <span className="mr-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+              Sort
+            </span>
+            {CATALYST_SORT_OPTIONS.map((option) => {
+              const active = effectiveSortMode === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-testid={`catalyst-sort-${option.id}`}
+                  data-active={active ? "true" : "false"}
+                  aria-pressed={active}
+                  onClick={() => handleSelectSort(option.id)}
+                  className={cn(
+                    "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Empty-Search State or Per-Event Crisp Rows */}
+      {showEmptySearchState ? (
+        <div
+          data-testid="catalyst-radar-empty-search"
+          role="status"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 text-xs dark:bg-[#1e293b]"
+        >
+          <span
+            className="min-w-0 break-words font-medium"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            No catalysts match &quot;{trimmedSearchQuery}&quot;.
+          </span>
+          <button
+            type="button"
+            data-testid="catalyst-radar-search-reset"
+            onClick={handleClearSearch}
+            className="inline-flex shrink-0 max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+          >
+            Reset search
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2">
         {visibleEvents.map((event) => {
           const isEarnings = event.type === "earnings";
           const rowKey = `${event.ticker}:${event.type}:${event.date}`;
@@ -1692,7 +1925,8 @@ export function PortfolioCatalystRadar({
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

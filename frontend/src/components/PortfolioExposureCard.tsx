@@ -60,6 +60,8 @@ export interface PortfolioCashBufferSummary {
 const MONEY_MASK = "••••";
 
 export type ExposureBucketKey = "hkex" | "us" | "cash";
+export type ExposureWeightMarketFilter = "all" | "hkex" | "us";
+export type ExposureWeightSortMode = "largest" | "alpha" | "market";
 
 export interface PortfolioExposureRowInput {
   ticker: string;
@@ -81,6 +83,13 @@ export interface RankedExposureHolding {
   hasStop: boolean;
   exceedsCap: boolean;
 }
+
+export type ExposureHoldingWeight = Pick<
+  RankedExposureHolding,
+  "ticker" | "market" | "weightOfTotalPct" | "exceedsCap"
+> & {
+  weightOfInvestedPct?: number;
+};
 
 export interface PortfolioExposureSummary {
   hkexValueDisplay: number;
@@ -128,6 +137,72 @@ const BUCKET_COLORS: Readonly<Record<ExposureBucketKey, string>> = {
   us: "#38bdf8",
   cash: "#64748b",
 };
+
+const WEIGHT_PILL_ACTIVE_CLASS =
+  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+const WEIGHT_PILL_INACTIVE_CLASS =
+  "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100";
+
+const WEIGHT_SORT_OPTIONS: ReadonlyArray<{
+  mode: ExposureWeightSortMode;
+  label: string;
+  testId: string;
+}> = [
+  { mode: "largest", label: "Largest", testId: "exposure-sort-largest" },
+  { mode: "alpha", label: "A–Z", testId: "exposure-sort-alpha" },
+  { mode: "market", label: "Market", testId: "exposure-sort-market" },
+];
+
+/**
+ * Pure non-mutating filter & sort helper for single-name exposure weight chips.
+ * Supports combining `overCapOnly`, dual-market filter (`all` / `hkex` / `us`),
+ * and 3-lens sorting (`largest` / `alpha` / `market`).
+ */
+export function filterAndSortExposureHoldings<T extends ExposureHoldingWeight>(
+  holdings: readonly T[],
+  options?: {
+    overCapOnly?: boolean;
+    marketFilter?: ExposureWeightMarketFilter;
+    sortBy?: ExposureWeightSortMode;
+  },
+): T[] {
+  const overCapOnly = options?.overCapOnly === true;
+  const marketFilter: ExposureWeightMarketFilter =
+    options?.marketFilter ?? "all";
+  const sortBy: ExposureWeightSortMode = options?.sortBy ?? "largest";
+
+  const filtered = holdings.filter((holding) => {
+    if (overCapOnly && !holding.exceedsCap) return false;
+    if (marketFilter === "hkex" && holding.market !== "HKEX") return false;
+    if (marketFilter === "us" && holding.market !== "US") return false;
+    return true;
+  });
+
+  return filtered.sort((a, b) => {
+    if (sortBy === "alpha") {
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    if (sortBy === "market") {
+      const marketRankA = a.market === "HKEX" ? 0 : 1;
+      const marketRankB = b.market === "HKEX" ? 0 : 1;
+      if (marketRankA !== marketRankB) {
+        return marketRankA - marketRankB;
+      }
+    }
+
+    const weightA = Number.isFinite(a.weightOfTotalPct)
+      ? a.weightOfTotalPct
+      : 0;
+    const weightB = Number.isFinite(b.weightOfTotalPct)
+      ? b.weightOfTotalPct
+      : 0;
+    if (weightB !== weightA) {
+      return weightB - weightA;
+    }
+    return a.ticker.localeCompare(b.ticker);
+  });
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -688,6 +763,9 @@ export function PortfolioExposureCard({
     DEFAULT_CASH_FLOOR_PCT,
   );
   const [overCapOnly, setOverCapOnly] = useState<boolean>(false);
+  const [marketFilter, setMarketFilter] =
+    useState<ExposureWeightMarketFilter>("all");
+  const [sortMode, setSortMode] = useState<ExposureWeightSortMode>("largest");
   const [hoveredBucket, setHoveredBucket] = useState<ExposureBucketKey | null>(
     null,
   );
@@ -756,6 +834,32 @@ export function PortfolioExposureCard({
     [exposure.totalEquityDisplay, exposure.cashValueDisplay, cashFloorPct],
   );
 
+  // Purely derived so single-market portfolios or raised cap presets fall back cleanly with zero setState-in-effect.
+  const hasBothMarkets = exposure.hkexCount > 0 && exposure.usCount > 0;
+  const hasMultipleHoldings = exposure.rankedHoldings.length > 1;
+  const effectiveMarketFilter: ExposureWeightMarketFilter = hasBothMarkets
+    ? marketFilter
+    : "all";
+  const effectiveSortMode: ExposureWeightSortMode = hasMultipleHoldings
+    ? sortMode
+    : "largest";
+  const effectiveOverCapOnly =
+    overCapOnly && exposure.overCapHoldings.length > 0;
+  const visibleHoldings = useMemo(
+    () =>
+      filterAndSortExposureHoldings(exposure.rankedHoldings, {
+        overCapOnly: effectiveOverCapOnly,
+        marketFilter: effectiveMarketFilter,
+        sortBy: effectiveSortMode,
+      }),
+    [
+      exposure.rankedHoldings,
+      effectiveOverCapOnly,
+      effectiveMarketFilter,
+      effectiveSortMode,
+    ],
+  );
+
   if (rows.length === 0) return null;
 
   const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
@@ -767,12 +871,6 @@ export function PortfolioExposureCard({
   });
   const activeBucket = hoveredBucket ?? pinnedBucket;
   const primaryOverCap = exposure.overCapHoldings[0] ?? null;
-  // Purely derived so raising the cap preset cleanly falls back to all holdings with zero setState-in-effect.
-  const effectiveOverCapOnly =
-    overCapOnly && exposure.overCapHoldings.length > 0;
-  const visibleHoldings = effectiveOverCapOnly
-    ? exposure.overCapHoldings
-    : exposure.rankedHoldings;
   // Scoped confirmation key so changing top holding or cap auto-resets without useEffect setState.
   const noteScopeKey = exposure.maxHolding
     ? `${exposure.maxHolding.ticker}:${exposure.singleStockCapPct}`
@@ -794,6 +892,24 @@ export function PortfolioExposureCard({
 
   function handleToggleOverCapOnly() {
     setOverCapOnly((prev) => !(prev && exposure.overCapHoldings.length > 0));
+    playDeskSound("tick");
+  }
+
+  function handleSelectMarketFilter(next: ExposureWeightMarketFilter) {
+    if (next === effectiveMarketFilter) return;
+    setMarketFilter(next);
+    playDeskSound("tick");
+  }
+
+  function handleSelectSortMode(next: ExposureWeightSortMode) {
+    if (next === effectiveSortMode) return;
+    setSortMode(next);
+    playDeskSound("tick");
+  }
+
+  function handleResetWeightFilters() {
+    setOverCapOnly(false);
+    setMarketFilter("all");
     playDeskSound("tick");
   }
 
@@ -981,6 +1097,28 @@ export function PortfolioExposureCard({
     activeBucket != null
       ? buckets.find((bucket) => bucket.key === activeBucket) ?? null
       : null;
+
+  const marketFilterOptions: ReadonlyArray<{
+    value: ExposureWeightMarketFilter;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      value: "all",
+      label: `All (${exposure.rankedHoldings.length})`,
+      testId: "exposure-market-all",
+    },
+    {
+      value: "hkex",
+      label: `HKEX (${exposure.hkexCount})`,
+      testId: "exposure-market-hkex",
+    },
+    {
+      value: "us",
+      label: `US (${exposure.usCount})`,
+      testId: "exposure-market-us",
+    },
+  ];
 
   return (
     <section
@@ -1523,74 +1661,171 @@ export function PortfolioExposureCard({
           </span>
         </div>
 
+        {(hasBothMarkets || hasMultipleHoldings) && (
+          <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            {hasBothMarkets && (
+              <div
+                data-testid="exposure-weights-market-filter"
+                role="group"
+                aria-label="Filter single-name weights by market"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                <span
+                  className="mr-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Market:
+                </span>
+                {marketFilterOptions.map((option) => {
+                  const isActive = effectiveMarketFilter === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-testid={option.testId}
+                      aria-pressed={isActive}
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleSelectMarketFilter(option.value)}
+                      className={cn(
+                        "cursor-pointer select-none whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        isActive
+                          ? WEIGHT_PILL_ACTIVE_CLASS
+                          : WEIGHT_PILL_INACTIVE_CLASS,
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {hasMultipleHoldings && (
+              <div
+                data-testid="exposure-weights-sort-bar"
+                role="group"
+                aria-label="Sort single-name weights"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                <span
+                  className="mr-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Sort:
+                </span>
+                {WEIGHT_SORT_OPTIONS.map((option) => {
+                  const isActive = effectiveSortMode === option.mode;
+                  return (
+                    <button
+                      key={option.mode}
+                      type="button"
+                      data-testid={option.testId}
+                      aria-pressed={isActive}
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleSelectSortMode(option.mode)}
+                      className={cn(
+                        "cursor-pointer select-none whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        isActive
+                          ? WEIGHT_PILL_ACTIVE_CLASS
+                          : WEIGHT_PILL_INACTIVE_CLASS,
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div
           data-testid="exposure-holding-weights"
           className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
         >
-          {visibleHoldings.map((holding) => (
+          {visibleHoldings.length === 0 && exposure.rankedHoldings.length > 0 ? (
             <div
-              key={holding.ticker}
-              data-testid={`exposure-weight-${holding.ticker}`}
-              data-over-cap={holding.exceedsCap ? "true" : "false"}
-              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-slate-50 dark:bg-[#1e293b] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
-              style={{
-                borderColor: holding.exceedsCap
-                  ? "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)"
-                  : "var(--al-outline)",
-              }}
+              data-testid="exposure-weights-empty-filter"
+              role="status"
+              className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--al-outline)] bg-slate-50 px-3 py-2.5 text-xs text-slate-600 dark:bg-[#1e293b] dark:text-slate-300"
             >
-              <span
-                aria-hidden="true"
-                className="inline-block size-2 shrink-0 rounded-full"
+              <span>No holdings match the active weight filters.</span>
+              <button
+                type="button"
+                data-testid="exposure-weights-reset-btn"
+                onClick={handleResetWeightFilters}
+                className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : (
+            visibleHoldings.map((holding) => (
+              <div
+                key={holding.ticker}
+                data-testid={`exposure-weight-${holding.ticker}`}
+                data-market={holding.market}
+                data-over-cap={holding.exceedsCap ? "true" : "false"}
+                className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-slate-50 dark:bg-[#1e293b] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
                 style={{
-                  backgroundColor:
-                    holding.market === "HKEX"
-                      ? BUCKET_COLORS.hkex
-                      : BUCKET_COLORS.us,
-                }}
-              />
-              <strong className="font-bold text-[var(--al-on-surface)]">
-                {holding.ticker}
-              </strong>
-              <span
-                className="font-bold"
-                style={{
-                  color: holding.exceedsCap
-                    ? "var(--al-amber-fg)"
-                    : "var(--al-on-surface)",
+                  borderColor: holding.exceedsCap
+                    ? "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)"
+                    : "var(--al-outline)",
                 }}
               >
-                {holding.weightOfTotalPct.toFixed(1)}%
-              </span>
-              <span style={{ color: "var(--al-on-surface-muted)" }}>
-                ({holding.weightOfInvestedPct.toFixed(1)}% inv)
-              </span>
-              {holding.exceedsCap && (
                 <span
-                  data-testid={`exposure-over-cap-badge-${holding.ticker}`}
-                  className="rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                  aria-hidden="true"
+                  className="inline-block size-2 shrink-0 rounded-full"
                   style={{
-                    backgroundColor: "var(--al-amber-bg)",
-                    color: "var(--al-amber-fg)",
+                    backgroundColor:
+                      holding.market === "HKEX"
+                        ? BUCKET_COLORS.hkex
+                        : BUCKET_COLORS.us,
+                  }}
+                />
+                <strong className="font-bold text-[var(--al-on-surface)]">
+                  {holding.ticker}
+                </strong>
+                <span
+                  className="font-bold"
+                  style={{
+                    color: holding.exceedsCap
+                      ? "var(--al-amber-fg)"
+                      : "var(--al-on-surface)",
                   }}
                 >
-                  OVER CAP
+                  {holding.weightOfTotalPct.toFixed(1)}%
                 </span>
-              )}
-              {holding.exceedsCap && onSimulateTrim && (
-                <button
-                  type="button"
-                  data-testid={`exposure-trim-chip-${holding.ticker}`}
-                  aria-label={`Simulate trimming ${holding.ticker}`}
-                  title={`Simulate trimming ${holding.ticker} in Position Rebalance Simulator`}
-                  onClick={() => handleSimulateTrimClick(holding.ticker)}
-                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
-                >
-                  Trim →
-                </button>
-              )}
-            </div>
-          ))}
+                <span style={{ color: "var(--al-on-surface-muted)" }}>
+                  ({holding.weightOfInvestedPct.toFixed(1)}% inv)
+                </span>
+                {holding.exceedsCap && (
+                  <span
+                    data-testid={`exposure-over-cap-badge-${holding.ticker}`}
+                    className="rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                    style={{
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                    }}
+                  >
+                    OVER CAP
+                  </span>
+                )}
+                {holding.exceedsCap && onSimulateTrim && (
+                  <button
+                    type="button"
+                    data-testid={`exposure-trim-chip-${holding.ticker}`}
+                    aria-label={`Simulate trimming ${holding.ticker}`}
+                    title={`Simulate trimming ${holding.ticker} in Position Rebalance Simulator`}
+                    onClick={() => handleSimulateTrimClick(holding.ticker)}
+                    className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+                  >
+                    Trim →
+                  </button>
+                )}
+              </div>
+            ))
+          )}
         </div>
       </div>
     </section>
