@@ -1727,11 +1727,31 @@ export interface OutcomeStreakRibbonProps {
 
 type CallOutcomeStatus = "HIT" | "MISS" | "PENDING" | "UNSCORED";
 
+export type OutcomeStreakFilter = "all" | "hit" | "miss" | "pending";
+
 function classifyOutcome(call: PerformanceCall): CallOutcomeStatus {
   if (call.correct === true) return "HIT";
   if (call.correct === false) return "MISS";
   if (call.change_pct == null) return "PENDING";
   return "UNSCORED";
+}
+
+/**
+ * Pure deterministic outcome filter for OutcomeStreakRibbon.
+ * Uses the same classifyOutcome(call) logic ("HIT", "MISS", "PENDING") and
+ * never mutates the input array.
+ */
+export function filterOutcomeStreakCalls(
+  calls: readonly PerformanceCall[],
+  filter: OutcomeStreakFilter,
+): PerformanceCall[] {
+  if (filter === "all") return [...calls];
+  return calls.filter((call) => {
+    const status = classifyOutcome(call);
+    if (filter === "hit") return status === "HIT";
+    if (filter === "miss") return status === "MISS";
+    return status !== "HIT" && status !== "MISS";
+  });
 }
 
 function buildCallTooltip(
@@ -1784,6 +1804,8 @@ export function OutcomeStreakRibbon({
   className,
 }: OutcomeStreakRibbonProps) {
   const [hoveredKey, setHoveredKey] = React.useState<string | null>(null);
+  const [statusFilter, setStatusFilter] =
+    React.useState<OutcomeStreakFilter>("all");
   const visible = calls.slice(0, maxItems);
 
   if (visible.length === 0) {
@@ -1815,6 +1837,20 @@ export function OutcomeStreakRibbon({
     else pendingCount += 1;
   }
 
+  const distinctStatusCount =
+    (hitCount > 0 ? 1 : 0) +
+    (missCount > 0 ? 1 : 0) +
+    (pendingCount > 0 ? 1 : 0);
+  const showOutcomeFilter = visible.length > 1 && distinctStatusCount >= 2;
+
+  const effectiveFilter: OutcomeStreakFilter =
+    !showOutcomeFilter ||
+    (statusFilter === "hit" && hitCount === 0) ||
+    (statusFilter === "miss" && missCount === 0) ||
+    (statusFilter === "pending" && pendingCount === 0)
+      ? "all"
+      : statusFilter;
+
   const streakText =
     streak.kind === "hit"
       ? `${streak.count} Hit streak`
@@ -1822,7 +1858,8 @@ export function OutcomeStreakRibbon({
         ? `${streak.count} Miss streak`
         : "No scored streak yet";
 
-  const items = visible.map((call, index) => {
+  const displayedCalls = filterOutcomeStreakCalls(visible, effectiveFilter);
+  const displayedItems = displayedCalls.map((call, index) => {
     const status = classifyOutcome(call);
     const key = `${call.source}-${call.id}-${index}`;
     const tooltip = buildCallTooltip(call, status);
@@ -1830,16 +1867,52 @@ export function OutcomeStreakRibbon({
   });
 
   const hoveredItem =
-    hoveredKey != null ? items.find((item) => item.key === hoveredKey) ?? null : null;
+    hoveredKey != null
+      ? displayedItems.find((item) => item.key === hoveredKey) ?? null
+      : null;
+
+  const filterOptions: ReadonlyArray<{
+    id: OutcomeStreakFilter;
+    label: string;
+    count: number;
+    disabled: boolean;
+  }> = [
+    { id: "all", label: "All", count: visible.length, disabled: false },
+    { id: "hit", label: "Hits", count: hitCount, disabled: hitCount === 0 },
+    { id: "miss", label: "Misses", count: missCount, disabled: missCount === 0 },
+    {
+      id: "pending",
+      label: "Pending",
+      count: pendingCount,
+      disabled: pendingCount === 0,
+    },
+  ];
+
+  const handleSelectOutcomeFilter = (
+    nextFilter: OutcomeStreakFilter,
+    disabled: boolean,
+  ) => {
+    if (disabled) return;
+    setStatusFilter(nextFilter);
+    setHoveredKey(null);
+    playDeskSound("tick");
+  };
+
+  const defaultReadoutCaption =
+    effectiveFilter === "all"
+      ? `Latest ${visible.length} calls (newest first) · Hover to inspect`
+      : `Showing ${displayedItems.length} ${effectiveFilter} ${
+          displayedItems.length === 1 ? "call" : "calls"
+        } of ${visible.length} · Hover to inspect`;
 
   return (
     <div
-      className={cn("space-y-3", className)}
+      className={cn("min-w-0 max-w-full space-y-3", className)}
       data-testid="outcome-streak-ribbon"
     >
       {/* Summary header: Current streak + Hit / Miss / Pending tally */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <span className="al-eyebrow">Current streak</span>
           <span
             data-testid="current-streak-badge"
@@ -1885,7 +1958,7 @@ export function OutcomeStreakRibbon({
 
         <div
           data-testid="streak-tally"
-          className="flex flex-wrap items-center gap-3 tabular-nums font-mono text-[11px] font-semibold"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-3 tabular-nums font-mono text-[11px] font-semibold"
         >
           <span
             className="inline-flex items-center gap-1"
@@ -1911,13 +1984,50 @@ export function OutcomeStreakRibbon({
         </div>
       </div>
 
+      {/* Conditional interactive outcome status filter bar */}
+      {showOutcomeFilter ? (
+        <div
+          role="group"
+          aria-label="Filter recent call outcomes"
+          data-testid="streak-outcome-filter"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+        >
+          {filterOptions.map((opt) => {
+            const isActive = effectiveFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`streak-filter-${opt.id}`}
+                aria-pressed={isActive}
+                data-active={isActive ? "true" : "false"}
+                disabled={opt.disabled}
+                onClick={() => handleSelectOutcomeFilter(opt.id, opt.disabled)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-45",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                )}
+              >
+                {`${opt.label} (${opt.count})`}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       {/* Mini semantic status pill ribbon (latest first) */}
       <div
         role="list"
-        aria-label={`Latest ${visible.length} call outcomes`}
-        className="flex flex-wrap gap-1.5"
+        aria-label={
+          effectiveFilter === "all"
+            ? `Latest ${visible.length} call outcomes`
+            : `Filtered ${displayedItems.length} ${effectiveFilter} call outcomes of ${visible.length}`
+        }
+        className="flex min-w-0 max-w-full flex-wrap gap-1.5"
       >
-        {items.map(({ call, status, key, tooltip }) => {
+        {displayedItems.map(({ call, status, key, tooltip }) => {
           const tileStyle: React.CSSProperties =
             status === "HIT"
               ? {
@@ -2004,7 +2114,7 @@ export function OutcomeStreakRibbon({
       <div
         data-testid="streak-hover-readout"
         aria-live="polite"
-        className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--al-on-surface-muted)]"
+        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--al-on-surface-muted)]"
       >
         <span className="truncate font-mono">
           {hoveredItem ? (
@@ -2015,7 +2125,7 @@ export function OutcomeStreakRibbon({
                 : ""}
             </span>
           ) : (
-            `Latest ${visible.length} calls (newest first) · Hover to inspect`
+            defaultReadoutCaption
           )}
         </span>
         {calls.length > maxItems ? (
