@@ -32,11 +32,13 @@ import {
   buildPassiveIncomeBriefMarkdown,
   CASH_YIELD_PRESETS,
   computeIdleCashRunway,
+  computeIncomeMilestoneProgress,
   computePerHoldingDividendBreakdown,
   computePortfolioDividendReality,
   DEFAULT_CASH_YIELD_PCT,
   getHoldingDividendProfile,
   INCOME_BRIEF_COPY_FEEDBACK_MS,
+  INCOME_MILESTONE_TIERS,
   PortfolioIncomeCard,
 } from "@/components/PortfolioIncomeCard";
 import * as api from "@/lib/api";
@@ -1358,5 +1360,692 @@ describe("Cycle 102B: Per-Holding Dividend & Tax Jurisdiction Ledger + Copy Inco
     expect(md).toContain("Display Currency:** USD (US$)");
     expect(md).toContain("1299.HK");
     expect(md).toContain("MSFT");
+  });
+});
+
+// ── 6. Cycle 119C: Monthly Passive-Income Milestone Tracker & Hide $ Mask ────
+
+describe("Cycle 119C: Monthly Passive-Income Milestone Tracker & Hide $ Privacy Mask", () => {
+  it("exports exact HKD & USD INCOME_MILESTONE_TIERS and computes exact computeIncomeMilestoneProgress math (partial, funded >= 100%, and zero-yield null extra capital)", () => {
+    expect(INCOME_MILESTONE_TIERS.HKD).toEqual([
+      {
+        id: "coffee",
+        targetMonthlyDisplay: 1_000,
+        label: "HK$1,000/mo · Coffee & Commute",
+        shortLabel: "Coffee & Commute",
+      },
+      {
+        id: "bills",
+        targetMonthlyDisplay: 3_000,
+        label: "HK$3,000/mo · Bills & Gym",
+        shortLabel: "Bills & Gym",
+      },
+      {
+        id: "rent",
+        targetMonthlyDisplay: 10_000,
+        label: "HK$10,000/mo · Rent Cushion",
+        shortLabel: "Rent Cushion",
+      },
+      {
+        id: "coast",
+        targetMonthlyDisplay: 25_000,
+        label: "HK$25,000/mo · Coast Tier",
+        shortLabel: "Coast Tier",
+      },
+    ]);
+
+    expect(INCOME_MILESTONE_TIERS.USD).toEqual([
+      {
+        id: "coffee",
+        targetMonthlyDisplay: 150,
+        label: "US$150/mo · Coffee & Commute",
+        shortLabel: "Coffee & Commute",
+      },
+      {
+        id: "bills",
+        targetMonthlyDisplay: 500,
+        label: "US$500/mo · Bills & Gym",
+        shortLabel: "Bills & Gym",
+      },
+      {
+        id: "rent",
+        targetMonthlyDisplay: 1_500,
+        label: "US$1,500/mo · Rent Cushion",
+        shortLabel: "Rent Cushion",
+      },
+      {
+        id: "coast",
+        targetMonthlyDisplay: 3_500,
+        label: "US$3,500/mo · Coast Tier",
+        shortLabel: "Coast Tier",
+      },
+    ]);
+
+    // 1. Partial progress: 676.4 / 1,000 at 3.8% -> 67.6% funded, gap 323.6/mo, extra capital = (323.6*12)/0.038 = 102,189.47
+    expect(computeIncomeMilestoneProgress(676.4, 1_000, 3.8)).toEqual({
+      monthlyPassiveDisplay: 676.4,
+      targetMonthlyDisplay: 1_000,
+      actualPct: 67.6,
+      barPct: 67.6,
+      isFunded: false,
+      monthlyGapDisplay: 323.6,
+      extraCapitalNeededDisplay: 102_189.47,
+    });
+
+    // 2. Funded (>= 100%): 1,250 / 1,000 -> actualPct 125.0, barPct clamped to 100, gap 0, extraCapital 0 (even at 0% yield)
+    expect(computeIncomeMilestoneProgress(1_250, 1_000, 0)).toEqual({
+      monthlyPassiveDisplay: 1_250,
+      targetMonthlyDisplay: 1_000,
+      actualPct: 125,
+      barPct: 100,
+      isFunded: true,
+      monthlyGapDisplay: 0,
+      extraCapitalNeededDisplay: 0,
+    });
+
+    // Exact 100% boundary is funded
+    expect(computeIncomeMilestoneProgress(500, 500, 4.5)).toEqual({
+      monthlyPassiveDisplay: 500,
+      targetMonthlyDisplay: 500,
+      actualPct: 100,
+      barPct: 100,
+      isFunded: true,
+      monthlyGapDisplay: 0,
+      extraCapitalNeededDisplay: 0,
+    });
+
+    // 3. Zero-yield & negative inputs: extraCapitalNeededDisplay is strictly null when not funded and yield <= 0
+    expect(computeIncomeMilestoneProgress(400, 1_000, 0)).toEqual({
+      monthlyPassiveDisplay: 400,
+      targetMonthlyDisplay: 1_000,
+      actualPct: 40,
+      barPct: 40,
+      isFunded: false,
+      monthlyGapDisplay: 600,
+      extraCapitalNeededDisplay: null,
+    });
+
+    expect(computeIncomeMilestoneProgress(-50, 1_000, -2)).toEqual({
+      monthlyPassiveDisplay: 0,
+      targetMonthlyDisplay: 1_000,
+      actualPct: 0,
+      barPct: 0,
+      isFunded: false,
+      monthlyGapDisplay: 1_000,
+      extraCapitalNeededDisplay: null,
+    });
+  });
+
+  it("mounts income-milestone-strip directly above portfolio-income-anchor, switches coffee/bills/rent/coast tiers in HKD & USD with brushed-gold active contrast, live bar width & gap readout, and tick audio", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    // Idle cash HK$200,000 @ 3.8% = HK$7,600/yr + MSFT (HK$1,050 net) + 1299.HK (HK$2,700 net) = HK$11,350/yr = HK$945.83/mo
+    // Blended yield = 11,350 / 500,000 = 2.27%
+    const { rerender } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={0}
+        idleCashHkd={200_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={500_000}
+        holdings={[
+          { ticker: "MSFT", valueDisplay: 200_000, currency: "USD" },
+          { ticker: "1299.HK", valueDisplay: 100_000, currency: "HKD" },
+        ]}
+      />,
+    );
+
+    const strip = screen.getByTestId("income-milestone-strip");
+    const anchor = screen.getByTestId("portfolio-income-anchor");
+    expect(
+      strip.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    expect(strip).toHaveTextContent("PASSIVE INCOME MILESTONE");
+    const group = screen.getByRole("group", {
+      name: "Monthly passive income milestone",
+    });
+    expect(group).toBeInTheDocument();
+
+    const coffeeBtn = screen.getByTestId("income-milestone-tier-coffee");
+    const billsBtn = screen.getByTestId("income-milestone-tier-bills");
+    const rentBtn = screen.getByTestId("income-milestone-tier-rent");
+    const coastBtn = screen.getByTestId("income-milestone-tier-coast");
+
+    expect(coffeeBtn).toHaveTextContent("HK$1,000/mo · Coffee & Commute");
+    expect(billsBtn).toHaveTextContent("HK$3,000/mo · Bills & Gym");
+    expect(rentBtn).toHaveTextContent("HK$10,000/mo · Rent Cushion");
+    expect(coastBtn).toHaveTextContent("HK$25,000/mo · Coast Tier");
+
+    // Default active tier = coffee with exact high-contrast Light & Dark brushed-gold tokens
+    expect(coffeeBtn).toHaveAttribute("aria-pressed", "true");
+    expect(coffeeBtn).toHaveAttribute("data-active", "true");
+    expect(coffeeBtn.className).toContain("border-[var(--al-gold)]");
+    expect(coffeeBtn.className).toContain("bg-[#fef9eb]");
+    expect(coffeeBtn.className).toContain("text-[#7c5a00]");
+    expect(coffeeBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(coffeeBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // 945.83 / 1,000 = 94.6% funded
+    const pctPill = screen.getByTestId("income-milestone-pct");
+    expect(pctPill).toHaveTextContent("94.6% funded");
+    const bar = screen.getByTestId("income-milestone-bar");
+    expect(bar).toHaveAttribute("role", "progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "94.6");
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "94.6%",
+    );
+    const gap = screen.getByTestId("income-milestone-gap");
+    expect(gap).toHaveTextContent("HK$54/mo to go");
+    expect(gap).toHaveTextContent("2.27% blended yield");
+
+    // Switch to Bills & Gym (HK$3,000/mo -> 945.83 / 3,000 = 31.5%)
+    fireEvent.click(billsBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(billsBtn).toHaveAttribute("aria-pressed", "true");
+    expect(billsBtn.className).toContain("border-[var(--al-gold)]");
+    expect(billsBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(coffeeBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pctPill).toHaveTextContent("31.5% funded");
+    expect(bar).toHaveAttribute("aria-valuenow", "31.5");
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "31.5%",
+    );
+    expect(gap).toHaveTextContent("HK$2,054/mo to go");
+
+    // Switch to Rent Cushion (HK$10,000/mo -> 9.5%) and Coast Tier (HK$25,000/mo -> 3.8%)
+    soundSpy.mockClear();
+    fireEvent.click(rentBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pctPill).toHaveTextContent("9.5% funded");
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "9.5%",
+    );
+
+    soundSpy.mockClear();
+    fireEvent.click(coastBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pctPill).toHaveTextContent("3.8% funded");
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "3.8%",
+    );
+
+    // Switch component to USD display currency -> exact USD tier labels and live USD math
+    // Idle cash US$40,000 @ 3.8% = US$1,520/yr = US$126.67/mo
+    rerender(
+      <PortfolioIncomeCard
+        idleCashUsd={40_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={100_000}
+      />,
+    );
+
+    expect(screen.getByTestId("income-milestone-tier-coffee")).toHaveTextContent(
+      "US$150/mo · Coffee & Commute",
+    );
+    expect(screen.getByTestId("income-milestone-tier-bills")).toHaveTextContent(
+      "US$500/mo · Bills & Gym",
+    );
+    expect(screen.getByTestId("income-milestone-tier-rent")).toHaveTextContent(
+      "US$1,500/mo · Rent Cushion",
+    );
+    expect(screen.getByTestId("income-milestone-tier-coast")).toHaveTextContent(
+      "US$3,500/mo · Coast Tier",
+    );
+
+    fireEvent.click(screen.getByTestId("income-milestone-tier-coffee"));
+    // 126.67 / 150 = 84.4% funded
+    expect(screen.getByTestId("income-milestone-pct")).toHaveTextContent(
+      "84.4% funded",
+    );
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "84.4%",
+    );
+    expect(screen.getByTestId("income-milestone-gap")).toHaveTextContent(
+      "US$23/mo to go",
+    );
+    expect(screen.getByTestId("income-milestone-gap")).toHaveTextContent(
+      "3.8% APY",
+    );
+  });
+
+  it("displays emerald Milestone Funded pill & congratulatory cushion when >= 100%, and handles idle-cash-only 0% APY gracefully", () => {
+    // Idle cash HK$200,000 @ 5.0% = HK$10,000/yr + dividends HK$3,750/yr = HK$13,750/yr = HK$1,145.83/mo (> HK$1,000 coffee target!)
+    const { rerender } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={0}
+        idleCashHkd={200_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={500_000}
+        holdings={[
+          { ticker: "MSFT", valueDisplay: 200_000, currency: "USD" },
+          { ticker: "1299.HK", valueDisplay: 100_000, currency: "HKD" },
+        ]}
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId("portfolio-cash-yield-slider"), {
+      target: { value: "5.0" },
+    });
+
+    const pctPill = screen.getByTestId("income-milestone-pct");
+    expect(pctPill).toHaveTextContent("Milestone Funded");
+    expect(pctPill.className).toContain("bg-emerald-50");
+    expect(pctPill.className).toContain("text-emerald-800");
+    expect(pctPill.className).toContain("dark:bg-emerald-950");
+    expect(pctPill.className).toContain("dark:text-emerald-300");
+
+    expect(screen.getByTestId("income-milestone-bar")).toHaveAttribute(
+      "aria-valuenow",
+      "100",
+    );
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "100%",
+    );
+    expect(screen.getByTestId("income-milestone-gap")).toHaveTextContent(
+      "Milestone funded (114.6%)",
+    );
+    expect(screen.getByTestId("income-milestone-gap")).toHaveTextContent(
+      "+HK$146/mo cushion",
+    );
+
+    // Idle-cash-only at 0.0% APY -> 0.0% funded, graceful zero-yield guidance
+    rerender(
+      <PortfolioIncomeCard
+        idleCashUsd={0}
+        idleCashHkd={200_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={200_000}
+      />,
+    );
+    fireEvent.change(screen.getByTestId("portfolio-cash-yield-slider"), {
+      target: { value: "0" },
+    });
+    expect(screen.getByTestId("income-milestone-pct")).toHaveTextContent(
+      "0.0% funded",
+    );
+    expect(screen.getByTestId("income-milestone-bar-fill").style.width).toBe(
+      "0%",
+    );
+    expect(screen.getByTestId("income-milestone-gap")).toHaveTextContent(
+      "HK$1,000/mo to go · raise APY above 0.0% to estimate extra capital needed",
+    );
+  });
+
+  it("toggles 1-click Hide $ privacy mask with brushed-gold active contrast & tick audio, masking all dollar figures with •••• while keeping percentages, tax rates, and setup runway visible", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioIncomeCard
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={513_600}
+        holdings={[
+          { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "JPM", valueDisplay: 100_000, currency: "USD" },
+        ]}
+      />,
+    );
+
+    // Expand per-holding ledger first so we verify ledger masking too
+    fireEvent.click(screen.getByTestId("income-holding-breakdown-toggle"));
+    soundSpy.mockClear();
+
+    const privacyBtn = screen.getByTestId("income-privacy-toggle-btn");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+
+    // Enable Hide $ privacy mask
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveAttribute("data-active", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Every dollar surface is masked with ••••
+    expect(
+      screen.getByTestId("portfolio-income-cash-badge"),
+    ).toHaveTextContent(/US\$\s*••••\s*·\s*HK\$\s*••••/);
+    expect(screen.getByTestId("portfolio-income-kpi-annual")).toHaveTextContent(
+      "•••• / yr",
+    );
+    expect(
+      screen.getByTestId("portfolio-income-kpi-monthly"),
+    ).toHaveTextContent("•••• / mo");
+    expect(
+      screen.getByTestId("portfolio-income-kpi-monthly"),
+    ).toHaveTextContent("•••• / day");
+    expect(
+      screen.getByTestId("portfolio-income-kpi-reserve"),
+    ).toHaveTextContent("••••");
+    expect(screen.getByTestId("portfolio-income-kpi-ticket")).toHaveTextContent(
+      "••••/setup",
+    );
+    expect(screen.getByTestId("income-dividend-net-annual")).toHaveTextContent(
+      "•••• / yr",
+    );
+    expect(screen.getByTestId("income-dividend-tax-caption")).toHaveTextContent(
+      "Gross •••• · -•••• (-30% US / 10% H-Share WHT)",
+    );
+    expect(screen.getByTestId("income-combined-annual")).toHaveTextContent(
+      "•••• / yr",
+    );
+    expect(
+      screen.getByTestId("income-combined-annual-caption"),
+    ).toHaveTextContent("•••• cash + •••• net div");
+    expect(screen.getByTestId("income-combined-monthly")).toHaveTextContent(
+      "•••• / mo",
+    );
+    expect(
+      screen.getByTestId("income-holding-value-0005.HK"),
+    ).toHaveTextContent("••••");
+    expect(screen.getByTestId("income-holding-net-0005.HK")).toHaveTextContent(
+      "•••• / yr",
+    );
+    expect(screen.getByTestId("income-holding-net-JPM")).toHaveTextContent(
+      "•••• / yr",
+    );
+    expect(screen.getByTestId("income-holding-wht-JPM")).toHaveTextContent(
+      "-•••• WHT",
+    );
+
+    // Switch to Bills tier while masked -> gap & extra capital show •••• while % stays readable
+    fireEvent.click(screen.getByTestId("income-milestone-tier-bills"));
+    expect(screen.getByTestId("income-milestone-tier-bills")).toHaveTextContent(
+      "••••/mo · Bills & Gym",
+    );
+    expect(screen.getByTestId("income-milestone-pct")).toHaveTextContent(
+      "58.9% funded",
+    );
+    expect(screen.getByTestId("income-milestone-gap")).toHaveTextContent(
+      "••••/mo to go · est. +•••• extra capital at 4.13% blended yield",
+    );
+
+    // Percentages, tax rates, jurisdiction labels, and setup runway remain fully readable!
+    expect(screen.getByTestId("portfolio-cash-yield-readout")).toHaveTextContent(
+      "3.8% APY",
+    );
+    expect(
+      screen.getByTestId("portfolio-income-kpi-cash-pct"),
+    ).toHaveTextContent("41.6% of book");
+    expect(screen.getByTestId("portfolio-income-kpi-runway")).toHaveTextContent(
+      "3 full setups",
+    );
+    expect(screen.getByTestId("portfolio-income-kpi-ticket")).toHaveTextContent(
+      "1.0% risk",
+    );
+    expect(
+      screen.getByTestId("income-combined-monthly-caption"),
+    ).toHaveTextContent("9.0% eff. WHT");
+    expect(
+      screen.getByTestId("income-holding-yield-0005.HK"),
+    ).toHaveTextContent("5.8%");
+    expect(
+      screen.getByTestId("income-holding-jurisdiction-0005.HK"),
+    ).toHaveTextContent("0% HK Local");
+    expect(
+      screen.getByTestId("income-holding-jurisdiction-0941.HK"),
+    ).toHaveTextContent("10% H-Share");
+    expect(
+      screen.getByTestId("income-holding-jurisdiction-JPM"),
+    ).toHaveTextContent("30% US W-8BEN");
+
+    // Zero raw dollar amounts leaked anywhere in the card DOM!
+    const cardText = screen.getByTestId("portfolio-income-card").textContent ?? "";
+    for (const secretFigure of [
+      "12,000",
+      "120,000",
+      "213,600",
+      "8,117",
+      "676",
+      "64,200",
+      "14,400",
+      "13,100",
+      "21,217",
+      "1,768",
+      "100,000",
+      "5,800",
+      "5,760",
+      "1,540",
+      "660",
+      "1,232",
+      "3,000",
+    ]) {
+      expect(cardText).not.toContain(secretFigure);
+    }
+
+    // Clicking Show $ restores dollar figures cleanly
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(
+      screen.getByTestId("portfolio-income-kpi-reserve"),
+    ).toHaveTextContent("HK$213,600");
+    expect(screen.getByTestId("income-holding-net-0005.HK")).toHaveTextContent(
+      "+HK$5,800 / yr",
+    );
+  });
+
+  it("masks dollar amounts with [Hidden] in buildPassiveIncomeBriefMarkdown when hideMoney=true while preserving percentages, setup runway & jurisdiction labels (and keeps default false backward-compatible)", () => {
+    const holdings = [
+      { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      { ticker: "JPM", valueDisplay: 100_000, currency: "USD" as const },
+    ];
+    const runway = computeIdleCashRunway({
+      idleCashUsd: 12_000,
+      idleCashHkd: 120_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      annualYieldPct: 3.8,
+      totalPortfolioEquityDisplay: 513_600,
+      defaultRiskPct: 1.0,
+    });
+    const dividendSummary = computePortfolioDividendReality(
+      holdings,
+      runway.annualYieldDisplay,
+      true,
+    );
+    const perHoldingBreakdown = computePerHoldingDividendBreakdown(
+      holdings,
+      true,
+    );
+
+    const visibleMd = buildPassiveIncomeBriefMarkdown({
+      runway,
+      dividendSummary,
+      perHoldingBreakdown,
+      applyTaxReality: true,
+      displayCurrency: "HKD",
+    });
+    expect(visibleMd).toContain("HK$213,600");
+    expect(visibleMd).not.toContain("[Hidden]");
+
+    const hiddenMd = buildPassiveIncomeBriefMarkdown({
+      runway,
+      dividendSummary,
+      perHoldingBreakdown,
+      applyTaxReality: true,
+      displayCurrency: "HKD",
+      hideMoney: true,
+    });
+
+    expect(hiddenMd).toContain("[Hidden]");
+    expect(hiddenMd).toContain("41.6% of book");
+    expect(hiddenMd).toContain("3.8% APY");
+    expect(hiddenMd).toContain("3 full setups at 1.0% risk (8% stop · [Hidden]/setup)");
+    expect(hiddenMd).toContain("[Hidden] / yr (9.0% effective WHT)");
+    expect(hiddenMd).toContain("| 0005.HK | 5.8% | HK Local (0%) | [Hidden] / yr |");
+    expect(hiddenMd).toContain("| 0941.HK | 6.4% | H-Share (10%) | [Hidden] / yr |");
+    expect(hiddenMd).toContain("| JPM | 2.2% | US W-8BEN (30%) | [Hidden] / yr |");
+
+    // Zero raw dollar amounts leaked in Markdown!
+    expect(hiddenMd).not.toMatch(/(?:HK|US)\$\s?[\d,]+/);
+    for (const secretFigure of [
+      "12,000",
+      "120,000",
+      "213,600",
+      "8,117",
+      "676",
+      "22.24",
+      "64,200",
+      "14,400",
+      "1,300",
+      "13,100",
+      "21,217",
+      "1,768",
+      "5,800",
+      "5,760",
+      "1,540",
+    ]) {
+      expect(hiddenMd).not.toContain(secretFigure);
+    }
+  });
+
+  it("copies privacy-masked [Hidden] Markdown via income-copy-brief-btn when Hide $ is active and restores full dollar figures when unmasked", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <PortfolioIncomeCard
+        idleCashUsd={10_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={498_000}
+        holdings={[
+          { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "MSFT", valueDisplay: 200_000, currency: "USD" },
+        ]}
+      />,
+    );
+
+    // Enable privacy mask then click Copy Income Brief
+    fireEvent.click(screen.getByTestId("income-privacy-toggle-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("income-copy-brief-btn"));
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const maskedMd = writeText.mock.calls[0][0] as string;
+    expect(maskedMd).toContain("[Hidden]");
+    expect(maskedMd).toContain("3.8% APY");
+    expect(maskedMd).toContain("| 0005.HK | 5.8% | HK Local (0%) | [Hidden] / yr |");
+    expect(maskedMd).toContain("| MSFT | 0.75% | US W-8BEN (30%) | [Hidden] / yr |");
+    expect(maskedMd).not.toMatch(/(?:HK|US)\$\s?[\d,]+/);
+    expect(maskedMd).not.toContain("120,000");
+    expect(maskedMd).not.toContain("5,800");
+    expect(maskedMd).not.toContain("1,050");
+
+    // Disable privacy mask and copy again -> raw figures are exported cleanly
+    fireEvent.click(screen.getByTestId("income-privacy-toggle-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("income-copy-brief-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const unmaskedMd = writeText.mock.calls[1][0] as string;
+    expect(unmaskedMd).not.toContain("[Hidden]");
+    expect(unmaskedMd).toContain("| 0005.HK | 5.8% | HK Local (0%) | +HK$5,800 / yr |");
+    expect(unmaskedMd).toContain("| MSFT | 0.75% | US W-8BEN (30%) | +HK$1,050 / yr |");
+  });
+
+  it("enforces zero .al-glass / backdrop-blur, zero .al-chip-btn, zero duplicate checkmarks, print:hidden controls, and mobile-safe classes across milestone strip & privacy toggle", () => {
+    const { container } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={513_600}
+        holdings={[
+          { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" },
+          { ticker: "MSFT", valueDisplay: 100_000, currency: "USD" },
+        ]}
+      />,
+    );
+
+    // Activate privacy mask + expand ledger so every branch renders
+    fireEvent.click(screen.getByTestId("income-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("income-holding-breakdown-toggle"));
+
+    const card = screen.getByTestId("portfolio-income-card");
+    const strip = screen.getByTestId("income-milestone-strip");
+    const privacyBtn = screen.getByTestId("income-privacy-toggle-btn");
+    const copyBtn = screen.getByTestId("income-copy-brief-btn");
+
+    expect(strip.className).toContain("bg-slate-50");
+    expect(strip.className).toContain("dark:bg-[#1e293b]");
+    expect(strip.className).toContain("rounded-xl");
+    expect(strip.className).toContain("border");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+    expect(copyBtn.className).toContain("al-print-hide");
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(privacyBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector(".al-chip-btn")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+    expect(card.innerHTML).not.toContain("al-chip-btn");
+    expect(card.textContent).not.toContain("✓");
+  });
+
+  it("integrates milestone tracker currency sync and Hide $ toggle cleanly inside PortfolioCopilotPanel", async () => {
+    render(<PortfolioCopilotPanel />);
+    act(() => {
+      loadSampleHkUsPortfolio();
+    });
+
+    const strip = await screen.findByTestId("income-milestone-strip");
+    expect(strip).toBeInTheDocument();
+    expect(screen.getByTestId("income-milestone-tier-coffee")).toHaveTextContent(
+      "HK$1,000/mo · Coffee & Commute",
+    );
+
+    // Select Rent tier, then toggle currency HK$ -> US$ -> stays on Rent tier in USD
+    fireEvent.click(screen.getByTestId("income-milestone-tier-rent"));
+    expect(screen.getByTestId("income-milestone-tier-rent")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+    expect(screen.getByTestId("income-milestone-tier-rent")).toHaveTextContent(
+      "US$1,500/mo · Rent Cushion",
+    );
+    expect(screen.getByTestId("income-milestone-tier-rent")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Toggle Hide $ inside live PortfolioCopilotPanel
+    fireEvent.click(screen.getByTestId("income-privacy-toggle-btn"));
+    expect(
+      screen.getByTestId("portfolio-income-kpi-reserve"),
+    ).toHaveTextContent("••••");
+    expect(screen.getByTestId("income-milestone-tier-rent")).toHaveTextContent(
+      "••••/mo · Rent Cushion",
+    );
   });
 });

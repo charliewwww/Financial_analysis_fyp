@@ -6,6 +6,9 @@ import {
   Bell,
   Check,
   Copy,
+  Minus,
+  NotebookPen,
+  Plus,
   Receipt,
   RotateCcw,
   SlidersHorizontal,
@@ -33,6 +36,10 @@ import {
 } from "@/lib/level-alerts-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export type WhatIfDirection = "LONG" | "SHORT";
@@ -130,6 +137,15 @@ export interface BuildWhatIfScenarioSummaryInput {
   evaluation: WhatIfEvaluation;
   boardLotSize?: number | null;
   boardLots?: number | null;
+  feeImpact?: WhatIfFeeEvaluation | null;
+}
+
+export interface BuildWhatIfNoteInput {
+  direction: WhatIfDirection;
+  currencyPrefix: string;
+  entryPrice: number;
+  stopPrice: number;
+  evaluation: WhatIfEvaluation;
   feeImpact?: WhatIfFeeEvaluation | null;
 }
 
@@ -640,6 +656,88 @@ export function buildWhatIfScenarioSummary(
   return `${baseSummary}\nNet after ${feeImpact.brokerLabel} fees (-${feesText}): ${netPnlText} · Fee break-even ${bePriceText}`;
 }
 
+/**
+ * Steps a simulated What-If price cleanly by `-1` or `+1` tick:
+ * - For HKEX (`.HK`), obeys official HKEX Rule 501 spread ticks including
+ *   exact band-boundary crossings (e.g. `HK$100.00 -> HK$99.95`, `HK$200.00 -> HK$200.20`).
+ * - For US equities, steps by `bounds.step` and rounds cleanly to 2 decimals.
+ * - Always clamps within `[bounds.minPrice, bounds.maxPrice]`.
+ */
+export function stepWhatIfPrice(
+  currentPrice: number,
+  delta: -1 | 1,
+  bounds: Pick<WhatIfBoundsResult, "minPrice" | "maxPrice" | "step">,
+  isHkex: boolean,
+): number {
+  const safeMin = Number.isFinite(bounds.minPrice) ? bounds.minPrice : 0.01;
+  const safeMax = Number.isFinite(bounds.maxPrice)
+    ? Math.max(safeMin, bounds.maxPrice)
+    : safeMin;
+  const safeCurrent = Number.isFinite(currentPrice)
+    ? clamp(currentPrice, safeMin, safeMax)
+    : safeMin;
+
+  if (isHkex) {
+    const tick =
+      delta < 0
+        ? getHkexTickSize(Math.max(0.01, safeCurrent - 1e-6))
+        : getHkexTickSize(Math.max(0.01, safeCurrent));
+    const rawNext = safeCurrent + delta * tick;
+    const snapped = roundToHkexTick(Math.max(0.001, rawNext), "nearest");
+    return clamp(snapped, safeMin, safeMax);
+  }
+
+  const step =
+    Number.isFinite(bounds.step) && bounds.step > 0 ? bounds.step : 0.01;
+  const next = round2(safeCurrent + delta * step);
+  return clamp(next, safeMin, safeMax);
+}
+
+/**
+ * Formats a concise <=200-char private per-ticker note capturing the simulated
+ * What-If exit price, projected gross P&L, R-multiple, and account impact —
+ * appending net after-fee P&L and fee break-even when broker fees are active.
+ */
+export function buildWhatIfNoteText(input: BuildWhatIfNoteInput): string {
+  const {
+    direction,
+    currencyPrefix,
+    entryPrice,
+    stopPrice,
+    evaluation,
+    feeImpact,
+  } = input;
+
+  const prefix = currencyPrefix.trim() || "$";
+  const simPriceText = fmtPrice(evaluation.simulatedPrice, prefix);
+  const moveText = formatSignedPct(evaluation.pctFromEntry);
+  const pnlText = formatSignedPnl(evaluation.pnlAmount, prefix);
+  const rText = formatSignedR(evaluation.rMultiple);
+  const acctText = formatSignedPct(evaluation.accountImpactPct);
+
+  const core = `What-If ${direction} @ ${simPriceText} (${moveText}): ${pnlText} (${rText}, ${acctText} acct)`;
+
+  if (feeImpact) {
+    const netPnlText = formatSignedPnl(feeImpact.netPnlAmount, prefix);
+    const feesText = fmtPrice(feeImpact.roundTripFees, prefix);
+    const bePriceText = fmtPrice(feeImpact.feeAdjustedBreakEvenPrice, prefix);
+    const withBroker = `${core} | Net ${netPnlText} (${feeImpact.brokerLabel} -${feesText}) · Fee break-even ${bePriceText}`;
+    if (withBroker.length <= TICKER_NOTE_MAX_LENGTH) {
+      return withBroker;
+    }
+    const compact = `${core} | Net ${netPnlText} (-${feesText}) · BE ${bePriceText}`;
+    return compact.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
+  }
+
+  const entryText = fmtPrice(entryPrice, prefix);
+  const stopText = fmtPrice(stopPrice, prefix);
+  const fullGross = `${core} · Entry ${entryText} · Stop ${stopText}`;
+  if (fullGross.length <= TICKER_NOTE_MAX_LENGTH) {
+    return fullGross;
+  }
+  return core.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
+}
+
 export function WhatIfPriceSimulator({
   ticker,
   currencyPrefix,
@@ -665,9 +763,9 @@ export function WhatIfPriceSimulator({
   const riskProfile = usePersonalRiskProfile();
   const normalizedTicker = ticker.trim().toUpperCase();
   const isHk = normalizedTicker.endsWith(".HK");
+  const isHkex = isHkexInstrument(normalizedTicker, currencyPrefix);
   const resolvedCurrencyPrefix =
-    currencyPrefix.trim() ||
-    (isHkexInstrument(normalizedTicker, currencyPrefix) ? "HK$" : "$");
+    currencyPrefix.trim() || (isHkex ? "HK$" : "$");
   const brokerProfile = resolveBrokerFeeProfile(riskProfile.preferredBroker);
   const brokerLabel = getBrokerFeeProfileLabel(brokerProfile);
 
@@ -679,7 +777,9 @@ export function WhatIfPriceSimulator({
   } | null>(null);
   const [includeFees, setIncludeFees] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -689,6 +789,10 @@ export function WhatIfPriceSimulator({
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -739,6 +843,15 @@ export function WhatIfPriceSimulator({
 
   const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}|${includeFees ? brokerProfile : "gross"}`;
   const isCopied = copiedKey === activeCopyKey;
+  const isNoteSaved = savedNoteKey === activeCopyKey;
+  const isAtMinPrice = simulatedPrice <= bounds.minPrice + 1e-6;
+  const isAtMaxPrice = simulatedPrice >= bounds.maxPrice - 1e-6;
+  const downTickSize = isHkex
+    ? getHkexTickSize(Math.max(0.01, simulatedPrice - 1e-6))
+    : bounds.step;
+  const upTickSize = isHkex
+    ? getHkexTickSize(Math.max(0.01, simulatedPrice))
+    : bounds.step;
 
   const isMovedOffDefault = Math.abs(simulatedPrice - bounds.defaultPrice) >= 0.005;
   const span = bounds.maxPrice - bounds.minPrice;
@@ -816,6 +929,41 @@ export function WhatIfPriceSimulator({
       anchorKey,
       price: clamp(round2(nextPrice), bounds!.minPrice, bounds!.maxPrice),
     });
+  }
+
+  function handleStepPrice(delta: -1 | 1) {
+    if (!bounds) return;
+    const nextPrice = stepWhatIfPrice(simulatedPrice, delta, bounds, isHkex);
+    if (Math.abs(nextPrice - simulatedPrice) < 1e-6) return;
+    handlePriceUpdate(nextPrice);
+    playDeskSound("tick");
+  }
+
+  function handleSaveToNote() {
+    if (!normalizedTicker) return;
+    const noteText = buildWhatIfNoteText({
+      direction,
+      currencyPrefix: resolvedCurrencyPrefix,
+      entryPrice,
+      stopPrice,
+      evaluation,
+      feeImpact: includeFees ? feeImpact : null,
+    });
+
+    const saved = saveTickerNote(normalizedTicker, noteText);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    setSavedNoteKey(activeCopyKey);
+    if (saveNoteTimerRef.current) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteKey(null);
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
   }
 
   function handleToggleAlert() {
@@ -910,13 +1058,58 @@ export function WhatIfPriceSimulator({
           </span>
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span
-            data-testid="what-if-price-readout"
-            className="font-mono text-xs font-bold tabular-nums text-foreground sm:text-sm"
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div
+            data-testid="what-if-stepper-group"
+            className="inline-flex min-w-0 max-w-full items-center gap-1.5"
           >
-            {formattedReadout}
-          </span>
+            <button
+              type="button"
+              data-testid="what-if-step-down"
+              aria-label="Step simulated price down 1 tick"
+              disabled={isAtMinPrice}
+              onClick={() => handleStepPrice(-1)}
+              title={
+                isAtMinPrice
+                  ? `At minimum simulated price (${fmtPrice(bounds.minPrice, resolvedCurrencyPrefix)})`
+                  : `Step down 1 tick (-${isHkex ? formatHkexTickSize(downTickSize) : fmtPrice(downTickSize, resolvedCurrencyPrefix)})`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-slate-50 text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                isAtMinPrice
+                  ? "cursor-not-allowed opacity-40"
+                  : "cursor-pointer hover:border-[var(--al-gold)] hover:text-foreground dark:hover:text-white",
+              )}
+            >
+              <Minus className="size-3 shrink-0" aria-hidden="true" />
+            </button>
+            <span
+              data-testid="what-if-price-readout"
+              className="font-mono text-xs font-bold tabular-nums text-foreground sm:text-sm"
+            >
+              {formattedReadout}
+            </span>
+            <button
+              type="button"
+              data-testid="what-if-step-up"
+              aria-label="Step simulated price up 1 tick"
+              disabled={isAtMaxPrice}
+              onClick={() => handleStepPrice(1)}
+              title={
+                isAtMaxPrice
+                  ? `At maximum simulated price (${fmtPrice(bounds.maxPrice, resolvedCurrencyPrefix)})`
+                  : `Step up 1 tick (+${isHkex ? formatHkexTickSize(upTickSize) : fmtPrice(upTickSize, resolvedCurrencyPrefix)})`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-slate-50 text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                isAtMaxPrice
+                  ? "cursor-not-allowed opacity-40"
+                  : "cursor-pointer hover:border-[var(--al-gold)] hover:text-foreground dark:hover:text-white",
+              )}
+            >
+              <Plus className="size-3 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
           <button
             type="button"
             data-testid="whatif-fee-toggle"
@@ -1333,6 +1526,36 @@ export function WhatIfPriceSimulator({
               <>
                 <Copy className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Copy What-If</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="what-if-save-note-btn"
+            data-saved={isNoteSaved ? "true" : "false"}
+            onClick={handleSaveToNote}
+            title={`Save ${normalizedTicker} What-If scenario to private ticker note`}
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              isNoteSaved
+                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-950 dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+            )}
+          >
+            {isNoteSaved ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved to Note</span>
+              </>
+            ) : (
+              <>
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Save to Note</span>
               </>
             )}
           </button>

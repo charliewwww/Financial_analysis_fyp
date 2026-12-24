@@ -9,6 +9,7 @@ import {
   Check,
   Copy,
   Layers,
+  NotebookPen,
   ShieldCheck,
   TrendingUp,
 } from "lucide-react";
@@ -33,6 +34,10 @@ import {
   type PreferredBroker,
 } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export type ScaledTranchePreset =
@@ -232,6 +237,20 @@ export interface ScaledEntryBrokerSheetInput {
   plan: ScaledEntryPlanResult;
   stopPrice?: number;
   targetPrice?: number;
+}
+
+export interface PartialFillOutcome {
+  filledCount: number;
+  totalActiveCount: number;
+  isPartial: boolean;
+  filledShares: number;
+  filledLots: number | null;
+  filledCapital: number;
+  filledMaxLoss: number;
+  filledAvgEntry: number;
+  filledTargetReward: number;
+  filledRewardRisk: number;
+  capitalDeployedPct: number;
 }
 
 export interface ScaledEntryTrancheCardProps {
@@ -832,6 +851,165 @@ export function buildScaledTrancheBrokerLadder(
   return [headerLine, ...legLines, summaryLine].join("\n");
 }
 
+/**
+ * Computes exact execution metrics if only the first `filledCount` active
+ * (`shares > 0`) tranches fill before price runs to target or stop.
+ * Returns `null` when the plan has zero active tranches.
+ */
+export function computePartialFillOutcome(
+  plan: ScaledEntryPlanResult,
+  filledCount: number,
+): PartialFillOutcome | null {
+  const activeTranches = plan.tranches.filter((leg) => leg.shares > 0);
+  if (activeTranches.length === 0) return null;
+
+  const totalActiveCount = activeTranches.length;
+  const clampedFilledCount = Number.isNaN(filledCount)
+    ? 1
+    : Math.max(1, Math.min(totalActiveCount, Math.floor(filledCount)));
+  const filledLegs = activeTranches.slice(0, clampedFilledCount);
+
+  const filledShares = filledLegs.reduce((sum, leg) => sum + leg.shares, 0);
+  if (filledShares <= 0) return null;
+
+  const filledLots = plan.isHkex
+    ? filledLegs.reduce(
+        (sum, leg) =>
+          sum +
+          (leg.lots != null
+            ? leg.lots
+            : plan.boardLot != null && plan.boardLot > 0
+              ? Math.floor(leg.shares / plan.boardLot)
+              : 0),
+        0,
+      )
+    : null;
+
+  const rawFilledCapital = filledLegs.reduce(
+    (sum, leg) => sum + leg.shares * leg.limitPrice,
+    0,
+  );
+  const filledCapital = round2(rawFilledCapital);
+  const filledMaxLoss = round2(
+    filledLegs.reduce((sum, leg) => sum + leg.maxLoss, 0),
+  );
+
+  const rawAvgEntry = rawFilledCapital / filledShares;
+  const filledAvgEntry = round2(rawAvgEntry);
+
+  const rawTargetReward =
+    plan.direction === "SHORT"
+      ? Math.max(0, (rawAvgEntry - plan.targetPrice) * filledShares)
+      : Math.max(0, (plan.targetPrice - rawAvgEntry) * filledShares);
+  const filledTargetReward = round2(rawTargetReward);
+
+  const filledRewardRisk =
+    filledMaxLoss > 0 ? round2(rawTargetReward / filledMaxLoss) : 0;
+
+  const capitalDeployedPct =
+    plan.totalCapital > 0
+      ? round2((filledCapital / plan.totalCapital) * 100)
+      : 0;
+
+  return {
+    filledCount: clampedFilledCount,
+    totalActiveCount,
+    isPartial: clampedFilledCount < totalActiveCount,
+    filledShares,
+    filledLots,
+    filledCapital,
+    filledMaxLoss,
+    filledAvgEntry,
+    filledTargetReward,
+    filledRewardRisk,
+    capitalDeployedPct,
+  };
+}
+
+function getCompactPresetLabel(preset: ScaledTranchePreset): string {
+  switch (preset) {
+    case "single":
+      return "All-In";
+    case "split_50_50":
+      return "50/50";
+    case "pyramid_40_35_25":
+      return "40/35/25";
+    case "dip_25_35_40":
+      return "25/35/40";
+  }
+}
+
+function buildPartialFillChipLabel(
+  activeTranches: readonly ScaledTrancheLeg[],
+  filledCount: number,
+): string {
+  const filled = activeTranches.slice(0, filledCount);
+  if (filled.length === 1) {
+    return `${filled[0].label} Only`;
+  }
+  return filled.map((leg) => leg.label).join("+");
+}
+
+function fmtDeployedPct(pct: number): string {
+  if (!Number.isFinite(pct)) return "0%";
+  const rounded = Math.round(pct * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+function buildScaledEntryNoteSummary(input: {
+  plan: ScaledEntryPlanResult;
+  currencyPrefix: string;
+  partialFillOutcome: PartialFillOutcome | null;
+  activeTranches: readonly ScaledTrancheLeg[];
+}): string {
+  const { plan, currencyPrefix, partialFillOutcome, activeTranches } = input;
+  const formatOrderPrice = (value: number) =>
+    plan.isHkex
+      ? fmtHkexPrice(value, currencyPrefix)
+      : fmtPrice(value, currencyPrefix);
+
+  const presetTag = getCompactPresetLabel(plan.preset);
+  const fullSizeText =
+    plan.isHkex && plan.totalLots != null
+      ? `${plan.totalShares.toLocaleString("en-US")} sh (${formatLotsLabel(plan.totalLots)})`
+      : `${plan.totalShares.toLocaleString("en-US")} sh`;
+  const blendedEntryText = formatOrderPrice(plan.blendedEntryPrice);
+  const stopText = formatOrderPrice(plan.stopPrice);
+  const targetText = formatOrderPrice(plan.targetPrice);
+  const maxRiskCapText = fmtCash(plan.maxRiskDollars, currencyPrefix);
+  const plannedLossText = fmtCash(plan.totalMaxLoss, currencyPrefix);
+
+  if (partialFillOutcome && partialFillOutcome.isPartial) {
+    const partialLabels = activeTranches
+      .slice(0, partialFillOutcome.filledCount)
+      .map((leg) => leg.label)
+      .join("+");
+    const partialSizeText =
+      plan.isHkex && partialFillOutcome.filledLots != null
+        ? `${partialFillOutcome.filledShares.toLocaleString("en-US")} sh (${formatLotsLabel(partialFillOutcome.filledLots)})`
+        : `${partialFillOutcome.filledShares.toLocaleString("en-US")} sh`;
+    const partialEntryText = formatOrderPrice(
+      partialFillOutcome.filledAvgEntry,
+    );
+    const partialLossText = fmtCash(
+      partialFillOutcome.filledMaxLoss,
+      currencyPrefix,
+    );
+
+    const verbose = `Scaled ${plan.direction} ${presetTag} [Partial ${partialLabels}: ${partialSizeText} @ ${partialEntryText}, ${partialFillOutcome.filledRewardRisk.toFixed(2)}R, -${partialLossText}]: full ${fullSizeText} avg ${blendedEntryText} (${plan.blendedRewardRisk.toFixed(2)}R) · Stop ${stopText}/Tgt ${targetText} · Cap ${maxRiskCapText}`;
+    if (verbose.length <= TICKER_NOTE_MAX_LENGTH) return verbose;
+
+    const compact = `${plan.direction} ${presetTag} Partial ${partialLabels}: ${partialSizeText} @ ${partialEntryText} (${partialFillOutcome.filledRewardRisk.toFixed(2)}R) | Full ${fullSizeText} avg ${blendedEntryText} (${plan.blendedRewardRisk.toFixed(2)}R) · S ${stopText}/T ${targetText} · Cap ${maxRiskCapText}`;
+    return compact.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
+  }
+
+  const fullNote = `Scaled ${plan.direction} ${presetTag}: ${fullSizeText}, avg ${blendedEntryText}, ${plan.blendedRewardRisk.toFixed(2)}R · Stop ${stopText} / Tgt ${targetText} · Risk -${plannedLossText} (≤${maxRiskCapText} cap)`;
+  if (fullNote.length <= TICKER_NOTE_MAX_LENGTH) return fullNote;
+
+  const compactFull = `${plan.direction} ${presetTag}: ${fullSizeText}, avg ${blendedEntryText}, ${plan.blendedRewardRisk.toFixed(2)}R · S ${stopText}/T ${targetText} · Cap ${maxRiskCapText}`;
+  return compactFull.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
+}
+
 export function ScaledEntryTrancheCard({
   ticker,
   currencyPrefix,
@@ -853,10 +1031,16 @@ export function ScaledEntryTrancheCard({
     riskProfile.preferredBroker;
 
   const [preset, setPreset] = useState<ScaledTranchePreset>("single");
+  const [partialFillSelection, setPartialFillSelection] = useState<{
+    preset: ScaledTranchePreset;
+    filledCount: number | null;
+  }>({ preset: "single", filledCount: null });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedLadderKey, setCopiedLadderKey] = useState<string | null>(null);
+  const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLadderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -870,6 +1054,10 @@ export function ScaledEntryTrancheCard({
       if (copyLadderTimerRef.current) {
         clearTimeout(copyLadderTimerRef.current);
         copyLadderTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -912,6 +1100,32 @@ export function ScaledEntryTrancheCard({
   const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}`;
   const isCopied = copiedKey === activeCopyKey;
   const isLadderCopied = copiedLadderKey === activeCopyKey;
+
+  const activeTranches = plan.tranches.filter((leg) => leg.shares > 0);
+  const rawSelectedFillCount =
+    partialFillSelection.preset === preset
+      ? partialFillSelection.filledCount
+      : null;
+  const effectiveFilledCount =
+    activeTranches.length >= 2 &&
+    rawSelectedFillCount !== null &&
+    rawSelectedFillCount >= 1 &&
+    rawSelectedFillCount < activeTranches.length
+      ? rawSelectedFillCount
+      : activeTranches.length;
+  const partialFillOutcome = computePartialFillOutcome(
+    plan,
+    effectiveFilledCount,
+  );
+  const isPartialFillActive = Boolean(
+    activeTranches.length >= 2 && partialFillOutcome?.isPartial,
+  );
+  const filledActiveIndices = new Set(
+    activeTranches.slice(0, effectiveFilledCount).map((leg) => leg.index),
+  );
+
+  const activeNoteKey = `${activeCopyKey}|${isPartialFillActive ? effectiveFilledCount : "all"}`;
+  const isNoteSaved = savedNoteKey === activeNoteKey;
 
   const pullbackTranche =
     plan.totalShares > 0
@@ -974,9 +1188,41 @@ export function ScaledEntryTrancheCard({
 
   function handleSelectPreset(nextPreset: ScaledTranchePreset) {
     setPreset(nextPreset);
+    setPartialFillSelection({ preset: nextPreset, filledCount: null });
     setCopiedKey(null);
     setCopiedLadderKey(null);
+    setSavedNoteKey(null);
     playDeskSound("tick");
+  }
+
+  function handleSelectPartialFill(nextFilledCount: number | null) {
+    setPartialFillSelection({ preset, filledCount: nextFilledCount });
+    setSavedNoteKey(null);
+    playDeskSound("tick");
+  }
+
+  function handleSaveLadderToNote() {
+    if (!plan || plan.totalShares <= 0) return;
+    const noteText = buildScaledEntryNoteSummary({
+      plan,
+      currencyPrefix: resolvedCurrencyPrefix,
+      partialFillOutcome: isPartialFillActive ? partialFillOutcome : null,
+      activeTranches,
+    });
+    const saved = saveTickerNote(normalizedTicker, noteText);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    setSavedNoteKey(activeNoteKey);
+    if (saveNoteTimerRef.current) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteKey(null);
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
   }
 
   function handleArmPullbackAlert() {
@@ -1345,6 +1591,181 @@ export function ScaledEntryTrancheCard({
             </div>
           ) : null}
 
+          {/* Partial-Fill What-If Bar (only when >= 2 active tranches) */}
+          {activeTranches.length >= 2 ? (
+            <div
+              data-testid="tranche-partial-fill-bar"
+              className="al-print-hide print:hidden min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-2.5 sm:px-3"
+            >
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="al-eyebrow whitespace-nowrap">
+                    Partial-Fill What-If
+                  </span>
+                  <span
+                    className="min-w-0 truncate text-[11px] font-medium"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {isPartialFillActive && partialFillOutcome
+                      ? `Simulating ${partialFillOutcome.filledCount} of ${partialFillOutcome.totalActiveCount} active rungs filled`
+                      : "Check real risk & R:R if deeper rungs miss"}
+                  </span>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Simulate partial tranche fill"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {Array.from(
+                    { length: activeTranches.length - 1 },
+                    (_, offset) => offset + 1,
+                  ).map((count) => {
+                    const chipActive =
+                      isPartialFillActive && effectiveFilledCount === count;
+                    const chipLabel = buildPartialFillChipLabel(
+                      activeTranches,
+                      count,
+                    );
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        data-testid={`tranche-fill-sim-${count}`}
+                        aria-pressed={chipActive}
+                        data-active={chipActive ? "true" : "false"}
+                        onClick={() => handleSelectPartialFill(count)}
+                        className={cn(
+                          "inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          chipActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-white text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] dark:bg-[#161e2e]",
+                        )}
+                      >
+                        {chipLabel}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    data-testid="tranche-fill-sim-all"
+                    aria-pressed={!isPartialFillActive}
+                    data-active={!isPartialFillActive ? "true" : "false"}
+                    onClick={() => handleSelectPartialFill(null)}
+                    className={cn(
+                      "inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      !isPartialFillActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] dark:bg-[#161e2e]",
+                    )}
+                  >
+                    All Filled
+                  </button>
+                </div>
+              </div>
+
+              {isPartialFillActive && partialFillOutcome ? (
+                <div
+                  data-testid="tranche-partial-fill-readout"
+                  data-filled-count={partialFillOutcome.filledCount}
+                  data-total-active={partialFillOutcome.totalActiveCount}
+                  className="mt-2.5 grid min-w-0 max-w-full grid-cols-2 gap-2 rounded-lg border border-[var(--al-outline)] bg-white p-2.5 dark:bg-[#161e2e] sm:grid-cols-5"
+                >
+                  <div className="min-w-0">
+                    <div
+                      className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Filled Size
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-foreground">
+                      {plan.isHkex && partialFillOutcome.filledLots != null
+                        ? `${partialFillOutcome.filledShares.toLocaleString("en-US")} sh (${formatLotsLabel(partialFillOutcome.filledLots)})`
+                        : `${partialFillOutcome.filledShares.toLocaleString("en-US")} sh`}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div
+                      className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Filled Avg Entry
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-foreground">
+                      {plan.isHkex
+                        ? fmtHkexPrice(
+                            partialFillOutcome.filledAvgEntry,
+                            resolvedCurrencyPrefix,
+                          )
+                        : fmtPrice(
+                            partialFillOutcome.filledAvgEntry,
+                            resolvedCurrencyPrefix,
+                          )}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div
+                      className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Deployed Capital
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-foreground">
+                      {fmtCash(
+                        partialFillOutcome.filledCapital,
+                        resolvedCurrencyPrefix,
+                      )}
+                    </div>
+                    <div
+                      className="truncate font-mono text-[10px] font-medium tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {`${fmtDeployedPct(partialFillOutcome.capitalDeployedPct)} of ladder`}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div
+                      className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Filled Max Risk
+                    </div>
+                    <div
+                      className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums"
+                      style={{ color: "var(--al-red-fg)" }}
+                    >
+                      {`-${fmtCash(partialFillOutcome.filledMaxLoss, resolvedCurrencyPrefix)}`}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div
+                      className="truncate text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Actual R:R
+                    </div>
+                    <div
+                      className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums"
+                      style={{
+                        color:
+                          partialFillOutcome.filledRewardRisk > 0
+                            ? "var(--al-green-fg)"
+                            : "var(--al-on-surface)",
+                      }}
+                    >
+                      {`${partialFillOutcome.filledRewardRisk.toFixed(2)}R`}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {/* Responsive Tranche Breakdown (0px overflow at 390px, crisp 5-column table at >= sm) */}
           <div
             data-testid="scaled-entry-tranche-list"
@@ -1365,6 +1786,11 @@ export function ScaledEntryTrancheCard({
             <div className="divide-y divide-[var(--al-outline)]">
               {plan.tranches.map((leg) => {
                 const isSkipped = leg.shares <= 0;
+                const fillState = isSkipped
+                  ? "skipped"
+                  : !isPartialFillActive || filledActiveIndices.has(leg.index)
+                    ? "filled"
+                    : "unfilled";
                 const sizeText =
                   plan.isHkex && leg.lots != null
                     ? `${leg.shares.toLocaleString("en-US")} sh (${formatLotsLabel(leg.lots)})`
@@ -1389,14 +1815,16 @@ export function ScaledEntryTrancheCard({
                   <div
                     key={leg.label}
                     data-testid={`scaled-entry-tranche-${leg.index}`}
+                    data-fill-state={fillState}
                     data-hkex-snapped-price={
                       plan.isHkex
                         ? String(leg.hkexSnappedLimitPrice)
                         : undefined
                     }
                     className={cn(
-                      "min-w-0 px-3 py-2.5 text-xs sm:grid sm:grid-cols-[1.2fr_1fr_1fr_0.95fr_1fr] sm:items-center sm:gap-2",
+                      "min-w-0 px-3 py-2.5 text-xs transition-opacity duration-150 sm:grid sm:grid-cols-[1.2fr_1fr_1fr_0.95fr_1fr] sm:items-center sm:gap-2",
                       isSkipped && "opacity-65",
+                      fillState === "unfilled" && "opacity-55",
                     )}
                   >
                     {/* Mobile top line / Desktop Col 1: Tranche badge + role */}
@@ -1595,6 +2023,47 @@ export function ScaledEntryTrancheCard({
                   )}
                 </button>
               ) : null}
+
+              <button
+                type="button"
+                data-testid="tranche-save-note-btn"
+                data-saved={isNoteSaved ? "true" : "false"}
+                disabled={plan.totalShares <= 0}
+                onClick={handleSaveLadderToNote}
+                title={`Save ${normalizedTicker} scaled entry ladder summary to private ticker notebook`}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
+                  isNoteSaved
+                    ? "border-emerald-500/40 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                )}
+                style={
+                  isNoteSaved
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {isNoteSaved ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Saved to Note</span>
+                  </>
+                ) : (
+                  <>
+                    <NotebookPen
+                      className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                      aria-hidden="true"
+                    />
+                    <span>Save Ladder to Note</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"

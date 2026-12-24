@@ -18,6 +18,8 @@
  *   inside `TradeDisciplinePlanner`.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -32,6 +34,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildScaledEntryBrokerSheet,
   buildScaledTrancheBrokerLadder,
+  computePartialFillOutcome,
   computeScaledEntryPlan,
   ScaledEntryTrancheCard,
   type ScaledTranchePreset,
@@ -54,6 +57,11 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/tickers",
@@ -86,6 +94,7 @@ beforeEach(() => {
   window.localStorage.clear();
   resetPersonalRiskProfile();
   clearAllLevelAlerts();
+  clearTickerNotes();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -95,6 +104,7 @@ afterEach(() => {
   cleanup();
   resetPersonalRiskProfile();
   clearAllLevelAlerts();
+  clearTickerNotes();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -1516,5 +1526,650 @@ describe("Cycle 102 Track 102A: 1-Click Arm All Tranches & Copy Broker Ladder", 
     });
     expect(armAllBtn).toHaveTextContent("Arm All Tranches (2)");
     expect(armAllBtn).toHaveAttribute("data-armed", "false");
+  });
+});
+
+describe("Cycle 119 Track 119A: Partial-Fill Tranche Simulator & Save Ladder to Note", () => {
+  it("computes exact partial-fill outcomes for US LONG ladders, clamps out-of-range counts, and matches full plan at All Filled", () => {
+    const pyramid = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+
+    // T1 Only: 10 sh @ $200, cap $2,000, risk $100, reward $200, R:R 2.00
+    const t1 = computePartialFillOutcome(pyramid, 1)!;
+    expect(t1).toEqual({
+      filledCount: 1,
+      totalActiveCount: 3,
+      isPartial: true,
+      filledShares: 10,
+      filledLots: null,
+      filledCapital: 2_000,
+      filledMaxLoss: 100,
+      filledAvgEntry: 200,
+      filledTargetReward: 200,
+      filledRewardRisk: 2,
+      capitalDeployedPct: 27.5,
+    });
+
+    // T1+T2: 22 sh, cap $4,364, risk $184, avg $198.36, reward $476, R:R 2.59
+    const t12 = computePartialFillOutcome(pyramid, 2)!;
+    expect(t12).toEqual({
+      filledCount: 2,
+      totalActiveCount: 3,
+      isPartial: true,
+      filledShares: 22,
+      filledLots: null,
+      filledCapital: 4_364,
+      filledMaxLoss: 184,
+      filledAvgEntry: 198.36,
+      filledTargetReward: 476,
+      filledRewardRisk: 2.59,
+      capitalDeployedPct: 59.99,
+    });
+
+    // All Filled: matches full blended plan exactly
+    const all = computePartialFillOutcome(pyramid, 3)!;
+    expect(all).toEqual({
+      filledCount: 3,
+      totalActiveCount: 3,
+      isPartial: false,
+      filledShares: pyramid.totalShares,
+      filledLots: null,
+      filledCapital: pyramid.totalCapital,
+      filledMaxLoss: pyramid.totalMaxLoss,
+      filledAvgEntry: pyramid.blendedEntryPrice,
+      filledTargetReward: pyramid.totalTargetReward,
+      filledRewardRisk: pyramid.blendedRewardRisk,
+      capitalDeployedPct: 100,
+    });
+
+    // Clamping checks (<=0 -> 1, >active -> totalActiveCount, NaN -> 1)
+    expect(computePartialFillOutcome(pyramid, 0)).toEqual(t1);
+    expect(computePartialFillOutcome(pyramid, -5)).toEqual(t1);
+    expect(computePartialFillOutcome(pyramid, Number.NaN)).toEqual(t1);
+    expect(computePartialFillOutcome(pyramid, 99)).toEqual(all);
+  });
+
+  it("computes exact partial-fill outcomes for US SHORT and HKEX board-lot ladders, handles skipped legs, and returns null when no active tranches exist", () => {
+    // 1. US SHORT (TSLA 200/210/180)
+    const shortPyramid = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "SHORT",
+    })!;
+
+    const shortT1 = computePartialFillOutcome(shortPyramid, 1)!;
+    expect(shortT1).toEqual({
+      filledCount: 1,
+      totalActiveCount: 3,
+      isPartial: true,
+      filledShares: 10,
+      filledLots: null,
+      filledCapital: 2_000,
+      filledMaxLoss: 100,
+      filledAvgEntry: 200,
+      filledTargetReward: 200,
+      filledRewardRisk: 2,
+      capitalDeployedPct: 26.57,
+    });
+
+    const shortT12 = computePartialFillOutcome(shortPyramid, 2)!;
+    expect(shortT12).toEqual({
+      filledCount: 2,
+      totalActiveCount: 3,
+      isPartial: true,
+      filledShares: 22,
+      filledLots: null,
+      filledCapital: 4_436,
+      filledMaxLoss: 184,
+      filledAvgEntry: 201.64,
+      filledTargetReward: 476,
+      filledRewardRisk: 2.59,
+      capitalDeployedPct: 58.94,
+    });
+
+    // 2. HKEX 0700.HK (100 sh/lot, 3 active tranches)
+    const hkPyramid = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+
+    const hkT1 = computePartialFillOutcome(hkPyramid, 1)!;
+    expect(hkT1).toEqual({
+      filledCount: 1,
+      totalActiveCount: 3,
+      isPartial: true,
+      filledShares: 100,
+      filledLots: 1,
+      filledCapital: 34_100,
+      filledMaxLoss: 660,
+      filledAvgEntry: 341,
+      filledTargetReward: 1_820,
+      filledRewardRisk: 2.76,
+      capitalDeployedPct: 25.18,
+    });
+
+    const hkT12 = computePartialFillOutcome(hkPyramid, 2)!;
+    expect(hkT12).toEqual({
+      filledCount: 2,
+      totalActiveCount: 3,
+      isPartial: true,
+      filledShares: 200,
+      filledLots: 2,
+      filledCapital: 68_002,
+      filledMaxLoss: 1_122,
+      filledAvgEntry: 340.01,
+      filledTargetReward: 3_838,
+      filledRewardRisk: 3.42,
+      capitalDeployedPct: 50.22,
+    });
+
+    // 3. HKEX dip_25_35_40 where T1=0 sh is skipped -> only T2 (100 sh) & T3 (300 sh) are active
+    const hkDip = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "dip_25_35_40",
+      direction: "LONG",
+    })!;
+    const hkDipFirstActive = computePartialFillOutcome(hkDip, 1)!;
+    expect(hkDipFirstActive).toMatchObject({
+      filledCount: 1,
+      totalActiveCount: 2,
+      isPartial: true,
+      filledShares: 100,
+      filledLots: 1,
+      filledAvgEntry: 339.02,
+      filledMaxLoss: 462,
+    });
+
+    // 4. HKEX below-1-lot (0 active tranches) returns null
+    const hkZeroLots = computeScaledEntryPlan({
+      entryPrice: 520,
+      stopPrice: 495,
+      targetPrice: 570,
+      maxRiskDollars: 1_000,
+      maxPositionDollars: 100_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+    expect(computePartialFillOutcome(hkZeroLots, 1)).toBeNull();
+  });
+
+  it("hides Partial-Fill bar on All-In and <2 active legs, and renders it directly above scaled-entry-tranche-list on 50/50 and 40/35/25", () => {
+    const view = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    // Hidden on All-In default
+    expect(
+      screen.queryByTestId("tranche-partial-fill-bar"),
+    ).not.toBeInTheDocument();
+
+    // Shown on 50 / 50 with T1 Only & All Filled (no T1+T2)
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    const bar50 = screen.getByTestId("tranche-partial-fill-bar");
+    const list50 = screen.getByTestId("scaled-entry-tranche-list");
+    expect(
+      Boolean(
+        bar50.compareDocumentPosition(list50) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      within(bar50).getByRole("group", {
+        name: "Simulate partial tranche fill",
+      }),
+    ).toBeInTheDocument();
+    expect(within(bar50).getByTestId("tranche-fill-sim-1")).toHaveTextContent(
+      "T1 Only",
+    );
+    expect(
+      within(bar50).queryByTestId("tranche-fill-sim-2"),
+    ).not.toBeInTheDocument();
+    expect(within(bar50).getByTestId("tranche-fill-sim-all")).toHaveTextContent(
+      "All Filled",
+    );
+
+    // Shown on 40 / 35 / 25 with T1 Only, T1+T2, and All Filled
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    const barPy = screen.getByTestId("tranche-partial-fill-bar");
+    expect(within(barPy).getByTestId("tranche-fill-sim-1")).toHaveTextContent(
+      "T1 Only",
+    );
+    expect(within(barPy).getByTestId("tranche-fill-sim-2")).toHaveTextContent(
+      "T1+T2",
+    );
+    expect(within(barPy).getByTestId("tranche-fill-sim-all")).toHaveTextContent(
+      "All Filled",
+    );
+
+    // Clicking back to All-In hides the bar cleanly
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-single"));
+    expect(
+      screen.queryByTestId("tranche-partial-fill-bar"),
+    ).not.toBeInTheDocument();
+    view.unmount();
+
+    // Hidden when capital cap leaves only 1 active leg on 50/50
+    render(
+      <ScaledEntryTrancheCard
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        targetPrice={180}
+        maxRiskDollars={1_000}
+        maxPositionDollars={201}
+        isHkex={false}
+        direction="SHORT"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    expect(
+      screen.queryByTestId("tranche-partial-fill-bar"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("toggles T1 Only and T1+T2 with exact readout values, data-fill-state rows, brushed-gold Light/Dark contrast classes, tick sound, and preset reset", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    playSpy.mockClear();
+
+    const chip1 = screen.getByTestId("tranche-fill-sim-1");
+    const chip2 = screen.getByTestId("tranche-fill-sim-2");
+    const chipAll = screen.getByTestId("tranche-fill-sim-all");
+    const row1 = screen.getByTestId("scaled-entry-tranche-1");
+    const row2 = screen.getByTestId("scaled-entry-tranche-2");
+    const row3 = screen.getByTestId("scaled-entry-tranche-3");
+
+    // Default: All Filled active with exact brushed-gold Light/Dark tokens, no readout strip
+    expect(chipAll).toHaveAttribute("aria-pressed", "true");
+    expect(chipAll).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+    expect(
+      screen.queryByTestId("tranche-partial-fill-readout"),
+    ).not.toBeInTheDocument();
+    expect(row1).toHaveAttribute("data-fill-state", "filled");
+    expect(row2).toHaveAttribute("data-fill-state", "filled");
+    expect(row3).toHaveAttribute("data-fill-state", "filled");
+
+    // Click T1 Only
+    fireEvent.click(chip1);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(chip1).toHaveAttribute("aria-pressed", "true");
+    expect(chip1).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+    expect(chipAll).toHaveAttribute("aria-pressed", "false");
+
+    const readout1 = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout1).toHaveTextContent("10 sh");
+    expect(readout1).toHaveTextContent("$200.00");
+    expect(readout1).toHaveTextContent("$2,000");
+    expect(readout1).toHaveTextContent("27.5% of ladder");
+    expect(readout1).toHaveTextContent("-$100");
+    expect(readout1).toHaveTextContent("2.00R");
+
+    expect(row1).toHaveAttribute("data-fill-state", "filled");
+    expect(row1).not.toHaveClass("opacity-55");
+    expect(row2).toHaveAttribute("data-fill-state", "unfilled");
+    expect(row2).toHaveClass("opacity-55");
+    expect(row3).toHaveAttribute("data-fill-state", "unfilled");
+    expect(row3).toHaveClass("opacity-55");
+
+    // Click T1+T2
+    playSpy.mockClear();
+    fireEvent.click(chip2);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(chip2).toHaveAttribute("aria-pressed", "true");
+    expect(chip2).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+
+    const readout2 = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout2).toHaveTextContent("22 sh");
+    expect(readout2).toHaveTextContent("$198.36");
+    expect(readout2).toHaveTextContent("$4,364");
+    expect(readout2).toHaveTextContent("60% of ladder");
+    expect(readout2).toHaveTextContent("-$184");
+    expect(readout2).toHaveTextContent("2.59R");
+
+    expect(row1).toHaveAttribute("data-fill-state", "filled");
+    expect(row2).toHaveAttribute("data-fill-state", "filled");
+    expect(row2).not.toHaveClass("opacity-55");
+    expect(row3).toHaveAttribute("data-fill-state", "unfilled");
+    expect(row3).toHaveClass("opacity-55");
+
+    // Switching presets gracefully resets back to All Filled
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    expect(screen.getByTestId("tranche-fill-sim-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.queryByTestId("tranche-partial-fill-readout"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveAttribute(
+      "data-fill-state",
+      "filled",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-2")).toHaveAttribute(
+      "data-fill-state",
+      "filled",
+    );
+
+    // Returning to 40/35/25 starts cleanly on All Filled
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    expect(screen.getByTestId("tranche-fill-sim-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.queryByTestId("tranche-partial-fill-readout"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("displays HKEX board-lot partial-fill readouts and skipped-leg states accurately on 0700.HK", () => {
+    render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={341}
+        stopPrice={334.4}
+        targetPrice={359.2}
+        maxRiskDollars={2_500}
+        maxPositionDollars={250_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+
+    // 40/35/25: T1=100 sh (1 lot), T2=100 sh (1 lot), T3=200 sh (2 lots)
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-1"));
+
+    const readout = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout).toHaveTextContent("100 sh (1 lot)");
+    expect(readout).toHaveTextContent("HK$341.00");
+    expect(readout).toHaveTextContent("HK$34,100");
+    expect(readout).toHaveTextContent("25.2% of ladder");
+    expect(readout).toHaveTextContent("-HK$660");
+    expect(readout).toHaveTextContent("2.76R");
+
+    // 25/35/40: T1 skipped (0 sh), T2=100 sh & T3=300 sh active
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-dip_25_35_40"));
+    const firstActiveChip = screen.getByTestId("tranche-fill-sim-1");
+    expect(firstActiveChip).toHaveTextContent("T2 Only");
+    fireEvent.click(firstActiveChip);
+
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveAttribute(
+      "data-fill-state",
+      "skipped",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-2")).toHaveAttribute(
+      "data-fill-state",
+      "filled",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveAttribute(
+      "data-fill-state",
+      "unfilled",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveClass(
+      "opacity-55",
+    );
+  });
+
+  it("saves concise <=200-char ladder summary to ticker-notes-store via tranche-save-note-btn, plays complete, shows single-icon emerald Saved to Note for 2s, and cleans up timer on unmount", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    try {
+      const view = render(
+        <ScaledEntryTrancheCard
+          ticker="nvda"
+          currencyPrefix="$"
+          entryPrice={200}
+          stopPrice={190}
+          targetPrice={220}
+          maxRiskDollars={250}
+          maxPositionDollars={25_000}
+          isHkex={false}
+          direction="LONG"
+        />,
+      );
+
+      fireEvent.click(
+        screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"),
+      );
+      playSpy.mockClear();
+
+      const saveBtn = screen.getByTestId("tranche-save-note-btn");
+      const ladderBtn = screen.getByTestId("tranche-copy-broker-ladder-btn");
+      expect(saveBtn.parentElement).toBe(ladderBtn.parentElement);
+      expect(saveBtn).toHaveClass("al-print-hide", "print:hidden");
+      expect(saveBtn.textContent).toBe("Save Ladder to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      fireEvent.click(saveBtn);
+
+      expect(playSpy).toHaveBeenCalledTimes(1);
+      expect(playSpy).toHaveBeenCalledWith("complete");
+
+      // Stored in ticker-notes-store with <= 200 chars and key ladder facts
+      const stored = getTickerNote("NVDA");
+      expect(stored).not.toBeNull();
+      expect(stored!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+      expect(stored!.note).toContain("40/35/25");
+      expect(stored!.note).toContain("37 sh");
+      expect(stored!.note).toContain("$196.59");
+      expect(stored!.note).toContain("3.55R");
+      expect(stored!.note).toContain("$190.00");
+      expect(stored!.note).toContain("$220.00");
+      expect(stored!.note).toContain("$250");
+
+      // Solid emerald feedback with single Check SVG + exact "Saved to Note" (ZERO literal "✓")
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.textContent).toBe("Saved to Note");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn).toHaveStyle({
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(saveBtn.textContent).toBe("Saved to Note");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveBtn.textContent).toBe("Save Ladder to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // Unmount while confirmation timer is active -> clears timeout safely
+      fireEvent.click(saveBtn);
+      expect(saveBtn.textContent).toBe("Saved to Note");
+
+      clearTimeoutSpy.mockClear();
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      expect(() => {
+        act(() => {
+          vi.advanceTimersByTime(2500);
+        });
+      }).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("includes HKEX lots and active partial-fill details in saved note and disables Save Ladder to Note when totalShares <= 0", () => {
+    const hkView = render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={341}
+        stopPrice={334.4}
+        targetPrice={359.2}
+        maxRiskDollars={2_500}
+        maxPositionDollars={250_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-1"));
+    fireEvent.click(screen.getByTestId("tranche-save-note-btn"));
+
+    const savedPartial = getTickerNote("0700.HK");
+    expect(savedPartial).not.toBeNull();
+    expect(savedPartial!.note.length).toBeLessThanOrEqual(
+      TICKER_NOTE_MAX_LENGTH,
+    );
+    expect(savedPartial!.note).toContain("Partial T1");
+    expect(savedPartial!.note).toContain("100 sh (1 lot)");
+    expect(savedPartial!.note).toContain("HK$341.00");
+    expect(savedPartial!.note).toContain("2.76R");
+    expect(savedPartial!.note).toContain("400 sh (4 lots)");
+    expect(savedPartial!.note).toContain("HK$338.53");
+    expect(savedPartial!.note).toContain("HK$2,500");
+    hkView.unmount();
+
+    // Below-1-lot HKEX guard: Save Ladder to Note is disabled and does not save
+    clearTickerNotes();
+    render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        targetPrice={570}
+        maxRiskDollars={1_000}
+        maxPositionDollars={100_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    const disabledSaveBtn = screen.getByTestId("tranche-save-note-btn");
+    expect(disabledSaveBtn).toBeDisabled();
+    fireEvent.click(disabledSaveBtn);
+    expect(getTickerNote("0700.HK")).toBeNull();
+  });
+
+  it("enforces solid-surface craft invariants: zero .al-glass, zero backdrop-blur, and al-print-hide print:hidden on new controls", () => {
+    const { container } = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-1"));
+    fireEvent.click(screen.getByTestId("tranche-save-note-btn"));
+
+    const partialBar = screen.getByTestId("tranche-partial-fill-bar");
+    const saveBtn = screen.getByTestId("tranche-save-note-btn");
+    expect(partialBar).toHaveClass("al-print-hide", "print:hidden");
+    expect(saveBtn).toHaveClass("al-print-hide", "print:hidden");
+
+    // Zero .al-glass and zero backdrop-blur in rendered DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const allElements = Array.from(container.querySelectorAll("*"));
+    for (const el of allElements) {
+      expect(el.getAttribute("class") ?? "").not.toMatch(
+        /al-glass|backdrop-blur/,
+      );
+    }
+
+    // Source-level craft check: zero al-glass / backdrop-blur anywhere in ScaledEntryTrancheCard.tsx
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/ScaledEntryTrancheCard.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/backdrop-blur/);
   });
 });

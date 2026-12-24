@@ -26,10 +26,12 @@ import {
 } from "@/components/TradeDisciplinePlanner";
 import {
   buildWhatIfAlertSpec,
+  buildWhatIfNoteText,
   buildWhatIfScenarioSummary,
   computeWhatIfBounds,
   evaluateWhatIfPrice,
   evaluateWhatIfWithFees,
+  stepWhatIfPrice,
   WhatIfPriceSimulator,
 } from "@/components/WhatIfPriceSimulator";
 import * as deskAudio from "@/lib/desk-audio";
@@ -43,6 +45,11 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/tickers",
@@ -1600,5 +1607,380 @@ describe("Cycle 105 Track 105A: Broker Fee Reality toggle & net after-fee What-I
     expect(breakdown.className).toContain("max-w-full");
     expect(breakdown.className).not.toContain("al-glass");
     expect(simulator.querySelector(".al-glass")).toBeNull();
+  });
+});
+
+describe("Cycle 119 Track 119B: Precision -1/+1 Tick Stepper & 1-Click Save to Note", () => {
+  beforeEach(() => {
+    clearTickerNotes();
+  });
+
+  afterEach(() => {
+    clearTickerNotes();
+  });
+
+  it("steps US equities cleanly by bounds.step with 2-decimal rounding and [minPrice, maxPrice] clamping", () => {
+    const usBounds = { minPrice: 178.6, maxPrice: 232.5, step: 0.05 };
+
+    expect(stepWhatIfPrice(210, 1, usBounds, false)).toBe(210.05);
+    expect(stepWhatIfPrice(210, -1, usBounds, false)).toBe(209.95);
+    expect(stepWhatIfPrice(210.1, 1, { minPrice: 100, maxPrice: 300, step: 0.2 }, false)).toBe(210.3);
+
+    // Clamps cleanly at bounds
+    expect(stepWhatIfPrice(232.5, 1, usBounds, false)).toBe(232.5);
+    expect(stepWhatIfPrice(232.48, 1, usBounds, false)).toBe(232.5);
+    expect(stepWhatIfPrice(178.6, -1, usBounds, false)).toBe(178.6);
+    expect(stepWhatIfPrice(178.62, -1, usBounds, false)).toBe(178.6);
+
+    // Non-finite input falls back safely without NaN
+    expect(Number.isFinite(stepWhatIfPrice(Number.NaN, 1, usBounds, false))).toBe(true);
+  });
+
+  it("steps HKEX (.HK) prices strictly by HKEX Rule 501 spread ticks including exact band-boundary crossings and clamping", () => {
+    // Band boundary HK$100.00: down steps by HK$0.05 -> HK$99.95 (NOT invalid HK$99.90); up steps by HK$0.10 -> HK$100.10
+    const b100 = { minPrice: 80, maxPrice: 140, step: 0.05 };
+    const downFrom100 = stepWhatIfPrice(100, -1, b100, true);
+    const upFrom100 = stepWhatIfPrice(100, 1, b100, true);
+    expect(downFrom100).toBe(99.95);
+    expect(upFrom100).toBe(100.1);
+    expect(isValidHkexTick(downFrom100)).toBe(true);
+    expect(isValidHkexTick(upFrom100)).toBe(true);
+
+    // Band boundary HK$200.00: up steps by HK$0.20 -> HK$200.20; down steps by HK$0.10 -> HK$199.90
+    const b200 = { minPrice: 160, maxPrice: 260, step: 0.1 };
+    expect(stepWhatIfPrice(200, 1, b200, true)).toBe(200.2);
+    expect(stepWhatIfPrice(200, -1, b200, true)).toBe(199.9);
+    expect(isValidHkexTick(stepWhatIfPrice(200, 1, b200, true))).toBe(true);
+    expect(isValidHkexTick(stepWhatIfPrice(200, -1, b200, true))).toBe(true);
+
+    // Mid-band HK$380.00 (HK$200-500 -> HK$0.20 tick): up -> HK$380.20, down -> HK$379.80
+    const b380 = { minPrice: 320, maxPrice: 440, step: 0.1 };
+    expect(stepWhatIfPrice(380, 1, b380, true)).toBe(380.2);
+    expect(stepWhatIfPrice(380, -1, b380, true)).toBe(379.8);
+    expect(isValidHkexTick(stepWhatIfPrice(380, 1, b380, true))).toBe(true);
+
+    // Band boundary HK$500.00: down -> HK$499.80 (HK$0.20 tick); up -> HK$500.50 (HK$0.50 tick)
+    const b500 = { minPrice: 440, maxPrice: 600, step: 0.1 };
+    expect(stepWhatIfPrice(500, -1, b500, true)).toBe(499.8);
+    expect(stepWhatIfPrice(500, 1, b500, true)).toBe(500.5);
+
+    // Clamping within [minPrice, maxPrice]
+    expect(stepWhatIfPrice(440, -1, b500, true)).toBe(440);
+    expect(stepWhatIfPrice(600, 1, b500, true)).toBe(600);
+    expect(stepWhatIfPrice(100, -1, { minPrice: 99.98, maxPrice: 120, step: 0.05 }, true)).toBe(99.98);
+  });
+
+  it("updates what-if-price-readout and what-if-pnl on US -1/+1 stepper clicks, disables at bounds, and fires playDeskSound('tick')", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        shares={25}
+        direction="LONG"
+        accountSize={25_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const stepperGroup = within(simulator).getByTestId("what-if-stepper-group");
+    const stepDown = within(stepperGroup).getByTestId("what-if-step-down");
+    const stepUp = within(stepperGroup).getByTestId("what-if-step-up");
+    const readout = within(stepperGroup).getByTestId("what-if-price-readout");
+    const pnl = within(simulator).getByTestId("what-if-pnl");
+    const slider = within(simulator).getByTestId("what-if-slider");
+
+    expect(stepDown).toHaveAttribute("aria-label", "Step simulated price down 1 tick");
+    expect(stepUp).toHaveAttribute("aria-label", "Step simulated price up 1 tick");
+    expect(stepDown).toBeEnabled();
+    expect(stepUp).toBeEnabled();
+    expect(readout).toHaveTextContent("$210.00 (+5.0%)");
+    expect(pnl).toHaveTextContent("+$250");
+
+    // Step up 1 tick (+$0.05 -> $210.05, P&L = 10.05 * 25 = +$251.25)
+    fireEvent.click(stepUp);
+    expect(readout).toHaveTextContent("$210.05 (+5.0%)");
+    expect(pnl).toHaveTextContent("+$251.25");
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+    // Step down 2 ticks ($210.05 -> $210.00 -> $209.95, P&L = 9.95 * 25 = +$248.75)
+    fireEvent.click(stepDown);
+    fireEvent.click(stepDown);
+    expect(readout).toHaveTextContent("$209.95 (+5.0%)");
+    expect(pnl).toHaveTextContent("+$248.75");
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+
+    // Move to minPrice ($178.60) -> stepDown disables cleanly, stepUp remains enabled
+    fireEvent.change(slider, { target: { value: "178.6" } });
+    expect(stepDown).toBeDisabled();
+    expect(stepUp).toBeEnabled();
+
+    // Move to maxPrice ($232.50) -> stepUp disables cleanly, stepDown remains enabled
+    fireEvent.change(slider, { target: { value: "232.5" } });
+    expect(stepUp).toBeDisabled();
+    expect(stepDown).toBeEnabled();
+  });
+
+  it("steps HKEX (.HK) simulated price interactively along Rule 501 spread ticks including HK$100.00 -> HK$99.95 and HK$380.00 -> HK$380.20", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // 1. Band boundary HK$100.00 (entry 95, stop 90 -> default +1R = HK$100.00)
+    const view100 = render(
+      <WhatIfPriceSimulator
+        ticker="9988.HK"
+        currencyPrefix="HK$"
+        entryPrice={95}
+        stopPrice={90}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+      />,
+    );
+
+    expect(screen.getByTestId("what-if-price-readout")).toHaveTextContent(
+      "HK$100.00 (+5.3%)",
+    );
+    fireEvent.click(screen.getByTestId("what-if-step-down"));
+    expect(screen.getByTestId("what-if-price-readout")).toHaveTextContent(
+      "HK$99.95 (+5.2%)",
+    );
+    expect(screen.getByTestId("what-if-pnl")).toHaveTextContent("+HK$495");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    view100.unmount();
+
+    // 2. Mid-band HK$380.00 (entry 360, stop 340 -> default +1R = HK$380.00 -> +1 tick = HK$380.20)
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={360}
+        stopPrice={340}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+      />,
+    );
+
+    expect(screen.getByTestId("what-if-price-readout")).toHaveTextContent(
+      "HK$380.00 (+5.6%)",
+    );
+    fireEvent.click(screen.getByTestId("what-if-step-up"));
+    expect(screen.getByTestId("what-if-price-readout")).toHaveTextContent(
+      "HK$380.20 (+5.6%)",
+    );
+    expect(screen.getByTestId("what-if-pnl")).toHaveTextContent("+HK$2,020");
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("saves concise <=200-char gross What-If note to ticker-notes-store via what-if-save-note-btn, plays 'complete', and flips to <Check /> Saved to Note with zero duplicate checkmark", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        shares={25}
+        direction="LONG"
+        accountSize={25_000}
+      />,
+    );
+
+    const actionBar = screen.getByTestId("what-if-action-bar");
+    const copyBtn = within(actionBar).getByTestId("what-if-copy-btn");
+    const saveBtn = within(actionBar).getByTestId("what-if-save-note-btn");
+
+    // Positioned directly after Copy What-If inside what-if-action-bar
+    expect(
+      Boolean(
+        copyBtn.compareDocumentPosition(saveBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(saveBtn).toHaveTextContent("Save to Note");
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+    fireEvent.click(saveBtn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn).toHaveTextContent("Saved to Note");
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.querySelector("svg")).not.toBeNull();
+    expect(saveBtn.className).toContain("bg-emerald-50");
+    expect(saveBtn.className).toContain("dark:bg-emerald-950");
+
+    const saved = getTickerNote("NVDA");
+    expect(saved).not.toBeNull();
+    expect(saved!.ticker).toBe("NVDA");
+    expect(saved!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved!.note).toContain("$210.00");
+    expect(saved!.note).toContain("+$250");
+    expect(saved!.note).toContain("+1.00R");
+    expect(saved!.note).toContain("+1.0% acct");
+    expect(saved!.note).not.toContain("Fee break-even");
+  });
+
+  it("includes net after-fee P&L and fee break-even in saved ticker note when Est. Fees is active (<=200 chars)", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    // Enable Est. Fees (Futu / Moomoo default) then click Save to Note
+    fireEvent.click(screen.getByTestId("whatif-fee-toggle"));
+    fireEvent.click(screen.getByTestId("what-if-save-note-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const saved = getTickerNote("0700.HK");
+    expect(saved).not.toBeNull();
+    expect(saved!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved!.note).toContain("HK$545.00");
+    expect(saved!.note).toContain("+HK$2,500");
+    expect(saved!.note).toContain("+1.00R");
+    expect(saved!.note).toContain("+1.0% acct");
+    expect(saved!.note).toContain("Net +HK$2,349.95");
+    expect(saved!.note).toContain("HK$521.50");
+
+    // Verify pure helper enforces <=200 chars even under extreme multi-million numbers
+    const hugeEval = evaluateWhatIfPrice({
+      simulatedPrice: 9995,
+      entryPrice: 9000,
+      stopPrice: 8500,
+      shares: 1000,
+      direction: "LONG",
+      accountSize: 10_000_000,
+    });
+    const hugeFees = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 9000,
+      simulatedPrice: 9995,
+      shares: 1000,
+      direction: "LONG",
+      accountSize: 10_000_000,
+      evaluation: hugeEval,
+      broker: "futu",
+    });
+    const hugeNote = buildWhatIfNoteText({
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 9000,
+      stopPrice: 8500,
+      evaluation: hugeEval,
+      feeImpact: hugeFees,
+    });
+    expect(hugeNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+  });
+
+  it("resets Saved to Note feedback cleanly after 2000ms and clears pending timer on unmount", () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    try {
+      const { unmount } = render(
+        <WhatIfPriceSimulator
+          ticker="NVDA"
+          currencyPrefix="$"
+          entryPrice={200}
+          stopPrice={190}
+          shares={25}
+          direction="LONG"
+          accountSize={25_000}
+        />,
+      );
+
+      const saveBtn = screen.getByTestId("what-if-save-note-btn");
+
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveTextContent("Saved to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      // Still saved just before 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(saveBtn).toHaveTextContent("Saved to Note");
+
+      // Resets cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(saveBtn).toHaveTextContent("Save to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // Trigger save again then unmount mid-timer -> cleans up pending timeout safely
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveTextContent("Saved to Note");
+      const clearCountBeforeUnmount = clearTimeoutSpy.mock.calls.length;
+
+      unmount();
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+        clearCountBeforeUnmount,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, print:hidden, solid surfaces, and mobile wrap guards on Cycle 119B stepper & Save to Note controls", () => {
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const stepperGroup = within(simulator).getByTestId("what-if-stepper-group");
+    const stepDown = within(stepperGroup).getByTestId("what-if-step-down");
+    const stepUp = within(stepperGroup).getByTestId("what-if-step-up");
+    const saveBtn = within(simulator).getByTestId("what-if-save-note-btn");
+
+    expect(stepperGroup).toHaveClass("min-w-0", "max-w-full");
+    for (const btn of [stepDown, stepUp]) {
+      expect(btn).toHaveClass("al-print-hide", "print:hidden", "size-6");
+      expect(btn.className).toContain("bg-slate-50");
+      expect(btn.className).toContain("dark:bg-[#1e293b]");
+      expect(btn.className).toContain("border-[var(--al-outline)]");
+      expect(btn.className).toContain("hover:border-[var(--al-gold)]");
+      expect(btn.className).not.toContain("al-glass");
+      expect(btn.className).not.toContain("backdrop-blur");
+    }
+
+    expect(saveBtn).toHaveClass("al-print-hide", "print:hidden", "shrink-0", "max-w-full");
+    expect(saveBtn.className).not.toContain("al-glass");
+    expect(saveBtn.className).not.toContain("backdrop-blur");
+
+    // Zero .al-glass or backdrop-blur anywhere inside rendered DOM
+    expect(simulator.querySelector(".al-glass")).toBeNull();
+    expect(simulator.innerHTML).not.toContain("al-glass");
+    expect(simulator.innerHTML).not.toContain("backdrop-blur");
   });
 });

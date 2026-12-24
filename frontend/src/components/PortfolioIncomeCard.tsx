@@ -2,7 +2,16 @@
 
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Coins, Copy, Scale } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  Copy,
+  Eye,
+  EyeOff,
+  Scale,
+} from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -33,6 +42,85 @@ export const CASH_YIELD_PRESETS: readonly CashYieldPreset[] = [
   { id: "mmf", label: "Futu/IBKR MMF 3.8%", apyPct: 3.8 },
   { id: "tbill", label: "T-Bill 4.5%", apyPct: 4.5 },
 ] as const;
+
+export type IncomeMilestoneTierId = "coffee" | "bills" | "rent" | "coast";
+
+export interface IncomeMilestoneTier {
+  id: IncomeMilestoneTierId;
+  targetMonthlyDisplay: number;
+  label: string;
+  shortLabel: string;
+}
+
+export interface IncomeMilestoneProgress {
+  monthlyPassiveDisplay: number;
+  targetMonthlyDisplay: number;
+  actualPct: number;
+  barPct: number;
+  isFunded: boolean;
+  monthlyGapDisplay: number;
+  extraCapitalNeededDisplay: number | null;
+}
+
+export const INCOME_MILESTONE_TIERS: Readonly<
+  Record<PortfolioCurrency, readonly IncomeMilestoneTier[]>
+> = {
+  HKD: [
+    {
+      id: "coffee",
+      targetMonthlyDisplay: 1_000,
+      label: "HK$1,000/mo · Coffee & Commute",
+      shortLabel: "Coffee & Commute",
+    },
+    {
+      id: "bills",
+      targetMonthlyDisplay: 3_000,
+      label: "HK$3,000/mo · Bills & Gym",
+      shortLabel: "Bills & Gym",
+    },
+    {
+      id: "rent",
+      targetMonthlyDisplay: 10_000,
+      label: "HK$10,000/mo · Rent Cushion",
+      shortLabel: "Rent Cushion",
+    },
+    {
+      id: "coast",
+      targetMonthlyDisplay: 25_000,
+      label: "HK$25,000/mo · Coast Tier",
+      shortLabel: "Coast Tier",
+    },
+  ],
+  USD: [
+    {
+      id: "coffee",
+      targetMonthlyDisplay: 150,
+      label: "US$150/mo · Coffee & Commute",
+      shortLabel: "Coffee & Commute",
+    },
+    {
+      id: "bills",
+      targetMonthlyDisplay: 500,
+      label: "US$500/mo · Bills & Gym",
+      shortLabel: "Bills & Gym",
+    },
+    {
+      id: "rent",
+      targetMonthlyDisplay: 1_500,
+      label: "US$1,500/mo · Rent Cushion",
+      shortLabel: "Rent Cushion",
+    },
+    {
+      id: "coast",
+      targetMonthlyDisplay: 3_500,
+      label: "US$3,500/mo · Coast Tier",
+      shortLabel: "Coast Tier",
+    },
+  ],
+} as const;
+
+const MONEY_MASK = "••••";
+const BRIEF_HIDDEN_MONEY = "[Hidden]";
 
 export interface IdleCashRunwayInput {
   idleCashUsd: number;
@@ -107,6 +195,7 @@ export interface PassiveIncomeBriefMarkdownInput {
   perHoldingBreakdown: readonly PerHoldingDividendBreakdownItem[];
   applyTaxReality: boolean;
   displayCurrency: PortfolioCurrency;
+  hideMoney?: boolean;
 }
 
 export interface PortfolioIncomeCardProps {
@@ -450,6 +539,68 @@ function fmtYieldPct(value: number): string {
 }
 
 /**
+ * Pure monthly passive-income milestone progress & capital-gap calculator.
+ *
+ * - Computes percentage progress (`actualPct`, 1 decimal >= 0) and clamped bar
+ *   width (`barPct`, `0..100`) toward `targetMonthlyDisplay`.
+ * - Flags `isFunded` when `monthlyPassiveDisplay >= targetMonthlyDisplay` and
+ *   `targetMonthlyDisplay > 0`.
+ * - Estimates `extraCapitalNeededDisplay` at `effectiveAnnualYieldPct` (`0` when
+ *   funded, `null` when yield <= 0).
+ */
+export function computeIncomeMilestoneProgress(
+  monthlyPassiveDisplay: number,
+  targetMonthlyDisplay: number,
+  effectiveAnnualYieldPct: number,
+): IncomeMilestoneProgress {
+  const safeMonthly =
+    typeof monthlyPassiveDisplay === "number" &&
+    Number.isFinite(monthlyPassiveDisplay) &&
+    monthlyPassiveDisplay > 0
+      ? round2(monthlyPassiveDisplay)
+      : 0;
+  const safeTarget =
+    typeof targetMonthlyDisplay === "number" &&
+    Number.isFinite(targetMonthlyDisplay) &&
+    targetMonthlyDisplay > 0
+      ? round2(targetMonthlyDisplay)
+      : 0;
+  const safeYieldPct =
+    typeof effectiveAnnualYieldPct === "number" &&
+    Number.isFinite(effectiveAnnualYieldPct) &&
+    effectiveAnnualYieldPct > 0
+      ? effectiveAnnualYieldPct
+      : 0;
+
+  const isFunded = safeTarget > 0 && safeMonthly >= safeTarget;
+  const rawPct = safeTarget > 0 ? (safeMonthly / safeTarget) * 100 : 0;
+  const actualPct = Math.max(0, round1(rawPct));
+  const barPct = Math.min(100, Math.max(0, actualPct));
+  const monthlyGapDisplay = round2(Math.max(0, safeTarget - safeMonthly));
+
+  let extraCapitalNeededDisplay: number | null;
+  if (isFunded) {
+    extraCapitalNeededDisplay = 0;
+  } else if (safeYieldPct > 0) {
+    extraCapitalNeededDisplay = round2(
+      (monthlyGapDisplay * 12) / (safeYieldPct / 100),
+    );
+  } else {
+    extraCapitalNeededDisplay = null;
+  }
+
+  return {
+    monthlyPassiveDisplay: safeMonthly,
+    targetMonthlyDisplay: safeTarget,
+    actualPct,
+    barPct,
+    isFunded,
+    monthlyGapDisplay,
+    extraCapitalNeededDisplay,
+  };
+}
+
+/**
  * Pure Markdown passive-income & dry-powder cashflow brief builder for
  * 1-click clipboard export into personal finance trackers or desk notes.
  */
@@ -459,39 +610,81 @@ export function buildPassiveIncomeBriefMarkdown({
   perHoldingBreakdown,
   applyTaxReality,
   displayCurrency,
+  hideMoney = false,
 }: PassiveIncomeBriefMarkdownInput): string {
   const prefix: "HK$" | "US$" = displayCurrency === "HKD" ? "HK$" : "US$";
   const taxModeLabel = applyTaxReality
     ? "HK Resident Tax Reality (0% HK Local / 10% H-Share / 30% US W-8BEN)"
     : "Gross Pre-Tax (Withholding Tax Off)";
 
+  const reserveLine = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} (${runway.cashPctOfPortfolio.toFixed(1)}% of book · US$ ${BRIEF_HIDDEN_MONEY} + HK$ ${BRIEF_HIDDEN_MONEY})`
+    : `${fmtWholeCurrency(runway.idleCashDisplay, prefix)} (${runway.cashPctOfPortfolio.toFixed(1)}% of book · US$${Math.round(runway.idleCashUsd).toLocaleString("en-US")} + HK$${Math.round(runway.idleCashHkd).toLocaleString("en-US")})`;
+
+  const annualCashYieldText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} / yr`
+    : fmtAnnualYield(runway.annualYieldDisplay, prefix);
+
+  const monthlyCashYieldText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} / mo (${BRIEF_HIDDEN_MONEY} / day)`
+    : `${fmtMonthlyYield(runway.monthlyYieldDisplay, prefix)} (${fmtDailyYield(runway.dailyYieldDisplay, prefix)})`;
+
+  const ticketText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY}/setup`
+    : `~${fmtWholeCurrency(runway.typicalTicketDisplay, prefix)}/setup`;
+
+  const grossAnnualDivText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} / yr`
+    : fmtIncomeAnnual(dividendSummary.grossAnnualDividendsDisplay, prefix);
+
+  const withholdingText = hideMoney
+    ? applyTaxReality
+      ? dividendSummary.estTaxWithheldDisplay > 0
+        ? `${BRIEF_HIDDEN_MONEY} / yr (${dividendSummary.effectiveTaxRatePct.toFixed(1)}% effective WHT)`
+        : dividendSummary.grossAnnualDividendsDisplay > 0
+          ? `${BRIEF_HIDDEN_MONEY} / yr (0% HK Local)`
+          : `${BRIEF_HIDDEN_MONEY} / yr`
+      : `${BRIEF_HIDDEN_MONEY} / yr (Tax off — gross pre-tax)`
+    : applyTaxReality
+      ? dividendSummary.estTaxWithheldDisplay > 0
+        ? `-${fmtCompactCurrency(dividendSummary.estTaxWithheldDisplay, prefix)} / yr (${dividendSummary.effectiveTaxRatePct.toFixed(1)}% effective WHT)`
+        : dividendSummary.grossAnnualDividendsDisplay > 0
+          ? `${prefix}0 / yr (0% HK Local)`
+          : `${prefix}0 / yr`
+      : `${prefix}0 / yr (Tax off — gross pre-tax)`;
+
+  const netAnnualDivText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} / yr`
+    : fmtIncomeAnnual(dividendSummary.netAnnualDividendsDisplay, prefix);
+
+  const combinedAnnualText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} / yr`
+    : fmtIncomeAnnual(dividendSummary.combinedNetAnnualIncomeDisplay, prefix);
+
+  const combinedMonthlyText = hideMoney
+    ? `${BRIEF_HIDDEN_MONEY} / mo`
+    : fmtIncomeMonthly(dividendSummary.combinedNetMonthlyIncomeDisplay, prefix);
+
   const lines: string[] = [
     "# MarketPulse Passive Income & Dry-Powder Cashflow Brief",
     "",
     `- **Display Currency:** ${displayCurrency} (${prefix})`,
     `- **Tax Jurisdiction Mode:** ${taxModeLabel}`,
+    ...(hideMoney ? [`- **Privacy Mask:** Enabled (${BRIEF_HIDDEN_MONEY})`] : []),
     "",
     "## Idle Cash MMF Yield & Dry-Powder Runway",
-    `- **Idle Cash Reserve:** ${fmtWholeCurrency(runway.idleCashDisplay, prefix)} (${runway.cashPctOfPortfolio.toFixed(1)}% of book · US$${Math.round(runway.idleCashUsd).toLocaleString("en-US")} + HK$${Math.round(runway.idleCashHkd).toLocaleString("en-US")})`,
+    `- **Idle Cash Reserve:** ${reserveLine}`,
     `- **Idle Cash APY:** ${runway.annualYieldPct.toFixed(1)}% APY`,
-    `- **Annual Cash Yield:** ${fmtAnnualYield(runway.annualYieldDisplay, prefix)}`,
-    `- **Monthly Cash Yield:** ${fmtMonthlyYield(runway.monthlyYieldDisplay, prefix)} (${fmtDailyYield(runway.dailyYieldDisplay, prefix)})`,
-    `- **Dry-Powder Runway:** ${fmtRunwaySetups(runway.runwaySetups)} at ${fmtRiskPct(runway.defaultRiskPct)} risk (${runway.avgStopDistancePct}% stop · ~${fmtWholeCurrency(runway.typicalTicketDisplay, prefix)}/setup${runway.typicalTicketCapped ? ", 25% cap" : ""})`,
+    `- **Annual Cash Yield:** ${annualCashYieldText}`,
+    `- **Monthly Cash Yield:** ${monthlyCashYieldText}`,
+    `- **Dry-Powder Runway:** ${fmtRunwaySetups(runway.runwaySetups)} at ${fmtRiskPct(runway.defaultRiskPct)} risk (${runway.avgStopDistancePct}% stop · ${ticketText}${runway.typicalTicketCapped ? ", 25% cap" : ""})`,
     "",
     "## Portfolio Dividend & Combined Passive Cashflow",
-    `- **Gross Annual Dividends:** ${fmtIncomeAnnual(dividendSummary.grossAnnualDividendsDisplay, prefix)}`,
-    `- **Withholding Tax Reality:** ${
-      applyTaxReality
-        ? dividendSummary.estTaxWithheldDisplay > 0
-          ? `-${fmtCompactCurrency(dividendSummary.estTaxWithheldDisplay, prefix)} / yr (${dividendSummary.effectiveTaxRatePct.toFixed(1)}% effective WHT)`
-          : dividendSummary.grossAnnualDividendsDisplay > 0
-            ? `${prefix}0 / yr (0% HK Local)`
-            : `${prefix}0 / yr`
-        : `${prefix}0 / yr (Tax off — gross pre-tax)`
-    }`,
-    `- **Net Annual Dividends:** ${fmtIncomeAnnual(dividendSummary.netAnnualDividendsDisplay, prefix)}`,
-    `- **Combined Net Annual Passive Cashflow:** ${fmtIncomeAnnual(dividendSummary.combinedNetAnnualIncomeDisplay, prefix)}`,
-    `- **Combined Net Monthly Passive Cashflow:** ${fmtIncomeMonthly(dividendSummary.combinedNetMonthlyIncomeDisplay, prefix)}`,
+    `- **Gross Annual Dividends:** ${grossAnnualDivText}`,
+    `- **Withholding Tax Reality:** ${withholdingText}`,
+    `- **Net Annual Dividends:** ${netAnnualDivText}`,
+    `- **Combined Net Annual Passive Cashflow:** ${combinedAnnualText}`,
+    `- **Combined Net Monthly Passive Cashflow:** ${combinedMonthlyText}`,
     "",
     "## Per-Holding Dividend & Tax Jurisdiction Breakdown",
   ];
@@ -505,8 +698,11 @@ export function buildPassiveIncomeBriefMarkdown({
       const jurisdictionCell = applyTaxReality
         ? item.jurisdictionLabel
         : `${item.jurisdictionLabel} (Tax off)`;
+      const netCell = hideMoney
+        ? `${BRIEF_HIDDEN_MONEY} / yr`
+        : fmtIncomeAnnual(item.netAnnualDisplay, prefix);
       lines.push(
-        `| ${escapeMarkdownCell(item.ticker)} | ${fmtYieldPct(item.estYieldPct)} | ${escapeMarkdownCell(jurisdictionCell)} | ${fmtIncomeAnnual(item.netAnnualDisplay, prefix)} |`,
+        `| ${escapeMarkdownCell(item.ticker)} | ${fmtYieldPct(item.estYieldPct)} | ${escapeMarkdownCell(jurisdictionCell)} | ${netCell} |`,
       );
     }
   } else {
@@ -724,6 +920,9 @@ export function PortfolioIncomeCard({
   const [applyHkResidentTax, setApplyHkResidentTax] = useState<boolean>(true);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
   const [copiedBrief, setCopiedBrief] = useState<boolean>(false);
+  const [selectedMilestoneTier, setSelectedMilestoneTier] =
+    useState<IncomeMilestoneTierId>("coffee");
+  const [hideMoney, setHideMoney] = useState<boolean>(false);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
@@ -802,6 +1001,22 @@ export function PortfolioIncomeCard({
     [holdings, applyHkResidentTax],
   );
 
+  const holdingsTotalDisplay = useMemo(() => {
+    if (!holdings || holdings.length === 0) return 0;
+    let total = 0;
+    for (const holding of holdings) {
+      if (
+        holding &&
+        typeof holding.valueDisplay === "number" &&
+        Number.isFinite(holding.valueDisplay) &&
+        holding.valueDisplay > 0
+      ) {
+        total += holding.valueDisplay;
+      }
+    }
+    return round2(total);
+  }, [holdings]);
+
   const hasHShareDividend = useMemo(() => {
     if (!holdings || holdings.length === 0) return false;
     return holdings.some((holding) => {
@@ -829,6 +1044,39 @@ export function PortfolioIncomeCard({
     Boolean(holdings && holdings.length > 0) &&
     dividendSummary.grossAnnualDividendsDisplay > 0;
 
+  const milestoneTiers = INCOME_MILESTONE_TIERS[displayCurrency];
+  const activeMilestoneTier =
+    milestoneTiers.find((tier) => tier.id === selectedMilestoneTier) ??
+    milestoneTiers[0];
+
+  const monthlyPassiveDisplay = showDividendTaxStrip
+    ? dividendSummary.combinedNetMonthlyIncomeDisplay
+    : runway.monthlyYieldDisplay;
+
+  const effectiveAnnualYieldPct = showDividendTaxStrip
+    ? (() => {
+        const capitalBase = Math.max(
+          runway.totalPortfolioEquityDisplay,
+          runway.idleCashDisplay + holdingsTotalDisplay,
+        );
+        if (
+          capitalBase <= 0 ||
+          dividendSummary.combinedNetAnnualIncomeDisplay <= 0
+        ) {
+          return 0;
+        }
+        return round2(
+          (dividendSummary.combinedNetAnnualIncomeDisplay / capitalBase) * 100,
+        );
+      })()
+    : runway.annualYieldPct;
+
+  const milestoneProgress = computeIncomeMilestoneProgress(
+    monthlyPassiveDisplay,
+    activeMilestoneTier.targetMonthlyDisplay,
+    effectiveAnnualYieldPct,
+  );
+
   function handlePresetSelect(preset: CashYieldPreset) {
     setAnnualYieldPct(preset.apyPct);
     playDeskSound("tick");
@@ -844,6 +1092,16 @@ export function PortfolioIncomeCard({
     playDeskSound("tick");
   }
 
+  function handleSelectMilestoneTier(tierId: IncomeMilestoneTierId) {
+    setSelectedMilestoneTier(tierId);
+    playDeskSound("tick");
+  }
+
+  function handleTogglePrivacyMask() {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   async function handleCopyIncomeBrief() {
     const markdown = buildPassiveIncomeBriefMarkdown({
       runway,
@@ -851,6 +1109,7 @@ export function PortfolioIncomeCard({
       perHoldingBreakdown,
       applyTaxReality: applyHkResidentTax,
       displayCurrency,
+      hideMoney,
     });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
@@ -877,14 +1136,18 @@ export function PortfolioIncomeCard({
     if (!applyHkResidentTax) {
       return "Gross pre-tax";
     }
-    const grossLabel = fmtCompactCurrency(
-      dividendSummary.grossAnnualDividendsDisplay,
-      runway.displayPrefix,
-    );
-    const taxLabel = fmtCompactCurrency(
-      dividendSummary.estTaxWithheldDisplay,
-      runway.displayPrefix,
-    );
+    const grossLabel = hideMoney
+      ? MONEY_MASK
+      : fmtCompactCurrency(
+          dividendSummary.grossAnnualDividendsDisplay,
+          runway.displayPrefix,
+        );
+    const taxLabel = hideMoney
+      ? MONEY_MASK
+      : fmtCompactCurrency(
+          dividendSummary.estTaxWithheldDisplay,
+          runway.displayPrefix,
+        );
     const hasUsDividend = dividendSummary.usDividendsGrossDisplay > 0;
     if (hasUsDividend && hasHShareDividend) {
       return `Gross ${grossLabel} · -${taxLabel} (-30% US / 10% H-Share WHT)`;
@@ -896,6 +1159,46 @@ export function PortfolioIncomeCard({
       return `Gross ${grossLabel} · -${taxLabel} (Est. 10% H-Share / China WHT)`;
     }
     return `Gross ${grossLabel} · 0% HK Local`;
+  })();
+
+  const milestoneGapReadout = (() => {
+    if (milestoneProgress.isFunded) {
+      const surplusMonthly = round2(
+        Math.max(
+          0,
+          milestoneProgress.monthlyPassiveDisplay -
+            milestoneProgress.targetMonthlyDisplay,
+        ),
+      );
+      const currentMonthlyText = hideMoney
+        ? `${MONEY_MASK} / mo`
+        : fmtIncomeMonthly(
+            milestoneProgress.monthlyPassiveDisplay,
+            runway.displayPrefix,
+          );
+      if (surplusMonthly >= 1) {
+        const cushionText = hideMoney
+          ? `+${MONEY_MASK}/mo`
+          : `+${fmtCompactCurrency(surplusMonthly, runway.displayPrefix)}/mo`;
+        return `Milestone funded (${milestoneProgress.actualPct.toFixed(1)}%) — ${currentMonthlyText} covers ${activeMilestoneTier.shortLabel} with ${cushionText} cushion.`;
+      }
+      return `Milestone funded (${milestoneProgress.actualPct.toFixed(1)}%) — ${currentMonthlyText} fully covers ${activeMilestoneTier.shortLabel}.`;
+    }
+
+    const gapText = hideMoney
+      ? `${MONEY_MASK}/mo`
+      : `${fmtCompactCurrency(milestoneProgress.monthlyGapDisplay, runway.displayPrefix)}/mo`;
+    if (milestoneProgress.extraCapitalNeededDisplay !== null) {
+      const capitalText = hideMoney
+        ? MONEY_MASK
+        : fmtWholeCurrency(
+            milestoneProgress.extraCapitalNeededDisplay,
+            runway.displayPrefix,
+          );
+      const yieldKind = showDividendTaxStrip ? "blended yield" : "APY";
+      return `${gapText} to go · est. +${capitalText} extra capital at ${fmtYieldPct(effectiveAnnualYieldPct)} ${yieldKind}`;
+    }
+    return `${gapText} to go · raise APY above 0.0% to estimate extra capital needed`;
   })();
 
   return (
@@ -930,10 +1233,13 @@ export function PortfolioIncomeCard({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <div className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-1.5 font-mono text-[11px] tabular-nums">
+          <div
+            data-testid="portfolio-income-cash-badge"
+            className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-1.5 font-mono text-[11px] tabular-nums"
+          >
             <span style={{ color: "var(--al-on-surface-muted)" }}>US$ </span>
             <strong className="text-[var(--al-on-surface)]">
-              {Math.round(safeUsd).toLocaleString("en-US")}
+              {hideMoney ? MONEY_MASK : Math.round(safeUsd).toLocaleString("en-US")}
             </strong>
             <span
               className="mx-1.5"
@@ -944,9 +1250,40 @@ export function PortfolioIncomeCard({
             </span>
             <span style={{ color: "var(--al-on-surface-muted)" }}>HK$ </span>
             <strong className="text-[var(--al-on-surface)]">
-              {Math.round(safeHkd).toLocaleString("en-US")}
+              {hideMoney ? MONEY_MASK : Math.round(safeHkd).toLocaleString("en-US")}
             </strong>
           </div>
+
+          <button
+            type="button"
+            data-testid="income-privacy-toggle-btn"
+            data-active={hideMoney ? "true" : "false"}
+            aria-pressed={hideMoney}
+            onClick={handleTogglePrivacyMask}
+            title={
+              hideMoney
+                ? "Show dollar amounts across this card and exported briefs"
+                : "Hide dollar amounts across this card and exported briefs"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"
@@ -1075,11 +1412,15 @@ export function PortfolioIncomeCard({
                   : "var(--al-on-surface-muted)",
             }}
           >
-            <AnimatedNumber
-              value={runway.annualYieldDisplay}
-              durationMs={160}
-              format={(v) => fmtAnnualYield(v, runway.displayPrefix)}
-            />
+            {hideMoney ? (
+              <span>{MONEY_MASK} / yr</span>
+            ) : (
+              <AnimatedNumber
+                value={runway.annualYieldDisplay}
+                durationMs={160}
+                format={(v) => fmtAnnualYield(v, runway.displayPrefix)}
+              />
+            )}
           </div>
           <div
             data-testid="portfolio-income-kpi-monthly"
@@ -1087,15 +1428,21 @@ export function PortfolioIncomeCard({
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             <span className="font-semibold text-[var(--al-on-surface)]">
-              <AnimatedNumber
-                value={runway.monthlyYieldDisplay}
-                durationMs={160}
-                format={(v) => fmtMonthlyYield(v, runway.displayPrefix)}
-              />
+              {hideMoney ? (
+                <span>{MONEY_MASK} / mo</span>
+              ) : (
+                <AnimatedNumber
+                  value={runway.monthlyYieldDisplay}
+                  durationMs={160}
+                  format={(v) => fmtMonthlyYield(v, runway.displayPrefix)}
+                />
+              )}
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              {fmtDailyYield(runway.dailyYieldDisplay, runway.displayPrefix)}
+              {hideMoney
+                ? `${MONEY_MASK} / day`
+                : fmtDailyYield(runway.dailyYieldDisplay, runway.displayPrefix)}
             </span>
           </div>
         </div>
@@ -1107,11 +1454,15 @@ export function PortfolioIncomeCard({
             data-testid="portfolio-income-kpi-reserve"
             className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
           >
-            <AnimatedNumber
-              value={runway.idleCashDisplay}
-              durationMs={160}
-              format={(v) => fmtWholeCurrency(v, runway.displayPrefix)}
-            />
+            {hideMoney ? (
+              <span>{MONEY_MASK}</span>
+            ) : (
+              <AnimatedNumber
+                value={runway.idleCashDisplay}
+                durationMs={160}
+                format={(v) => fmtWholeCurrency(v, runway.displayPrefix)}
+              />
+            )}
           </div>
           <div
             data-testid="portfolio-income-kpi-cash-pct"
@@ -1153,12 +1504,14 @@ export function PortfolioIncomeCard({
             <strong className="text-[var(--al-on-surface)]">
               {fmtRiskPct(runway.defaultRiskPct)} risk
             </strong>{" "}
-            ({runway.avgStopDistancePct}% stop · ~
-            {fmtWholeCurrency(
-              runway.typicalTicketDisplay,
-              runway.displayPrefix,
-            )}
-            /setup{runway.typicalTicketCapped ? ", 25% cap" : ""})
+            ({runway.avgStopDistancePct}% stop ·{" "}
+            {hideMoney
+              ? `${MONEY_MASK}/setup`
+              : `~${fmtWholeCurrency(
+                  runway.typicalTicketDisplay,
+                  runway.displayPrefix,
+                )}/setup`}
+            {runway.typicalTicketCapped ? ", 25% cap" : ""})
           </div>
         </div>
       </div>
@@ -1210,11 +1563,15 @@ export function PortfolioIncomeCard({
                       : "var(--al-on-surface-muted)",
                 }}
               >
-                <AnimatedNumber
-                  value={dividendSummary.netAnnualDividendsDisplay}
-                  durationMs={160}
-                  format={(v) => fmtIncomeAnnual(v, runway.displayPrefix)}
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK} / yr</span>
+                ) : (
+                  <AnimatedNumber
+                    value={dividendSummary.netAnnualDividendsDisplay}
+                    durationMs={160}
+                    format={(v) => fmtIncomeAnnual(v, runway.displayPrefix)}
+                  />
+                )}
               </div>
               <div
                 data-testid="income-dividend-tax-caption"
@@ -1232,26 +1589,34 @@ export function PortfolioIncomeCard({
                 data-testid="income-combined-annual"
                 className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
               >
-                <AnimatedNumber
-                  value={dividendSummary.combinedNetAnnualIncomeDisplay}
-                  durationMs={160}
-                  format={(v) => fmtIncomeAnnual(v, runway.displayPrefix)}
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK} / yr</span>
+                ) : (
+                  <AnimatedNumber
+                    value={dividendSummary.combinedNetAnnualIncomeDisplay}
+                    durationMs={160}
+                    format={(v) => fmtIncomeAnnual(v, runway.displayPrefix)}
+                  />
+                )}
               </div>
               <div
                 data-testid="income-combined-annual-caption"
                 className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {fmtCompactCurrency(
-                  runway.annualYieldDisplay,
-                  runway.displayPrefix,
-                )}{" "}
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtCompactCurrency(
+                      runway.annualYieldDisplay,
+                      runway.displayPrefix,
+                    )}{" "}
                 cash +{" "}
-                {fmtCompactCurrency(
-                  dividendSummary.netAnnualDividendsDisplay,
-                  runway.displayPrefix,
-                )}{" "}
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtCompactCurrency(
+                      dividendSummary.netAnnualDividendsDisplay,
+                      runway.displayPrefix,
+                    )}{" "}
                 {applyHkResidentTax ? "net div" : "gross div"}
               </div>
             </div>
@@ -1264,11 +1629,15 @@ export function PortfolioIncomeCard({
                 className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums"
                 style={{ color: "var(--al-gold)" }}
               >
-                <AnimatedNumber
-                  value={dividendSummary.combinedNetMonthlyIncomeDisplay}
-                  durationMs={160}
-                  format={(v) => fmtIncomeMonthly(v, runway.displayPrefix)}
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK} / mo</span>
+                ) : (
+                  <AnimatedNumber
+                    value={dividendSummary.combinedNetMonthlyIncomeDisplay}
+                    durationMs={160}
+                    format={(v) => fmtIncomeMonthly(v, runway.displayPrefix)}
+                  />
+                )}
               </div>
               <div
                 data-testid="income-combined-monthly-caption"
@@ -1349,13 +1718,16 @@ export function PortfolioIncomeCard({
                               {item.ticker}
                             </div>
                             <div
+                              data-testid={`income-holding-value-${item.ticker}`}
                               className="font-mono text-[10px] tabular-nums"
                               style={{ color: "var(--al-on-surface-muted)" }}
                             >
-                              {fmtWholeCurrency(
-                                item.valueDisplay,
-                                runway.displayPrefix,
-                              )}
+                              {hideMoney
+                                ? MONEY_MASK
+                                : fmtWholeCurrency(
+                                    item.valueDisplay,
+                                    runway.displayPrefix,
+                                  )}
                             </div>
                           </div>
 
@@ -1389,24 +1761,29 @@ export function PortfolioIncomeCard({
                                     : "var(--al-on-surface-muted)",
                               }}
                             >
-                              {fmtIncomeAnnual(
-                                item.netAnnualDisplay,
-                                runway.displayPrefix,
-                              )}
+                              {hideMoney
+                                ? `${MONEY_MASK} / yr`
+                                : fmtIncomeAnnual(
+                                    item.netAnnualDisplay,
+                                    runway.displayPrefix,
+                                  )}
                             </div>
                             {applyHkResidentTax &&
                               item.taxWithheldDisplay > 0 && (
                                 <div
+                                  data-testid={`income-holding-wht-${item.ticker}`}
                                   className="font-mono text-[10px] tabular-nums"
                                   style={{
                                     color: "var(--al-on-surface-muted)",
                                   }}
                                 >
                                   -
-                                  {fmtCompactCurrency(
-                                    item.taxWithheldDisplay,
-                                    runway.displayPrefix,
-                                  )}{" "}
+                                  {hideMoney
+                                    ? MONEY_MASK
+                                    : fmtCompactCurrency(
+                                        item.taxWithheldDisplay,
+                                        runway.displayPrefix,
+                                      )}{" "}
                                   WHT
                                 </div>
                               )}
@@ -1430,6 +1807,97 @@ export function PortfolioIncomeCard({
           </p>
         </div>
       )}
+
+      {/* Monthly Passive-Income Milestone Tracker */}
+      <div
+        data-testid="income-milestone-strip"
+        aria-label="Monthly Passive Income Milestone Tracker"
+        className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5 sm:p-4 space-y-3"
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 space-y-0.5">
+            <div className="al-eyebrow">PASSIVE INCOME MILESTONE</div>
+            <h3 className="text-xs font-bold text-[var(--al-on-surface)] sm:text-sm">
+              Monthly Passive-Income Goal Ladder
+            </h3>
+          </div>
+
+          <span
+            data-testid="income-milestone-pct"
+            className={cn(
+              "inline-flex shrink-0 max-w-full items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums whitespace-nowrap",
+              milestoneProgress.isFunded
+                ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950 dark:text-emerald-300"
+                : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+            )}
+          >
+            {milestoneProgress.isFunded
+              ? "Milestone Funded"
+              : `${milestoneProgress.actualPct.toFixed(1)}% funded`}
+          </span>
+        </div>
+
+        {/* 4 Compact Milestone Tier Buttons */}
+        <div
+          role="group"
+          aria-label="Monthly passive income milestone"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {milestoneTiers.map((tier) => {
+            const isActive = tier.id === activeMilestoneTier.id;
+            return (
+              <button
+                key={tier.id}
+                type="button"
+                data-testid={`income-milestone-tier-${tier.id}`}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                onClick={() => handleSelectMilestoneTier(tier.id)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1.5 text-left text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                )}
+              >
+                {hideMoney ? `${MONEY_MASK}/mo · ${tier.shortLabel}` : tier.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Progress Bar + Concise Capital Gap Readout */}
+        <div className="min-w-0 max-w-full space-y-2">
+          <div
+            data-testid="income-milestone-bar"
+            role="progressbar"
+            aria-label={`${activeMilestoneTier.shortLabel} passive income progress`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={milestoneProgress.barPct}
+            className="h-2.5 w-full min-w-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+          >
+            <div
+              data-testid="income-milestone-bar-fill"
+              className={cn(
+                "h-full rounded-full transition-[width] duration-300 ease-out",
+                milestoneProgress.isFunded
+                  ? "bg-emerald-600 dark:bg-emerald-400"
+                  : "bg-[var(--al-gold)]",
+              )}
+              style={{ width: `${milestoneProgress.barPct}%` }}
+            />
+          </div>
+
+          <p
+            data-testid="income-milestone-gap"
+            className="min-w-0 break-words font-mono text-[11px] leading-relaxed tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {milestoneGapReadout}
+          </p>
+        </div>
+      </div>
 
       {/* Calm 1-Line Anti-FOMO Psychological Anchor */}
       <p
