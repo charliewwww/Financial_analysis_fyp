@@ -35,7 +35,6 @@ import {
   type IndexedObservabilityStage,
   type PipelineBottleneckDiagnosis,
   type PipelineSlaForecast,
-  type PipelineSlaTargetSeconds,
 } from "@/lib/observability-diagnosis";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { ErrorState } from "@/components/StateMessage";
@@ -62,6 +61,10 @@ const CANONICAL_HORIZONS = [
 ] as const;
 
 const ACTIVE_WINDOW_LABEL = "All Recorded Runs";
+const DEFAULT_SLA_TARGET_SECONDS = 60;
+const MIN_CUSTOM_SLA_SECONDS = 10;
+const MAX_CUSTOM_SLA_SECONDS = 600;
+const CUSTOM_SLA_STEP_SECONDS = 5;
 
 function escapeMarkdownCell(text: string): string {
   return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
@@ -74,7 +77,7 @@ function buildObservabilityTelemetryMarkdown(
   summary: ObservabilitySummary,
   diagnosis: PipelineBottleneckDiagnosis | null,
   slaForecast?: PipelineSlaForecast | null,
-  slaTargetSeconds?: PipelineSlaTargetSeconds,
+  slaTargetSeconds?: number,
 ): string {
   const snapshotDate = new Date().toISOString().slice(0, 10);
   const runs = summary.runs ?? 0;
@@ -185,7 +188,7 @@ function buildObservabilityTelemetryMarkdown(
   if (slaForecast) {
     const activeTarget = slaTargetSeconds ?? slaForecast.targetSeconds;
     const activePreset = PIPELINE_SLA_PRESETS.find((p) => p.seconds === activeTarget);
-    const targetText = activePreset ? activePreset.label : `${activeTarget}s`;
+    const targetText = activePreset ? activePreset.label : `${activeTarget}s Custom`;
     const statusLabel =
       slaForecast.status === "on_budget"
         ? "ON BUDGET"
@@ -683,7 +686,8 @@ export default function ObservabilityPage() {
   const [showFastStages, setShowFastStages] = useState(false);
   const [stageFilter, setStageFilter] = useState<StageFilterMode>("all");
   const [stageSort, setStageSort] = useState<StageSortMode>("order");
-  const [slaTargetSeconds, setSlaTargetSeconds] = useState<PipelineSlaTargetSeconds>(60);
+  const [slaTargetSeconds, setSlaTargetSeconds] = useState<number>(DEFAULT_SLA_TARGET_SECONDS);
+  const [customSlaDraft, setCustomSlaDraft] = useState<string | null>(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -726,7 +730,51 @@ export default function ObservabilityPage() {
   const diagnosis = diagnosePipelineBottleneck(data);
   const slaForecast = computePipelineSlaForecast(stages, slaTargetSeconds);
   const slaClampedPct = Math.min(100, Math.max(0, slaForecast.budgetUtilizationPct));
+  const isCustomSlaTarget = !PIPELINE_SLA_PRESETS.some(
+    (preset) => preset.seconds === slaTargetSeconds,
+  );
+  const customSlaInputValue = customSlaDraft ?? String(slaTargetSeconds);
+  const targetPaceBoardsPerHour =
+    slaTargetSeconds > 0 ? Math.floor(3600 / slaTargetSeconds) : 0;
   const printDateStamp = new Date().toISOString().slice(0, 10);
+
+  function handleCustomSlaChange(rawValue: string) {
+    setCustomSlaDraft(rawValue);
+    const trimmed = rawValue.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    if (parsed >= MIN_CUSTOM_SLA_SECONDS && parsed <= MAX_CUSTOM_SLA_SECONDS) {
+      const rounded = Math.round(parsed);
+      if (rounded !== slaTargetSeconds) {
+        setSlaTargetSeconds(rounded);
+        playDeskSound("tick");
+      }
+    }
+  }
+
+  function commitCustomSlaDraft() {
+    if (customSlaDraft === null) return;
+    const trimmed = customSlaDraft.trim();
+    if (!trimmed) {
+      setCustomSlaDraft(null);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setCustomSlaDraft(null);
+      return;
+    }
+    const clamped = Math.min(
+      MAX_CUSTOM_SLA_SECONDS,
+      Math.max(MIN_CUSTOM_SLA_SECONDS, Math.round(parsed)),
+    );
+    setCustomSlaDraft(null);
+    if (clamped !== slaTargetSeconds) {
+      setSlaTargetSeconds(clamped);
+      playDeskSound("tick");
+    }
+  }
 
   async function handleCopyTelemetryBrief() {
     if (isExportDisabled) return;
@@ -1339,6 +1387,7 @@ export default function ObservabilityPage() {
                   onClick={() => {
                     playDeskSound("tick");
                     setSlaTargetSeconds(preset.seconds);
+                    setCustomSlaDraft(null);
                   }}
                   className={`flex min-w-0 max-w-full cursor-pointer flex-col items-start gap-0.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
                     isActive
@@ -1355,6 +1404,79 @@ export default function ObservabilityPage() {
                 </button>
               );
             })}
+          </div>
+
+          {/* Custom SLA Target Direct Input */}
+          <div
+            data-testid="obs-sla-custom-group"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2.5 dark:bg-[#1e293b]"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+              <label
+                htmlFor="obs-sla-custom-input"
+                className="text-xs font-semibold text-[var(--al-on-surface)]"
+              >
+                Custom target (10–600s)
+              </label>
+              <div className="relative inline-flex w-28 max-w-full shrink-0 items-center">
+                <input
+                  id="obs-sla-custom-input"
+                  type="number"
+                  inputMode="numeric"
+                  min={MIN_CUSTOM_SLA_SECONDS}
+                  max={MAX_CUSTOM_SLA_SECONDS}
+                  step={CUSTOM_SLA_STEP_SECONDS}
+                  data-testid="obs-sla-custom-input"
+                  aria-label="Custom SLA latency target in seconds"
+                  value={customSlaInputValue}
+                  onChange={(event) => handleCustomSlaChange(event.target.value)}
+                  onBlur={() => commitCustomSlaDraft()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitCustomSlaDraft();
+                    } else if (event.key === "Escape") {
+                      setCustomSlaDraft(null);
+                    }
+                  }}
+                  className={`w-full rounded-lg border py-1.5 pl-2.5 pr-7 font-mono text-xs font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                    isCustomSlaTarget
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-slate-300 bg-white text-slate-900 hover:border-slate-400 focus-visible:border-[var(--al-gold)] dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-100 dark:hover:border-slate-500"
+                  }`}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-2.5 font-mono text-[11px] font-semibold"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  s
+                </span>
+              </div>
+            </div>
+
+            {isCustomSlaTarget ? (
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                <span
+                  data-testid="obs-sla-custom-active-badge"
+                  className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  Custom · {slaTargetSeconds}s
+                </span>
+                <button
+                  type="button"
+                  data-testid="obs-sla-custom-reset-btn"
+                  onClick={() => {
+                    playDeskSound("tick");
+                    setSlaTargetSeconds(DEFAULT_SLA_TARGET_SECONDS);
+                    setCustomSlaDraft(null);
+                  }}
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                >
+                  Reset {DEFAULT_SLA_TARGET_SECONDS}s
+                </button>
+              </div>
+            ) : null}
           </div>
 
           {/* SLA Budget Utilization Progress Meter */}
@@ -1433,10 +1555,10 @@ export default function ObservabilityPage() {
                   : "0 / 0 boards/hr"}
               </div>
               <div
-                className="text-[11px] leading-4"
+                className="text-[11px] leading-4 tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Estimated hourly board capacity
+                Estimated hourly board capacity · SLA target pace ~{targetPaceBoardsPerHour.toLocaleString("en-US")}/hr
               </div>
             </div>
 

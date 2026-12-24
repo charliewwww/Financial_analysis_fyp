@@ -54,6 +54,33 @@ import { DESK_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 
 type MomentumHorizon = "1d" | "1w" | "1m";
+type SectorPageSortMode = "return" | "breadth" | "alpha";
+
+const SECTOR_SORT_OPTIONS: ReadonlyArray<{
+  mode: SectorPageSortMode;
+  label: string;
+  testId: string;
+  title: string;
+}> = [
+  {
+    mode: "return",
+    label: "Return",
+    testId: "sectors-page-sort-return",
+    title: "Sort sectors by active horizon return (strongest first)",
+  },
+  {
+    mode: "breadth",
+    label: "Breadth %",
+    testId: "sectors-page-sort-breadth",
+    title: "Sort sectors by advancing breadth percentage (highest first)",
+  },
+  {
+    mode: "alpha",
+    label: "A–Z",
+    testId: "sectors-page-sort-alpha",
+    title: "Sort sectors alphabetically A–Z",
+  },
+];
 
 /**
  * Forward-compatible structural extension of `SectorRead` supporting optional
@@ -322,6 +349,36 @@ function sectorBreadthForHorizon(
     return stats1d.breadth;
   }
   return sector.breadth;
+}
+
+function sectorBreadthRatio(sector: SectorRead): number {
+  const total = sector.breadth?.total;
+  const advancers = sector.breadth?.advancers;
+  if (
+    typeof total === "number" &&
+    Number.isFinite(total) &&
+    total > 0 &&
+    typeof advancers === "number" &&
+    Number.isFinite(advancers)
+  ) {
+    return advancers / total;
+  }
+  return -1;
+}
+
+function compareSectorsByReturn(
+  a: SectorRead,
+  b: SectorRead,
+  horizon: MomentumHorizon,
+  stats1dBySector: Map<string, Sector1DStats>,
+): number {
+  const ma = sectorMomentum(a, horizon, stats1dBySector.get(a.id)).value;
+  const mb = sectorMomentum(b, horizon, stats1dBySector.get(b.id)).value;
+  if (ma == null && mb == null) return a.name.localeCompare(b.name, "en-US");
+  if (ma == null) return 1;
+  if (mb == null) return -1;
+  if (mb !== ma) return mb - ma;
+  return a.name.localeCompare(b.name, "en-US");
 }
 
 function buildSector1DStatsMap(
@@ -760,7 +817,9 @@ function computeRotationSpreadSummary(rows: SectorRotationBriefRow[]): {
   laggardRet: string;
   spread: string;
 } {
-  const pricedRows = rows.filter((r) => isFiniteNumber(r.returnValue));
+  const pricedRows = [...rows]
+    .filter((r) => isFiniteNumber(r.returnValue))
+    .sort((a, b) => (b.returnValue as number) - (a.returnValue as number));
   const leader = pricedRows[0] ?? rows[0] ?? null;
   const laggard =
     pricedRows.length >= 2
@@ -836,6 +895,8 @@ function SectorRotationLeaderboard({
   sectors,
   horizon,
   onHorizonChange,
+  sortMode,
+  onSortModeChange,
   stats1dBySector,
   isLoading1d,
   coveredBySector,
@@ -855,6 +916,8 @@ function SectorRotationLeaderboard({
   sectors: SectorRead[];
   horizon: MomentumHorizon;
   onHorizonChange: (next: MomentumHorizon) => void;
+  sortMode: SectorPageSortMode;
+  onSortModeChange: (next: SectorPageSortMode) => void;
   stats1dBySector: Map<string, Sector1DStats>;
   isLoading1d: boolean;
   coveredBySector: Map<
@@ -952,7 +1015,7 @@ function SectorRotationLeaderboard({
 
   const leaderNoteScopeKey =
     topRow && topSectorRepTicker
-      ? `${market}:${horizon}:${mySectorsOnly ? "book" : "all"}:${topRow.sector.id}:${topSectorRepTicker}`
+      ? `${market}:${horizon}:${sortMode}:${mySectorsOnly ? "book" : "all"}:${topRow.sector.id}:${topSectorRepTicker}`
       : null;
   const isLeaderNoteSaved = Boolean(
     leaderNoteScopeKey && savedLeaderNoteKey === leaderNoteScopeKey,
@@ -961,6 +1024,11 @@ function SectorRotationLeaderboard({
   const handleHorizonSelect = (next: MomentumHorizon) => {
     clearSavedLeaderNote();
     onHorizonChange(next);
+  };
+
+  const handleSortSelect = (next: SectorPageSortMode) => {
+    clearSavedLeaderNote();
+    onSortModeChange(next);
   };
 
   const handleToggleMySectors = () => {
@@ -1116,6 +1184,37 @@ function SectorRotationLeaderboard({
               );
             })}
           </div>
+
+          {sectors.length > 1 ? (
+            <div
+              data-testid="sectors-page-sort-bar"
+              role="group"
+              aria-label="Sort sectors"
+              className="al-print-hide inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 print:hidden"
+            >
+              {SECTOR_SORT_OPTIONS.map((option) => {
+                const active = sortMode === option.mode;
+                return (
+                  <button
+                    key={option.mode}
+                    type="button"
+                    data-testid={option.testId}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    title={option.title}
+                    onClick={() => handleSortSelect(option.mode)}
+                    className={
+                      active
+                        ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    }
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
 
           {ownedSectorCount > 0 ? (
             <button
@@ -2000,6 +2099,12 @@ function SectorPulseCard({
 function SectorPulse() {
   const { market } = useMarket();
   const [horizon, setHorizon] = useState<MomentumHorizon>("1w");
+  const [sortSelection, setSortSelection] = useState<{
+    market: MarketId;
+    mode: SectorPageSortMode;
+  }>({ market, mode: "return" });
+  const sortMode: SectorPageSortMode =
+    sortSelection.market === market ? sortSelection.mode : "return";
   const [mySectorsOnlyMarket, setMySectorsOnlyMarket] =
     useState<MarketId | null>(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
@@ -2128,15 +2233,22 @@ function SectorPulse() {
   const sortedSectors = useMemo(() => {
     const raw = data?.sectors ?? [];
     return [...raw].sort((a, b) => {
-      const ma = sectorMomentum(a, horizon, stats1dBySector.get(a.id)).value;
-      const mb = sectorMomentum(b, horizon, stats1dBySector.get(b.id)).value;
-      if (ma == null && mb == null) return a.name.localeCompare(b.name, "en-US");
-      if (ma == null) return 1;
-      if (mb == null) return -1;
-      if (mb !== ma) return mb - ma;
-      return a.name.localeCompare(b.name, "en-US");
+      if (sortMode === "alpha") {
+        const nameCmp = a.name.localeCompare(b.name, "en-US", {
+          sensitivity: "base",
+        });
+        if (nameCmp !== 0) return nameCmp;
+        return a.name.localeCompare(b.name, "en-US");
+      }
+      if (sortMode === "breadth") {
+        const ba = sectorBreadthRatio(a);
+        const bb = sectorBreadthRatio(b);
+        if (bb !== ba) return bb - ba;
+        return compareSectorsByReturn(a, b, horizon, stats1dBySector);
+      }
+      return compareSectorsByReturn(a, b, horizon, stats1dBySector);
     });
-  }, [data?.sectors, horizon, stats1dBySector]);
+  }, [data?.sectors, horizon, stats1dBySector, sortMode]);
 
   const coveredBySector = useMemo(() => {
     const map = new Map<
@@ -2269,6 +2381,16 @@ function SectorPulse() {
     setCopiedBrief(false);
   };
 
+  const handleSortModeChange = (next: SectorPageSortMode) => {
+    playDeskSound("tick");
+    setSortSelection({ market, mode: next });
+    if (copyBriefTimerRef.current !== null) {
+      window.clearTimeout(copyBriefTimerRef.current);
+      copyBriefTimerRef.current = null;
+    }
+    setCopiedBrief(false);
+  };
+
   const briefRows = useMemo<SectorRotationBriefRow[]>(
     () =>
       displayedSectors.map((sector, index) => {
@@ -2392,6 +2514,8 @@ function SectorPulse() {
         sectors={displayedSectors}
         horizon={horizon}
         onHorizonChange={handleHorizonChange}
+        sortMode={sortMode}
+        onSortModeChange={handleSortModeChange}
         stats1dBySector={stats1dBySector}
         isLoading1d={canFetchQuotes && isLoadingQuotes}
         coveredBySector={coveredBySector}

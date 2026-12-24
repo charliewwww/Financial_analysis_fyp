@@ -49,6 +49,10 @@ import {
 } from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import {
+  sortReportSummaries,
+  type ReportTableSortMode,
+} from "@/components/ReportTable";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -74,6 +78,20 @@ const SCOPE_OPTIONS: ReadonlyArray<{
   { key: "all", label: "All", testId: "reports-scope-all" },
   { key: "us", label: "US", testId: "reports-scope-us" },
   { key: "hk", label: "HKEX", testId: "reports-scope-hk" },
+];
+
+const ARCHIVE_SORT_OPTIONS: ReadonlyArray<{
+  mode: ReportTableSortMode;
+  label: string;
+  testId: string;
+}> = [
+  { mode: "newest", label: "Newest", testId: "reports-page-sort-newest" },
+  {
+    mode: "confidence",
+    label: "Confidence",
+    testId: "reports-page-sort-confidence",
+  },
+  { mode: "news", label: "News", testId: "reports-page-sort-news" },
 ];
 
 const STANCE_DOT_COLOR: Record<Signal, string> = {
@@ -1093,6 +1111,7 @@ export default function ReportsPage() {
   }>({ scopeKey: currentScopeKey, page: 1 });
   const [validationFilter, setValidationFilter] =
     useState<ValidationFilter>("all");
+  const [sortMode, setSortMode] = useState<ReportTableSortMode>("newest");
   const [searchQuery, setSearchQuery] = useState("");
   const [inBookOnly, setInBookOnly] = useState(false);
   const [pinnedOnly, setPinnedOnly] = useState(false);
@@ -1385,10 +1404,34 @@ export default function ReportsPage() {
     reportPersonalMetaById,
   ]);
 
+  const sortedFilteredItems = useMemo(() => {
+    if (sortMode === "newest") {
+      let alreadyChronologicalDesc = true;
+      for (let i = 1; i < filteredItems.length; i += 1) {
+        const prevMs = Date.parse(filteredItems[i - 1].created_at ?? "");
+        const currMs = Date.parse(filteredItems[i].created_at ?? "");
+        const prevScore = Number.isFinite(prevMs)
+          ? prevMs
+          : Number.NEGATIVE_INFINITY;
+        const currScore = Number.isFinite(currMs)
+          ? currMs
+          : Number.NEGATIVE_INFINITY;
+        if (prevScore < currScore) {
+          alreadyChronologicalDesc = false;
+          break;
+        }
+      }
+      if (alreadyChronologicalDesc) {
+        return filteredItems;
+      }
+    }
+    return sortReportSummaries(filteredItems, sortMode);
+  }, [filteredItems, sortMode]);
+
   const filteredCoveredTickers = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const report of filteredItems) {
+    for (const report of sortedFilteredItems) {
       const meta = reportCoverageById.get(report.id);
       for (const item of meta?.covered ?? []) {
         const sym = item.ticker.trim().toUpperCase();
@@ -1398,7 +1441,7 @@ export default function ReportsPage() {
       }
     }
     return out;
-  }, [filteredItems, reportCoverageById, cardsByTicker]);
+  }, [sortedFilteredItems, reportCoverageById, cardsByTicker]);
 
   const filterChips: ReadonlyArray<{
     key: ValidationFilter;
@@ -1469,12 +1512,26 @@ export default function ReportsPage() {
     }
   }
 
+  function clearCopiedDigestFeedback() {
+    if (copyDigestTimerRef.current !== null) {
+      window.clearTimeout(copyDigestTimerRef.current);
+      copyDigestTimerRef.current = null;
+    }
+    setCopiedDigest(false);
+  }
+
+  function handleSortChange(nextMode: ReportTableSortMode) {
+    setSortMode(nextMode);
+    clearCopiedDigestFeedback();
+    playDeskSound("tick");
+  }
+
   async function handleCopyDigest() {
-    if (filteredItems.length === 0) return;
+    if (sortedFilteredItems.length === 0) return;
     const snapshotDate = new Date().toISOString().slice(0, 10);
     const markdown = buildArchiveDigestMarkdown({
       scopeLabel: activeScopeLabel,
-      reports: filteredItems,
+      reports: sortedFilteredItems,
       coverageById: reportCoverageById,
       snapshotDate,
     });
@@ -1538,8 +1595,8 @@ export default function ReportsPage() {
             <strong className="font-semibold text-[var(--al-on-surface)]">
               Visible:
             </strong>{" "}
-            {filteredItems.length}{" "}
-            {filteredItems.length === 1 ? "report" : "reports"}
+            {sortedFilteredItems.length}{" "}
+            {sortedFilteredItems.length === 1 ? "report" : "reports"}
             {totalPages > 1 ? ` · Page ${page}/${totalPages}` : ""}
           </span>
         </div>
@@ -1723,6 +1780,40 @@ export default function ReportsPage() {
                 })}
               </div>
 
+              {data.items.length > 1 ? (
+                <div
+                  data-testid="reports-page-sort-bar"
+                  role="group"
+                  aria-label="Sort report archive"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  <span className="mr-0.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                    Sort
+                  </span>
+                  {ARCHIVE_SORT_OPTIONS.map((option) => {
+                    const active = sortMode === option.mode;
+                    return (
+                      <button
+                        key={option.mode}
+                        type="button"
+                        data-testid={option.testId}
+                        data-active={active ? "true" : "false"}
+                        aria-pressed={active}
+                        onClick={() => handleSortChange(option.mode)}
+                        className={cn(
+                          "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          active
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {inBookReportCount > 0 ||
               pinnedReportCount > 0 ||
               notedReportCount > 0 ? (
@@ -1825,11 +1916,11 @@ export default function ReportsPage() {
                 type="button"
                 data-testid="reports-copy-digest-btn"
                 onClick={handleCopyDigest}
-                disabled={filteredItems.length === 0}
+                disabled={sortedFilteredItems.length === 0}
                 title={
-                  filteredItems.length === 0
+                  sortedFilteredItems.length === 0
                     ? "No visible reports to copy"
-                    : `Copy ${filteredItems.length} visible ${filteredItems.length === 1 ? "report" : "reports"} as Markdown archive digest`
+                    : `Copy ${sortedFilteredItems.length} visible ${sortedFilteredItems.length === 1 ? "report" : "reports"} as Markdown archive digest`
                 }
                 className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                 style={
@@ -1857,11 +1948,11 @@ export default function ReportsPage() {
                 type="button"
                 data-testid="reports-print-btn"
                 onClick={handlePrintReports}
-                disabled={filteredItems.length === 0}
+                disabled={sortedFilteredItems.length === 0}
                 title={
-                  filteredItems.length === 0
+                  sortedFilteredItems.length === 0
                     ? "No visible reports to print"
-                    : `Print or save ${filteredItems.length} visible ${filteredItems.length === 1 ? "report" : "reports"} as PDF`
+                    : `Print or save ${sortedFilteredItems.length} visible ${sortedFilteredItems.length === 1 ? "report" : "reports"} as PDF`
                 }
                 className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
               >
@@ -1872,12 +1963,12 @@ export default function ReportsPage() {
           </div>
 
           {/* Report List */}
-          {filteredItems.length > 0 ? (
+          {sortedFilteredItems.length > 0 ? (
             <section
-              key={`${activeScope}:${validationFilter}:${effectiveInBookOnly}:${effectivePinnedOnly}:${effectiveNotedOnly}:${page}`}
+              key={`${activeScope}:${validationFilter}:${sortMode}:${effectiveInBookOnly}:${effectivePinnedOnly}:${effectiveNotedOnly}:${page}`}
               className="space-y-2.5"
             >
-              {filteredItems.map((report, idx) => (
+              {sortedFilteredItems.map((report, idx) => (
                 <ReportRow
                   key={report.id}
                   report={report}
@@ -1966,6 +2057,7 @@ export default function ReportsPage() {
                   setInBookOnly(false);
                   setPinnedOnly(false);
                   setNotedOnly(false);
+                  clearCopiedDigestFeedback();
                 }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
               >
