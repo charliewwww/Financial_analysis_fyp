@@ -1196,7 +1196,7 @@ describe("Cycle 140A: Final Zero-backdrop-blur Museum-Editorial Solidification &
       "utf8",
     );
     expect(appChromeSource).toContain(
-      '<header className="sticky top-0 z-40 border-b border-[var(--al-outline)] bg-white dark:bg-[#0f172a]">',
+      '<header className="sticky top-0 z-40 border-b border-[var(--al-outline)] bg-white dark:bg-[#0f172a] print:hidden">',
     );
     expect(findBackdropBlurTokens(appChromeSource)).toEqual([]);
     expect(stripTsxComments(appChromeSource)).not.toMatch(/\bal-glass\b/);

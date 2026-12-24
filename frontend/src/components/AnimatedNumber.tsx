@@ -18,14 +18,24 @@ export interface AnimatedNumberProps {
 }
 
 /**
+ * Pure cubic-out easing curve (`1 - (1 - t)^3`) with safe `[0, 1]` clamping.
+ * Returns `0` for `NaN` or values `<= 0`, and `1` for values `>= 1` (including `+Infinity`).
+ */
+export function easeOutCubic(t: number): number {
+  if (Number.isNaN(t) || t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 1 - Math.pow(1 - t, 3);
+}
+
+/**
  * Returns true when motion should snap immediately with zero rAF delay:
  * - SSR (`window` unavailable)
- * - `durationMs <= 0`
+ * - `durationMs <= 0` or non-finite
  * - `requestAnimationFrame` unavailable
  * - `matchMedia` unavailable (defensive accessibility fallback when reduced-motion cannot be verified)
  * - User has enabled `prefers-reduced-motion: reduce`
  */
-function shouldSnapImmediately(durationMs: number): boolean {
+export function shouldSnapImmediately(durationMs: number): boolean {
   if (!Number.isFinite(durationMs) || durationMs <= 0) return true;
   if (typeof window === "undefined") return true;
   if (typeof window.requestAnimationFrame !== "function") return true;
@@ -38,9 +48,9 @@ function shouldSnapImmediately(durationMs: number): boolean {
 }
 
 /**
- * Spring-like cubic-out tabular number odometer (`1 - (1 - t)^3`).
- * Snaps immediately on SSR, initial mount, `durationMs <= 0`, or when
- * `prefers-reduced-motion: reduce` matches, and cleanly cancels any active
+ * Spring-like cubic-out tabular number odometer (`easeOutCubic`).
+ * Snaps immediately on SSR, initial mount, `durationMs <= 0`, non-finite values,
+ * or when `prefers-reduced-motion: reduce` matches, and cleanly cancels any active
  * `requestAnimationFrame` on unmount or rapid target changes.
  */
 export function AnimatedNumber({
@@ -57,6 +67,11 @@ export function AnimatedNumber({
   const rafIdRef = useRef<number | null>(null);
 
   const snapNow = !Number.isFinite(value) || shouldSnapImmediately(durationMs);
+  const mustSnap = snapNow || !Number.isFinite(displayValue);
+
+  if (mustSnap && !Object.is(displayValue, value)) {
+    setDisplayValue(value);
+  }
 
   useEffect(() => {
     const cancelPending = () => {
@@ -76,7 +91,6 @@ export function AnimatedNumber({
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
       displayRef.current = value;
-      setDisplayValue(value);
       return cancelPending;
     }
 
@@ -90,7 +104,6 @@ export function AnimatedNumber({
       Math.abs(to - from) < 1e-9
     ) {
       displayRef.current = to;
-      setDisplayValue(to);
       return cancelPending;
     }
 
@@ -106,7 +119,7 @@ export function AnimatedNumber({
 
       const elapsed = Math.max(0, timestamp - startTime);
       const t = Math.min(1, elapsed / durationMs);
-      const eased = 1 - Math.pow(1 - t, 3);
+      const eased = easeOutCubic(t);
       const next = t >= 1 ? to : from + delta * eased;
 
       displayRef.current = next;
@@ -124,7 +137,7 @@ export function AnimatedNumber({
     return cancelPending;
   }, [value, durationMs, snapNow]);
 
-  const shownValue = snapNow ? value : displayValue;
+  const shownValue = mustSnap ? value : displayValue;
 
   return (
     <span
