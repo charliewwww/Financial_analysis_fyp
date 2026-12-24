@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,12 +15,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   BaselineComparisonChart,
+  buildEquityCurveMarkdown,
   CalibrationPlot,
   EquityCurveChart,
   formatChartDate,
   formatPaperEquityValue,
   OutcomeStreakRibbon,
 } from "@/components/PerformanceCharts";
+import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import { MarketProvider } from "@/lib/market-context";
 import type { PerformanceCall, PerformanceReport } from "@/lib/api";
 
@@ -1085,5 +1091,563 @@ describe("PerformancePage Opaque ActiveFilterBanner & Best-vs-Worst Compare Link
       "al-print-hide",
       "print:hidden",
     );
+  });
+});
+
+// ── 7. Track 149C: Copy Curve (.md), Hide $ Privacy Mask & Tactile Desk Audio ─
+
+describe("Track 149C: EquityCurveChart Copy Curve (.md), Hide $ Privacy Mask & Tactile Desk Audio", () => {
+  const risingPoints = [
+    { date: null, equity: 1.0 },
+    { date: "2026-12-04", equity: 1.032 },
+    { date: "2026-12-11", equity: 1.084 },
+  ];
+
+  const drawdownPoints = [
+    { date: null, equity: 1.0 },
+    { date: "2026-12-11", equity: 0.945 },
+  ];
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  // ── Pure buildEquityCurveMarkdown Helper ──────────────────────────────────
+
+  it("returns empty string from buildEquityCurveMarkdown when fewer than 2 valid finite points exist", () => {
+    expect(buildEquityCurveMarkdown([])).toBe("");
+    expect(buildEquityCurveMarkdown([{ date: null, equity: 1.0 }])).toBe("");
+    expect(
+      buildEquityCurveMarkdown([
+        { date: null, equity: 1.0 },
+        { date: "2026-12-04", equity: Number.NaN },
+        { date: "2026-12-11", equity: Number.POSITIVE_INFINITY },
+      ]),
+    ).toBe("");
+  });
+
+  it("builds multiplier-only Markdown with heading, Ending Multiplier, Cumulative Return, optional Max Drawdown, and chronological table", () => {
+    const md = buildEquityCurveMarkdown(risingPoints, { maxDrawdownPct: 2.4 });
+
+    expect(md).toContain("# MarketPulse House Paper Equity Curve");
+    expect(md).toContain("- **Ending Multiplier:** 1.084×");
+    expect(md).toContain("- **Cumulative Return:** +8.4%");
+    expect(md).toContain("- **Max Drawdown:** 2.4%");
+    expect(md).not.toContain("Paper Balance");
+    expect(md).toContain("| Date | Multiplier | Cum. Return |");
+    expect(md).toContain("| Start | 1.000× | 0.0% |");
+    expect(md).toContain("| Dec 4, 2026 | 1.032× | +3.2% |");
+    expect(md).toContain("| Dec 11, 2026 | 1.084× | +8.4% |");
+
+    // Omitting maxDrawdownPct omits the Max Drawdown bullet cleanly
+    const mdNoDd = buildEquityCurveMarkdown(risingPoints);
+    expect(mdNoDd).not.toContain("Max Drawdown");
+
+    // Negative maxDrawdownPct uses absolute magnitude
+    const mdNegDd = buildEquityCurveMarkdown(drawdownPoints, {
+      maxDrawdownPct: -5.5,
+    });
+    expect(mdNegDd).toContain("- **Max Drawdown:** 5.5%");
+    expect(mdNegDd).toContain("- **Cumulative Return:** -5.5%");
+  });
+
+  it("builds US $10k paper balance Markdown with Paper Balance summary bullet and 4-column table", () => {
+    const md = buildEquityCurveMarkdown(risingPoints, {
+      maxDrawdownPct: 2.4,
+      startingCapital: 10_000,
+      market: "us",
+    });
+
+    expect(md).toContain("# MarketPulse House Paper Equity Curve");
+    expect(md).toContain("- **Ending Multiplier:** 1.084×");
+    expect(md).toContain("- **Cumulative Return:** +8.4%");
+    expect(md).toContain("- **Max Drawdown:** 2.4%");
+    expect(md).toContain("- **Paper Balance:** $10,840 (+$840 · +8.4%)");
+    expect(md).toContain("| Date | Multiplier | Cum. Return | Paper Balance |");
+    expect(md).toContain("| Start | 1.000× | 0.0% | $10,000 |");
+    expect(md).toContain("| Dec 4, 2026 | 1.032× | +3.2% | $10,320 |");
+    expect(md).toContain("| Dec 11, 2026 | 1.084× | +8.4% | $10,840 |");
+  });
+
+  it("builds HKEX HK$100k paper balance Markdown for both positive and drawdown curves", () => {
+    const mdUp = buildEquityCurveMarkdown(risingPoints, {
+      maxDrawdownPct: 2.4,
+      startingCapital: 100_000,
+      market: "hk",
+    });
+
+    expect(mdUp).toContain("- **Paper Balance:** HK$108,400 (+HK$8,400 · +8.4%)");
+    expect(mdUp).toContain("| Start | 1.000× | 0.0% | HK$100,000 |");
+    expect(mdUp).toContain("| Dec 4, 2026 | 1.032× | +3.2% | HK$103,200 |");
+    expect(mdUp).toContain("| Dec 11, 2026 | 1.084× | +8.4% | HK$108,400 |");
+
+    const mdDown = buildEquityCurveMarkdown(drawdownPoints, {
+      maxDrawdownPct: 5.5,
+      startingCapital: 100_000,
+      market: "hk",
+    });
+
+    expect(mdDown).toContain("- **Paper Balance:** HK$94,500 (-HK$5,500 · -5.5%)");
+    expect(mdDown).toContain("| Dec 11, 2026 | 0.945× | -5.5% | HK$94,500 |");
+  });
+
+  it("masks all $ and HK$ amounts to •••• in buildEquityCurveMarkdown when hideMoney: true while preserving % returns, multipliers, and Max Drawdown", () => {
+    const usMasked = buildEquityCurveMarkdown(risingPoints, {
+      maxDrawdownPct: 2.4,
+      startingCapital: 10_000,
+      market: "us",
+      hideMoney: true,
+    });
+
+    expect(usMasked).toContain("- **Ending Multiplier:** 1.084×");
+    expect(usMasked).toContain("- **Cumulative Return:** +8.4%");
+    expect(usMasked).toContain("- **Max Drawdown:** 2.4%");
+    expect(usMasked).toContain("- **Paper Balance:** •••• (+8.4%)");
+    expect(usMasked).toContain("| Date | Multiplier | Cum. Return | Paper Balance |");
+    expect(usMasked).toContain("| Start | 1.000× | 0.0% | •••• |");
+    expect(usMasked).toContain("| Dec 4, 2026 | 1.032× | +3.2% | •••• |");
+    expect(usMasked).toContain("| Dec 11, 2026 | 1.084× | +8.4% | •••• |");
+    expect(usMasked).not.toMatch(/HK\$|\$/);
+
+    const hkMasked = buildEquityCurveMarkdown(risingPoints, {
+      maxDrawdownPct: 2.4,
+      startingCapital: 100_000,
+      market: "hk",
+      hideMoney: true,
+    });
+
+    expect(hkMasked).toContain("- **Paper Balance:** •••• (+8.4%)");
+    expect(hkMasked).toContain("| Dec 11, 2026 | 1.084× | +8.4% | •••• |");
+    expect(hkMasked).not.toMatch(/HK\$|\$/);
+  });
+
+  // ── Tactile Audio on Paper Capital Lens Toggle ────────────────────────────
+
+  it("plays playDeskSound('tick') when switching US capital presets and stays silent when clicking the already-active preset", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />);
+
+    const btnMult = screen.getByTestId("equity-capital-multiplier");
+    const btn10k = screen.getByTestId("equity-capital-10000");
+    const btn25k = screen.getByTestId("equity-capital-25000");
+
+    // Clicking already-active 1.00× is silent
+    fireEvent.click(btnMult);
+    expect(soundSpy).not.toHaveBeenCalled();
+
+    // Switching 1.00× -> $10k plays tick
+    fireEvent.click(btn10k);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+    // Clicking already-active $10k is silent
+    fireEvent.click(btn10k);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+
+    // Switching $10k -> $25k plays tick
+    fireEvent.click(btn25k);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+    // Clicking already-active $25k is silent
+    fireEvent.click(btn25k);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+
+    // Switching $25k -> 1.00× plays tick
+    fireEvent.click(btnMult);
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+    // Clicking already-active 1.00× again stays silent
+    fireEvent.click(btnMult);
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("plays playDeskSound('tick') when switching HKEX capital presets and stays silent on duplicate clicks", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="hk" />);
+
+    const btnMult = screen.getByTestId("equity-capital-multiplier");
+    const btn100k = screen.getByTestId("equity-capital-100000");
+    const btn250k = screen.getByTestId("equity-capital-250000");
+
+    fireEvent.click(btn100k);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+    fireEvent.click(btn100k);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(btn250k);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+
+    fireEvent.click(btnMult);
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+  });
+
+  // ── Conditional Hide $ Privacy Mask ───────────────────────────────────────
+
+  it("hides equity-privacy-toggle-btn in 1.00× mode and renders it print:hidden beside the capital toggle in US $10k and HK$100k modes", () => {
+    const { rerender } = render(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />,
+    );
+
+    expect(
+      screen.queryByTestId("equity-privacy-toggle-btn"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("equity-capital-10000"));
+    const capitalToggle = screen.getByTestId("equity-capital-toggle");
+    const privacyBtn = screen.getByTestId("equity-privacy-toggle-btn");
+    expect(capitalToggle.nextElementSibling).toBe(privacyBtn);
+    expect(privacyBtn).toHaveClass("print:hidden");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+
+    // Returning to 1.00× removes the button cleanly
+    fireEvent.click(screen.getByTestId("equity-capital-multiplier"));
+    expect(
+      screen.queryByTestId("equity-privacy-toggle-btn"),
+    ).not.toBeInTheDocument();
+
+    // Switching to HKEX and choosing HK$100k reveals it again
+    rerender(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="hk" />,
+    );
+    expect(
+      screen.queryByTestId("equity-privacy-toggle-btn"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("equity-capital-100000"));
+    expect(screen.getByTestId("equity-privacy-toggle-btn")).toBeInTheDocument();
+  });
+
+  it("toggles Hide $ / Show $ with brushed-gold active pill styling, aria-pressed, single icon, and playDeskSound('tick')", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />);
+    fireEvent.click(screen.getByTestId("equity-capital-10000"));
+    soundSpy.mockClear();
+
+    const privacyBtn = screen.getByTestId("equity-privacy-toggle-btn");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "true");
+    expect(privacyBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Toggle back off
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn.className).not.toContain("bg-[#fef9eb]");
+  });
+
+  it("masks equity-paper-balance, equity-floating-readout, Y-axis currency ticks, and SVG labels with ZERO $ or HK$ leaks while preserving % return and Max DD", () => {
+    const { rerender } = render(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />,
+    );
+
+    fireEvent.click(screen.getByTestId("equity-capital-10000"));
+    const svg = screen.getByRole("img");
+    expect(svg.textContent).toContain("$10.0k");
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "$10,840 (+$840 · +8.4%)",
+    );
+
+    // Activate Hide $
+    fireEvent.click(screen.getByTestId("equity-privacy-toggle-btn"));
+
+    const maskedBalance = screen.getByTestId("equity-paper-balance");
+    expect(maskedBalance).toHaveTextContent("•••• (+8.4%)");
+    expect(maskedBalance.textContent).not.toMatch(/HK\$|\$/);
+
+    // Hover an earlier point -> floating readout and live balance are both masked with % intact
+    const midHit = screen.getByTestId("equity-point-1");
+    fireEvent.mouseEnter(midHit);
+    const floating = screen.getByTestId("equity-floating-readout");
+    expect(floating).toHaveTextContent("Dec 4, 2026 · •••• (+3.2%)");
+    expect(floating.textContent).not.toMatch(/HK\$|\$/);
+    expect(maskedBalance).toHaveTextContent("•••• (+3.2%)");
+
+    // SVG Y-axis ticks fall back to 1.00× multipliers with ZERO $ leaks anywhere in SVG text or aria-labels
+    expect(screen.getByTestId("equity-y-tick-breakeven")).toHaveTextContent(
+      "1.00×",
+    );
+    expect(svg.textContent).not.toMatch(/HK\$|\$/);
+    expect(svg.getAttribute("aria-label") ?? "").not.toMatch(/HK\$|\$/);
+    expect(midHit.getAttribute("aria-label") ?? "").not.toMatch(/HK\$|\$/);
+
+    // Cumulative % return and Max DD remain 100% readable
+    expect(screen.getByText("Max DD 2.4%")).toBeInTheDocument();
+    expect(screen.getByText("+8.4%")).toBeInTheDocument();
+
+    fireEvent.mouseLeave(svg);
+
+    // Verify HKEX HK$100k privacy masking produces ZERO HK$ / $ leaks as well
+    rerender(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="hk" />,
+    );
+    fireEvent.click(screen.getByTestId("equity-capital-100000"));
+    // hideMoney state persists across preset selection so dollar amounts never flash unmasked
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "•••• (+8.4%)",
+    );
+    expect(screen.getByTestId("equity-paper-balance").textContent).not.toMatch(
+      /HK\$|\$/,
+    );
+
+    const hkSvg = screen.getByRole("img");
+    expect(hkSvg.textContent).not.toMatch(/HK\$|\$/);
+    expect(hkSvg.getAttribute("aria-label") ?? "").not.toMatch(/HK\$|\$/);
+    const hkMidHit = screen.getByTestId("equity-point-1");
+    fireEvent.mouseEnter(hkMidHit);
+    expect(screen.getByTestId("equity-floating-readout")).toHaveTextContent(
+      "Dec 4, 2026 · •••• (+3.2%)",
+    );
+    expect(
+      screen.getByTestId("equity-floating-readout").textContent,
+    ).not.toMatch(/HK\$|\$/);
+    expect(hkMidHit.getAttribute("aria-label") ?? "").not.toMatch(/HK\$|\$/);
+    expect(screen.getByText("Max DD 2.4%")).toBeInTheDocument();
+  });
+
+  it("passes hideMoney: true into copied Markdown when Hide $ is enabled (US and HKEX) with ZERO $ / HK$ leaks", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { rerender } = render(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />,
+    );
+
+    fireEvent.click(screen.getByTestId("equity-capital-10000"));
+    fireEvent.click(screen.getByTestId("equity-privacy-toggle-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("equity-copy-curve-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const usCopiedMd = String(copySpy.mock.calls[0]?.[0] ?? "");
+    expect(usCopiedMd).toBe(
+      buildEquityCurveMarkdown(risingPoints, {
+        maxDrawdownPct: 2.4,
+        startingCapital: 10_000,
+        market: "us",
+        hideMoney: true,
+      }),
+    );
+    expect(usCopiedMd).toContain("- **Paper Balance:** •••• (+8.4%)");
+    expect(usCopiedMd).toContain("| Dec 11, 2026 | 1.084× | +8.4% | •••• |");
+    expect(usCopiedMd).not.toMatch(/HK\$|\$/);
+
+    // HKEX masked copy
+    rerender(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="hk" />,
+    );
+    fireEvent.click(screen.getByTestId("equity-capital-100000"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("equity-copy-curve-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(2);
+    const hkCopiedMd = String(copySpy.mock.calls[1]?.[0] ?? "");
+    expect(hkCopiedMd).toBe(
+      buildEquityCurveMarkdown(risingPoints, {
+        maxDrawdownPct: 2.4,
+        startingCapital: 100_000,
+        market: "hk",
+        hideMoney: true,
+      }),
+    );
+    expect(hkCopiedMd).not.toMatch(/HK\$|\$/);
+  });
+
+  // ── 1-Click Copy Curve Button, Timer & Edge Cases ─────────────────────────
+
+  it("omits equity-copy-curve-btn when fewer than 2 valid points exist and renders it print:hidden when >= 2 points exist", () => {
+    const { rerender } = render(<EquityCurveChart points={[]} />);
+    expect(
+      screen.queryByTestId("equity-copy-curve-btn"),
+    ).not.toBeInTheDocument();
+
+    rerender(<EquityCurveChart points={[{ date: null, equity: 1.0 }]} />);
+    expect(
+      screen.queryByTestId("equity-copy-curve-btn"),
+    ).not.toBeInTheDocument();
+
+    rerender(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} />);
+    const copyBtn = screen.getByTestId("equity-copy-curve-btn");
+    expect(copyBtn).toBeInTheDocument();
+    expect(copyBtn).toHaveClass("print:hidden");
+    expect(copyBtn.textContent?.trim()).toBe("Copy Curve");
+    expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+  });
+
+  it("copies buildEquityCurveMarkdown, plays tick, flips to solid emerald single-SVG Copied (zero duplicate ✓), and resets after 2000ms", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />);
+
+    const copyBtn = screen.getByTestId("equity-copy-curve-btn");
+    vi.useFakeTimers();
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    expect(copySpy).toHaveBeenCalledWith(
+      buildEquityCurveMarkdown(risingPoints, {
+        maxDrawdownPct: 2.4,
+        startingCapital: null,
+        market: "us",
+        hideMoney: false,
+      }),
+    );
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // Solid emerald single-SVG Copied state with ZERO literal "✓"
+    expect(copyBtn).toHaveAttribute("data-copied", "true");
+    expect(copyBtn.textContent?.trim()).toBe("Copied");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(copyBtn.className).toContain("bg-emerald-600");
+    expect(copyBtn.className).toContain("border-emerald-600");
+    expect(copyBtn.className).toContain("text-white");
+
+    // Remains Copied just before 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(copyBtn.textContent?.trim()).toBe("Copied");
+
+    // Reverts cleanly at 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(copyBtn.textContent?.trim()).toBe("Copy Curve");
+    expect(copyBtn).toHaveAttribute("data-copied", "false");
+
+    // Copying under $25k preset reflects exact paper balance Markdown
+    fireEvent.click(screen.getByTestId("equity-capital-25000"));
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copySpy).toHaveBeenLastCalledWith(
+      buildEquityCurveMarkdown(risingPoints, {
+        maxDrawdownPct: 2.4,
+        startingCapital: 25_000,
+        market: "us",
+        hideMoney: false,
+      }),
+    );
+  });
+
+  it("cleans up the pending 2000ms copy reset timer on unmount without throwing", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { unmount } = render(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} />,
+    );
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("equity-copy-curve-btn"));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("equity-copy-curve-btn")).toHaveTextContent(
+      "Copied",
+    );
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    expect(() => {
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+    }).not.toThrow();
+  });
+
+  it("does not flip to Copied or play tick when copyTextToClipboard returns false", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValueOnce(false);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} />);
+
+    const copyBtn = screen.getByTestId("equity-copy-curve-btn");
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copyBtn.textContent?.trim()).toBe("Copy Curve");
+    expect(copyBtn).toHaveAttribute("data-copied", "false");
+    expect(soundSpy).not.toHaveBeenCalled();
+  });
+
+  // ── Strict Calm-Luxury Zero .al-glass & Zero backdrop-blur Guard ──────────
+
+  it("enforces strict zero .al-glass, zero backdrop-blur, and zero duplicate checkmarks in EquityCurveChart DOM and PerformanceCharts.tsx source", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { container } = render(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />,
+    );
+
+    fireEvent.click(screen.getByTestId("equity-capital-10000"));
+    fireEvent.click(screen.getByTestId("equity-privacy-toggle-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("equity-copy-curve-btn"));
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+    expect(screen.getByTestId("equity-copy-curve-btn").textContent).not.toContain(
+      "✓",
+    );
+
+    const source = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/PerformanceCharts.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
   });
 });

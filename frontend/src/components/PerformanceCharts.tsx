@@ -4,8 +4,12 @@ import * as React from "react";
 import Link from "next/link";
 import {
   Activity,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Eye,
+  EyeOff,
   Flame,
   Target,
   TrendingDown,
@@ -14,6 +18,8 @@ import {
 } from "lucide-react";
 
 import type { PerformanceCall } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 // ── Shared Formatting Helpers ────────────────────────────────────────────────
@@ -92,6 +98,15 @@ export interface FormattedPaperEquityValue {
   deltaLabel: string;
 }
 
+export interface EquityCurveMarkdownOptions {
+  maxDrawdownPct?: number | null;
+  startingCapital?: number | null;
+  market?: EquityPaperMarket;
+  hideMoney?: boolean;
+}
+
+const EQUITY_MONEY_MASK = "••••";
+
 const PAPER_CAPITAL_PRESETS: Record<
   EquityPaperMarket,
   readonly { amount: number; label: string; testId: string }[]
@@ -151,6 +166,98 @@ export function formatPaperEquityValue(
   };
 }
 
+/**
+ * Pure Markdown builder exporting the house paper equity curve for research
+ * notes or desk sharing. Returns `""` when fewer than 2 valid finite points
+ * exist. When `startingCapital` is provided and `hideMoney` is true, masks
+ * every currency figure to `••••` while preserving multipliers (`X.XXX×`),
+ * cumulative `%` returns, and `Max Drawdown` with zero `$` / `HK$` leaks.
+ */
+export function buildEquityCurveMarkdown(
+  points: readonly EquityCurvePoint[],
+  options: EquityCurveMarkdownOptions = {},
+): string {
+  const validPoints = points.filter(
+    (p) => typeof p.equity === "number" && Number.isFinite(p.equity),
+  );
+  if (validPoints.length < 2) {
+    return "";
+  }
+
+  const {
+    maxDrawdownPct = null,
+    startingCapital = null,
+    market = "us",
+    hideMoney = false,
+  } = options;
+
+  const activeCapital =
+    startingCapital != null &&
+    Number.isFinite(startingCapital) &&
+    startingCapital > 0
+      ? startingCapital
+      : null;
+
+  const lastPoint = validPoints[validPoints.length - 1];
+  const endingMultiplierLabel = `${lastPoint.equity.toFixed(3)}×`;
+  const endingReturnLabel = formatSignedPct((lastPoint.equity - 1) * 100, 1);
+
+  const lines: string[] = [
+    "# MarketPulse House Paper Equity Curve",
+    "",
+    `- **Ending Multiplier:** ${endingMultiplierLabel}`,
+    `- **Cumulative Return:** ${endingReturnLabel}`,
+  ];
+
+  if (typeof maxDrawdownPct === "number" && Number.isFinite(maxDrawdownPct)) {
+    lines.push(`- **Max Drawdown:** ${Math.abs(maxDrawdownPct).toFixed(1)}%`);
+  }
+
+  if (activeCapital != null) {
+    if (hideMoney) {
+      lines.push(
+        `- **Paper Balance:** ${EQUITY_MONEY_MASK} (${endingReturnLabel})`,
+      );
+    } else {
+      const endingPaper = formatPaperEquityValue(
+        lastPoint.equity,
+        activeCapital,
+        market,
+      );
+      lines.push(
+        `- **Paper Balance:** ${endingPaper.primary} (${endingPaper.deltaLabel})`,
+      );
+    }
+  }
+
+  lines.push("");
+
+  if (activeCapital != null) {
+    lines.push("| Date | Multiplier | Cum. Return | Paper Balance |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const pt of validPoints) {
+      const dateCell = formatChartDate(pt.date).replaceAll("|", "\\|");
+      const multCell = `${pt.equity.toFixed(3)}×`;
+      const retCell = formatSignedPct((pt.equity - 1) * 100, 1);
+      const balanceCell = hideMoney
+        ? EQUITY_MONEY_MASK
+        : formatPaperEquityValue(pt.equity, activeCapital, market).primary;
+      lines.push(`| ${dateCell} | ${multCell} | ${retCell} | ${balanceCell} |`);
+    }
+  } else {
+    lines.push("| Date | Multiplier | Cum. Return |");
+    lines.push("| --- | --- | --- |");
+    for (const pt of validPoints) {
+      const dateCell = formatChartDate(pt.date).replaceAll("|", "\\|");
+      const multCell = `${pt.equity.toFixed(3)}×`;
+      const retCell = formatSignedPct((pt.equity - 1) * 100, 1);
+      lines.push(`| ${dateCell} | ${multCell} | ${retCell} |`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
 function formatPaperAxisTick(
   equityMultiplier: number,
   startingCapital: number,
@@ -195,6 +302,23 @@ export function EquityCurveChart({
     market: EquityPaperMarket;
     amount: number;
   } | null>(null);
+  const [hideMoney, setHideMoney] = React.useState(false);
+  const [copiedCurve, setCopiedCurve] = React.useState(false);
+  const copyResetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const presets = PAPER_CAPITAL_PRESETS[market];
   const startingCapital =
@@ -203,6 +327,8 @@ export function EquityCurveChart({
     presets.some((preset) => preset.amount === capitalSelection.amount)
       ? capitalSelection.amount
       : null;
+
+  const isPaperMasked = startingCapital != null && hideMoney;
 
   const validPoints = React.useMemo(
     () => points.filter((p) => typeof p.equity === "number" && Number.isFinite(p.equity)),
@@ -289,7 +415,8 @@ export function EquityCurveChart({
   const activeCoord = coords[activeIdx];
   const activeDateLabel = formatChartDate(activeCoord.point.date);
   const activeCumRet = (activeCoord.point.equity - 1) * 100;
-  const activeReadout = `${activeDateLabel} · ${formatSignedPct(activeCumRet, 1)} · ${activeCoord.point.equity.toFixed(3)}×`;
+  const activeCumRetLabel = formatSignedPct(activeCumRet, 1);
+  const activeReadout = `${activeDateLabel} · ${activeCumRetLabel} · ${activeCoord.point.equity.toFixed(3)}×`;
   const activePaper =
     startingCapital != null
       ? formatPaperEquityValue(activeCoord.point.equity, startingCapital, market)
@@ -307,7 +434,8 @@ export function EquityCurveChart({
 
   const showTopLabel = Math.abs(EQ_PAD_TOP - breakevenY) >= 16;
   const showBottomLabel = Math.abs(plotBottomY - breakevenY) >= 16;
-  const yAxisFontSize = startingCapital != null && market === "hk" ? "9" : "10";
+  const yAxisFontSize =
+    startingCapital != null && !isPaperMasked && market === "hk" ? "9" : "10";
 
   const midIndex = validPoints.length >= 5 ? Math.floor(lastIndex / 2) : null;
   const xTickIndices =
@@ -324,7 +452,47 @@ export function EquityCurveChart({
     setHoveredIndex(Math.round(clamped * lastIndex));
   };
 
-  const floatingEdgePad = startingCapital != null ? 24 : 18;
+  const handleSelectMultiplier = () => {
+    if (startingCapital === null) return;
+    playDeskSound("tick");
+    setCapitalSelection(null);
+  };
+
+  const handleSelectCapitalPreset = (amount: number) => {
+    if (startingCapital === amount) return;
+    playDeskSound("tick");
+    setCapitalSelection({ market, amount });
+  };
+
+  const handleTogglePrivacyMask = () => {
+    playDeskSound("tick");
+    setHideMoney((prev) => !prev);
+  };
+
+  const handleCopyCurve = async () => {
+    const markdown = buildEquityCurveMarkdown(validPoints, {
+      maxDrawdownPct,
+      startingCapital,
+      market,
+      hideMoney,
+    });
+    if (!markdown) return;
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedCurve(true);
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      copyResetTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedCurve(false);
+      }
+    }, 2000);
+  };
+
+  const floatingEdgePad = startingCapital != null && !isPaperMasked ? 24 : 18;
   const floatingLeftPct = Math.max(
     floatingEdgePad,
     Math.min(100 - floatingEdgePad, (activeCoord.x / EQ_VIEW_W) * 100),
@@ -338,7 +506,7 @@ export function EquityCurveChart({
       data-testid="equity-curve-chart"
       data-polarity={isPositive ? "positive" : "negative"}
     >
-      {/* Compact segmented Paper Capital Lens selector */}
+      {/* Compact segmented Paper Capital Lens selector + Privacy Mask + Copy Curve */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <span
           className="text-[10px] font-bold uppercase tracking-[0.08em]"
@@ -346,75 +514,139 @@ export function EquityCurveChart({
         >
           Paper capital lens
         </span>
-        <div
-          role="group"
-          aria-label="Simulated paper capital lens"
-          data-testid="equity-capital-toggle"
-          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border p-0.5"
-          style={{
-            borderColor: "var(--al-outline)",
-            backgroundColor: "var(--al-surface)",
-          }}
-        >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+          <div
+            role="group"
+            aria-label="Simulated paper capital lens"
+            data-testid="equity-capital-toggle"
+            className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border p-0.5"
+            style={{
+              borderColor: "var(--al-outline)",
+              backgroundColor: "var(--al-surface)",
+            }}
+          >
+            <button
+              type="button"
+              data-testid="equity-capital-multiplier"
+              aria-pressed={startingCapital === null}
+              data-active={startingCapital === null}
+              onClick={handleSelectMultiplier}
+              className={cn(
+                "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                startingCapital === null
+                  ? "text-[var(--al-on-surface)]"
+                  : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+              )}
+              style={
+                startingCapital === null
+                  ? {
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
+                      boxShadow:
+                        "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                    }
+                  : undefined
+              }
+            >
+              <span>1.00</span>
+              <span>×</span>
+            </button>
+            {presets.map((preset) => {
+              const isActive = startingCapital === preset.amount;
+              return (
+                <button
+                  key={preset.amount}
+                  type="button"
+                  data-testid={preset.testId}
+                  aria-pressed={isActive}
+                  data-active={isActive}
+                  onClick={() => handleSelectCapitalPreset(preset.amount)}
+                  className={cn(
+                    "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                  )}
+                  style={
+                    isActive
+                      ? {
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
+                          boxShadow:
+                            "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                        }
+                      : undefined
+                  }
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {startingCapital != null ? (
+            <button
+              type="button"
+              data-testid="equity-privacy-toggle-btn"
+              aria-pressed={hideMoney}
+              data-hidden={hideMoney ? "true" : "false"}
+              onClick={handleTogglePrivacyMask}
+              title={
+                hideMoney
+                  ? "Show simulated paper currency balances on screen and in copied Markdown"
+                  : "Mask simulated paper currency balances with •••• on screen and in copied Markdown"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                hideMoney
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              {hideMoney ? (
+                <>
+                  <Eye className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Show $</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Hide $</span>
+                </>
+              )}
+            </button>
+          ) : null}
+
           <button
             type="button"
-            data-testid="equity-capital-multiplier"
-            aria-pressed={startingCapital === null}
-            data-active={startingCapital === null}
-            onClick={() => setCapitalSelection(null)}
-            className={cn(
-              "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-              startingCapital === null
-                ? "text-[var(--al-on-surface)]"
-                : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
-            )}
-            style={
-              startingCapital === null
-                ? {
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
-                    boxShadow:
-                      "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  }
-                : undefined
+            data-testid="equity-copy-curve-btn"
+            data-copied={copiedCurve ? "true" : "false"}
+            onClick={() => void handleCopyCurve()}
+            aria-label={
+              copiedCurve
+                ? "Copied equity curve Markdown"
+                : "Copy equity curve as Markdown"
             }
+            title="Copy Curve (.md)"
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              copiedCurve
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+            )}
           >
-            <span>1.00</span>
-            <span>×</span>
+            {copiedCurve ? (
+              <>
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copy Curve</span>
+              </>
+            )}
           </button>
-          {presets.map((preset) => {
-            const isActive = startingCapital === preset.amount;
-            return (
-              <button
-                key={preset.amount}
-                type="button"
-                data-testid={preset.testId}
-                aria-pressed={isActive}
-                data-active={isActive}
-                onClick={() =>
-                  setCapitalSelection({ market, amount: preset.amount })
-                }
-                className={cn(
-                  "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  isActive
-                    ? "text-[var(--al-on-surface)]"
-                    : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
-                )}
-                style={
-                  isActive
-                    ? {
-                        backgroundColor:
-                          "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
-                        boxShadow:
-                          "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      }
-                    : undefined
-                }
-              >
-                {preset.label}
-              </button>
-            );
-          })}
         </div>
       </div>
 
@@ -441,9 +673,9 @@ export function EquityCurveChart({
               <>
                 <span>{activeDateLabel} · </span>
                 <span data-testid="equity-paper-balance">
-                  {activePaper.primary}{" "}
+                  {isPaperMasked ? EQUITY_MONEY_MASK : activePaper.primary}{" "}
                   <span style={{ color: activeDeltaColor }}>
-                    ({activePaper.deltaLabel})
+                    ({isPaperMasked ? activeCumRetLabel : activePaper.deltaLabel})
                   </span>
                 </span>
               </>
@@ -504,9 +736,11 @@ export function EquityCurveChart({
             {activePaper != null ? (
               <>
                 <span>{activeDateLabel} · </span>
-                <span>{activePaper.primary} </span>
+                <span>
+                  {isPaperMasked ? EQUITY_MONEY_MASK : activePaper.primary}{" "}
+                </span>
                 <span style={{ color: activeDeltaColor }}>
-                  ({activePaper.deltaLabel})
+                  ({isPaperMasked ? activeCumRetLabel : activePaper.deltaLabel})
                 </span>
               </>
             ) : (
@@ -520,7 +754,9 @@ export function EquityCurveChart({
           role="img"
           aria-label={
             endingPaper != null
-              ? `House paper equity curve across ${validPoints.length} points, simulated paper balance ${endingPaper.primary} (${endingPaper.deltaLabel})`
+              ? isPaperMasked
+                ? `House paper equity curve across ${validPoints.length} points, simulated paper balance hidden (${endingReturnLabel})`
+                : `House paper equity curve across ${validPoints.length} points, simulated paper balance ${endingPaper.primary} (${endingPaper.deltaLabel})`
               : `House paper equity curve across ${validPoints.length} points, ending at ${lastPoint.equity.toFixed(3)}x (${endingReturnLabel})`
           }
           className="h-44 w-full select-none overflow-visible"
@@ -572,6 +808,7 @@ export function EquityCurveChart({
           {/* Y-axis scale labels */}
           {showTopLabel ? (
             <text
+              data-testid="equity-y-tick-top"
               x={EQ_PAD_LEFT - 7}
               y={EQ_PAD_TOP + 3.5}
               textAnchor="end"
@@ -579,12 +816,13 @@ export function EquityCurveChart({
               fontFamily="var(--font-mono)"
               fill="var(--al-on-surface-muted)"
             >
-              {startingCapital != null
+              {startingCapital != null && !isPaperMasked
                 ? formatPaperAxisTick(yMax, startingCapital, market)
                 : `${yMax.toFixed(2)}×`}
             </text>
           ) : null}
           <text
+            data-testid="equity-y-tick-breakeven"
             x={EQ_PAD_LEFT - 7}
             y={breakevenY + 3.5}
             textAnchor="end"
@@ -593,12 +831,13 @@ export function EquityCurveChart({
             fontFamily="var(--font-mono)"
             fill="var(--al-gold)"
           >
-            {startingCapital != null
+            {startingCapital != null && !isPaperMasked
               ? formatPaperAxisTick(1, startingCapital, market)
               : "1.00×"}
           </text>
           {showBottomLabel ? (
             <text
+              data-testid="equity-y-tick-bottom"
               x={EQ_PAD_LEFT - 7}
               y={plotBottomY + 3.5}
               textAnchor="end"
@@ -606,7 +845,7 @@ export function EquityCurveChart({
               fontFamily="var(--font-mono)"
               fill="var(--al-on-surface-muted)"
             >
-              {startingCapital != null
+              {startingCapital != null && !isPaperMasked
                 ? formatPaperAxisTick(yMin, startingCapital, market)
                 : `${yMin.toFixed(2)}×`}
             </text>
@@ -719,7 +958,9 @@ export function EquityCurveChart({
                 : null;
             const ptLabel =
               ptPaper != null
-                ? `${formatChartDate(coord.point.date)}: ${ptPaper.primary} (${ptPaper.deltaLabel})`
+                ? isPaperMasked
+                  ? `${formatChartDate(coord.point.date)}: ${EQUITY_MONEY_MASK} (${formatSignedPct(ptRet, 1)})`
+                  : `${formatChartDate(coord.point.date)}: ${ptPaper.primary} (${ptPaper.deltaLabel})`
                 : `${formatChartDate(coord.point.date)}: ${formatSignedPct(ptRet, 1)} (${coord.point.equity.toFixed(3)}x)`;
             return (
               <rect
