@@ -10,6 +10,8 @@
  *   and Open Full Memo link)
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -37,7 +39,14 @@ import {
   clearPinnedTickers,
   isTickerPinned,
   readPinnedTickers,
+  togglePinnedTicker,
 } from "@/lib/pinned-tickers-store";
+import {
+  PORTFOLIO_CHANGE_EVENT,
+  PORTFOLIO_STORAGE_KEY,
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import {
   TRADE_JOURNAL_STORAGE_KEY,
   addTradeJournalEntry,
@@ -3558,5 +3567,483 @@ describe("InstantThesisPulseModal P (Pin) & B (Buy Check) keyboard accelerators 
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── 12. InstantThesisPulseModal Zero-Blur Backdrop & Personal Compare vs <PEER> (Cycle 138B) ──
+
+describe("InstantThesisPulseModal zero-blur backdrop & conditional Compare vs <PEER> link", () => {
+  const MSFT_COMPARE_CARD: SignalCard = {
+    ...NVDA_CARD,
+    id: 13801,
+    ticker: "MSFT",
+    one_line: "Azure AI workloads drive durable commercial cloud acceleration.",
+    price_snapshot: [{ ticker: "MSFT", price: 432.1, currency: "USD" }],
+    technical_snapshot: [
+      {
+        ticker: "MSFT",
+        current_price: 432.1,
+        sma_20: 420.0,
+        sma_50: 408.0,
+        support_level: 410.0,
+        resistance_level: 470.0,
+      },
+    ],
+  };
+
+  const HK_SHORT_COMPARE_CARD: SignalCard = {
+    ...HK_CARD,
+    id: 13802,
+    ticker: "700.HK",
+  };
+
+  beforeEach(() => {
+    clearPortfolioState();
+    clearPinnedTickers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+    clearPinnedTickers();
+  });
+
+  it("hides pulse-compare-peer-link when user has 0 personal holdings and 0 pinned peers across US & HKEX", async () => {
+    const usView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD, NVDA_RISK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const usDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(usDrawer).queryByTestId("pulse-compare-peer-link"),
+    ).not.toBeInTheDocument();
+    usView.unmount();
+
+    const hkView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[HK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const hkDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(hkDrawer).queryByTestId("pulse-compare-peer-link"),
+    ).not.toBeInTheDocument();
+    hkView.unmount();
+  });
+
+  it("hides pulse-compare-peer-link when only self-ticker is held or pinned, including HKEX short-code self match", async () => {
+    // US self-only holding + pin
+    upsertPortfolioHolding({ ticker: "nvda", shares: 25, avgCost: 140 });
+    togglePinnedTicker("NVDA");
+
+    const usView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const usDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(usDrawer).queryByTestId("pulse-compare-peer-link"),
+    ).not.toBeInTheDocument();
+    usView.unmount();
+
+    // HKEX short-code active ticker (700.HK) vs padded holding (0700.HK) & short pin (700.hk)
+    clearPortfolioState();
+    clearPinnedTickers();
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    togglePinnedTicker("700.hk");
+
+    const hkShortView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="700.HK"
+        cards={[HK_SHORT_COMPARE_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const hkShortDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(hkShortDrawer).queryByTestId("pulse-compare-peer-link"),
+    ).not.toBeInTheDocument();
+    hkShortView.unmount();
+
+    // Padded active ticker (0700.HK) vs short-code holding (700.hk) & short-code pin (700.hk)
+    clearPortfolioState();
+    clearPinnedTickers();
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 100,
+      avgCost: 360,
+      currency: "HKD",
+    });
+    togglePinnedTicker("700.hk");
+
+    const hkPaddedView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[HK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const hkPaddedDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(hkPaddedDrawer).queryByTestId("pulse-compare-peer-link"),
+    ).not.toBeInTheDocument();
+    hkPaddedView.unmount();
+  });
+
+  it("prioritizes held portfolio peer over pinned peer, skips self-holding, normalizes HKEX short code (700.hk -> 0700.HK), and builds exact /tickers?ticker=NVDA&compare=0700.HK href", async () => {
+    upsertPortfolioHolding({ ticker: "nvda", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+    togglePinnedTicker("MSFT");
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD, NVDA_RISK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const compareLink = within(drawer).getByTestId("pulse-compare-peer-link");
+    expect(compareLink.tagName).toBe("A");
+    expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+    expect(compareLink.querySelector("svg")).toBeTruthy();
+    expect(compareLink.textContent).not.toContain("✓");
+    expect(compareLink.className).toContain("al-chip-btn");
+    expect(compareLink.className).toContain("al-print-hide");
+    expect(compareLink.className).toContain("print:hidden");
+    expect(compareLink.className).toContain("min-w-0");
+    expect(compareLink.className).toContain("max-w-full");
+    expect(compareLink.className).toContain("shrink-0");
+    expect(compareLink.className).toContain("whitespace-nowrap");
+    expect(compareLink.className).not.toContain("al-glass");
+    expect(compareLink.className).not.toContain("backdrop-blur");
+
+    // No duplicate fallback compare link when personal compare pill is active
+    expect(
+      within(drawer).queryByTestId("instant-brief-compare-peer-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back to pinned peer when no distinct positive-share holding exists, normalizing HKEX short codes (700.hk -> 0700.HK)", async () => {
+    // Seed a zero-share holding record alongside self NVDA holding, plus pinned 700.hk
+    window.localStorage.setItem(
+      PORTFOLIO_STORAGE_KEY,
+      JSON.stringify({
+        holdings: [
+          {
+            id: "pf-zero-msft",
+            ticker: "MSFT",
+            shares: 0,
+            avgCost: 410,
+            currency: "USD",
+            addedAt: "2026-06-01T00:00:00Z",
+          },
+          {
+            id: "pf-self-nvda",
+            ticker: "NVDA",
+            shares: 10,
+            avgCost: 140,
+            currency: "USD",
+            addedAt: "2026-06-01T00:00:00Z",
+          },
+        ],
+        idleCashUsd: 0,
+        idleCashHkd: 0,
+      }),
+    );
+    window.dispatchEvent(new Event(PORTFOLIO_CHANGE_EVENT));
+    togglePinnedTicker("700.hk");
+    togglePinnedTicker("NVDA");
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const compareLink = within(drawer).getByTestId("pulse-compare-peer-link");
+    expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+  });
+
+  it("reactively switches pulse-compare-peer-link from pinned peer to newly held portfolio peer and hides cleanly when cleared", async () => {
+    togglePinnedTicker("MSFT");
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs MSFT",
+    );
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=MSFT",
+    );
+
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "700.hk",
+        shares: 100,
+        avgCost: 390,
+        currency: "HKD",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(drawer).getByTestId("pulse-compare-peer-link"),
+      ).toHaveTextContent("Compare vs 0700.HK");
+    });
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+
+    act(() => {
+      clearPortfolioState();
+      clearPinnedTickers();
+    });
+
+    await waitFor(() => {
+      expect(
+        within(drawer).queryByTestId("pulse-compare-peer-link"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("updates pulse-compare-peer-link dynamically when stepping Prev/Next (-> / <-) across tickerQueue so stepping onto 0700.HK switches away from self to next distinct peer", async () => {
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+    togglePinnedTicker("MSFT");
+
+    function StatefulCompareStepper() {
+      const [activeTicker, setActiveTicker] = React.useState<string>("NVDA");
+      return (
+        <InstantThesisPulseModal
+          ticker={activeTicker}
+          cards={[NVDA_CARD, HK_CARD, MSFT_COMPARE_CARD]}
+          tickerQueue={["NVDA", "0700.HK", "MSFT"]}
+          onNavigateTicker={setActiveTicker}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    renderWithQuery(<StatefulCompareStepper />);
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+
+    // 1. NVDA -> prioritizes held 0700.HK
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs 0700.HK",
+    );
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+
+    // 2. ArrowRight -> steps onto 0700.HK -> excludes self 0700.HK and switches to pinned MSFT
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs MSFT",
+    );
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK&compare=MSFT",
+    );
+
+    // 3. ArrowRight -> steps onto MSFT -> prioritizes held 0700.HK again
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs 0700.HK",
+    );
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=MSFT&compare=0700.HK",
+    );
+
+    // 4. ArrowLeft -> steps back onto 0700.HK -> Compare vs MSFT
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs MSFT",
+    );
+  });
+
+  it("hides pulse-compare-peer-link when stepping onto the sole personal peer and restores it when stepping away", async () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+
+    function SolePeerStepper() {
+      const [activeTicker, setActiveTicker] = React.useState<string>("NVDA");
+      return (
+        <InstantThesisPulseModal
+          ticker={activeTicker}
+          cards={[NVDA_CARD, HK_CARD]}
+          tickerQueue={["NVDA", "0700.HK"]}
+          onNavigateTicker={setActiveTicker}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    renderWithQuery(<SolePeerStepper />);
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs 0700.HK",
+    );
+
+    // Step onto 0700.HK (sole holding -> self-only -> hides link)
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).queryByTestId("pulse-compare-peer-link"),
+    ).not.toBeInTheDocument();
+
+    // Step back onto NVDA -> link reappears
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("pulse-compare-peer-link")).toHaveTextContent(
+      "Compare vs 0700.HK",
+    );
+  });
+
+  it("fires playDeskSound('tick') and calls onClose() when pulse-compare-peer-link is clicked", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const onClose = vi.fn();
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+
+    try {
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={onClose}
+        />,
+      );
+
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      const compareLink = within(drawer).getByTestId("pulse-compare-peer-link");
+
+      fireEvent.click(compareLink);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces strict zero .al-glass and zero backdrop-blur across the entire rendered portal (scrim + drawer panel) and component source file with mobile-safe footer wrapping", async () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD, NVDA_RISK_CARD]}
+        tickerQueue={["NVDA", "0700.HK"]}
+        onNavigateTicker={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const portalRoot = drawer.parentElement as HTMLElement;
+    expect(portalRoot).toBeTruthy();
+
+    // Backdrop scrim uses crisp translucent dark overlay with ZERO backdrop-blur
+    const backdropBtn = within(portalRoot).getByRole("button", {
+      name: "Close instant brief backdrop",
+    });
+    expect(backdropBtn.className).toContain("bg-black/45");
+    expect(backdropBtn.className).toContain("dark:bg-black/65");
+    expect(backdropBtn.className).not.toContain("backdrop-blur");
+    expect(backdropBtn.className).not.toContain("al-glass");
+
+    // Entire rendered portal (backdrop scrim + solid drawer + footer) has zero al-glass / backdrop-blur
+    expect(portalRoot.querySelector(".al-glass")).toBeNull();
+    expect(portalRoot.outerHTML).not.toMatch(/\bal-glass\b/);
+    expect(portalRoot.outerHTML).not.toMatch(/backdrop-blur/);
+
+    // Mobile-safe flex-wrap footer row containing pulse-compare-peer-link
+    const compareLink = within(drawer).getByTestId("pulse-compare-peer-link");
+    const footerActionRow = compareLink.parentElement as HTMLElement;
+    expect(footerActionRow.className).toContain("min-w-0");
+    expect(footerActionRow.className).toContain("max-w-full");
+    expect(footerActionRow.className).toContain("flex-wrap");
+
+    // Zero .al-glass and zero backdrop-blur anywhere in InstantThesisPulseModal.tsx source
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/InstantThesisPulseModal.tsx",
+    );
+    const sourceCode = fs.readFileSync(sourcePath, "utf8");
+    expect(sourceCode).not.toMatch(/\bal-glass\b/);
+    expect(sourceCode).not.toMatch(/backdrop-blur/);
   });
 });

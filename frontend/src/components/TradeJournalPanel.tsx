@@ -10,6 +10,7 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Briefcase,
   Check,
   Compass,
   Copy,
@@ -42,6 +43,10 @@ import {
 } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
+import {
   savePersonalRiskProfile,
   usePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
@@ -51,6 +56,11 @@ import {
   shareCardFilename,
 } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  sanitizeTickerNoteText,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   buildTradeJournalCsv,
@@ -120,6 +130,8 @@ export interface JournalEdgeAutopsySummary {
   closedCount: number;
   insights: EdgeAutopsyInsight[];
   edgeGrade: "A" | "B" | "C" | "D";
+  expectancyR?: number | null;
+  winRatePct?: number | null;
 }
 
 export interface ManualTradeRawInput {
@@ -1191,7 +1203,116 @@ export function computeJournalEdgeAutopsy(
     closedCount: closed.length,
     insights: candidates.slice(0, 3).map((item) => item.insight),
     edgeGrade,
+    expectancyR: stats.expectancyR,
+    winRatePct: stats.winRatePct,
   };
+}
+
+function canonicalizeJournalTicker(raw: string): string {
+  const compact = normalizePortfolioTicker(raw).replace(/^\$/, "");
+  if (!compact) return "";
+  const hkMatch = compact.match(/^(\d{1,5})(?:\.HKG?)?$/);
+  if (hkMatch) {
+    const num = Number.parseInt(hkMatch[1], 10);
+    if (!Number.isFinite(num) || num <= 0 || num > 99999) {
+      return "";
+    }
+    const code = num > 9999 ? String(num) : String(num).padStart(4, "0");
+    return `${code}.HK`;
+  }
+  return compact;
+}
+
+function stripAutopsyDollarAmounts(text: string): string {
+  if (typeof text !== "string") return "";
+  return text
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[+-]?\s*(?:HK|US)?\$\s*\d[\d,]*(?:\.\d+)?(?:\s*[KMB])?/gi, "")
+    .replace(/(?:HK|US)?\$/gi, "")
+    .replace(/\(\s+/g, "(")
+    .replace(/\s+\)/g, ")")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Generates a concise, privacy-safe single-line coaching lesson from a
+ * `JournalEdgeAutopsySummary` for personal ticker note storage.
+ * Guarantees zero raw `$`/`HK$` dollar amounts, prioritizes `"leak"` insights
+ * first (falling back to the first insight), and caps output cleanly at
+ * `TICKER_NOTE_MAX_LENGTH` (200 chars) with `…` truncation via `sanitizeTickerNoteText`.
+ */
+export function buildJournalAutopsyNoteSummary(input: {
+  summary: JournalEdgeAutopsySummary;
+  ticker: string;
+}): string {
+  const { summary } = input;
+  const canonicalTicker = stripAutopsyDollarAmounts(
+    canonicalizeJournalTicker(input.ticker),
+  );
+  const safeClosedCount =
+    Number.isFinite(summary.closedCount) && summary.closedCount >= 0
+      ? Math.round(summary.closedCount)
+      : 0;
+
+  const segments: string[] = [];
+  if (canonicalTicker) {
+    segments.push(canonicalTicker);
+  }
+  segments.push(`Grade ${summary.edgeGrade}`);
+  segments.push(`${safeClosedCount} closed`);
+
+  if (
+    typeof summary.expectancyR === "number" &&
+    Number.isFinite(summary.expectancyR)
+  ) {
+    segments.push(`Exp ${fmtSignedR2(summary.expectancyR)}`);
+  }
+
+  if (
+    typeof summary.winRatePct === "number" &&
+    Number.isFinite(summary.winRatePct)
+  ) {
+    const clampedWinRate = Math.max(0, Math.min(100, summary.winRatePct));
+    segments.push(`${fmtPct(clampedWinRate)}% win`);
+  }
+
+  const leadInsight =
+    summary.insights.find((item) => item.kind === "leak") ??
+    summary.insights[0] ??
+    null;
+
+  if (leadInsight) {
+    const cleanTitle = stripAutopsyDollarAmounts(leadInsight.title);
+    const cleanDetail = stripAutopsyDollarAmounts(
+      leadInsight.prescription || leadInsight.metric,
+    );
+    if (cleanTitle && cleanDetail) {
+      segments.push(`${cleanTitle}: ${cleanDetail}`);
+    } else if (cleanTitle) {
+      segments.push(cleanTitle);
+    } else if (cleanDetail) {
+      segments.push(cleanDetail);
+    }
+  }
+
+  const raw = `[Journal Autopsy] ${segments.join(" · ")}`
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (raw.length <= TICKER_NOTE_MAX_LENGTH) {
+    return sanitizeTickerNoteText(raw);
+  }
+
+  const budget = Math.max(1, TICKER_NOTE_MAX_LENGTH - 1);
+  const clipped = raw
+    .slice(0, budget)
+    .replace(/[\s·—:,-]+$/u, "")
+    .trimEnd();
+  return sanitizeTickerNoteText(`${clipped}…`);
 }
 
 /**
@@ -2189,12 +2310,18 @@ function edgeGradeBadgeStyle(
 
 function JournalEdgeAutopsyCard({
   summary,
+  latestAnalyzedTicker,
 }: {
   summary: JournalEdgeAutopsySummary;
+  latestAnalyzedTicker: string | null;
 }) {
   const riskProfile = usePersonalRiskProfile();
   const [copiedAutopsy, setCopiedAutopsy] = useState(false);
+  const [savedLessonScopeKey, setSavedLessonScopeKey] = useState<string | null>(
+    null,
+  );
   const copyAutopsyTimerRef = useRef<number | null>(null);
+  const saveLessonTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -2205,11 +2332,22 @@ function JournalEdgeAutopsyCard({
         window.clearTimeout(copyAutopsyTimerRef.current);
         copyAutopsyTimerRef.current = null;
       }
+      if (saveLessonTimerRef.current !== null) {
+        window.clearTimeout(saveLessonTimerRef.current);
+        saveLessonTimerRef.current = null;
+      }
     };
   }, []);
 
   const hasLeak = summary.insights.some((insight) => insight.kind === "leak");
   const defensiveCapActive = riskProfile.defaultRiskPct <= 0.5;
+  const currentSaveLessonKey =
+    latestAnalyzedTicker != null
+      ? `${latestAnalyzedTicker}:${summary.closedCount}:${summary.edgeGrade}`
+      : null;
+  const isLessonSaved =
+    currentSaveLessonKey !== null &&
+    savedLessonScopeKey === currentSaveLessonKey;
 
   async function handleCopyAutopsy() {
     const markdown = buildJournalEdgeAutopsyMarkdown(summary);
@@ -2239,6 +2377,33 @@ function JournalEdgeAutopsyCard({
       }
       copyAutopsyTimerRef.current = null;
     }, 1800);
+  }
+
+  function handleSaveAutopsyLesson() {
+    if (!latestAnalyzedTicker || !currentSaveLessonKey) return;
+    const noteText = buildJournalAutopsyNoteSummary({
+      summary,
+      ticker: latestAnalyzedTicker,
+    });
+    if (!noteText) return;
+
+    const saved = saveTickerNote(latestAnalyzedTicker, noteText);
+    if (!saved) return;
+
+    playDeskSound("complete");
+    if (!mountedRef.current) return;
+
+    const targetKey = currentSaveLessonKey;
+    setSavedLessonScopeKey(targetKey);
+    if (saveLessonTimerRef.current !== null) {
+      window.clearTimeout(saveLessonTimerRef.current);
+    }
+    saveLessonTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedLessonScopeKey((prev) => (prev === targetKey ? null : prev));
+      }
+      saveLessonTimerRef.current = null;
+    }, 2000);
   }
 
   function handleApplyDefensiveCap() {
@@ -2301,6 +2466,42 @@ function JournalEdgeAutopsyCard({
                 <span>Apply 0.5% Defensive Cap</span>
               </button>
             )
+          ) : null}
+
+          {latestAnalyzedTicker != null ? (
+            <button
+              type="button"
+              data-testid="journal-save-autopsy-note-btn"
+              onClick={handleSaveAutopsyLesson}
+              title={`Save privacy-safe Edge Autopsy lesson to ${latestAnalyzedTicker} Private Notebook`}
+              className="al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                isLessonSaved
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {isLessonSaved ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Saved {latestAnalyzedTicker}</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save Lesson</span>
+                </>
+              )}
+            </button>
           ) : null}
 
           <button
@@ -3184,10 +3385,12 @@ function ManualTradeEntryModal({
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
+  const portfolioState = usePortfolioState();
   const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
   const [filter, setFilter] = useState<JournalFilter>("all");
+  const [inBookOnly, setInBookOnly] = useState(false);
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
   const [outcomeFilter, setOutcomeFilter] =
@@ -3330,6 +3533,57 @@ export function TradeJournalPanel() {
     [currencyScopedEntries],
   );
 
+  const latestAnalyzedTicker = useMemo((): string | null => {
+    let bestEntry: TradeJournalEntry | null = null;
+    let bestTime = Number.NEGATIVE_INFINITY;
+
+    for (const entry of currencyScopedEntries) {
+      if (entry.status !== "hit_target" && entry.status !== "stopped") continue;
+      const realizedR = computeEntryRealizedR(entry);
+      if (realizedR == null || !Number.isFinite(realizedR)) continue;
+
+      const stamp = getEntryChronoTimestamp(entry);
+      const parsedTime = stamp ? Date.parse(stamp) : Number.NaN;
+      const time = Number.isFinite(parsedTime)
+        ? parsedTime
+        : Number.NEGATIVE_INFINITY;
+
+      if (bestEntry === null || time > bestTime) {
+        bestEntry = entry;
+        bestTime = time;
+      }
+    }
+
+    if (!bestEntry) return null;
+    const normalized = canonicalizeJournalTicker(bestEntry.ticker);
+    return normalized || null;
+  }, [currencyScopedEntries]);
+
+  const heldTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const holding of portfolioState.holdings) {
+      const canonical = canonicalizeJournalTicker(holding.ticker);
+      if (canonical) {
+        set.add(canonical);
+      }
+    }
+    return set;
+  }, [portfolioState.holdings]);
+
+  const inBookJournalCount = useMemo(() => {
+    if (heldTickerSet.size === 0) return 0;
+    let count = 0;
+    for (const entry of currencyScopedEntries) {
+      const canonical = canonicalizeJournalTicker(entry.ticker);
+      if (canonical && heldTickerSet.has(canonical)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [currencyScopedEntries, heldTickerSet]);
+
+  const effectiveInBookOnly = inBookOnly && inBookJournalCount > 0;
+
   const aggregatedOpenPnl = useMemo(
     () => computeAggregatedOpenPnl(currencyScopedEntries, livePricesByTicker),
     [currencyScopedEntries, livePricesByTicker],
@@ -3465,10 +3719,19 @@ export function TradeJournalPanel() {
       currencyScopedEntries.filter(
         (entry) =>
           matchesFilter(entry, filter) &&
+          (!effectiveInBookOnly ||
+            heldTickerSet.has(canonicalizeJournalTicker(entry.ticker))) &&
           matchesOutcomeFilter(entry, outcomeFilter) &&
           matchesSearchQuery(entry, normalizedSearchQuery),
       ),
-    [currencyScopedEntries, filter, outcomeFilter, normalizedSearchQuery],
+    [
+      currencyScopedEntries,
+      filter,
+      effectiveInBookOnly,
+      heldTickerSet,
+      outcomeFilter,
+      normalizedSearchQuery,
+    ],
   );
 
   function handleExportCsv() {
@@ -3629,6 +3892,7 @@ export function TradeJournalPanel() {
     clearUndoBanner();
     setSearchQuery("");
     setOutcomeFilter("all");
+    setInBookOnly(false);
     clearTradeJournal();
   }
 
@@ -3647,6 +3911,7 @@ export function TradeJournalPanel() {
     setSearchQuery("");
     setOutcomeFilter("all");
     setFilter("all");
+    setInBookOnly(false);
   }
 
   function handleArmEntryStop(entry: TradeJournalEntry) {
@@ -3699,6 +3964,12 @@ export function TradeJournalPanel() {
       if (!matchesFilter(created, filter)) {
         setFilter("all");
       }
+      if (
+        effectiveInBookOnly &&
+        !heldTickerSet.has(canonicalizeJournalTicker(created.ticker))
+      ) {
+        setInBookOnly(false);
+      }
       if (!matchesOutcomeFilter(created, outcomeFilter)) {
         setOutcomeFilter("all");
       }
@@ -3707,7 +3978,14 @@ export function TradeJournalPanel() {
         setSearchQuery("");
       }
     },
-    [currencyFilter, filter, outcomeFilter, searchQuery],
+    [
+      currencyFilter,
+      filter,
+      effectiveInBookOnly,
+      heldTickerSet,
+      outcomeFilter,
+      searchQuery,
+    ],
   );
 
   const filterOptions: ReadonlyArray<{
@@ -4234,7 +4512,12 @@ export function TradeJournalPanel() {
       {rCurve.closedCount >= 2 ? <JournalRCurveStrip summary={rCurve} /> : null}
 
       {/* Personal Edge & Mistake Autopsy Coach */}
-      {edgeAutopsy ? <JournalEdgeAutopsyCard summary={edgeAutopsy} /> : null}
+      {edgeAutopsy ? (
+        <JournalEdgeAutopsyCard
+          summary={edgeAutopsy}
+          latestAnalyzedTicker={latestAnalyzedTicker}
+        />
+      ) : null}
 
       {/* Filter Toolbar: Status Tabs + Currency Scope Segmented Toggle */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
@@ -4262,6 +4545,34 @@ export function TradeJournalPanel() {
               </button>
             );
           })}
+          {inBookJournalCount > 0 ? (
+            <button
+              type="button"
+              data-testid="journal-filter-in-book"
+              aria-pressed={effectiveInBookOnly}
+              data-active={effectiveInBookOnly ? "true" : "false"}
+              onClick={() => {
+                playDeskSound("tick");
+                setInBookOnly(!effectiveInBookOnly);
+              }}
+              title="Filter journal to trades on stocks currently held in your Portfolio Co-Pilot"
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                effectiveInBookOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 font-semibold text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-200",
+              )}
+            >
+              <Briefcase
+                className="size-3 shrink-0"
+                style={
+                  effectiveInBookOnly ? undefined : { color: "var(--al-gold)" }
+                }
+                aria-hidden="true"
+              />
+              <span>In Book ({inBookJournalCount})</span>
+            </button>
+          ) : null}
         </div>
 
         <div
@@ -4542,7 +4853,9 @@ export function TradeJournalPanel() {
           <span className="min-w-0">
             {hasSearchOrOutcomeFilter
               ? "No trade plans match your current search or outcome filter."
-              : "No plans match this filter yet."}
+              : effectiveInBookOnly
+                ? "No In Book trade plans match this status filter yet."
+                : "No plans match this filter yet."}
           </span>
           {hasSearchOrOutcomeFilter ? (
             <button
@@ -4561,7 +4874,10 @@ export function TradeJournalPanel() {
           ) : (
             <button
               type="button"
-              onClick={() => setFilter("all")}
+              onClick={() => {
+                setFilter("all");
+                setInBookOnly(false);
+              }}
               className="font-semibold hover:underline"
               style={{ color: "var(--al-gold)" }}
             >

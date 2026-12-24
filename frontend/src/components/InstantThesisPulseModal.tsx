@@ -9,6 +9,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import {
+  ArrowLeftRight,
   Bell,
   BellRing,
   BookmarkPlus,
@@ -51,6 +52,7 @@ import {
 import {
   normalizePortfolioTicker,
   usePortfolioState,
+  type PortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
   extractPriceLevels,
@@ -550,6 +552,60 @@ export function resolveInstantBriefComparePeer(
     return sym === "0700.HK" ? "9988.HK" : "0700.HK";
   }
   return sym === "NVDA" ? "TSM" : "NVDA";
+}
+
+function canonicalizePulseCompareTicker(raw: string): string {
+  const normalized = normalizePortfolioTicker(raw);
+  if (!normalized) return "";
+  const hkNumericMatch = /^(\d{1,5})(?:\.HK)?$/.exec(normalized);
+  if (hkNumericMatch) {
+    const num = Number.parseInt(hkNumericMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return normalized;
+}
+
+function resolvePulsePersonalComparePeer(
+  normalizedTicker: string,
+  holdings: readonly PortfolioHolding[],
+  pinnedTickers: readonly string[],
+): string | null {
+  const canonicalSelf = canonicalizePulseCompareTicker(normalizedTicker);
+  if (!canonicalSelf) return null;
+
+  for (const holding of holdings) {
+    if (
+      !(
+        typeof holding.shares === "number" &&
+        Number.isFinite(holding.shares) &&
+        holding.shares > 0
+      )
+    ) {
+      continue;
+    }
+    const normalized = normalizePortfolioTicker(holding.ticker);
+    const candidate = normalized
+      ? canonicalizePulseCompareTicker(normalized)
+      : "";
+    if (candidate && candidate !== canonicalSelf) {
+      return candidate;
+    }
+  }
+
+  for (const pinned of pinnedTickers) {
+    const normalized = normalizePinnedTicker(pinned);
+    const candidate = normalized
+      ? canonicalizePulseCompareTicker(normalized)
+      : "";
+    if (candidate && candidate !== canonicalSelf) {
+      return candidate;
+    }
+  }
+
+  return null;
 }
 
 export interface NextUnreviewedTickerResult {
@@ -2319,6 +2375,16 @@ export function InstantThesisPulseModal({
     );
   }, [portfolioState.holdings, normalizedTicker]);
 
+  const comparePeerTicker = React.useMemo(
+    () =>
+      resolvePulsePersonalComparePeer(
+        normalizedTicker,
+        portfolioState.holdings,
+        pinnedTickers,
+      ),
+    [normalizedTicker, portfolioState.holdings, pinnedTickers],
+  );
+
   const allLevelAlerts = useLevelAlerts();
   const tickerAlerts = React.useMemo(
     () =>
@@ -3058,12 +3124,12 @@ export function InstantThesisPulseModal({
     <>
       {createPortal(
         <div className="fixed inset-0 z-50 flex justify-end">
-      {/* Separate backdrop button with blur so the solid drawer aside never gets backdrop-filter */}
+      {/* Separate solid translucent backdrop scrim (zero backdrop-filter / blur) */}
       <button
         type="button"
         aria-label="Close instant brief backdrop"
         onClick={handleClose}
-        className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
+        className="fixed inset-0 cursor-default bg-black/45 dark:bg-black/65"
       />
 
       <aside
@@ -4147,6 +4213,26 @@ export function InstantThesisPulseModal({
               </button>
             ) : null}
 
+            {normalizedTicker && comparePeerTicker ? (
+              <Link
+                data-testid="pulse-compare-peer-link"
+                href={`/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeerTicker)}`}
+                onClick={() => {
+                  playDeskSound("tick");
+                  handleClose();
+                }}
+                title={`Compare ${normalizedTicker} side-by-side against ${comparePeerTicker}`}
+                className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <ArrowLeftRight
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Compare vs {comparePeerTicker}</span>
+              </Link>
+            ) : null}
+
             {hasAlertableLevels || isAlertsArmed ? (
               <button
                 type="button"
@@ -4272,19 +4358,21 @@ export function InstantThesisPulseModal({
               <span>Trade Plan</span>
             </Link>
 
-            <Link
-              href={compareHref}
-              onClick={handleClose}
-              data-testid="instant-brief-compare-peer-link"
-              title={`Compare ${normalizedTicker} vs ${comparePeer}`}
-              className={cn(
-                buttonVariants({ variant: "outline", size: "sm" }),
-                "max-w-full rounded-full px-2.5 text-xs font-semibold",
-              )}
-            >
-              <Scale className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">Compare vs {comparePeer}</span>
-            </Link>
+            {!comparePeerTicker ? (
+              <Link
+                href={compareHref}
+                onClick={handleClose}
+                data-testid="instant-brief-compare-peer-link"
+                title={`Compare ${normalizedTicker} vs ${comparePeer}`}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "sm" }),
+                  "max-w-full rounded-full px-2.5 text-xs font-semibold",
+                )}
+              >
+                <Scale className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">Compare vs {comparePeer}</span>
+              </Link>
+            ) : null}
 
             <Link
               href={dossierHref}

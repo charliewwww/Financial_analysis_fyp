@@ -36,6 +36,7 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import {
+  buildJournalAutopsyNoteSummary,
   buildJournalCumulativeRSeries,
   buildJournalEdgeAutopsyMarkdown,
   buildTradeJournalBriefMarkdown,
@@ -56,10 +57,19 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
   readPersonalRiskProfile,
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  clearTickerNotes,
+  getTickerNote,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   buildTradeJournalCsv,
@@ -7102,5 +7112,736 @@ describe("Cycle 124B: 1-Click Hide $ Privacy Mask & Masked Markdown Brief", () =
         value: originalClipboard,
       });
     }
+  });
+});
+
+// ── Cycle 138C: Journal Autopsy Save Lesson & Portfolio In-Book Filter ──────
+
+describe("Cycle 138C: Journal Autopsy Save Lesson & Portfolio In-Book Filter", () => {
+  beforeEach(() => {
+    clearTickerNotes();
+    clearPortfolioState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearTickerNotes();
+    clearPortfolioState();
+  });
+
+  function seedC138CClosedLeakEntries(options?: { latestHkex?: boolean }) {
+    const latestHkex = options?.latestHkex === true;
+    addTradeJournalEntry({
+      id: "c138c-hk-win",
+      createdAt: latestHkex ? "2026-12-22T09:00:00Z" : "2026-12-18T09:00:00Z",
+      ticker: latestHkex ? "700.hk" : "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 520,
+      stopPrice: 510,
+      targetPrice: 545,
+      plannedRr: 2.5,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 52000,
+      riskAmount: 1000,
+      riskPct: 1.0,
+      note: "HKEX disciplined breakout",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "c138c-us-stop",
+      createdAt: latestHkex ? "2026-12-18T09:00:00Z" : "2026-12-22T09:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 8000,
+      riskAmount: 400,
+      riskPct: 2.0,
+      note: "Oversized US entry",
+      status: "stopped",
+    });
+  }
+
+  it("buildJournalAutopsyNoteSummary prioritizes leak insights first, includes Grade, closed count, Exp +X.XXR & Win Rate %, and falls back cleanly when no leaks or optional stats exist", () => {
+    const leakSecondSummary: JournalEdgeAutopsySummary = {
+      closedCount: 5,
+      edgeGrade: "B",
+      expectancyR: 0.75,
+      winRatePct: 60,
+      insights: [
+        {
+          id: "market-edge",
+          kind: "strength",
+          title: "HKEX Edge",
+          metric: "HKEX +2.5R (100%) vs US +0.5R (50%)",
+          prescription:
+            "Press HKEX setups as primary edge while refining US entries.",
+        },
+        {
+          id: "risk-sizing",
+          kind: "leak",
+          title: "Oversized Risk Leak",
+          metric: ">1.5% risk -1.0R vs ≤1.0% +2.5R",
+          prescription: "Cap per-trade risk at 1.0%.",
+        },
+      ],
+    };
+
+    const withLeak = buildJournalAutopsyNoteSummary({
+      summary: leakSecondSummary,
+      ticker: "700.hk",
+    });
+    expect(withLeak.startsWith("[Journal Autopsy]")).toBe(true);
+    expect(withLeak).toContain("0700.HK");
+    expect(withLeak).toContain("Grade B");
+    expect(withLeak).toContain("5 closed");
+    expect(withLeak).toContain("Exp +0.75R");
+    expect(withLeak).toContain("60% win");
+    expect(withLeak).toContain("Oversized Risk Leak");
+    expect(withLeak).toContain("Cap per-trade risk at 1.0%.");
+    expect(withLeak).not.toContain("HKEX Edge");
+    expect(withLeak).not.toContain("$");
+    expect(withLeak).not.toContain("HK$");
+    expect(withLeak.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // Zero leaks + omitted expectancyR / winRatePct falls back to first insight cleanly
+    const strengthOnlySummary: JournalEdgeAutopsySummary = {
+      closedCount: 4,
+      edgeGrade: "A",
+      insights: [
+        {
+          id: "asymmetry-discipline",
+          kind: "strength",
+          title: "Strong Asymmetric Edge",
+          metric: "Exp +1.5R · 100% stops defined",
+          prescription: "Stay selective for ≥2.0:1 setups.",
+        },
+      ],
+    };
+
+    const withoutLeak = buildJournalAutopsyNoteSummary({
+      summary: strengthOnlySummary,
+      ticker: "nvda",
+    });
+    expect(withoutLeak.startsWith("[Journal Autopsy]")).toBe(true);
+    expect(withoutLeak).toContain("NVDA");
+    expect(withoutLeak).toContain("Grade A");
+    expect(withoutLeak).toContain("4 closed");
+    expect(withoutLeak).toContain("Strong Asymmetric Edge");
+    expect(withoutLeak).toContain("Stay selective for ≥2.0:1 setups.");
+    expect(withoutLeak).not.toContain("Exp ");
+    expect(withoutLeak).not.toContain("% win");
+    expect(withoutLeak).not.toContain("NaN");
+  });
+
+  it("buildJournalAutopsyNoteSummary strips all raw $ and HK$ dollar amounts and enforces strict <= 200 char single-line ellipsis cap", () => {
+    const noisyLongSummary: JournalEdgeAutopsySummary = {
+      closedCount: 12,
+      edgeGrade: "D",
+      expectancyR: -0.45,
+      winRatePct: 33.3,
+      insights: [
+        {
+          id: "risk-sizing",
+          kind: "leak",
+          title: "Oversized $10,000 / HK$52,000 Risk Leak",
+          metric: "Lost -$1,250.50 and +HK$8,400.00",
+          prescription:
+            "Cut raw $5,000 US tickets and HK$100,000 HKEX board lots\nimmediately across every single breakout trade until your weekly rolling expectancy recovers firmly above positive territory for at least ten consecutive disciplined executions.",
+        },
+      ],
+    };
+
+    const result = buildJournalAutopsyNoteSummary({
+      summary: noisyLongSummary,
+      ticker: "$NVDA",
+    });
+
+    expect(result.startsWith("[Journal Autopsy]")).toBe(true);
+    expect(result).toContain("NVDA");
+    expect(result).toContain("Grade D");
+    expect(result).toContain("12 closed");
+    expect(result).toContain("Exp -0.45R");
+    expect(result).toContain("33.3% win");
+    expect(result).not.toContain("$");
+    expect(result).not.toContain("HK$");
+    expect(result).not.toContain("10,000");
+    expect(result).not.toContain("52,000");
+    expect(result).not.toContain("5,000");
+    expect(result).not.toContain("100,000");
+    expect(result).not.toMatch(/[\r\n]/);
+    expect(result.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(result.endsWith("…")).toBe(true);
+  });
+
+  it("journal-save-autopsy-note-btn saves privacy-safe lesson to US latestAnalyzedTicker, plays complete sound, flips to single-SVG emerald Saved NVDA (no literal ✓), and reverts after 2000ms", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    vi.useFakeTimers();
+
+    try {
+      seedC138CClosedLeakEntries({ latestHkex: false });
+      render(<TradeJournalPanel />);
+
+      const saveBtn = screen.getByTestId("journal-save-autopsy-note-btn");
+      expect(saveBtn).toHaveTextContent("Save Lesson");
+      expect(saveBtn.className).toContain("al-print-hide");
+      expect(saveBtn.className).toContain("print:hidden");
+      expect(saveBtn.className).not.toContain("al-glass");
+      expect(saveBtn.className).not.toContain("backdrop-blur");
+
+      const expectedSummary = computeJournalEdgeAutopsy(readTradeJournal());
+      expect(expectedSummary).not.toBeNull();
+      const expectedNote = buildJournalAutopsyNoteSummary({
+        summary: expectedSummary!,
+        ticker: "NVDA",
+      });
+
+      fireEvent.click(saveBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      const saved = getTickerNote("NVDA");
+      expect(saved).not.toBeNull();
+      expect(saved?.ticker).toBe("NVDA");
+      expect(saved?.note).toBe(expectedNote);
+      expect(saved?.note).toContain("[Journal Autopsy]");
+      expect(saved?.note).toContain("Grade B");
+      expect(saved?.note).toContain("2 closed");
+      expect(saved?.note).toContain("Exp +0.75R");
+      expect(saved?.note).toContain("50% win");
+      expect(saved?.note).not.toContain("$");
+      expect(saved?.note).not.toContain("HK$");
+      expect(saved?.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+      // Emerald confirmation with single Lucide <Check /> SVG and ZERO literal ✓
+      expect(saveBtn).toHaveTextContent("Saved NVDA");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Still active at 1999ms, reverts cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(saveBtn).toHaveTextContent("Saved NVDA");
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(saveBtn).toHaveTextContent("Save Lesson");
+      expect(saveBtn.style.backgroundColor).toBe("");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("journal-save-autopsy-note-btn targets canonical HKEX .HK latestAnalyzedTicker (ignoring newer open trades) and auto-resets via scoped key when analyzed summary changes", () => {
+    vi.useFakeTimers();
+
+    seedC138CClosedLeakEntries({ latestHkex: true });
+    // Newer OPEN trade must NOT override latestAnalyzedTicker (which tracks closed trades only)
+    addTradeJournalEntry({
+      id: "c138c-newer-open",
+      createdAt: "2026-12-23T12:00:00Z",
+      ticker: "AAPL",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 220,
+      stopPrice: 210,
+      targetPrice: 240,
+      plannedRr: 2.0,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 4400,
+      riskAmount: 200,
+      riskPct: 1.0,
+      note: "Open trade should not hijack closed latestAnalyzedTicker",
+      status: "open",
+    });
+
+    render(<TradeJournalPanel />);
+
+    const saveBtn = screen.getByTestId("journal-save-autopsy-note-btn");
+    fireEvent.click(saveBtn);
+
+    expect(saveBtn).toHaveTextContent("Saved 0700.HK");
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    const savedHk = getTickerNote("0700.HK");
+    expect(savedHk).not.toBeNull();
+    expect(savedHk?.ticker).toBe("0700.HK");
+    expect(savedHk?.note).toContain("[Journal Autopsy]");
+    expect(savedHk?.note).toContain("0700.HK");
+    expect(savedHk?.note).not.toContain("HK$");
+    expect(savedHk?.note).not.toContain("$");
+    expect(getTickerNote("AAPL")).toBeNull();
+
+    // Adding a newer closed trade changes the scoped key (ticker:closedCount:edgeGrade) -> auto-resets immediately
+    act(() => {
+      addTradeJournalEntry({
+        id: "c138c-new-closed-msft",
+        createdAt: "2026-12-24T01:00:00Z",
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 400,
+        stopPrice: 390,
+        targetPrice: 430,
+        plannedRr: 3.0,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 4000,
+        riskAmount: 100,
+        riskPct: 0.8,
+        note: "Clean MSFT closed win",
+        status: "hit_target",
+      });
+    });
+
+    expect(screen.getByTestId("journal-save-autopsy-note-btn")).toHaveTextContent(
+      "Save Lesson",
+    );
+  });
+
+  it("journal-save-autopsy-note-btn clears its pending 2000ms timeout cleanly on unmount", () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    try {
+      seedC138CClosedLeakEntries({ latestHkex: false });
+      const { unmount } = render(<TradeJournalPanel />);
+
+      fireEvent.click(screen.getByTestId("journal-save-autopsy-note-btn"));
+      expect(
+        screen.getByTestId("journal-save-autopsy-note-btn"),
+      ).toHaveTextContent("Saved NVDA");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      expect(() => {
+        act(() => {
+          vi.advanceTimersByTime(3000);
+        });
+      }).not.toThrow();
+    } finally {
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("journal-filter-in-book hides when 0 held journal matches exist and appears with exact count for US + HKEX short-code normalized holdings (700.hk -> 0700.HK)", async () => {
+    addTradeJournalEntry({
+      id: "c138c-book-nvda",
+      createdAt: "2026-12-20T09:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      plannedRr: 2.0,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1.0,
+      note: "NVDA journal setup",
+      status: "open",
+    });
+    addTradeJournalEntry({
+      id: "c138c-book-hk",
+      createdAt: "2026-12-20T09:05:00Z",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 490,
+      targetPrice: 525,
+      plannedRr: 2.5,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 50000,
+      riskAmount: 1000,
+      riskPct: 1.0,
+      note: "Tencent HKEX setup",
+      status: "hit_target",
+    });
+    addTradeJournalEntry({
+      id: "c138c-book-tsla",
+      createdAt: "2026-12-20T09:10:00Z",
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 260,
+      stopPrice: 250,
+      targetPrice: 280,
+      plannedRr: 2.0,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 5200,
+      riskAmount: 200,
+      riskPct: 1.0,
+      note: "Unheld TSLA plan",
+      status: "planned",
+    });
+
+    render(<TradeJournalPanel />);
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalled();
+    });
+
+    // 0 holdings -> hidden
+    expect(
+      screen.queryByTestId("journal-filter-in-book"),
+    ).not.toBeInTheDocument();
+
+    // Unrelated holding -> still 0 matches -> hidden
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 420,
+        currency: "USD",
+      });
+    });
+    expect(
+      screen.queryByTestId("journal-filter-in-book"),
+    ).not.toBeInTheDocument();
+
+    // Add US + short-code HKEX holding ("700.hk" -> canonical "0700.HK")
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "nvda",
+        shares: 15,
+        avgCost: 195,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "700.hk",
+        shares: 200,
+        avgCost: 480,
+        currency: "HKD",
+      });
+    });
+
+    const inBookBtn = screen.getByTestId("journal-filter-in-book");
+    expect(inBookBtn).toHaveTextContent("In Book (2)");
+    expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+    expect(inBookBtn).toHaveAttribute("data-active", "false");
+    expect(inBookBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(inBookBtn.className).toContain("bg-slate-50");
+  });
+
+  it("journal-filter-in-book toggles brushed-gold active pill, plays tick sound, filters journal rows, and composes cleanly with status filter tabs", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 190,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "700.hk",
+        shares: 100,
+        avgCost: 500,
+        currency: "HKD",
+      });
+
+      addTradeJournalEntry({
+        id: "c138c-comp-nvda-open",
+        createdAt: "2026-12-21T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1.0,
+        note: "Held open NVDA",
+        status: "open",
+      });
+      addTradeJournalEntry({
+        id: "c138c-comp-hk-closed",
+        createdAt: "2026-12-21T08:05:00Z",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 510,
+        stopPrice: 495,
+        targetPrice: 540,
+        plannedRr: 2.0,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 51000,
+        riskAmount: 1500,
+        riskPct: 1.0,
+        note: "Held closed 0700.HK",
+        status: "hit_target",
+      });
+      addTradeJournalEntry({
+        id: "c138c-comp-tsla-open",
+        createdAt: "2026-12-21T08:10:00Z",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 250,
+        stopPrice: 240,
+        targetPrice: 270,
+        plannedRr: 2.0,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 200,
+        riskPct: 1.0,
+        note: "Unheld open TSLA",
+        status: "open",
+      });
+      addTradeJournalEntry({
+        id: "c138c-comp-meta-closed",
+        createdAt: "2026-12-21T08:15:00Z",
+        ticker: "META",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 600,
+        stopPrice: 580,
+        targetPrice: 640,
+        plannedRr: 2.0,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 6000,
+        riskAmount: 200,
+        riskPct: 1.0,
+        note: "Unheld closed META",
+        status: "hit_target",
+      });
+
+      render(<TradeJournalPanel />);
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalled();
+      });
+
+      const inBookBtn = screen.getByTestId("journal-filter-in-book");
+      expect(inBookBtn).toHaveTextContent("In Book (2)");
+
+      // Activate In Book filter
+      fireEvent.click(inBookBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookBtn).toHaveAttribute("aria-pressed", "true");
+      expect(inBookBtn).toHaveAttribute("data-active", "true");
+      expect(inBookBtn.className).toContain("border-[var(--al-gold)]");
+      expect(inBookBtn.className).toContain("bg-[#fef9eb]");
+      expect(inBookBtn.className).toContain("text-[#7c5a00]");
+      expect(inBookBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(inBookBtn.className).toContain("dark:text-[#f5d57a]");
+
+      expect(
+        screen.getByTestId("journal-row-c138c-comp-nvda-open"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("journal-row-c138c-comp-hk-closed"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-c138c-comp-tsla-open"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-c138c-comp-meta-closed"),
+      ).not.toBeInTheDocument();
+
+      // Compose with Closed status tab -> ONLY 0700.HK remains
+      fireEvent.click(screen.getByTestId("journal-filter-closed"));
+      expect(
+        screen.getByTestId("journal-row-c138c-comp-hk-closed"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-c138c-comp-nvda-open"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-c138c-comp-meta-closed"),
+      ).not.toBeInTheDocument();
+
+      // Compose with Active (Planned/Open) status tab -> ONLY NVDA remains
+      fireEvent.click(screen.getByTestId("journal-filter-active"));
+      expect(
+        screen.getByTestId("journal-row-c138c-comp-nvda-open"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-c138c-comp-hk-closed"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-c138c-comp-tsla-open"),
+      ).not.toBeInTheDocument();
+
+      // Toggle In Book off -> both Active entries (NVDA + TSLA) reappear
+      soundSpy.mockClear();
+      fireEvent.click(inBookBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(inBookBtn).toHaveAttribute("data-active", "false");
+      expect(
+        screen.getByTestId("journal-row-c138c-comp-nvda-open"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("journal-row-c138c-comp-tsla-open"),
+      ).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("journal-filter-in-book auto-clears cleanly when portfolio holdings are removed (zero stale empty filter state)", async () => {
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 100,
+      avgCost: 500,
+      currency: "HKD",
+    });
+
+    addTradeJournalEntry({
+      id: "c138c-auto-hk",
+      createdAt: "2026-12-21T08:00:00Z",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 510,
+      stopPrice: 495,
+      targetPrice: 540,
+      plannedRr: 2.0,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 51000,
+      riskAmount: 1500,
+      riskPct: 1.0,
+      note: "Held 0700.HK",
+      status: "open",
+    });
+    addTradeJournalEntry({
+      id: "c138c-auto-tsla",
+      createdAt: "2026-12-21T08:05:00Z",
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 250,
+      stopPrice: 240,
+      targetPrice: 270,
+      plannedRr: 2.0,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 200,
+      riskPct: 1.0,
+      note: "Unheld TSLA",
+      status: "open",
+    });
+
+    render(<TradeJournalPanel />);
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByTestId("journal-filter-in-book"));
+    expect(screen.getByTestId("journal-row-c138c-auto-hk")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-row-c138c-auto-tsla"),
+    ).not.toBeInTheDocument();
+
+    // Clearing portfolio holdings auto-clears effectiveInBookOnly so all rows restore immediately
+    act(() => {
+      clearPortfolioState();
+    });
+
+    expect(
+      screen.queryByTestId("journal-filter-in-book"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("journal-row-c138c-auto-hk")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("journal-row-c138c-auto-tsla"),
+    ).toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, print:hidden, whitespace-nowrap, and mobile-safe flex-wrap across Cycle 138C controls", () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 195,
+      currency: "USD",
+    });
+    seedC138CClosedLeakEntries({ latestHkex: false });
+
+    const { container } = render(<TradeJournalPanel />);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    const saveBtn = screen.getByTestId("journal-save-autopsy-note-btn");
+    expect(saveBtn.className).toContain("al-print-hide");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("whitespace-nowrap");
+    expect(saveBtn.className).toContain("max-w-full");
+    expect(saveBtn.className).not.toContain("al-glass");
+    expect(saveBtn.className).not.toContain("backdrop-blur");
+    expect(saveBtn.parentElement?.className).toContain("min-w-0");
+    expect(saveBtn.parentElement?.className).toContain("max-w-full");
+    expect(saveBtn.parentElement?.className).toContain("flex-wrap");
+
+    const inBookBtn = screen.getByTestId("journal-filter-in-book");
+    expect(inBookBtn.className).toContain("al-print-hide");
+    expect(inBookBtn.className).toContain("print:hidden");
+    expect(inBookBtn.className).toContain("whitespace-nowrap");
+    expect(inBookBtn.className).toContain("max-w-full");
+    expect(inBookBtn.className).not.toContain("al-glass");
+    expect(inBookBtn.className).not.toContain("backdrop-blur");
+    expect(inBookBtn.parentElement?.className).toContain("min-w-0");
+    expect(inBookBtn.parentElement?.className).toContain("max-w-full");
+    expect(inBookBtn.parentElement?.className).toContain("flex-wrap");
+
+    // Toggle active states and re-verify zero glass / backdrop-blur
+    fireEvent.click(inBookBtn);
+    fireEvent.click(saveBtn);
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("backdrop-blur");
   });
 });

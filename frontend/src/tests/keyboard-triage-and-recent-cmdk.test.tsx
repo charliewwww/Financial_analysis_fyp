@@ -713,8 +713,8 @@ describe("Cycle 91C: KeyboardShortcutsModal power-user upgrade & ListBoard note 
     const body = within(modal).getByTestId("keyboard-shortcuts-body");
     expect(body).toHaveClass("overflow-y-auto");
 
-    // All 11 shortcut cards rendered across Workspace (8) + Decision Desk & Private Notes (3)
-    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+    // All 13 shortcut cards rendered across Workspace (10) + Decision Desk & Private Notes (3)
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(13);
 
     // Upgraded Command Palette & layered Escape descriptions
     expect(modal).toHaveTextContent("YOUR NOTES (筆記)");
@@ -1468,7 +1468,7 @@ describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts doc
       name: /available keyboard shortcuts/i,
     });
     const workspaceItems = within(workspaceList).getAllByRole("listitem");
-    expect(workspaceItems).toHaveLength(8);
+    expect(workspaceItems).toHaveLength(10);
 
     // ⌘K card documents YOUR ARMED ALERTS (止損/提醒)
     expect(workspaceItems[0]).toHaveTextContent("YOUR ARMED ALERTS (止損/提醒)");
@@ -1512,12 +1512,12 @@ describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts doc
     expect(within(deskSection).getByText("B")).toBeInTheDocument();
     expect(within(deskSection).getByText("P")).toBeInTheDocument();
 
-    // Inline clear (×) button resets query and restores all 11 shortcuts
+    // Inline clear (×) button resets query and restores all 13 shortcuts
     const clearBtn = within(modal).getByTestId("shortcuts-filter-clear");
     fireEvent.click(clearBtn);
     expect(filterInput).toHaveValue("");
     expect(within(modal).queryByTestId("shortcuts-filter-clear")).not.toBeInTheDocument();
-    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(13);
   });
 
   it("shows a calm solid empty state with Reset filter, clears non-empty query on first Escape before closing modal, and resets query on close", () => {
@@ -1537,7 +1537,7 @@ describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts doc
 
     fireEvent.click(within(emptyState).getByRole("button", { name: /Reset filter/i }));
     expect(filterInput).toHaveValue("");
-    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(13);
 
     // Layered Escape while typing inside shortcuts-filter-input:
     // 1st Escape clears query without closing modal; 2nd Escape closes modal
@@ -1548,7 +1548,7 @@ describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts doc
     fireEvent.keyDown(filterInput, { key: "Escape" });
     expect(screen.getByTestId("keyboard-shortcuts-modal")).toBeInTheDocument();
     expect(filterInput).toHaveValue("");
-    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(13);
 
     fireEvent.keyDown(filterInput, { key: "Escape" });
     expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
@@ -1568,7 +1568,7 @@ describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts doc
     expect(screen.getByTestId("shortcuts-filter-input")).toHaveValue("");
     expect(
       within(screen.getByTestId("keyboard-shortcuts-modal")).getAllByRole("listitem"),
-    ).toHaveLength(11);
+    ).toHaveLength(13);
   });
 
   it("buildKeyboardShortcutsMarkdown formats all workspace and Desk/Notes shortcuts into clean Markdown tables", () => {
@@ -2040,6 +2040,366 @@ describe("Cycle 130A: CommandPalette Desk Audio action & Personal Quick-Filter C
     for (const btn of within(chipsBar).getAllByRole("button")) {
       expect(btn.className).toContain("min-w-0");
       expect(btn.className).toContain("max-w-full");
+      expect(btn.textContent ?? "").not.toContain("✓");
+    }
+  });
+});
+
+// ── 9. Cycle 138 Track 138A: KeyboardShortcutsModal Zero-Blur, Blitz P/B & Scope Filter ──
+
+describe("Cycle 138A: KeyboardShortcutsModal zero-blur backdrop, Blitz P/B docs & scope filter pills", () => {
+  it("documents Cycle 130 30s Blitz P (Pin) and B (Buy Check) accelerators inside the rendered modal", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const workspaceList = within(modal).getByRole("list", {
+      name: /available keyboard shortcuts/i,
+    });
+    const workspaceItems = within(workspaceList).getAllByRole("listitem");
+    expect(workspaceItems).toHaveLength(10);
+
+    // P Pin card (right after U)
+    const pinCard = workspaceItems[5];
+    expect(within(pinCard).getByText("P")).toBeInTheDocument();
+    expect(pinCard).toHaveTextContent("Pin / Unpin Stock Inside 30s Blitz");
+    expect(pinCard).toHaveTextContent(
+      "Toggle ★ Pin on the active ticker inside the 30s Instant Brief drawer without leaving your queue",
+    );
+    expect(pinCard).toHaveTextContent("30s Drawer");
+
+    // B Buy Check card (accented brushed-gold keycap)
+    const buyCheckCard = workspaceItems[6];
+    const buyKeyCap = within(buyCheckCard).getByText("B");
+    expect(buyKeyCap.tagName).toBe("KBD");
+    expect(buyKeyCap.className).toContain("border-[var(--al-gold)]/45");
+    expect(buyCheckCard).toHaveTextContent(
+      "Open Anti-FOMO Buy Check Inside 30s Blitz",
+    );
+    expect(buyCheckCard).toHaveTextContent(
+      "Launch the 5-check Buy Reality Check modal directly for the active stock inside the 30s Instant Brief drawer",
+    );
+    expect(buyCheckCard).toHaveTextContent("30s Drawer");
+  });
+
+  it("includes Cycle 130 P (Pin) and B (Buy Check) Blitz drawer shortcuts automatically in buildKeyboardShortcutsMarkdown()", () => {
+    const md = buildKeyboardShortcutsMarkdown();
+    const [workspaceSection, deskSection] = md.split(
+      "## Decision Desk & Private Notes",
+    );
+
+    expect(workspaceSection).toContain(
+      "| `P` | Pin / Unpin Stock Inside 30s Blitz | 30s Drawer | Toggle ★ Pin on the active ticker inside the 30s Instant Brief drawer without leaving your queue |",
+    );
+    expect(workspaceSection).toContain(
+      "| `B` | Open Anti-FOMO Buy Check Inside 30s Blitz | 30s Drawer | Launch the 5-check Buy Reality Check modal directly for the active stock inside the 30s Instant Brief drawer |",
+    );
+
+    // Existing /tickers Desk B & P rows remain intact in the Desk & Notes table
+    expect(deskSection).toContain(
+      "| `B` | Anti-FOMO Buy Reality Check | /tickers Desk |",
+    );
+    expect(deskSection).toContain(
+      "| `P` | Jump to Trade Discipline Planner | /tickers Desk |",
+    );
+  });
+
+  it("renders shortcuts-scope-filter right below the search input with solid brushed-gold active pill and aria-pressed semantics", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const searchInput = within(modal).getByTestId("shortcuts-filter-input");
+    const scopeGroup = within(modal).getByTestId("shortcuts-scope-filter");
+
+    expect(scopeGroup).toHaveAttribute("role", "group");
+    expect(scopeGroup).toHaveAttribute("aria-label", "Filter shortcuts by scope");
+    expect(scopeGroup).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
+
+    // Scope filter group follows the search input in DOM order
+    expect(
+      Boolean(
+        searchInput.compareDocumentPosition(scopeGroup) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    const allBtn = within(scopeGroup).getByTestId("shortcuts-scope-all");
+    const globalBtn = within(scopeGroup).getByTestId("shortcuts-scope-global");
+    const blitzBtn = within(scopeGroup).getByTestId("shortcuts-scope-blitz");
+    const deskBtn = within(scopeGroup).getByTestId("shortcuts-scope-desk");
+
+    expect(allBtn).toHaveTextContent("All");
+    expect(globalBtn).toHaveTextContent("Global & List");
+    expect(blitzBtn).toHaveTextContent("30s Blitz");
+    expect(deskBtn).toHaveTextContent("Desk & Notes");
+
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn.className).toContain("border-[var(--al-gold)]");
+    expect(allBtn.className).toContain("bg-[#fef9eb]");
+    expect(allBtn.className).toContain("text-[#7c5a00]");
+    expect(allBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(allBtn.className).toContain("dark:text-[#f5d57a]");
+
+    for (const inactiveBtn of [globalBtn, blitzBtn, deskBtn]) {
+      expect(inactiveBtn).toHaveAttribute("aria-pressed", "false");
+      expect(inactiveBtn.className).toContain("border-[var(--al-outline)]");
+      expect(inactiveBtn.className).toContain("bg-slate-50");
+      expect(inactiveBtn.className).toContain("text-slate-700");
+      expect(inactiveBtn.className).toContain("dark:bg-[#1e293b]");
+      expect(inactiveBtn.className).toContain("dark:text-slate-200");
+    }
+  });
+
+  it("filters cleanly across Global & List and 30s Blitz with brushed-gold active state and fires playDeskSound('tick') on change only", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const allBtn = within(modal).getByTestId("shortcuts-scope-all");
+    const globalBtn = within(modal).getByTestId("shortcuts-scope-global");
+    const blitzBtn = within(modal).getByTestId("shortcuts-scope-blitz");
+
+    // 1. Switch to Global & List -> 5 shortcuts (⌘K, J/K, I, ?, Esc), Desk/Notes hidden
+    soundSpy.mockClear();
+    fireEvent.click(globalBtn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(globalBtn).toHaveAttribute("aria-pressed", "true");
+    expect(globalBtn.className).toContain("bg-[#fef9eb]");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(modal).queryByTestId("shortcuts-desk-notes-section"),
+    ).not.toBeInTheDocument();
+
+    const globalItems = within(modal).getAllByRole("listitem");
+    expect(globalItems).toHaveLength(5);
+    expect(modal).toHaveTextContent("Move Down / Up");
+    expect(modal).toHaveTextContent("Keyboard Shortcuts Cheat-Sheet");
+    expect(modal).not.toHaveTextContent("Pin / Unpin Stock Inside 30s Blitz");
+
+    // Clicking already-active pill does not spuriously replay tick audio
+    soundSpy.mockClear();
+    fireEvent.click(globalBtn);
+    expect(soundSpy).not.toHaveBeenCalled();
+
+    // 2. Switch to 30s Blitz -> 5 shortcuts (R, U, P, B, ←/→), Desk/Notes hidden
+    fireEvent.click(blitzBtn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(blitzBtn).toHaveAttribute("aria-pressed", "true");
+    expect(blitzBtn.className).toContain("border-[var(--al-gold)]");
+    expect(globalBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(modal).queryByTestId("shortcuts-desk-notes-section"),
+    ).not.toBeInTheDocument();
+
+    const blitzItems = within(modal).getAllByRole("listitem");
+    expect(blitzItems).toHaveLength(5);
+    expect(modal).toHaveTextContent("Mark Reviewed (HKT Sync) & Advance");
+    expect(modal).toHaveTextContent("Jump to Next Unreviewed Stock");
+    expect(modal).toHaveTextContent("Pin / Unpin Stock Inside 30s Blitz");
+    expect(modal).toHaveTextContent("Open Anti-FOMO Buy Check Inside 30s Blitz");
+    expect(modal).toHaveTextContent("Step Previous / Next Covered Stock");
+    expect(modal).not.toHaveTextContent("Move Down / Up");
+  });
+
+  it("filters cleanly to Desk & Notes and restores all 13 shortcuts when switching back to All", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const allBtn = within(modal).getByTestId("shortcuts-scope-all");
+    const deskBtn = within(modal).getByTestId("shortcuts-scope-desk");
+
+    soundSpy.mockClear();
+    fireEvent.click(deskBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(deskBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Workspace list hidden; Desk & Notes section renders all 3 cards cleanly without top border
+    expect(
+      within(modal).queryByRole("list", {
+        name: /available keyboard shortcuts/i,
+      }),
+    ).not.toBeInTheDocument();
+    const deskSection = within(modal).getByTestId("shortcuts-desk-notes-section");
+    expect(deskSection.className).not.toContain("border-t");
+    expect(within(deskSection).getAllByRole("listitem")).toHaveLength(3);
+    expect(deskSection).toHaveTextContent("Anti-FOMO Buy Reality Check");
+    expect(deskSection).toHaveTextContent("Jump to Trade Discipline Planner");
+    expect(deskSection).toHaveTextContent("Save Private Ticker Note");
+
+    // Switching back to All restores all 13 shortcuts + tick audio
+    soundSpy.mockClear();
+    fireEvent.click(allBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(13);
+  });
+
+  it("composes scope filter pills cleanly with the live search input across overlapping shortcuts", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const searchInput = within(modal).getByTestId("shortcuts-filter-input");
+
+    // Blitz + "buy" -> isolates ONLY the 30s Drawer Buy Check shortcut
+    fireEvent.click(within(modal).getByTestId("shortcuts-scope-blitz"));
+    fireEvent.change(searchInput, { target: { value: "buy" } });
+
+    let items = within(modal).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("Open Anti-FOMO Buy Check Inside 30s Blitz");
+    expect(
+      within(modal).queryByTestId("shortcuts-desk-notes-section"),
+    ).not.toBeInTheDocument();
+
+    // Desk & Notes + "buy" -> isolates ONLY the /tickers Desk Buy Check shortcut
+    fireEvent.click(within(modal).getByTestId("shortcuts-scope-desk"));
+    items = within(modal).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("Anti-FOMO Buy Reality Check");
+    expect(items[0]).toHaveTextContent("/tickers Desk");
+
+    // All + "buy" -> shows both Buy Check shortcuts together
+    fireEvent.click(within(modal).getByTestId("shortcuts-scope-all"));
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("clears BOTH search query and scope filter when clicking empty-state Reset filter", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const searchInput = within(modal).getByTestId("shortcuts-filter-input");
+
+    // Scope Blitz + query "/tickers" -> 0 matches -> empty state
+    fireEvent.click(within(modal).getByTestId("shortcuts-scope-blitz"));
+    fireEvent.change(searchInput, { target: { value: "/tickers" } });
+
+    expect(within(modal).queryAllByRole("listitem")).toHaveLength(0);
+    const emptyState = within(modal).getByTestId("shortcuts-filter-empty");
+    expect(emptyState).toHaveTextContent(
+      /No shortcuts match [“"]\/tickers[”"] in 30s Blitz\./i,
+    );
+
+    // Clicking empty-state reset clears BOTH query and scope back to All and focuses input
+    fireEvent.click(within(emptyState).getByTestId("shortcuts-filter-reset"));
+
+    expect(searchInput).toHaveValue("");
+    expect(document.activeElement).toBe(searchInput);
+    expect(within(modal).getByTestId("shortcuts-scope-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(modal).getByTestId("shortcuts-scope-blitz")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(13);
+  });
+
+  it("resets scopeFilter cleanly back to All when closing via backdrop, close button, or Escape and reopening", () => {
+    render(<KeyboardShortcutsModal />);
+
+    // 1. Close via backdrop click
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    fireEvent.click(screen.getByTestId("shortcuts-scope-blitz"));
+    expect(screen.getByTestId("shortcuts-scope-blitz")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(screen.getByTestId("keyboard-shortcuts-backdrop"));
+    expect(
+      screen.queryByTestId("keyboard-shortcuts-modal"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(screen.getByTestId("shortcuts-scope-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      within(screen.getByTestId("keyboard-shortcuts-modal")).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(13);
+
+    // 2. Close via header close button
+    fireEvent.click(screen.getByTestId("shortcuts-scope-desk"));
+    fireEvent.click(
+      within(screen.getByTestId("keyboard-shortcuts-modal")).getByRole("button", {
+        name: "Close keyboard shortcuts",
+      }),
+    );
+    expect(
+      screen.queryByTestId("keyboard-shortcuts-modal"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(screen.getByTestId("shortcuts-scope-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // 3. Close via Escape when only a scope pill is active
+    fireEvent.click(screen.getByTestId("shortcuts-scope-global"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByTestId("keyboard-shortcuts-modal"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(screen.getByTestId("shortcuts-scope-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      within(screen.getByTestId("keyboard-shortcuts-modal")).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(13);
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, clean bg-black/45 dark:bg-black/65 scrim, and zero duplicate checkmarks across backdrop and modal", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const backdrop = screen.getByTestId("keyboard-shortcuts-backdrop");
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const portalRoot = modal.parentElement;
+
+    expect(backdrop.className).toContain("bg-black/45");
+    expect(backdrop.className).toContain("dark:bg-black/65");
+    expect(backdrop.className).not.toContain("backdrop-blur");
+    expect(backdrop.className).not.toContain("al-glass");
+
+    expect(portalRoot).not.toBeNull();
+    expect(portalRoot!.querySelector(".al-glass")).toBeNull();
+
+    const allNodes = [
+      portalRoot!,
+      ...Array.from(portalRoot!.querySelectorAll("*")),
+    ];
+    for (const node of allNodes) {
+      const cls = node.getAttribute("class") ?? "";
+      expect(cls).not.toContain("backdrop-blur");
+      expect(cls).not.toContain("al-glass");
+    }
+
+    for (const btn of within(modal).getAllByRole("button")) {
       expect(btn.textContent ?? "").not.toContain("✓");
     }
   });

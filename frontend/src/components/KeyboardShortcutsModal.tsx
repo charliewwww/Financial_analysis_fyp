@@ -37,6 +37,36 @@ interface ShortcutEntry {
   accent?: boolean;
 }
 
+type ShortcutScopeFilter = "all" | "global" | "blitz" | "desk";
+
+interface ScopeFilterOption {
+  id: ShortcutScopeFilter;
+  label: string;
+}
+
+const SCOPE_FILTER_OPTIONS: readonly ScopeFilterOption[] = [
+  { id: "all", label: "All" },
+  { id: "global", label: "Global & List" },
+  { id: "blitz", label: "30s Blitz" },
+  { id: "desk", label: "Desk & Notes" },
+] as const;
+
+function matchesShortcutScope(
+  entry: ShortcutEntry,
+  scopeFilter: ShortcutScopeFilter,
+): boolean {
+  switch (scopeFilter) {
+    case "all":
+      return true;
+    case "global":
+      return entry.scope === "Global" || entry.scope === "/ · /list · /signals";
+    case "blitz":
+      return entry.scope === "30s Blitz · HKT" || entry.scope === "30s Drawer";
+    case "desk":
+      return entry.scope === "/tickers Desk" || entry.scope === "Notes & Modals";
+  }
+}
+
 const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
   {
     id: "command-palette",
@@ -80,6 +110,23 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     detail:
       "Skip already-reviewed stocks and jump straight to the next unreviewed ticker inside the 30s Instant Brief drawer",
     scope: "30s Blitz · HKT",
+    accent: true,
+  },
+  {
+    id: "commute-blitz-pin",
+    keys: ["P"],
+    title: "Pin / Unpin Stock Inside 30s Blitz",
+    detail:
+      "Toggle ★ Pin on the active ticker inside the 30s Instant Brief drawer without leaving your queue",
+    scope: "30s Drawer",
+  },
+  {
+    id: "commute-blitz-buy-check",
+    keys: ["B"],
+    title: "Open Anti-FOMO Buy Check Inside 30s Blitz",
+    detail:
+      "Launch the 5-check Buy Reality Check modal directly for the active stock inside the 30s Instant Brief drawer",
+    scope: "30s Drawer",
     accent: true,
   },
   {
@@ -301,6 +348,8 @@ export function KeyboardShortcutsModal({
   const isClient = useIsClient();
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
   const [filterQuery, setFilterQuery] = React.useState("");
+  const [scopeFilter, setScopeFilter] =
+    React.useState<ShortcutScopeFilter>("all");
   const [copied, setCopied] = React.useState(false);
 
   const isControlled = controlledOpen !== undefined;
@@ -311,6 +360,7 @@ export function KeyboardShortcutsModal({
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
   const filterInputRef = React.useRef<HTMLInputElement>(null);
   const filterQueryRef = React.useRef("");
+  const scopeFilterRef = React.useRef<ShortcutScopeFilter>("all");
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
   const copyTimerRef = React.useRef<number | null>(null);
   const isMountedRef = React.useRef(true);
@@ -343,6 +393,21 @@ export function KeyboardShortcutsModal({
     setFilterQuery(next);
   }, []);
 
+  const updateScopeFilter = React.useCallback((next: ShortcutScopeFilter) => {
+    scopeFilterRef.current = next;
+    setScopeFilter(next);
+  }, []);
+
+  const handleScopeFilterChange = React.useCallback(
+    (next: ShortcutScopeFilter) => {
+      if (next === scopeFilterRef.current) return;
+      scopeFilterRef.current = next;
+      setScopeFilter(next);
+      playDeskSound("tick");
+    },
+    [],
+  );
+
   const setOpenState = React.useCallback(
     (next: boolean) => {
       if (next && !openRef.current) {
@@ -358,6 +423,7 @@ export function KeyboardShortcutsModal({
 
       if (!next) {
         updateFilterQuery("");
+        updateScopeFilter("all");
         setCopied(false);
         clearCopyTimer();
       }
@@ -367,8 +433,12 @@ export function KeyboardShortcutsModal({
       }
       onOpenChangeRef.current?.(next);
     },
-    [clearCopyTimer, isControlled, updateFilterQuery],
+    [clearCopyTimer, isControlled, updateFilterQuery, updateScopeFilter],
   );
+
+  const handleClose = React.useCallback(() => {
+    setOpenState(false);
+  }, [setOpenState]);
 
   const handleCopyCheatSheet = React.useCallback(async () => {
     const markdown = buildKeyboardShortcutsMarkdown();
@@ -386,25 +456,38 @@ export function KeyboardShortcutsModal({
   }, [clearCopyTimer]);
 
   const filteredWorkspaceShortcuts = React.useMemo(
-    () => SHORTCUT_ENTRIES.filter((entry) => matchesShortcutQuery(entry, filterQuery)),
-    [filterQuery],
+    () =>
+      SHORTCUT_ENTRIES.filter(
+        (entry) =>
+          matchesShortcutScope(entry, scopeFilter) &&
+          matchesShortcutQuery(entry, filterQuery),
+      ),
+    [filterQuery, scopeFilter],
   );
 
   const filteredDeskNotesShortcuts = React.useMemo(
     () =>
-      DESK_AND_NOTES_SHORTCUT_ENTRIES.filter((entry) =>
-        matchesShortcutQuery(entry, filterQuery),
+      DESK_AND_NOTES_SHORTCUT_ENTRIES.filter(
+        (entry) =>
+          matchesShortcutScope(entry, scopeFilter) &&
+          matchesShortcutQuery(entry, filterQuery),
       ),
-    [filterQuery],
+    [filterQuery, scopeFilter],
   );
 
   const totalVisibleShortcuts =
     filteredWorkspaceShortcuts.length + filteredDeskNotesShortcuts.length;
 
+  const activeScopeLabel =
+    scopeFilter === "all"
+      ? null
+      : (SCOPE_FILTER_OPTIONS.find((opt) => opt.id === scopeFilter)?.label ??
+        null);
+
   const handleLaunchCommandPalette = React.useCallback(() => {
     playDeskSound("tick");
     previousFocusRef.current = null;
-    setOpenState(false);
+    handleClose();
     if (typeof document !== "undefined") {
       document.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -415,7 +498,7 @@ export function KeyboardShortcutsModal({
         }),
       );
     }
-  }, [setOpenState]);
+  }, [handleClose]);
 
   // Listen for programmatic open requests (`marketpulse:open-shortcuts`).
   React.useEffect(() => {
@@ -438,7 +521,7 @@ export function KeyboardShortcutsModal({
           updateFilterQuery("");
           return;
         }
-        setOpenState(false);
+        handleClose();
         return;
       }
 
@@ -459,7 +542,7 @@ export function KeyboardShortcutsModal({
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [setOpenState, updateFilterQuery]);
+  }, [handleClose, setOpenState, updateFilterQuery]);
 
   // Lock body scroll and focus the close button when opened.
   React.useEffect(() => {
@@ -479,13 +562,13 @@ export function KeyboardShortcutsModal({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
-      {/* Separate backdrop button with blur so the solid modal surface never uses backdrop-filter */}
+      {/* Clean translucent backdrop scrim */}
       <button
         type="button"
         aria-label="Close keyboard shortcuts backdrop"
         data-testid="keyboard-shortcuts-backdrop"
-        onClick={() => setOpenState(false)}
-        className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
+        onClick={handleClose}
+        className="fixed inset-0 cursor-default bg-black/45 dark:bg-black/65"
       />
 
       {/* Solid-surface institutional modal dialog */}
@@ -527,7 +610,7 @@ export function KeyboardShortcutsModal({
           <button
             ref={closeButtonRef}
             type="button"
-            onClick={() => setOpenState(false)}
+            onClick={handleClose}
             aria-label="Close keyboard shortcuts"
             className={cn(
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700",
@@ -589,22 +672,54 @@ export function KeyboardShortcutsModal({
             ) : null}
           </div>
 
+          {/* 1-Click Category Scope Filter Pills */}
+          <div
+            role="group"
+            aria-label="Filter shortcuts by scope"
+            data-testid="shortcuts-scope-filter"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {SCOPE_FILTER_OPTIONS.map((option) => {
+              const active = scopeFilter === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-testid={`shortcuts-scope-${option.id}`}
+                  aria-pressed={active}
+                  onClick={() => handleScopeFilterChange(option.id)}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+
           {totalVisibleShortcuts === 0 ? (
             <div
               data-testid="shortcuts-filter-empty"
               className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-6 text-center dark:border-slate-700 dark:bg-[#1e293b]"
             >
               <p className="max-w-full break-words text-xs font-semibold text-[var(--al-on-surface)]">
-                No shortcuts match &ldquo;{filterQuery.trim()}&rdquo;.
+                No shortcuts match &ldquo;{filterQuery.trim()}&rdquo;
+                {activeScopeLabel ? ` in ${activeScopeLabel}` : ""}.
               </p>
               <p className="max-w-full break-words text-[11px] text-[var(--al-on-surface-muted)]">
-                Try a key (U, R, ⌘K, B), action, or route (/tickers, /signals).
+                Try a key (U, R, P, B, ⌘K), action, or route (/tickers, /signals).
               </p>
               <button
                 type="button"
                 data-testid="shortcuts-filter-reset"
                 onClick={() => {
                   updateFilterQuery("");
+                  updateScopeFilter("all");
                   filterInputRef.current?.focus();
                 }}
                 className={cn(

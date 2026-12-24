@@ -1238,4 +1238,37 @@ describe("QuickPortfolioBadge HKEX Rule 501 tick-snap & post-add weight cap prev
       expect(el.className).toContain("max-w-full");
     }
   });
+
+  it("keeps quick-portfolio-popover open and preserves snapped HKEX price even when native mousedown + click bubble to document after snap button unmounts (Cycle 137 P1 regression)", () => {
+    render(
+      <QuickPortfolioBadge
+        ticker="9988.HK"
+        spotPrice={81.45}
+        displayName="Alibaba"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+    const avgCostInput = screen.getByTestId(
+      "quick-portfolio-avg-cost-input",
+    ) as HTMLInputElement;
+    fireEvent.change(avgCostInput, { target: { value: "85.03" } });
+
+    const snapBtn = screen.getByTestId("quick-portfolio-snap-tick-btn");
+    expect(snapBtn).toHaveTextContent("Snap to HK$85.05 (tick HK$0.05)");
+
+    // Simulate real browser native mousedown + click bubbling up to document
+    // even as React unmounts snapBtn on click.
+    fireEvent.mouseDown(snapBtn);
+    fireEvent.click(snapBtn);
+
+    expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
+    expect(avgCostInput.value).toBe("85.05");
+    expect(
+      screen.queryByTestId("quick-portfolio-snap-tick-btn"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("quick-portfolio-hkex-tick-hint")).toHaveTextContent(
+      "Rule 501 valid · tick HK$0.05",
+    );
+  });
 });

@@ -430,10 +430,19 @@ export function QuickPortfolioBadge({
     function handleOutsideInteraction(event: MouseEvent) {
       const target = event.target as Node | null;
       if (!target) return;
-      if (
-        !wrapperRef.current?.contains(target) &&
-        !popoverRef.current?.contains(target)
-      ) {
+      const path =
+        typeof event.composedPath === "function" ? event.composedPath() : [];
+      const insideWrapper = Boolean(
+        wrapperRef.current &&
+          (wrapperRef.current.contains(target) ||
+            path.includes(wrapperRef.current)),
+      );
+      const insidePopover = Boolean(
+        popoverRef.current &&
+          (popoverRef.current.contains(target) ||
+            path.includes(popoverRef.current)),
+      );
+      if (!insideWrapper && !insidePopover) {
         setOpenedForTicker(null);
       }
     }
@@ -729,7 +738,9 @@ export function QuickPortfolioBadge({
                     <button
                       type="button"
                       data-testid="quick-portfolio-snap-tick-btn"
-                      onClick={() => {
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
                         setAvgCostOverride(hkexTickInfo.snappedFormatted);
                         if (formError) setFormError(null);
                         playDeskSound("tick");
