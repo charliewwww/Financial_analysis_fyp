@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildDossierExecMemo,
   buildDossierNoteSummary,
+  buildDossierScenarioMatrixMarkdown,
   buildDossierSectionMarkdown,
   buildDossierSectionTocItems,
   cleanDossierProse,
@@ -47,6 +48,12 @@ import {
   LEVEL_ALERTS_STORAGE_KEY,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  clearPinnedTickers,
+  isTickerPinned,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
 import {
   clearTickerNotes,
   getTickerNote,
@@ -481,11 +488,13 @@ describe("FullResearchDossierPanel", () => {
     vi.clearAllMocks();
     clearTickerNotes();
     clearAllLevelAlerts();
+    clearPinnedTickers();
   });
 
   afterEach(() => {
     clearTickerNotes();
     clearAllLevelAlerts();
+    clearPinnedTickers();
     cleanup();
   });
 
@@ -2060,5 +2069,479 @@ describe("FullResearchDossierPanel", () => {
 
     expect(container.querySelectorAll('[class*="backdrop-blur"]')).toHaveLength(0);
     expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+  });
+
+  it("dossier-pin-btn toggles Pin <-> Pinned with aria-pressed, high-contrast solid brushed-gold active styling, pinned-tickers-store persistence, and playDeskSound('tick')", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(makeSampleDossier());
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const pinBtn = screen.getByTestId("dossier-pin-btn");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn.className).toContain("al-print-hide");
+      expect(pinBtn.className).toContain("print:hidden");
+      expect(pinBtn.className).toContain("min-w-0");
+      expect(pinBtn.className).toContain("max-w-full");
+      expect(pinBtn.className).toContain("whitespace-nowrap");
+      expect(pinBtn.className).toContain("border-[var(--al-outline)]");
+      expect(pinBtn.className).toContain("bg-[var(--al-surface-card)]");
+      expect(pinBtn.className).not.toContain("al-chip-btn");
+      expect(pinBtn.className).not.toContain("al-glass");
+      expect(pinBtn.className).not.toContain("backdrop-blur");
+
+      const initialStar = pinBtn.querySelector("svg");
+      expect(initialStar).toBeTruthy();
+      expect(initialStar?.getAttribute("class") ?? "").not.toContain("fill-current");
+
+      // Pin NVDA -> flips to solid brushed-gold active state & persists in pinned-tickers-store
+      fireEvent.click(pinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(isTickerPinned("NVDA")).toBe(true);
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(pinBtn.className).toContain("bg-[#fef9eb]");
+      expect(pinBtn.className).toContain("text-[#7c5a00]");
+      expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(pinBtn.className).not.toContain("al-chip-btn");
+      expect(pinBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+        "fill-current",
+      );
+
+      // Click again -> unpins back to default surface & fires tick cue
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(isTickerPinned("NVDA")).toBe(false);
+      expect(readPinnedTickers()).toEqual([]);
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("dossier-pin-btn normalizes HKEX .HK tickers cleanly in pinned-tickers-store", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(
+      makeSampleDossier({
+        ticker: " 0700.hk ",
+        raw_data_locker: {
+          prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+          technicals: [],
+          filings: [],
+          news_macro: [],
+        },
+      }),
+    );
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="0700.HK" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/0700\.hk Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const pinBtn = screen.getByTestId("dossier-pin-btn");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+      expect(isTickerPinned("0700.hk")).toBe(true);
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual([]);
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("dossier-pin-btn stays live-synced with external pinned-tickers-store updates", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(makeSampleDossier());
+
+    renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+
+    const pinBtn = screen.getByTestId("dossier-pin-btn");
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+    // External store mutation (e.g., from header watchlist or ticker page) reflects immediately
+    act(() => {
+      togglePinnedTicker("nvda");
+    });
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+
+    act(() => {
+      togglePinnedTicker("NVDA");
+    });
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+  });
+
+  it("buildDossierScenarioMatrixMarkdown formats Bull/Base/Bear table with Spot, Prob-Weighted EV, and handles missing spot/targets cleanly", () => {
+    const sample = makeSampleDossier();
+    const md = buildDossierScenarioMatrixMarkdown({
+      ticker: "nvda",
+      scenarios: sample.scenarios,
+      prefix: "$",
+      spotPrice: 196.4,
+      generatedAt: "2026-06-15T12:00:00Z",
+    });
+
+    expect(md).toContain(
+      "### NVDA Bull / Base / Bear Valuation Matrix · Spot $196.40 · Prob-Weighted EV: $206.94 (+5.37%)",
+    );
+    expect(md).toContain(
+      "| Case | Prob. | Target | Expected Return | Trigger | Invalidation |",
+    );
+    expect(md).toContain("| --- | --- | --- | --- | --- | --- |");
+    expect(md).toContain(
+      "| Bull | 35% | $222.74 | +13.41% | Sustained breakout above $207.20 resistance on CoWoS upside. | Failed breakout back below $192.10 SMA50. |",
+    );
+    expect(md).toContain(
+      "| Base | 45% | $207.20 | +5.50% | In-line quarterly delivery within 31.4x P/E regime. | Weekly close below $190.00 support. |",
+    );
+    expect(md).toContain(
+      "| Bear | 20% | $178.72 | -9.00% | Breakdown beneath $186.34 support on export curbs. | High-volume reclaim above $207.20 resistance. |",
+    );
+    expect(md).toContain("_Generated by MarketPulse (2026-06-15)");
+
+    // Without spotPrice: omits Spot and EV % return, keeps EV dollar value
+    const noSpotMd = buildDossierScenarioMatrixMarkdown({
+      ticker: "NVDA",
+      scenarios: sample.scenarios,
+      prefix: "$",
+    });
+    expect(noSpotMd.split("\n")[0]).toBe(
+      "### NVDA Bull / Base / Bear Valuation Matrix · Prob-Weighted EV: $206.94",
+    );
+
+    // Partial null target omits Prob-Weighted EV while keeping Spot
+    const partialMd = buildDossierScenarioMatrixMarkdown({
+      ticker: "NVDA",
+      scenarios: [
+        sample.scenarios[0],
+        { ...sample.scenarios[2], target_price: null, expected_return_pct: null },
+      ],
+      prefix: "$",
+      spotPrice: 196.4,
+    });
+    expect(partialMd.split("\n")[0]).toBe(
+      "### NVDA Bull / Base / Bear Valuation Matrix · Spot $196.40",
+    );
+    expect(partialMd).toContain("| Bear | 20% | — | — |");
+
+    // Empty scenarios returns empty string
+    expect(
+      buildDossierScenarioMatrixMarkdown({
+        ticker: "NVDA",
+        scenarios: [],
+        prefix: "$",
+      }),
+    ).toBe("");
+  });
+
+  it("buildDossierScenarioMatrixMarkdown supports HK$ prefix and escapes pipes, collapses newlines, and strips citations/markdown", () => {
+    const dirtyHkScenarios: DossierScenario[] = [
+      {
+        case: "Bull",
+        probability_pct: 35,
+        target_price: 440.8,
+        expected_return_pct: 13.49,
+        trigger:
+          "**Gaming | WeChat Ads** beat [SOURCE: HKEX 10-K]\nwith margin expansion [1]....",
+        invalidation: "Close below HK$374.20 | SMA50 loss\r\non volume [SOURCE: Yahoo]..",
+      },
+      {
+        case: "Base",
+        probability_pct: 45,
+        target_price: 409.76,
+        expected_return_pct: 5.5,
+        trigger: "Steady *HK$100B* buyback pace [2].",
+        invalidation: "Weekly close below HK$372.00.",
+      },
+      {
+        case: "Bear",
+        probability_pct: 20,
+        target_price: 350.2,
+        expected_return_pct: -9.84,
+        trigger: "Macro consumer contraction | tariff risk.",
+        invalidation: "Reclaim HK$410.00 [SOURCE: Desk].",
+      },
+    ];
+
+    const md = buildDossierScenarioMatrixMarkdown({
+      ticker: " 0700.hk ",
+      scenarios: dirtyHkScenarios,
+      prefix: "HK$",
+      spotPrice: 388.4,
+    });
+
+    expect(md).toContain(
+      "### 0700.HK Bull / Base / Bear Valuation Matrix · Spot HK$388.40 · Prob-Weighted EV: HK$408.71 (+5.23%)",
+    );
+    expect(md).toContain(
+      "| Bull | 35% | HK$440.80 | +13.49% | Gaming \\| WeChat Ads beat with margin expansion… | Close below HK$374.20 \\| SMA50 loss on volume. |",
+    );
+    expect(md).toContain(
+      "| Base | 45% | HK$409.76 | +5.50% | Steady HK$100B buyback pace. | Weekly close below HK$372.00. |",
+    );
+    expect(md).toContain(
+      "| Bear | 20% | HK$350.20 | -9.84% | Macro consumer contraction \\| tariff risk. | Reclaim HK$410.00. |",
+    );
+    expect(md).not.toMatch(/\[SOURCE:/i);
+    expect(md).not.toContain("[1]");
+    expect(md).not.toContain("[2]");
+    expect(md).not.toContain("**");
+    expect(md).not.toContain("....");
+
+    // Every Markdown table row stays on a single line with exactly 6 columns (7 unescaped pipes)
+    const tableLines = md.split("\n").filter((line) => line.startsWith("|"));
+    expect(tableLines).toHaveLength(5); // header + separator + 3 scenarios
+    for (const line of tableLines) {
+      const unescapedPipes = line.match(/(?<!\\)\|/g) ?? [];
+      expect(unescapedPipes).toHaveLength(7);
+    }
+  });
+
+  it("dossier-copy-scenarios-btn copies Scenario Matrix Markdown, plays playDeskSound('complete'), flips to single-SVG emerald Copied with no literal ✓, and reverts after 2000ms", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const copyScenariosBtn = screen.getByTestId("dossier-copy-scenarios-btn");
+      expect(copyScenariosBtn).toHaveTextContent("Copy Scenarios");
+      expect(copyScenariosBtn).toHaveAttribute("data-copied", "false");
+      expect(copyScenariosBtn.className).toContain("al-print-hide");
+      expect(copyScenariosBtn.className).toContain("print:hidden");
+      expect(copyScenariosBtn.className).not.toContain("al-glass");
+      expect(copyScenariosBtn.className).not.toContain("backdrop-blur");
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(copyScenariosBtn);
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const expectedMarkdown = buildDossierScenarioMatrixMarkdown({
+          ticker: sample.ticker,
+          scenarios: sample.scenarios,
+          prefix: "$",
+          spotPrice: 196.4,
+          generatedAt: sample.generated_at,
+        });
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+        expect(writeTextMock).toHaveBeenCalledWith(expectedMarkdown);
+        expect(soundSpy).toHaveBeenCalledWith("complete");
+
+        expect(copyScenariosBtn).toHaveAttribute("data-copied", "true");
+        expect(copyScenariosBtn.textContent).toBe("Copied");
+        expect(copyScenariosBtn.textContent).not.toContain("✓");
+        expect(copyScenariosBtn.querySelectorAll("svg")).toHaveLength(1);
+        expect(copyScenariosBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+        expect(copyScenariosBtn.style.color).toBe("var(--al-green-fg)");
+
+        // Remains Copied through 1999ms and reverts cleanly at 2000ms
+        act(() => {
+          vi.advanceTimersByTime(1999);
+        });
+        expect(copyScenariosBtn.textContent).toBe("Copied");
+        expect(copyScenariosBtn).toHaveAttribute("data-copied", "true");
+
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(copyScenariosBtn.textContent).toBe("Copy Scenarios");
+        expect(copyScenariosBtn).toHaveAttribute("data-copied", "false");
+        expect(copyScenariosBtn.style.backgroundColor).not.toBe("var(--al-green-bg)");
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      soundSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it("dossier-copy-scenarios-btn auto-resets on ticker switch without useEffect setState and cleans up timeout on unmount", async () => {
+    const nvdaDossier = makeSampleDossier();
+    const hkDossier = makeSampleDossier({
+      id: 99,
+      ticker: "0700.HK",
+      raw_data_locker: {
+        prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technicals: [],
+        filings: [],
+        news_macro: [],
+      },
+    });
+    vi.mocked(api.fetchTickerDossier)
+      .mockResolvedValueOnce(nvdaDossier)
+      .mockResolvedValueOnce(hkDossier);
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    try {
+      const { rerender, unmount } = render(
+        <QueryClientProvider client={qc}>
+          <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const nvdaCopyBtn = screen.getByTestId("dossier-copy-scenarios-btn");
+      fireEvent.click(nvdaCopyBtn);
+      await waitFor(() => {
+        expect(nvdaCopyBtn).toHaveAttribute("data-copied", "true");
+        expect(nvdaCopyBtn.textContent).toBe("Copied");
+      });
+
+      // Switch ticker while NVDA's 2s copied state is still active -> 0700.HK starts uncopied immediately
+      rerender(
+        <QueryClientProvider client={qc}>
+          <FullResearchDossierPanel ticker="0700.HK" hasStage1Cards />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        await screen.findByText(/0700\.HK Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const hkCopyBtn = screen.getByTestId("dossier-copy-scenarios-btn");
+      expect(hkCopyBtn).toHaveAttribute("data-copied", "false");
+      expect(hkCopyBtn.textContent).toBe("Copy Scenarios");
+
+      // Re-trigger copy and unmount while timeout is pending -> clearTimeout cleans up
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      try {
+        fireEvent.click(hkCopyBtn);
+        await waitFor(() => {
+          expect(hkCopyBtn).toHaveAttribute("data-copied", "true");
+        });
+        clearTimeoutSpy.mockClear();
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+      } finally {
+        clearTimeoutSpy.mockRestore();
+      }
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it("dossier-copy-scenarios-btn renders for Base-only scenarios (even when Arm Scenario Alerts is hidden), hides when scenarios are empty, and preserves zero .al-glass / zero backdrop-blur", async () => {
+    const baseOnlyDossier = makeSampleDossier({
+      scenarios: [
+        {
+          case: "Base",
+          probability_pct: 100,
+          target_price: 207.2,
+          expected_return_pct: 5.5,
+          trigger: "In-line delivery.",
+          invalidation: "Break below support.",
+        },
+      ],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(baseOnlyDossier);
+
+    const { container, unmount } = renderPanel(
+      <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+    );
+
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+
+    expect(screen.queryByTestId("dossier-arm-scenario-alerts-btn")).toBeNull();
+    const copyBtn = screen.getByTestId("dossier-copy-scenarios-btn");
+    expect(copyBtn).toBeInTheDocument();
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(screen.getByTestId("dossier-pin-btn").className).toContain(
+      "print:hidden",
+    );
+    expect(container.querySelectorAll('[class*="backdrop-blur"]')).toHaveLength(0);
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    unmount();
+
+    // Empty scenarios hides the Scenario Matrix & Copy Scenarios button cleanly
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(
+      makeSampleDossier({ scenarios: [] }),
+    );
+    renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("dossier-copy-scenarios-btn")).toBeNull();
   });
 });

@@ -22,6 +22,7 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
   Heart,
   Info,
   LoaderCircle,
@@ -1458,6 +1459,7 @@ function buildWatchlistPacketMarkdown(params: {
   quickFilter: QuickFilter;
   inBookOnly?: boolean;
   notedOnly?: boolean;
+  unreviewedOnly?: boolean;
   sector: string;
   query: string;
   sort: SortKey;
@@ -1475,6 +1477,7 @@ function buildWatchlistPacketMarkdown(params: {
     quickFilter,
     inBookOnly = false,
     notedOnly = false,
+    unreviewedOnly = false,
     sector,
     query,
     sort,
@@ -1505,6 +1508,7 @@ function buildWatchlistPacketMarkdown(params: {
   }
   if (inBookOnly) filterTags.push("In Book");
   if (notedOnly) filterTags.push("Noted");
+  if (unreviewedOnly) filterTags.push("Unreviewed");
   const filterScopeLabel =
     filterTags.length > 0 ? filterTags.join(" · ") : QUICK_FILTER_LABELS.all;
 
@@ -1580,6 +1584,10 @@ export function ListBoard() {
     market: string;
     active: boolean;
   }>({ market, active: false });
+  const [unreviewedOnlyState, setUnreviewedOnlyState] = useState<{
+    market: string;
+    active: boolean;
+  }>({ market, active: false });
   const [sector, setSector] = useState("all");
   const [sort, setSort] = useState<SortKey>("1d");
   const investorLens = useSyncExternalStore(
@@ -1601,6 +1609,7 @@ export function ListBoard() {
   const [scanning, setScanning] = useState<Record<string, string[]>>({});
   const [scanError, setScanError] = useState<string | null>(null);
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const [quickBriefQueueOverride, setQuickBriefQueueOverride] = useState<string[] | null>(null);
   const [buyCheckTicker, setBuyCheckTicker] = useState<string | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -1869,6 +1878,48 @@ export function ListBoard() {
     }));
   }, [market]);
 
+  const unreviewedCoveredCount = useMemo(() => {
+    let count = 0;
+    for (const row of rows) {
+      const key = row.ticker.trim().toUpperCase();
+      if (key && deskByTicker.has(key) && !reviewedTickers.has(key)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [rows, deskByTicker, reviewedTickers]);
+
+  const effectiveUnreviewedOnly =
+    unreviewedOnlyState.market === market &&
+    unreviewedOnlyState.active &&
+    unreviewedCoveredCount > 0;
+
+  if (
+    unreviewedOnlyState.market === market &&
+    unreviewedOnlyState.active &&
+    unreviewedCoveredCount === 0
+  ) {
+    setUnreviewedOnlyState({ market, active: false });
+  }
+
+  const handleToggleUnreviewedOnly = useCallback(() => {
+    playDeskSound("tick");
+    setUnreviewedOnlyState((prev) => ({
+      market,
+      active: prev.market === market ? !prev.active : true,
+    }));
+  }, [market]);
+
+  const resetAllFilters = useCallback(() => {
+    setQuery("");
+    setSector("all");
+    setQuickFilter("all");
+    setInBookOnly(false);
+    setNotedOnlyState({ market, active: false });
+    setUnreviewedOnlyState({ market, active: false });
+    writeInvestorLens("all");
+  }, [market]);
+
   const pinnedCountInMarket = useMemo(() => {
     let count = 0;
     for (const row of rows) {
@@ -1979,6 +2030,12 @@ export function ListBoard() {
       ) {
         return false;
       }
+      if (
+        effectiveUnreviewedOnly &&
+        (!deskByTicker.has(key) || reviewedTickers.has(key))
+      ) {
+        return false;
+      }
       if (effectiveQuickFilter === "covered") return deskByTicker.has(key);
       if (effectiveQuickFilter === "bullish") return deskByTicker.get(key)?.consensus === "BULLISH";
       if (effectiveQuickFilter === "mixed") return deskByTicker.get(key)?.consensus === "MIXED";
@@ -2007,6 +2064,8 @@ export function ListBoard() {
     holdingsByTicker,
     effectiveNotedOnly,
     tickerNotes,
+    effectiveUnreviewedOnly,
+    reviewedTickers,
     effectiveQuickFilter,
     deskByTicker,
     favourites,
@@ -2017,16 +2076,24 @@ export function ListBoard() {
     investorLens,
   ]);
 
-  const coveredVisibleTickers = useMemo(() => {
+  const visibleCoveredTickers = useMemo(() => {
     const out: string[] = [];
+    const seen = new Set<string>();
     for (const row of visible) {
       const key = row.ticker.trim().toUpperCase();
-      if (cardsByTicker.has(key)) {
-        out.push(key);
-      }
+      if (!key || seen.has(key) || !deskByTicker.has(key)) continue;
+      seen.add(key);
+      out.push(key);
     }
     return out;
-  }, [visible, cardsByTicker]);
+  }, [visible, deskByTicker]);
+
+  const handleBlitzFiltered = useCallback(() => {
+    if (visibleCoveredTickers.length === 0) return;
+    playDeskSound("tick");
+    setQuickBriefQueueOverride(visibleCoveredTickers);
+    setQuickBriefTicker(visibleCoveredTickers[0]);
+  }, [visibleCoveredTickers]);
 
   // Lazily fetch upcoming earnings & dividend catalysts for up to 20 visible
   // covered/watchlist tickers (5-minute cache, guarded for partial test mocks).
@@ -2331,6 +2398,7 @@ export function ListBoard() {
         const targetKey = visible[clampedFocusedIndex]?.ticker.trim().toUpperCase();
         if (targetKey && cardsByTicker.has(targetKey)) {
           event.preventDefault();
+          setQuickBriefQueueOverride(null);
           setQuickBriefTicker(targetKey);
         }
       }
@@ -2461,6 +2529,7 @@ export function ListBoard() {
     effectiveQuickFilter !== "all" ||
     effectiveInBookOnly ||
     effectiveNotedOnly ||
+    effectiveUnreviewedOnly ||
     investorLens !== "all";
   const showCounts = !quotes.isLoading || rows.length > 0;
   const spectrumSegments = useMemo(
@@ -2561,6 +2630,7 @@ export function ListBoard() {
       quickFilter: effectiveQuickFilter,
       inBookOnly: effectiveInBookOnly,
       notedOnly: effectiveNotedOnly,
+      unreviewedOnly: effectiveUnreviewedOnly,
       sector: effectiveSector,
       query: query.trim(),
       sort,
@@ -2590,6 +2660,7 @@ export function ListBoard() {
     }
     if (effectiveInBookOnly) parts.push("In Book");
     if (effectiveNotedOnly) parts.push("Noted");
+    if (effectiveUnreviewedOnly) parts.push("Unreviewed");
     if (effectiveSector !== "all") parts.push(effectiveSector);
     if (query.trim()) parts.push(`"${query.trim()}"`);
     return parts.length > 0 ? parts.join(" · ") : "All stocks";
@@ -2598,6 +2669,7 @@ export function ListBoard() {
     effectiveQuickFilter,
     effectiveInBookOnly,
     effectiveNotedOnly,
+    effectiveUnreviewedOnly,
     effectiveSector,
     query,
   ]);
@@ -2682,6 +2754,7 @@ export function ListBoard() {
   }
   if (effectiveInBookOnly) printFilterTags.push("In Book");
   if (effectiveNotedOnly) printFilterTags.push("Noted");
+  if (effectiveUnreviewedOnly) printFilterTags.push("Unreviewed");
   const printFilterLabel =
     printFilterTags.length > 0
       ? printFilterTags.join(" · ")
@@ -3463,12 +3536,14 @@ export function ListBoard() {
             active={
               effectiveQuickFilter === "all" &&
               !effectiveInBookOnly &&
-              !effectiveNotedOnly
+              !effectiveNotedOnly &&
+              !effectiveUnreviewedOnly
             }
             onClick={() => {
               setQuickFilter("all");
               setInBookOnly(false);
               setNotedOnlyState({ market, active: false });
+              setUnreviewedOnlyState({ market, active: false });
             }}
           >
             All
@@ -3667,6 +3742,46 @@ export function ListBoard() {
               <span>{`Noted (${notedCount})`}</span>
             </button>
           ) : null}
+          {(metrics.covered > 0 && unreviewedCoveredCount > 0) ||
+          effectiveUnreviewedOnly ? (
+            <button
+              type="button"
+              data-testid="list-filter-unreviewed"
+              data-active={effectiveUnreviewedOnly ? "true" : "false"}
+              aria-pressed={effectiveUnreviewedOnly}
+              onClick={handleToggleUnreviewedOnly}
+              title="Show only covered stocks not yet reviewed today"
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                effectiveUnreviewedOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <Eye
+                className="size-3 shrink-0"
+                style={{
+                  color: effectiveUnreviewedOnly
+                    ? "currentColor"
+                    : "var(--al-gold)",
+                }}
+                aria-hidden="true"
+              />
+              <span>{`Unreviewed (${unreviewedCoveredCount})`}</span>
+            </button>
+          ) : null}
+          {visibleCoveredTickers.length > 0 ? (
+            <button
+              type="button"
+              data-testid="list-blitz-filtered-btn"
+              onClick={handleBlitzFiltered}
+              title={`Launch 30-second instant brief queue across ${visibleCoveredTickers.length} visible covered ${visibleCoveredTickers.length === 1 ? "stock" : "stocks"}`}
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+            >
+              <Zap className="size-3 shrink-0" aria-hidden="true" />
+              <span>{`Blitz Filtered (${visibleCoveredTickers.length})`}</span>
+            </button>
+          ) : null}
         </div>
 
         {legendOpen ? (
@@ -3805,6 +3920,8 @@ export function ListBoard() {
                 <Briefcase className="size-5" aria-hidden />
               ) : effectiveNotedOnly ? (
                 <NotebookPen className="size-5" aria-hidden />
+              ) : effectiveUnreviewedOnly ? (
+                <Eye className="size-5" aria-hidden />
               ) : effectiveQuickFilter === "pinned" ? (
                 <Star className="size-5" aria-hidden />
               ) : effectiveQuickFilter === "favourites" ? (
@@ -3827,7 +3944,11 @@ export function ListBoard() {
                       ? `No noted stocks in ${effectiveSector} right now.`
                       : effectiveNotedOnly
                         ? "No noted stocks match this filter"
-                        : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
+                        : effectiveUnreviewedOnly && effectiveSector !== "all"
+                          ? `No unreviewed covered stocks in ${effectiveSector} right now.`
+                          : effectiveUnreviewedOnly
+                            ? "No unreviewed covered stocks match this filter"
+                            : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
                       ? `No pinned stocks in ${effectiveSector} right now.`
                       : effectiveQuickFilter === "pinned"
                         ? "No pinned stocks match this filter"
@@ -3852,7 +3973,11 @@ export function ListBoard() {
                       ? `You have ${notedCount} noted ${notedCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
                       : effectiveNotedOnly
                         ? `You have ${notedCount} noted ${notedCount === 1 ? "stock" : "stocks"} in this market. Clear the Noted filter or reset all filters to view all stocks.`
-                        : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
+                        : effectiveUnreviewedOnly && effectiveSector !== "all"
+                          ? `You have ${unreviewedCoveredCount} unreviewed covered ${unreviewedCoveredCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or clear the Unreviewed filter.`
+                          : effectiveUnreviewedOnly
+                            ? `You have ${unreviewedCoveredCount} unreviewed covered ${unreviewedCoveredCount === 1 ? "stock" : "stocks"} in this market. Clear the Unreviewed filter or reset all filters to view all stocks.`
+                            : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
                       ? `You have ${pinnedCountInMarket} pinned ${pinnedCountInMarket === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
                       : effectiveQuickFilter === "pinned"
                         ? `You have ${pinnedCountInMarket} pinned ${pinnedCountInMarket === 1 ? "stock" : "stocks"} in this market. Clear the Pinned filter or reset filters to view all stocks.`
@@ -3892,6 +4017,16 @@ export function ListBoard() {
                 >
                   Clear In Book filter
                 </button>
+                {effectiveUnreviewedOnly ? (
+                  <button
+                    type="button"
+                    data-testid="list-clear-unreviewed-btn"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    onClick={() => setUnreviewedOnlyState({ market, active: false })}
+                  >
+                    Clear Unreviewed filter
+                  </button>
+                ) : null}
                 {effectiveQuickFilter === "pinned" ? (
                   <button
                     type="button"
@@ -3905,14 +4040,7 @@ export function ListBoard() {
                 <button
                   type="button"
                   className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  onClick={() => {
-                    setQuery("");
-                    setSector("all");
-                    setQuickFilter("all");
-                    setInBookOnly(false);
-                    setNotedOnlyState({ market, active: false });
-                    setInvestorLens("all");
-                  }}
+                  onClick={resetAllFilters}
                 >
                   Show all stocks
                 </button>
@@ -3928,6 +4056,16 @@ export function ListBoard() {
                 >
                   Clear In Book filter
                 </button>
+                {effectiveUnreviewedOnly ? (
+                  <button
+                    type="button"
+                    data-testid="list-clear-unreviewed-btn"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    onClick={() => setUnreviewedOnlyState({ market, active: false })}
+                  >
+                    Clear Unreviewed filter
+                  </button>
+                ) : null}
                 {effectiveQuickFilter === "pinned" ? (
                   <button
                     type="button"
@@ -3941,14 +4079,7 @@ export function ListBoard() {
                 <button
                   type="button"
                   className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  onClick={() => {
-                    setQuery("");
-                    setSector("all");
-                    setQuickFilter("all");
-                    setInBookOnly(false);
-                    setNotedOnlyState({ market, active: false });
-                    setInvestorLens("all");
-                  }}
+                  onClick={resetAllFilters}
                 >
                   Reset filters
                 </button>
@@ -3975,17 +4106,60 @@ export function ListBoard() {
                 >
                   Clear Noted filter
                 </button>
+                {effectiveUnreviewedOnly ? (
+                  <button
+                    type="button"
+                    data-testid="list-clear-unreviewed-btn"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    onClick={() => setUnreviewedOnlyState({ market, active: false })}
+                  >
+                    Clear Unreviewed filter
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  onClick={() => {
-                    setQuery("");
-                    setSector("all");
-                    setQuickFilter("all");
-                    setInBookOnly(false);
-                    setNotedOnlyState({ market, active: false });
-                    setInvestorLens("all");
-                  }}
+                  onClick={resetAllFilters}
+                >
+                  Reset filters
+                </button>
+              </div>
+            ) : effectiveUnreviewedOnly ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {effectiveSector !== "all" ? (
+                  <button
+                    type="button"
+                    data-testid="list-clear-sector-btn"
+                    data-active="true"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    onClick={() => setSector("all")}
+                  >
+                    Clear sector filter
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="list-clear-unreviewed-btn"
+                  data-active={effectiveSector === "all" ? "true" : undefined}
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => setUnreviewedOnlyState({ market, active: false })}
+                >
+                  Clear Unreviewed filter
+                </button>
+                {effectiveQuickFilter === "pinned" ? (
+                  <button
+                    type="button"
+                    data-testid="list-clear-pinned-btn"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    onClick={() => setQuickFilter("all")}
+                  >
+                    Clear Pinned filter
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={resetAllFilters}
                 >
                   Reset filters
                 </button>
@@ -4012,14 +4186,7 @@ export function ListBoard() {
                 <button
                   type="button"
                   className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  onClick={() => {
-                    setQuery("");
-                    setSector("all");
-                    setQuickFilter("all");
-                    setInBookOnly(false);
-                    setNotedOnlyState({ market, active: false });
-                    setInvestorLens("all");
-                  }}
+                  onClick={resetAllFilters}
                 >
                   Show all stocks
                 </button>
@@ -4038,14 +4205,7 @@ export function ListBoard() {
                 <button
                   type="button"
                   className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  onClick={() => {
-                    setQuery("");
-                    setSector("all");
-                    setQuickFilter("all");
-                    setInBookOnly(false);
-                    setNotedOnlyState({ market, active: false });
-                    setInvestorLens("all");
-                  }}
+                  onClick={resetAllFilters}
                 >
                   Reset filters
                 </button>
@@ -4064,14 +4224,7 @@ export function ListBoard() {
                 <button
                   type="button"
                   className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  onClick={() => {
-                    setQuery("");
-                    setSector("all");
-                    setQuickFilter("all");
-                    setInBookOnly(false);
-                    setNotedOnlyState({ market, active: false });
-                    setInvestorLens("all");
-                  }}
+                  onClick={resetAllFilters}
                 >
                   Show all stocks
                 </button>
@@ -4080,14 +4233,7 @@ export function ListBoard() {
               <button
                 type="button"
                 className="al-chip-btn active:scale-[0.985]"
-                onClick={() => {
-                  setQuery("");
-                  setSector("all");
-                  setQuickFilter("all");
-                  setInBookOnly(false);
-                  setNotedOnlyState({ market, active: false });
-                  setInvestorLens("all");
-                }}
+                onClick={resetAllFilters}
               >
                 Reset filters
               </button>
@@ -4095,7 +4241,7 @@ export function ListBoard() {
           </div>
         ) : (
           <ul
-            key={`${market}:${investorLens}:${effectiveQuickFilter}:${effectiveInBookOnly ? "book" : "all"}:${effectiveNotedOnly ? "noted" : "all"}:${effectiveQuickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
+            key={`${market}:${investorLens}:${effectiveQuickFilter}:${effectiveInBookOnly ? "book" : "all"}:${effectiveNotedOnly ? "noted" : "all"}:${effectiveUnreviewedOnly ? "unreviewed" : "all"}:${effectiveQuickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
           >
             {visible.map((row, idx) => {
               const tickerKey = row.ticker.trim().toUpperCase();
@@ -4134,7 +4280,10 @@ export function ListBoard() {
                     (scanOne.isPending && scanOne.variables === row.ticker)
                   }
                   onScan={() => scanOne.mutate(row.ticker)}
-                  onOpenQuickBrief={() => setQuickBriefTicker(tickerKey)}
+                  onOpenQuickBrief={() => {
+                    setQuickBriefQueueOverride(null);
+                    setQuickBriefTicker(tickerKey);
+                  }}
                   onOpenBuyCheck={() => {
                     playDeskSound("tick");
                     setBuyCheckTicker(tickerKey);
@@ -4219,11 +4368,14 @@ export function ListBoard() {
         }
         cards={quickBriefTicker ? (cardsByTicker.get(quickBriefTicker) ?? []) : []}
         agentNames={agentNameById.size > 0 ? agentNameById : undefined}
-        tickerQueue={coveredVisibleTickers}
+        tickerQueue={quickBriefQueueOverride ?? visibleCoveredTickers}
         reviewedTickers={reviewedTickers}
         onToggleReviewed={toggleReviewed}
         onNavigateTicker={handleNavigateBriefTicker}
-        onClose={() => setQuickBriefTicker(null)}
+        onClose={() => {
+          setQuickBriefTicker(null);
+          setQuickBriefQueueOverride(null);
+        }}
       />
 
       {/* In-Place "Should I Buy Now?" Anti-FOMO Decision Gate Modal */}

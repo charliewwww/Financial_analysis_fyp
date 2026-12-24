@@ -14,8 +14,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  COMMUTE_REVIEWED_CHANGED_EVENT,
+  getCommuteReviewedStorageKey,
+} from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider, useMarket } from "@/lib/market-context";
+import {
+  clearPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import { clearTickerNotes, saveTickerNote } from "@/lib/ticker-notes-store";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type {
@@ -45,6 +57,7 @@ vi.mock("@/lib/api", () => ({
   fetchObservability: vi.fn(),
   fetchPerformance: vi.fn(),
   fetchRun: vi.fn(),
+  fetchSignalCard: vi.fn(),
   fetchSignals: vi.fn(),
   fetchWatchlist: vi.fn(),
   logoUrl: (ticker: string) => `/api/logo/${encodeURIComponent(ticker)}`,
@@ -167,18 +180,51 @@ function makePerformance(overrides: Partial<PerformanceReport> = {}): Performanc
 
 const originalFetch = globalThis.fetch;
 
+function clearCommuteReviewed(): void {
+  window.localStorage.removeItem(getCommuteReviewedStorageKey());
+  window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+}
+
+function markTickerReviewed(ticker: string): void {
+  const sym = ticker.trim().toUpperCase();
+  if (!sym) return;
+  const key = getCommuteReviewedStorageKey();
+  let existing: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
+    if (Array.isArray(parsed)) {
+      existing = parsed.filter((value): value is string => typeof value === "string");
+    }
+  } catch {
+    existing = [];
+  }
+  const next = Array.from(
+    new Set([...existing.map((item) => item.trim().toUpperCase()), sym]),
+  );
+  window.localStorage.setItem(key, JSON.stringify(next));
+  window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearCommuteReviewed();
+  clearPinnedTickers();
+  clearPortfolioState();
   clearTickerNotes();
   document.documentElement.classList.remove("dark");
+  document.body.style.overflow = "";
   mockedPathname = "/list";
   globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as unknown as typeof fetch;
 });
 
 afterEach(() => {
   cleanup();
+  clearCommuteReviewed();
+  clearPinnedTickers();
+  clearPortfolioState();
   clearTickerNotes();
+  document.body.style.overflow = "";
   vi.clearAllMocks();
   globalThis.fetch = originalFetch;
 });
@@ -1372,5 +1418,645 @@ describe("Cycle 114B: ListBoard Noted quick-filter pill & 1-click Copy Shortlist
     expect(toolbarGroup.className).toContain("flex-wrap");
     expect(toolbarGroup.className).toContain("min-w-0");
     expect(toolbarGroup.className).toContain("max-w-full");
+  });
+});
+
+// ── Cycle 132B: ListBoard Unreviewed (N) Triage Filter & Blitz Filtered (N) ──
+
+describe("Cycle 132B: ListBoard Unreviewed (N) triage filter & Blitz Filtered (N) launcher", () => {
+  function makeCoveredUsCards(): SignalCard[] {
+    return [
+      makeCard({
+        id: 13201,
+        ticker: "NVDA",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.86,
+        one_line: "Blackwell rack shipments accelerate data center demand.",
+      }),
+      makeCard({
+        id: 13202,
+        ticker: "MSFT",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.82,
+        one_line: "Azure AI workloads drive commercial bookings acceleration.",
+      }),
+      makeCard({
+        id: 13203,
+        ticker: "TSLA",
+        agent_id: 1,
+        signal: "BEARISH",
+        conviction: 3,
+        confidence: 0.78,
+        one_line: "Auto margin compression persists amid regional pricing pressure.",
+      }),
+    ];
+  }
+
+  it("hides list-filter-unreviewed and list-blitz-filtered-btn when 0 covered stocks exist, and hides list-filter-unreviewed when all covered stocks are reviewed", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    const firstRender = renderWithProviders(<ListBoard />);
+
+    await screen.findAllByTestId("list-quote-row");
+    expect(screen.queryByTestId("list-filter-unreviewed")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("list-blitz-filtered-btn")).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    // All 3 covered tickers already reviewed -> list-filter-unreviewed stays hidden while Blitz Filtered (3) remains available
+    const cards = makeCoveredUsCards();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    markTickerReviewed("NVDA");
+    markTickerReviewed("MSFT");
+    markTickerReviewed("TSLA");
+
+    renderWithProviders(<ListBoard />);
+    await screen.findAllByTestId("list-quote-row");
+    expect(screen.queryByTestId("list-filter-unreviewed")).not.toBeInTheDocument();
+    expect(screen.getByTestId("list-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (3)",
+    );
+  });
+
+  it("shows Unreviewed (N), filters out reviewed and uncovered rows with brushed-gold active pill, aria-pressed, and plays playDeskSound('tick')", async () => {
+    const api = await import("@/lib/api");
+    const cards = makeCoveredUsCards();
+    markTickerReviewed("MSFT");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { ListBoard } = await import("@/components/ListBoard");
+      renderWithProviders(<ListBoard />);
+
+      const unreviewedBtn = await screen.findByTestId("list-filter-unreviewed");
+      expect(unreviewedBtn).toHaveTextContent("Unreviewed (2)");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(unreviewedBtn).toHaveClass("al-print-hide", "print:hidden", "whitespace-nowrap");
+
+      const visibleTickers = () =>
+        screen
+          .queryAllByTestId("list-quote-row")
+          .map((row) => row.getAttribute("data-ticker"));
+      expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+
+      soundSpy.mockClear();
+      fireEvent.click(unreviewedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(unreviewedBtn.className).toContain("border-[var(--al-gold)]");
+      expect(unreviewedBtn.className).toContain("bg-[#fef9eb]");
+      expect(unreviewedBtn.className).toContain("text-[#7c5a00]");
+      expect(unreviewedBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(unreviewedBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(visibleTickers()).toEqual(["NVDA", "TSLA"]);
+
+      soundSpy.mockClear();
+      fireEvent.click(unreviewedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("auto-clears Unreviewed filter cleanly when the last unreviewed covered stock is marked reviewed and scopes active state by market", async () => {
+    const api = await import("@/lib/api");
+    const cards: SignalCard[] = [
+      makeCard({ id: 13211, ticker: "NVDA", signal: "BULLISH", conviction: 4 }),
+      makeCard({ id: 13212, ticker: "MSFT", signal: "BULLISH", conviction: 4 }),
+      makeCard({ id: 13213, ticker: "0700.HK", signal: "BULLISH", conviction: 4 }),
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (mkt) =>
+      mkt === "hk" ? makeHkQuotes() : makeUsQuotes(),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(
+      <>
+        <MarketSwitchControls />
+        <ListBoard />
+      </>,
+    );
+
+    const visibleTickers = () =>
+      screen
+        .queryAllByTestId("list-quote-row")
+        .map((row) => row.getAttribute("data-ticker"));
+
+    const usUnreviewedBtn = await screen.findByTestId("list-filter-unreviewed");
+    expect(usUnreviewedBtn).toHaveTextContent("Unreviewed (2)");
+    fireEvent.click(usUnreviewedBtn);
+    expect(usUnreviewedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(visibleTickers()).toEqual(["NVDA", "MSFT"]);
+
+    // Marking first unreviewed stock leaves 1 remaining
+    act(() => {
+      markTickerReviewed("NVDA");
+    });
+    expect(screen.getByTestId("list-filter-unreviewed")).toHaveTextContent(
+      "Unreviewed (1)",
+    );
+    expect(visibleTickers()).toEqual(["MSFT"]);
+
+    // Marking last unreviewed stock hides the chip and auto-clears filter back to all US rows
+    act(() => {
+      markTickerReviewed("MSFT");
+    });
+    expect(screen.queryByTestId("list-filter-unreviewed")).not.toBeInTheDocument();
+    expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+
+    // Reset reviewed and verify active filter stays scoped to US when switching to HKEX
+    act(() => {
+      clearCommuteReviewed();
+    });
+    fireEvent.click(screen.getByTestId("list-filter-unreviewed"));
+    expect(screen.getByTestId("list-filter-unreviewed")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByTestId("test-switch-hk"));
+    await waitFor(() => {
+      expect(visibleTickers()).toEqual(["0700.HK", "1299.HK", "9988.HK"]);
+    });
+    const hkUnreviewedBtn = screen.getByTestId("list-filter-unreviewed");
+    expect(hkUnreviewedBtn).toHaveTextContent("Unreviewed (1)");
+    expect(hkUnreviewedBtn).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("clears Unreviewed filter via All chip, empty-state list-clear-unreviewed-btn, and Reset filters", async () => {
+    const api = await import("@/lib/api");
+    const cards = makeCoveredUsCards();
+    // TSLA is the only BEARISH covered ticker; marking it reviewed makes Unreviewed + Bearish empty
+    markTickerReviewed("TSLA");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(<ListBoard />);
+
+    const visibleTickers = () =>
+      screen
+        .queryAllByTestId("list-quote-row")
+        .map((row) => row.getAttribute("data-ticker"));
+
+    const unreviewedBtn = await screen.findByTestId("list-filter-unreviewed");
+    const quickGroup = screen.getByRole("group", {
+      name: /quick desk intuition filters/i,
+    });
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (2)");
+
+    // Clear via All chip
+    fireEvent.click(unreviewedBtn);
+    expect(visibleTickers()).toEqual(["NVDA", "MSFT"]);
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /^All/i }));
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+
+    // Combine Unreviewed + Bearish -> 0 matches -> list-clear-unreviewed-btn appears
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /^Bearish/i }));
+    fireEvent.click(unreviewedBtn);
+    expect(visibleTickers()).toEqual([]);
+
+    const clearUnreviewedBtn = screen.getByTestId("list-clear-unreviewed-btn");
+    expect(clearUnreviewedBtn).toHaveTextContent("Clear Unreviewed filter");
+    fireEvent.click(clearUnreviewedBtn);
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(visibleTickers()).toEqual(["TSLA"]);
+
+    // Combine again and clear everything via Reset filters
+    fireEvent.click(unreviewedBtn);
+    expect(visibleTickers()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+  });
+
+  it("updates Blitz Filtered (N) dynamically across In Book, Pinned, Bullish, Unreviewed, and search filters, and hides at 0 covered matches", async () => {
+    const api = await import("@/lib/api");
+    const cards = makeCoveredUsCards();
+    markTickerReviewed("TSLA");
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 10, avgCost: 150 });
+    upsertPortfolioHolding({ ticker: "AAPL", shares: 5, avgCost: 200 });
+    togglePinnedTicker("MSFT");
+    togglePinnedTicker("AAPL");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(<ListBoard />);
+
+    const blitzBtn = await screen.findByTestId("list-blitz-filtered-btn");
+    const quickGroup = screen.getByRole("group", {
+      name: /quick desk intuition filters/i,
+    });
+    expect(blitzBtn).toHaveTextContent("Blitz Filtered (3)");
+
+    // In Book holds NVDA (covered) + AAPL (uncovered) -> Blitz Filtered (1)
+    fireEvent.click(within(quickGroup).getByTestId("list-filter-in-book"));
+    expect(screen.getByTestId("list-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (1)",
+    );
+    fireEvent.click(within(quickGroup).getByTestId("list-filter-in-book"));
+
+    // Pinned holds MSFT (covered) + AAPL (uncovered) -> Blitz Filtered (1)
+    fireEvent.click(within(quickGroup).getByTestId("list-filter-pinned"));
+    expect(screen.getByTestId("list-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (1)",
+    );
+    fireEvent.click(within(quickGroup).getByTestId("list-filter-pinned"));
+
+    // Bullish -> NVDA + MSFT -> Blitz Filtered (2)
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /^Bullish/i }));
+    expect(screen.getByTestId("list-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (2)",
+    );
+
+    // All + Unreviewed (NVDA, MSFT) -> Blitz Filtered (2)
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /^All/i }));
+    fireEvent.click(within(quickGroup).getByTestId("list-filter-unreviewed"));
+    expect(screen.getByTestId("list-blitz-filtered-btn")).toHaveTextContent(
+      "Blitz Filtered (2)",
+    );
+
+    // Search strictly for uncovered AAPL -> 0 covered visible -> button hides cleanly
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /^All/i }));
+    const searchInput = screen.getByLabelText("Filter by ticker");
+    fireEvent.change(searchInput, { target: { value: "AAPL" } });
+    expect(screen.queryByTestId("list-blitz-filtered-btn")).not.toBeInTheDocument();
+
+    // Search for non-existent ticker -> 0 rows -> button stays hidden
+    fireEvent.change(searchInput, { target: { value: "ZZZZ" } });
+    expect(screen.queryByTestId("list-blitz-filtered-btn")).not.toBeInTheDocument();
+  });
+
+  it("launches InstantThesisPulseModal from Blitz Filtered (N) on visibleCoveredTickers[0], steps strictly through filtered queue, and plays tick audio", async () => {
+    const api = await import("@/lib/api");
+    const cards = makeCoveredUsCards();
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { ListBoard } = await import("@/components/ListBoard");
+      renderWithProviders(<ListBoard />);
+
+      await screen.findByTestId("list-blitz-filtered-btn");
+      const quickGroup = screen.getByRole("group", {
+        name: /quick desk intuition filters/i,
+      });
+      // Filter to Bullish -> NVDA (+2.4%) then MSFT (-0.6%); excludes TSLA (Bearish) & AAPL (uncovered)
+      fireEvent.click(within(quickGroup).getByRole("button", { name: /^Bullish/i }));
+
+      const blitzBtn = screen.getByTestId("list-blitz-filtered-btn");
+      expect(blitzBtn).toHaveTextContent("Blitz Filtered (2)");
+
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(blitzBtn);
+        await Promise.resolve();
+      });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const drawer = screen.getByTestId("instant-brief-drawer");
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 2");
+
+      const dots = within(
+        within(drawer).getByTestId("instant-brief-dots"),
+      ).getAllByRole("button");
+      expect(dots.map((btn) => btn.getAttribute("data-ticker"))).toEqual([
+        "NVDA",
+        "MSFT",
+      ]);
+
+      // Step to MSFT (2 / 2)
+      await act(async () => {
+        fireEvent.click(
+          within(drawer).getByRole("button", { name: "Next stock in brief" }),
+        );
+        await Promise.resolve();
+      });
+      expect(
+        within(drawer).getByRole("heading", { name: "MSFT" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("2 / 2");
+
+      // Stepping again wraps to NVDA (never visits TSLA or AAPL)
+      await act(async () => {
+        fireEvent.click(
+          within(drawer).getByRole("button", { name: "Next stock in brief" }),
+        );
+        await Promise.resolve();
+      });
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 2");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("keeps captured Blitz Filtered queue stable when reviewing mid-blitz under Unreviewed filter and resets queue on close for subsequent row 30s clicks", async () => {
+    const api = await import("@/lib/api");
+    const cards = makeCoveredUsCards();
+    markTickerReviewed("TSLA");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(<ListBoard />);
+
+    const unreviewedBtn = await screen.findByTestId("list-filter-unreviewed");
+    const quickGroup = screen.getByRole("group", {
+      name: /quick desk intuition filters/i,
+    });
+
+    // Activate Unreviewed (2) -> NVDA, MSFT -> Launch Blitz Filtered (2)
+    fireEvent.click(unreviewedBtn);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("list-blitz-filtered-btn"));
+      await Promise.resolve();
+    });
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+
+    // Mark NVDA reviewed inside drawer: captured blitz queue stays 2 items so Next steps smoothly to MSFT
+    fireEvent.click(within(drawer).getByTestId("instant-brief-mark-reviewed"));
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 2");
+    await act(async () => {
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: "Next stock in brief" }),
+      );
+      await Promise.resolve();
+    });
+    expect(
+      within(drawer).getByRole("heading", { name: "MSFT" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("2 / 2");
+
+    // Close drawer -> resets quickBriefQueueOverride
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "Close instant brief" }),
+    );
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // Reset filter to All (3 covered rows) and click NVDA's row 30s button -> uses full 3-ticker queue
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /^All/i }));
+    const nvdaRow = screen
+      .getAllByTestId("list-quote-row")
+      .find((row) => row.getAttribute("data-ticker") === "NVDA") as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(nvdaRow).getByTestId("list-row-30s-btn"));
+      await Promise.resolve();
+    });
+
+    const reopened = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(reopened).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent("1 / 3");
+    const fullDots = within(
+      within(reopened).getByTestId("instant-brief-dots"),
+    ).getAllByRole("button");
+    expect(fullDots.map((btn) => btn.getAttribute("data-ticker"))).toEqual([
+      "NVDA",
+      "MSFT",
+      "TSLA",
+    ]);
+  });
+
+  it("preserves exact active sort order in Blitz Filtered (N) queue (1D vs A–Z)", async () => {
+    const api = await import("@/lib/api");
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "TSLA",
+          sectors: ["EV & Autonomy"],
+          price: 230.1,
+          change_1d_pct: 3.5,
+          change_1w_pct: 4.1,
+          volume: 55_000_000,
+          error: null,
+        },
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 1.2,
+          change_1w_pct: 2.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: -0.8,
+          change_1w_pct: 0.4,
+          volume: 18_500_000,
+          error: null,
+        },
+      ],
+    };
+    const cards = makeCoveredUsCards();
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(<ListBoard />);
+
+    await screen.findByTestId("list-blitz-filtered-btn");
+
+    // Default 1D sort: TSLA (+3.5%) -> NVDA (+1.2%) -> MSFT (-0.8%)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("list-blitz-filtered-btn"));
+      await Promise.resolve();
+    });
+    let drawer = screen.getByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "TSLA" })).toBeInTheDocument();
+    expect(
+      within(within(drawer).getByTestId("instant-brief-dots"))
+        .getAllByRole("button")
+        .map((btn) => btn.getAttribute("data-ticker")),
+    ).toEqual(["TSLA", "NVDA", "MSFT"]);
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "Close instant brief" }),
+    );
+
+    // Switch sort to A–Z: MSFT -> NVDA -> TSLA
+    fireEvent.click(screen.getByTestId("list-sort-ticker"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("list-blitz-filtered-btn"));
+      await Promise.resolve();
+    });
+    drawer = screen.getByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(
+      within(within(drawer).getByTestId("instant-brief-dots"))
+        .getAllByRole("button")
+        .map((btn) => btn.getAttribute("data-ticker")),
+    ).toEqual(["MSFT", "NVDA", "TSLA"]);
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero duplicate checkmarks, print:hidden, and mobile-safe classes across Unreviewed and Blitz Filtered controls", async () => {
+    const api = await import("@/lib/api");
+    const cards = makeCoveredUsCards();
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    const { container } = renderWithProviders(<ListBoard />);
+
+    const unreviewedBtn = await screen.findByTestId("list-filter-unreviewed");
+    fireEvent.click(unreviewedBtn);
+    const blitzBtn = screen.getByTestId("list-blitz-filtered-btn");
+
+    // Zero .al-glass and zero backdrop-blur anywhere in ListBoard DOM
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    // Print hiding, mobile wrapping, solid brushed-gold classes, and zero duplicate checkmarks
+    for (const control of [unreviewedBtn, blitzBtn]) {
+      expect(control).toHaveClass(
+        "al-print-hide",
+        "print:hidden",
+        "whitespace-nowrap",
+        "shrink-0",
+        "max-w-full",
+      );
+      expect(control.className).toContain("border-[var(--al-gold)]");
+      expect(control.className).toContain("bg-[#fef9eb]");
+      expect(control.className).toContain("text-[#7c5a00]");
+      expect(control.className).toContain("dark:bg-[#241d0c]");
+      expect(control.className).toContain("dark:text-[#f5d57a]");
+      expect(control.textContent).not.toContain("✓");
+      expect(control.querySelector("svg")).not.toBeNull();
+    }
+
+    const quickGroup = unreviewedBtn.parentElement as HTMLElement;
+    expect(quickGroup).toBe(blitzBtn.parentElement);
+    expect(quickGroup.className).toContain("flex-wrap");
+    expect(quickGroup.className).toContain("min-w-0");
+    expect(quickGroup.className).toContain("max-w-full");
   });
 });

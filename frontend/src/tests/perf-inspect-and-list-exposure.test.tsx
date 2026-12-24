@@ -29,6 +29,11 @@ import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearTickerNotes,
   getTickerNote,
   TICKER_NOTE_MAX_LENGTH,
@@ -305,6 +310,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearPinnedTickers();
   clearTickerNotes();
   document.body.style.overflow = "";
   mockedPathname = "/performance";
@@ -313,6 +319,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearPinnedTickers();
   clearTickerNotes();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -601,6 +608,415 @@ describe("SignalQuickInspectDrawer", () => {
     expect(
       within(dialog).getByTestId("signal-inspect-save-note-btn"),
     ).toBeDisabled();
+    expect(
+      within(dialog).getByTestId("signal-inspect-pin-btn"),
+    ).toBeDisabled();
+  });
+
+  it("toggles US ticker Pin <-> Pinned with aria-pressed, brushed-gold active pill, store persistence, and desk tick sound", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({ id: 511, ticker: "NVDA" }),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={511} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    await within(dialog).findByTestId("quick-inspect-evidence-score");
+
+    const pinBtn = within(dialog).getByTestId("signal-inspect-pin-btn");
+    expect(pinBtn).toBeEnabled();
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+    expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+
+    fireEvent.click(pinBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+    expect(pinBtn.className).toContain("bg-[#fef9eb]");
+    expect(pinBtn.className).toContain("text-[#7c5a00]");
+    expect(pinBtn.querySelector("svg")?.getAttribute("class")).toContain(
+      "fill-current",
+    );
+    expect(readPinnedTickers()).toEqual(["NVDA"]);
+
+    fireEvent.click(pinBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+    expect(readPinnedTickers()).toEqual([]);
+  });
+
+  it("normalizes HKEX .HK ticker casing and whitespace when pinning from the drawer", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({ id: 703, ticker: " 0700.hk " }),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={703} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    await within(dialog).findByTestId("quick-inspect-evidence-score");
+
+    const pinBtn = within(dialog).getByTestId("signal-inspect-pin-btn");
+    fireEvent.click(pinBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(readPinnedTickers()).toEqual(["0700.HK"]);
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+  });
+
+  it("live-syncs signal-inspect-pin-btn with external pinned-tickers-store updates", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({ id: 512, ticker: "NVDA" }),
+    );
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={512} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    await within(dialog).findByTestId("quick-inspect-evidence-score");
+
+    const pinBtn = within(dialog).getByTestId("signal-inspect-pin-btn");
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+    act(() => {
+      togglePinnedTicker("nvda");
+    });
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+
+    act(() => {
+      clearPinnedTickers();
+    });
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("data-pinned", "false");
+  });
+
+  it("hides signal-inspect-buy-check-btn cleanly when SignalCard has no extractable spot price", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({
+        id: 513,
+        ticker: "NVDA",
+        price_snapshot: [],
+        technical_snapshot: [],
+      }),
+    );
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={513} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    await within(dialog).findByTestId("quick-inspect-evidence-score");
+
+    expect(
+      within(dialog).queryByTestId("signal-inspect-buy-check-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Buy Check for US $196.40 card, plays desk tick, and opens BuyRealityCheckModal wired with spot, SMA20, stop, target, consensusSignal, and evidencePct", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({
+        id: 514,
+        ticker: "NVDA",
+        signal: "BULLISH",
+        confidence: 0.86,
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            sma_20: 188.0,
+            sma_50: 175.0,
+            support_level: 182.0,
+            resistance_level: 224.0,
+          },
+        ],
+      }),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={514} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    const buyCheckBtn = await within(dialog).findByTestId(
+      "signal-inspect-buy-check-btn",
+    );
+    expect(buyCheckBtn).toHaveTextContent("Buy Check");
+    expect(buyCheckBtn.className).toContain("border-[var(--al-gold)]");
+    expect(buyCheckBtn.className).toContain("bg-[#fef9eb]");
+    expect(buyCheckBtn.className).toContain("text-[#7c5a00]");
+
+    fireEvent.click(buyCheckBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(modal).toHaveTextContent("NVDA");
+    expect(modal).toHaveTextContent("US · USD");
+    expect(modal).toHaveTextContent("Spot $196.40");
+    expect(modal).toHaveTextContent("$188.00");
+    expect(modal).toHaveTextContent("Stop $182.00 · Target $224.00");
+    expect(modal).toHaveTextContent("BULLISH · 86% ev");
+  });
+
+  it("renders Buy Check for HKEX 0700.HK (HK$418.00) with invalidation stop fallback and HKD board-lot context", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({
+        id: 714,
+        ticker: "0700.HK",
+        signal: "BULLISH",
+        confidence: 0.82,
+        price_snapshot: [{ ticker: "0700.HK", price: 418.0, currency: "HKD" }],
+        technical_snapshot: [
+          {
+            ticker: "0700.HK",
+            sma_20: 405.0,
+            resistance_level: 460.0,
+          },
+        ],
+        key_risk: "Thesis invalidated on a close below HK$392.00.",
+      }),
+    );
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={714} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    const buyCheckBtn = await within(dialog).findByTestId(
+      "signal-inspect-buy-check-btn",
+    );
+    fireEvent.click(buyCheckBtn);
+
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(modal).toHaveTextContent("0700.HK");
+    expect(modal).toHaveTextContent("HKEX · HKD");
+    expect(modal).toHaveTextContent("Spot HK$418.00");
+    expect(modal).toHaveTextContent("HK$405.00");
+    expect(modal).toHaveTextContent("Stop HK$392.00 · Target HK$460.00");
+    expect(modal).toHaveTextContent("1 lot = 100 sh");
+    expect(modal).toHaveTextContent("BULLISH · 82% ev");
+  });
+
+  it("Escape closes ONLY BuyRealityCheckModal first while keeping SignalQuickInspectDrawer open, then a second Escape closes the drawer", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({
+        id: 515,
+        ticker: "NVDA",
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            sma_20: 188.0,
+            support_level: 182.0,
+            resistance_level: 224.0,
+          },
+        ],
+      }),
+    );
+    const onClose = vi.fn();
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={515} onClose={onClose} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    const buyCheckBtn = await within(dialog).findByTestId(
+      "signal-inspect-buy-check-btn",
+    );
+    fireEvent.click(buyCheckBtn);
+
+    expect(await screen.findByTestId("buy-reality-check-modal")).toBeInTheDocument();
+
+    // First Escape closes only BuyRealityCheckModal
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.getByTestId("signal-quick-inspect-drawer"),
+    ).toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("hidden");
+
+    // Second Escape closes SignalQuickInspectDrawer
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-closes BuyRealityCheckModal when cardId switches or closes without stale ticker bleed", async () => {
+    const nvdaCard = makeSignalCard({
+      id: 520,
+      ticker: "NVDA",
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 188.0,
+          support_level: 182.0,
+          resistance_level: 224.0,
+        },
+      ],
+    });
+    const tencentCard = makeSignalCard({
+      id: 720,
+      ticker: "0700.HK",
+      price_snapshot: [{ ticker: "0700.HK", price: 418.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          sma_20: 405.0,
+          support_level: 392.0,
+          resistance_level: 460.0,
+        },
+      ],
+    });
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id) =>
+      id === 720 ? tencentCard : nvdaCard,
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrap = (cid: number | null) => (
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <SignalQuickInspectDrawer cardId={cid} onClose={vi.fn()} />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(wrap(520));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    fireEvent.click(
+      await within(dialog).findByTestId("signal-inspect-buy-check-btn"),
+    );
+    expect(await screen.findByTestId("buy-reality-check-modal")).toHaveTextContent(
+      "Spot $196.40",
+    );
+
+    // Switch cardId to 720 -> previous NVDA modal auto-closes immediately
+    rerender(wrap(720));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+    await within(
+      screen.getByTestId("signal-quick-inspect-drawer"),
+    ).findByText(/0700\.HK Pre-Close Thesis & Outcome/i);
+
+    // Re-opening Buy Check on 720 binds cleanly to 0700.HK
+    fireEvent.click(
+      within(screen.getByTestId("signal-quick-inspect-drawer")).getByTestId(
+        "signal-inspect-buy-check-btn",
+      ),
+    );
+    const hkModal = await screen.findByTestId("buy-reality-check-modal");
+    expect(hkModal).toHaveTextContent("0700.HK");
+    expect(hkModal).toHaveTextContent("Spot HK$418.00");
+
+    // Closing drawer and reopening same cardId keeps modal closed cleanly
+    rerender(wrap(null));
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+    rerender(wrap(720));
+    await screen.findByTestId("signal-quick-inspect-drawer");
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, and mobile-safe flex-wrap footer layout", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({
+        id: 525,
+        ticker: "NVDA",
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [{ ticker: "NVDA", sma_20: 188.0 }],
+      }),
+    );
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={525} onClose={vi.fn()} />,
+    );
+
+    const backdrop = await screen.findByTestId("signal-quick-inspect-backdrop");
+    const drawer = screen.getByTestId("signal-quick-inspect-drawer");
+    const buyCheckBtn = await within(drawer).findByTestId(
+      "signal-inspect-buy-check-btn",
+    );
+    const pinBtn = within(drawer).getByTestId("signal-inspect-pin-btn");
+    const footer = within(drawer).getByTestId("signal-quick-inspect-footer");
+
+    fireEvent.click(buyCheckBtn);
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+
+    for (const root of [backdrop, drawer, modal]) {
+      expect(root.className).not.toContain("al-glass");
+      expect(root.className).not.toContain("backdrop-blur");
+      expect(root.querySelector(".al-glass")).toBeNull();
+      const blurredNodes = Array.from(root.querySelectorAll("*")).filter((el) =>
+        (el.getAttribute("class") ?? "").includes("backdrop-blur"),
+      );
+      expect(blurredNodes).toHaveLength(0);
+    }
+
+    expect(footer.className).toContain("min-w-0");
+    expect(footer.className).toContain("max-w-full");
+    expect(footer.className).toContain("flex-wrap");
+    expect(pinBtn.className).toContain("max-w-full");
+    expect(pinBtn.className).toContain("whitespace-nowrap");
+    expect(buyCheckBtn.className).toContain("max-w-full");
+    expect(buyCheckBtn.className).toContain("whitespace-nowrap");
   });
 });
 

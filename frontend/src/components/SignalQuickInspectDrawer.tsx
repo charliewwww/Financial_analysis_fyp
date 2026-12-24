@@ -13,6 +13,8 @@ import {
   MessageSquareText,
   NotebookPen,
   RefreshCw,
+  ShieldCheck,
+  Star,
   X,
 } from "lucide-react";
 
@@ -22,6 +24,12 @@ import { stripCitationTags } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
 import { extractThesis } from "@/lib/parse-analysis";
 import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import { extractPriceLevels } from "@/lib/price-levels";
+import {
   buildSignalTearSheetMarkdown,
   copyTextToClipboard,
 } from "@/lib/tear-sheet";
@@ -29,6 +37,10 @@ import {
   saveTickerNote,
   TICKER_NOTE_MAX_LENGTH,
 } from "@/lib/ticker-notes-store";
+import {
+  BuyRealityCheckModal,
+  type BuyCheckConsensusSignal,
+} from "@/components/BuyRealityCheckModal";
 import { hasHorizonCall, HorizonBadges, stanceLabel } from "@/components/HorizonCalls";
 import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
 import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
@@ -192,6 +204,15 @@ function resolveOutcomeVariant(ctx: SignalQuickInspectOutcomeContext): PillVaria
   return ctx.variant;
 }
 
+function resolveBuyCheckConsensusSignal(
+  signal: Signal | null | undefined,
+): BuyCheckConsensusSignal {
+  if (signal === "BULLISH" || signal === "BEARISH" || signal === "NEUTRAL") {
+    return signal;
+  }
+  return "NEUTRAL";
+}
+
 function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[] {
   const items: QuickInspectCitation[] = [];
   const seen = new Set<string>();
@@ -251,13 +272,29 @@ export function SignalQuickInspectDrawer({
 }: SignalQuickInspectDrawerProps) {
   const isClient = useIsClient();
   const open = cardId != null;
+  const pinnedTickers = usePinnedTickers();
   const [copiedCardId, setCopiedCardId] = React.useState<number | null>(null);
   const [savedNoteCardId, setSavedNoteCardId] = React.useState<number | null>(
     null,
   );
+  const [buyCheckCardId, setBuyCheckCardId] = React.useState<number | null>(
+    null,
+  );
+  const [prevCardId, setPrevCardId] = React.useState<number | null>(cardId);
+  if (prevCardId !== cardId) {
+    setPrevCardId(cardId);
+    if (buyCheckCardId !== null) {
+      setBuyCheckCardId(null);
+    }
+  }
   const copyTimerRef = React.useRef<number | null>(null);
   const saveNoteTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
+
+  const handleClose = React.useCallback(() => {
+    setBuyCheckCardId(null);
+    onClose();
+  }, [onClose]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -287,27 +324,53 @@ export function SignalQuickInspectDrawer({
     retry: false,
   });
 
-  // Lock body scroll and listen for Escape while open.
+  const card = query.data ?? null;
+
+  const extractedLevels = React.useMemo(
+    () => (card ? extractPriceLevels(card) : null),
+    [card],
+  );
+
+  const hasBuyCheckSpot =
+    card != null &&
+    extractedLevels?.spotPrice != null &&
+    Number.isFinite(extractedLevels.spotPrice) &&
+    extractedLevels.spotPrice > 0;
+
+  const isBuyCheckOpen = Boolean(
+    open &&
+      card != null &&
+      buyCheckCardId != null &&
+      buyCheckCardId === card.id &&
+      hasBuyCheckSpot,
+  );
+
+  // Lock body scroll independently of nested BuyRealityCheckModal so closing it never leaks scroll lock.
   React.useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
+
+  // Listen for Escape while open, pausing whenever BuyRealityCheckModal is layered on top.
+  React.useEffect(() => {
+    if (!open || isBuyCheckOpen) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        handleClose();
       }
     }
 
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = prevOverflow;
     };
-  }, [open, onClose]);
-
-  const card = query.data ?? null;
+  }, [open, isBuyCheckOpen, handleClose]);
 
   const cleanThesis = React.useMemo(() => {
     if (!card) return "";
@@ -343,6 +406,9 @@ export function SignalQuickInspectDrawer({
   const isCopied = Boolean(card && copiedCardId === card.id);
   const isSavedNote = Boolean(card && savedNoteCardId === card.id);
   const normalizedCardTicker = card?.ticker?.trim().toUpperCase() ?? "";
+  const isPinned =
+    Boolean(normalizedCardTicker) &&
+    pinnedTickers.includes(normalizePinnedTicker(normalizedCardTicker));
   const outcomeBadgeText = outcomeContext ? formatOutcomeBadge(outcomeContext) : null;
   const hasExcessPct =
     outcomeContext != null &&
@@ -388,18 +454,35 @@ export function SignalQuickInspectDrawer({
     }, 1800);
   }
 
+  function handleTogglePin() {
+    if (!card || !normalizedCardTicker) return;
+    togglePinnedTicker(normalizedCardTicker);
+    playDeskSound("tick");
+  }
+
+  function handleOpenBuyCheck() {
+    if (!card || !hasBuyCheckSpot) return;
+    playDeskSound("tick");
+    setBuyCheckCardId(card.id);
+  }
+
   function handleAskChat() {
     if (!card) return;
     openEvidenceChat({ ticker: card.ticker, cardId: card.id });
   }
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-sm dark:bg-black/65"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+  return (
+    <>
+      {createPortal(
+        <div
+          data-testid="signal-quick-inspect-backdrop"
+          className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !isBuyCheckOpen) {
+              handleClose();
+            }
+          }}
+        >
       <aside
         role="dialog"
         aria-modal="true"
@@ -440,7 +523,7 @@ export function SignalQuickInspectDrawer({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close signal quick inspect"
             className={cn(
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
@@ -502,7 +585,7 @@ export function SignalQuickInspectDrawer({
                 </button>
                 <Link
                   href={`/signals/${cardId}`}
-                  onClick={onClose}
+                  onClick={handleClose}
                   className="al-gold-gradient inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold"
                 >
                   Open Full Memo →
@@ -789,7 +872,10 @@ export function SignalQuickInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+        <div
+          data-testid="signal-quick-inspect-footer"
+          className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5"
+        >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
@@ -836,6 +922,47 @@ export function SignalQuickInspectDrawer({
 
             <button
               type="button"
+              data-testid="signal-inspect-pin-btn"
+              aria-pressed={isPinned}
+              data-pinned={isPinned ? "true" : "false"}
+              onClick={handleTogglePin}
+              disabled={!card || !normalizedCardTicker}
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                isPinned &&
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {isPinned ? (
+                <Star className="size-3.5 shrink-0 fill-current" aria-hidden="true" />
+              ) : (
+                <Star
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{isPinned ? "Pinned" : "Pin"}</span>
+            </button>
+
+            {hasBuyCheckSpot ? (
+              <button
+                type="button"
+                data-testid="signal-inspect-buy-check-btn"
+                onClick={handleOpenBuyCheck}
+                className={cn(
+                  "al-chip-btn max-w-full whitespace-nowrap",
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf2d4] hover:text-[#7c5a00]",
+                  "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Buy Check</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
               onClick={handleAskChat}
               disabled={!card}
               className="al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
@@ -851,7 +978,7 @@ export function SignalQuickInspectDrawer({
 
           <Link
             href={`/signals/${card?.id ?? cardId}`}
-            onClick={onClose}
+            onClick={handleClose}
             className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold"
           >
             Open Full Memo →
@@ -859,6 +986,23 @@ export function SignalQuickInspectDrawer({
         </div>
       </aside>
     </div>,
-    document.body,
+        document.body,
+      )}
+      {card && extractedLevels && hasBuyCheckSpot ? (
+        <BuyRealityCheckModal
+          open={isBuyCheckOpen}
+          onClose={() => setBuyCheckCardId(null)}
+          ticker={card.ticker}
+          spot={extractedLevels.spotPrice}
+          sma20={extractedLevels.sma20}
+          sma50={extractedLevels.sma50}
+          stop={extractedLevels.supportPrice ?? extractedLevels.invalidationPrice}
+          target={extractedLevels.resistancePrice}
+          consensusSignal={resolveBuyCheckConsensusSignal(card.signal)}
+          evidencePct={evidencePct}
+          daysToEarnings={null}
+        />
+      ) : null}
+    </>
   );
 }
