@@ -57,6 +57,13 @@ export function GuidedDemoLauncher({
     playDeskSound("complete");
   }
 
+  function handleHotSwapPersona(personaId: GuidedDemoPersonaId) {
+    if (personaId === activePersonaMeta.id) return;
+    seedGuidedHkUsDemoWorkspace({ persona: personaId });
+    setSelectedPersona(personaId);
+    playDeskSound("complete");
+  }
+
   function handleResetDemo() {
     resetGuidedDemoWorkspace();
     setSelectedPersona(DEFAULT_GUIDED_DEMO_PERSONA);
@@ -172,59 +179,98 @@ export function GuidedDemoLauncher({
             </div>
           </div>
         ) : (
-          <div className="flex min-w-0 max-w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1.5">
-              <span
-                aria-hidden="true"
-                data-testid="guided-demo-status-dot"
-                className="inline-block size-2 shrink-0 rounded-full"
-                style={{ backgroundColor: "var(--al-bullish)" }}
-              />
-              <span className="text-xs font-bold tracking-tight text-[var(--al-on-surface)] sm:text-[13px]">
-                Guided HK/US Demo Active
-              </span>
-              <span
-                data-testid="guided-demo-active-persona"
-                className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              >
-                {activePersonaMeta.label}
-              </span>
-              <span
-                data-testid="guided-demo-active-subtitle"
-                className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
-              >
-                {activePersonaMeta.subtitle}
-              </span>
+          <div className="flex min-w-0 max-w-full flex-col gap-3">
+            <div className="flex min-w-0 max-w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                <span
+                  aria-hidden="true"
+                  data-testid="guided-demo-status-dot"
+                  className="inline-block size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: "var(--al-bullish)" }}
+                />
+                <span className="text-xs font-bold tracking-tight text-[var(--al-on-surface)] sm:text-[13px]">
+                  Guided HK/US Demo Active
+                </span>
+                <span
+                  data-testid="guided-demo-active-persona"
+                  className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  {activePersonaMeta.label}
+                </span>
+                <span
+                  data-testid="guided-demo-active-subtitle"
+                  className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+                >
+                  {activePersonaMeta.subtitle}
+                </span>
+              </div>
+
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                {activeJumpLinks.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+
+                <Link
+                  href={activePersonaMeta.compareHref}
+                  data-testid="guided-demo-compare-link"
+                  className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+                >
+                  {activePersonaMeta.compareLabel}
+                </Link>
+
+                <button
+                  type="button"
+                  data-testid="reset-guided-demo-btn"
+                  onClick={handleResetDemo}
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-transparent px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                >
+                  <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Reset Demo</span>
+                </button>
+              </div>
             </div>
 
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-              {activeJumpLinks.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                >
-                  {item.label}
-                </Link>
-              ))}
-
-              <Link
-                href={activePersonaMeta.compareHref}
-                data-testid="guided-demo-compare-link"
-                className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
-              >
-                {activePersonaMeta.compareLabel}
-              </Link>
-
-              <button
-                type="button"
-                data-testid="reset-guided-demo-btn"
-                onClick={handleResetDemo}
-                className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-transparent px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-              >
-                <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
-                <span>Reset Demo</span>
-              </button>
+            <div
+              role="group"
+              aria-label="Switch active demo persona"
+              data-testid="guided-demo-active-persona-switcher"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/60 pt-2.5"
+            >
+              <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                Switch persona:
+              </span>
+              {GUIDED_DEMO_PERSONAS.map((persona) => {
+                const isActive = activePersonaMeta.id === persona.id;
+                return (
+                  <button
+                    key={persona.id}
+                    type="button"
+                    data-testid={`guided-demo-switch-${persona.id}`}
+                    aria-pressed={isActive}
+                    data-active={isActive ? "true" : "false"}
+                    title={
+                      isActive
+                        ? `${persona.label} (active)`
+                        : `Switch demo to ${persona.label} — ${persona.subtitle}`
+                    }
+                    onClick={() => handleHotSwapPersona(persona.id)}
+                    className={cn(
+                      "inline-flex max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {persona.shortLabel}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

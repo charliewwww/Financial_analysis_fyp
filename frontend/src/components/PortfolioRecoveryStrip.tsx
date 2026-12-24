@@ -25,6 +25,7 @@ import {
 } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
+  DEFAULT_USD_HKD_FX,
   normalizePortfolioTicker,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
@@ -46,6 +47,8 @@ const COPY_FEEDBACK_MS = 2000;
 const SAVE_NOTE_FEEDBACK_MS = 2000;
 const MONEY_MASK = "••••";
 const BRIEF_HIDDEN_MONEY = "[Hidden]";
+
+export type RecoverySortMode = "drawdown" | "gap" | "alpha";
 
 export interface UnderwaterRecoveryRowInput {
   ticker: string;
@@ -418,6 +421,90 @@ export function computeUnderwaterRecoveryRows(
   return candidates.map((item) => item.row);
 }
 
+function normalizedGapUsd(row: UnderwaterRecoveryRow): number {
+  const local =
+    typeof row.gapToBreakevenLocal === "number" &&
+    Number.isFinite(row.gapToBreakevenLocal)
+      ? Math.abs(row.gapToBreakevenLocal)
+      : 0;
+  const isHkd =
+    row.currency === "HKD" ||
+    row.currencyPrefix === "HK$" ||
+    row.ticker.toUpperCase().endsWith(".HK");
+  return isHkd ? local / DEFAULT_USD_HKD_FX : local;
+}
+
+/**
+ * Pure non-mutating 3-lens sorter for underwater recovery rows:
+ * - `"drawdown"` (default): deepest drawdown / largest required rebound first, then local gap, then A–Z.
+ * - `"gap"`: largest USD-normalized break-even dollar gap first (comparing HKEX HK$ and US $ apples-to-apples),
+ *   falling back to required rally %, drawdown %, then A–Z.
+ * - `"alpha"`: alphabetical ticker order (`localeCompare`).
+ */
+export function sortUnderwaterRecoveryRows<T extends UnderwaterRecoveryRow>(
+  rows: readonly T[],
+  sortBy: RecoverySortMode = "drawdown",
+): T[] {
+  const copy = [...rows];
+  if (copy.length <= 1) return copy;
+
+  copy.sort((a, b) => {
+    if (sortBy === "alpha") {
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    if (sortBy === "gap") {
+      const gapDiff = normalizedGapUsd(b) - normalizedGapUsd(a);
+      if (Math.abs(gapDiff) > FLOAT_EPSILON) {
+        return gapDiff;
+      }
+      const rallyDiff = b.requiredRallyPct - a.requiredRallyPct;
+      if (Math.abs(rallyDiff) > FLOAT_EPSILON) {
+        return rallyDiff;
+      }
+      const drawdownDiff = a.drawdownPct - b.drawdownPct;
+      if (Math.abs(drawdownDiff) > FLOAT_EPSILON) {
+        return drawdownDiff;
+      }
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    // Default: "drawdown" (preserves computeUnderwaterRecoveryRows deepest-first order)
+    const drawdownDiff = a.drawdownPct - b.drawdownPct;
+    if (Math.abs(drawdownDiff) > FLOAT_EPSILON) {
+      return drawdownDiff;
+    }
+    const rallyDiff = b.requiredRallyPct - a.requiredRallyPct;
+    if (Math.abs(rallyDiff) > FLOAT_EPSILON) {
+      return rallyDiff;
+    }
+    if (b.gapToBreakevenLocal !== a.gapToBreakevenLocal) {
+      return b.gapToBreakevenLocal - a.gapToBreakevenLocal;
+    }
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return copy;
+}
+
+function isComputedRecoveryRow(
+  item: UnderwaterRecoveryRow | UnderwaterRecoveryRowInput,
+): item is UnderwaterRecoveryRow {
+  return (
+    typeof item === "object" &&
+    item !== null &&
+    "drawdownPct" in item &&
+    typeof item.drawdownPct === "number" &&
+    Number.isFinite(item.drawdownPct) &&
+    "requiredRallyPct" in item &&
+    typeof item.requiredRallyPct === "number" &&
+    Number.isFinite(item.requiredRallyPct) &&
+    "gapToBreakevenLocal" in item &&
+    typeof item.gapToBreakevenLocal === "number" &&
+    Number.isFinite(item.gapToBreakevenLocal)
+  );
+}
+
 /**
  * Builds a deterministic, zero-dollar privacy-safe `level-alerts-store` payload
  * to arm a 1-click breakeven exit target alert (`kind: "target"`, `direction: "above"`)
@@ -550,6 +637,7 @@ export function buildUnderwaterRecoveryPlanMarkdown(
   displayCurrency: PortfolioCurrency = "HKD",
   targetGainFraction: number = DEFAULT_HALVE_BREAKEVEN_FRACTION,
   hideMoney: boolean = false,
+  sortBy?: RecoverySortMode,
 ): string {
   const safeFraction =
     typeof targetGainFraction === "number" &&
@@ -560,7 +648,34 @@ export function buildUnderwaterRecoveryPlanMarkdown(
       : DEFAULT_HALVE_BREAKEVEN_FRACTION;
   const isHalveMode =
     Math.abs(safeFraction - DEFAULT_HALVE_BREAKEVEN_FRACTION) < 0.01;
-  const normalizedRows = computeUnderwaterRecoveryRows(items);
+
+  let normalizedRows: UnderwaterRecoveryRow[];
+  if (items.length > 0 && items.every(isComputedRecoveryRow)) {
+    const validatedByTicker = new Map<string, UnderwaterRecoveryRow>();
+    for (const computed of computeUnderwaterRecoveryRows(items)) {
+      validatedByTicker.set(computed.ticker, computed);
+    }
+    const ordered: UnderwaterRecoveryRow[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const sym = normalizePortfolioTicker(item.ticker);
+      const validated = validatedByTicker.get(sym);
+      if (validated && !seen.has(sym)) {
+        seen.add(sym);
+        ordered.push(validated);
+      }
+    }
+    normalizedRows =
+      sortBy !== undefined
+        ? sortUnderwaterRecoveryRows(ordered, sortBy)
+        : ordered;
+  } else {
+    const computed = computeUnderwaterRecoveryRows(items);
+    normalizedRows =
+      sortBy !== undefined
+        ? sortUnderwaterRecoveryRows(computed, sortBy)
+        : computed;
+  }
 
   const lines: string[] = [
     "# MarketPulse Underwater Recovery & Loss-Asymmetry Plan",
@@ -671,6 +786,8 @@ export function PortfolioRecoveryStrip({
 
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
+  const [sortMode, setSortMode] = useState<RecoverySortMode>("drawdown");
+  const [batchArmedDone, setBatchArmedDone] = useState(false);
   const [savedNoteTickers, setSavedNoteTickers] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -719,6 +836,16 @@ export function PortfolioRecoveryStrip({
     return map;
   }, [levelAlerts]);
 
+  const armedBreakevenAlertIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rule of levelAlerts) {
+      if (rule.kind === "target" && rule.id.endsWith(":recovery-breakeven")) {
+        ids.add(rule.id);
+      }
+    }
+    return ids;
+  }, [levelAlerts]);
+
   const underwaterRows = useMemo(() => {
     const baseRows = computeUnderwaterRecoveryRows(rows);
     if (armedStopByTicker.size === 0) return baseRows;
@@ -747,6 +874,26 @@ export function PortfolioRecoveryStrip({
       };
     });
   }, [rows, armedStopByTicker]);
+
+  const sortedUnderwaterRows = useMemo(
+    () => sortUnderwaterRecoveryRows(underwaterRows, sortMode),
+    [underwaterRows, sortMode],
+  );
+
+  const unarmedBreakevenEntries = useMemo(() => {
+    const entries: Array<{
+      row: UnderwaterRecoveryRow;
+      payload: RecoveryBreakevenAlertPayload;
+    }> = [];
+    for (const row of sortedUnderwaterRows) {
+      if (armedTickers[row.ticker]) continue;
+      const payload = buildRecoveryBreakevenAlertPayload(row);
+      if (!payload) continue;
+      if (armedBreakevenAlertIds.has(payload.id)) continue;
+      entries.push({ row, payload });
+    }
+    return entries;
+  }, [sortedUnderwaterRows, armedTickers, armedBreakevenAlertIds]);
 
   if (underwaterRows.length === 0) {
     return null;
@@ -778,6 +925,59 @@ export function PortfolioRecoveryStrip({
   function handleTogglePrivacyMask() {
     playDeskSound("tick");
     setHideMoney((prev) => !prev);
+  }
+
+  function handleSortModeChange(nextMode: RecoverySortMode) {
+    if (nextMode === sortMode) return;
+    playDeskSound("tick");
+    setSortMode(nextMode);
+  }
+
+  function handleArmAllBreakeven() {
+    if (unarmedBreakevenEntries.length === 0) return;
+
+    const newlyArmedTickers: string[] = [];
+    for (const { row, payload } of unarmedBreakevenEntries) {
+      const saved = upsertSingleLevelAlert(payload);
+      if (saved) {
+        newlyArmedTickers.push(row.ticker);
+      }
+    }
+
+    if (newlyArmedTickers.length === 0) return;
+
+    playDeskSound("arm");
+    setBatchArmedDone(true);
+    setArmedTickers((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const ticker of newlyArmedTickers) {
+        if (!next[ticker]) {
+          next[ticker] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    for (const ticker of newlyArmedTickers) {
+      const existingTimer = armedTickerTimersRef.current.get(ticker);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      const timerId = window.setTimeout(() => {
+        armedTickerTimersRef.current.delete(ticker);
+        if (mountedRef.current) {
+          setArmedTickers((prev) => {
+            if (!prev[ticker]) return prev;
+            const next = { ...prev };
+            delete next[ticker];
+            return next;
+          });
+        }
+      }, RECOVERY_ARM_BREAKEVEN_FEEDBACK_MS);
+      armedTickerTimersRef.current.set(ticker, timerId);
+    }
   }
 
   function handleArmBreakevenAlert(row: UnderwaterRecoveryRow) {
@@ -852,7 +1052,7 @@ export function PortfolioRecoveryStrip({
 
   async function handleCopyRecoveryPlan() {
     const markdown = buildUnderwaterRecoveryPlanMarkdown(
-      underwaterRows,
+      sortedUnderwaterRows,
       resolvedDisplayCurrency,
       targetFraction,
       hideMoney,
@@ -924,6 +1124,29 @@ export function PortfolioRecoveryStrip({
             {underwaterRows.length} underwater
           </span>
 
+          {unarmedBreakevenEntries.length >= 2 ? (
+            <button
+              type="button"
+              data-testid="recovery-arm-all-breakeven-btn"
+              onClick={handleArmAllBreakeven}
+              title={`Arm breakeven exit alerts for all ${unarmedBreakevenEntries.length} unarmed underwater holdings`}
+              aria-label={`Arm breakeven exit alerts for all ${unarmedBreakevenEntries.length} unarmed underwater holdings`}
+              className="al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+            >
+              <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Arm All Breakeven ({unarmedBreakevenEntries.length})</span>
+            </button>
+          ) : batchArmedDone && unarmedBreakevenEntries.length === 0 ? (
+            <span
+              role="status"
+              data-testid="recovery-arm-all-done-badge"
+              className="al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 whitespace-nowrap dark:bg-[#0d241b] dark:text-emerald-300"
+            >
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>All Breakeven Armed</span>
+            </span>
+          ) : null}
+
           <button
             type="button"
             data-testid="recovery-privacy-toggle-btn"
@@ -992,67 +1215,124 @@ export function PortfolioRecoveryStrip({
         </div>
       </div>
 
-      {/* Interactive Average-Down Target Mode Selector */}
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs">
-        <span
-          className="font-semibold"
-          style={{ color: "var(--al-on-surface-muted)" }}
-        >
-          Avg-down target:
-        </span>
-        <div
-          role="group"
-          aria-label="Average-down target reduction"
-          className="inline-flex max-w-full flex-wrap items-center gap-1.5"
-        >
-          <button
-            type="button"
-            data-testid="recovery-target-halve"
-            aria-pressed={isHalveMode}
-            onClick={() =>
-              handleTargetFractionChange(DEFAULT_HALVE_BREAKEVEN_FRACTION)
-            }
-            className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={
-              isHalveMode
-                ? {
-                    backgroundColor: "var(--al-gold-container)",
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  }
-                : undefined
-            }
+      {/* Interactive Average-Down Target Mode Selector & 3-Lens Sort Bar */}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <span
+            className="font-semibold"
+            style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Halve Rebound (-50%)
-          </button>
-          <button
-            type="button"
-            data-testid="recovery-target-trim-third"
-            aria-pressed={!isHalveMode}
-            onClick={() =>
-              handleTargetFractionChange(TRIM_ONE_THIRD_PAIN_FRACTION)
-            }
-            className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={
-              !isHalveMode
-                ? {
-                    backgroundColor: "var(--al-gold-container)",
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  }
-                : undefined
-            }
+            Avg-down target:
+          </span>
+          <div
+            role="group"
+            aria-label="Average-down target reduction"
+            className="inline-flex max-w-full flex-wrap items-center gap-1.5"
           >
-            Trim 1/3 Pain
-          </button>
+            <button
+              type="button"
+              data-testid="recovery-target-halve"
+              aria-pressed={isHalveMode}
+              onClick={() =>
+                handleTargetFractionChange(DEFAULT_HALVE_BREAKEVEN_FRACTION)
+              }
+              className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                isHalveMode
+                  ? {
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                    }
+                  : undefined
+              }
+            >
+              Halve Rebound (-50%)
+            </button>
+            <button
+              type="button"
+              data-testid="recovery-target-trim-third"
+              aria-pressed={!isHalveMode}
+              onClick={() =>
+                handleTargetFractionChange(TRIM_ONE_THIRD_PAIN_FRACTION)
+              }
+              className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                !isHalveMode
+                  ? {
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                    }
+                  : undefined
+              }
+            >
+              Trim 1/3 Pain
+            </button>
+          </div>
         </div>
+
+        {underwaterRows.length > 1 && (
+          <div
+            data-testid="recovery-sort-bar"
+            role="group"
+            aria-label="Sort underwater holdings"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            <span
+              className="font-semibold"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Sort:
+            </span>
+            {(
+              [
+                {
+                  mode: "drawdown" as const,
+                  label: "Deepest %",
+                  testId: "recovery-sort-drawdown",
+                },
+                {
+                  mode: "gap" as const,
+                  label: "Dollar Gap",
+                  testId: "recovery-sort-gap",
+                },
+                {
+                  mode: "alpha" as const,
+                  label: "A\u2013Z",
+                  testId: "recovery-sort-alpha",
+                },
+              ] as const
+            ).map(({ mode, label, testId }) => {
+              const active = sortMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={testId}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => handleSortModeChange(mode)}
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Per-Holding Recovery Rows */}
       <div className="min-w-0 max-w-full space-y-2.5">
-        {underwaterRows.map((row) => {
+        {sortedUnderwaterRows.map((row) => {
           const halvePlan = computeHalveBreakevenPlan({
             shares: row.shares,
             avgCost: row.avgCost,
