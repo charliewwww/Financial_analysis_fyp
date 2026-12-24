@@ -25,6 +25,7 @@ import {
   Printer,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -93,6 +94,18 @@ export interface WeeklyReviewScoreDelta {
   previousGrade: WeeklyReviewGrade;
   deltaPoints: number;
   direction: "up" | "down" | "flat";
+  label: string;
+}
+
+export interface WeeklySnapshotComparison {
+  weekKey: string;
+  dateStamp: string;
+  snapshotScore: number;
+  snapshotGrade: WeeklyReviewGrade;
+  currentScore: number;
+  deltaPoints: number;
+  direction: "up" | "down" | "flat";
+  isCurrentWeek: boolean;
   label: string;
 }
 
@@ -605,6 +618,53 @@ export function computeWeeklyReviewScoreDelta(
     previousGrade: prev.grade,
     deltaPoints,
     direction,
+    label,
+  };
+}
+
+function clampProcessScore(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+/**
+ * Pure comparison helper comparing any persisted Weekly Review snapshot
+ * against the live current Process Score and ISO week key.
+ */
+export function computeSnapshotComparisonVsCurrent(
+  snapshot: WeeklyReviewSnapshotRecord,
+  currentScore: number,
+  currentWeekKey: string,
+): WeeklySnapshotComparison {
+  const safeSnap = clampProcessScore(snapshot.processScore);
+  const safeCurrent = clampProcessScore(currentScore);
+  const deltaPoints = safeCurrent - safeSnap;
+  const direction: WeeklySnapshotComparison["direction"] =
+    deltaPoints > 0 ? "up" : deltaPoints < 0 ? "down" : "flat";
+  const isCurrentWeek = snapshot.weekKey === currentWeekKey;
+  const weekSegment = snapshot.weekKey.split("-")[1];
+  const shortWeek = weekSegment ? weekSegment : snapshot.weekKey;
+
+  let label: string;
+  if (isCurrentWeek && deltaPoints === 0) {
+    label = "Current week baseline";
+  } else if (deltaPoints > 0) {
+    label = `+${deltaPoints} pts vs ${shortWeek}`;
+  } else if (deltaPoints < 0) {
+    label = `${deltaPoints} pts vs ${shortWeek}`;
+  } else {
+    label = `Same score as ${shortWeek}`;
+  }
+
+  return {
+    weekKey: snapshot.weekKey,
+    dateStamp: snapshot.dateStamp,
+    snapshotScore: safeSnap,
+    snapshotGrade: snapshot.grade,
+    currentScore: safeCurrent,
+    deltaPoints,
+    direction,
+    isCurrentWeek,
     label,
   };
 }
@@ -1162,6 +1222,9 @@ export function WeeklyReviewPacketCard({
   const [savedMarkdown, setSavedMarkdown] = useState(false);
   const [savedShareCard, setSavedShareCard] = useState(false);
   const [savedSnapshot, setSavedSnapshot] = useState(false);
+  const [selectedHistoryWeekKey, setSelectedHistoryWeekKey] = useState<
+    string | null
+  >(null);
 
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
@@ -1246,6 +1309,32 @@ export function WeeklyReviewPacketCard({
     [summary.processScore, reviewHistory, currentWeekKey],
   );
 
+  const visibleHistory = useMemo(
+    () => reviewHistory.slice(-MAX_WEEKLY_REVIEW_SNAPSHOTS),
+    [reviewHistory],
+  );
+
+  const inspectedSnapshot = useMemo(
+    () =>
+      selectedHistoryWeekKey
+        ? (visibleHistory.find((s) => s.weekKey === selectedHistoryWeekKey) ??
+          null)
+        : null,
+    [selectedHistoryWeekKey, visibleHistory],
+  );
+
+  const inspectedComparison = useMemo(
+    () =>
+      inspectedSnapshot
+        ? computeSnapshotComparisonVsCurrent(
+            inspectedSnapshot,
+            summary.processScore,
+            currentWeekKey,
+          )
+        : null,
+    [inspectedSnapshot, summary.processScore, currentWeekKey],
+  );
+
   const formatScore = useCallback((v: number) => `${Math.round(v)}/100`, []);
   const formatOutOf30 = useCallback((v: number) => `${Math.round(v)}/30`, []);
   const formatOutOf20 = useCallback((v: number) => `${Math.round(v)}/20`, []);
@@ -1263,6 +1352,16 @@ export function WeeklyReviewPacketCard({
   const handleTogglePrivacyMask = useCallback(() => {
     playDeskSound("tick");
     setHideBalances((prev) => !prev);
+  }, []);
+
+  const handleSelectHistoryWeek = useCallback((weekKey: string) => {
+    playDeskSound("tick");
+    setSelectedHistoryWeekKey((prev) => (prev === weekKey ? null : weekKey));
+  }, []);
+
+  const handleCloseHistoryInspector = useCallback(() => {
+    playDeskSound("tick");
+    setSelectedHistoryWeekKey(null);
   }, []);
 
   const pillarBreakdownRows = useMemo(
@@ -1906,33 +2005,41 @@ export function WeeklyReviewPacketCard({
             </div>
 
             <div className="flex min-w-0 max-w-full flex-wrap items-end gap-2">
-              {reviewHistory.slice(-MAX_WEEKLY_REVIEW_SNAPSHOTS).map((snap) => {
-                const shortWeek = snap.weekKey.split("-")[1] ?? snap.weekKey;
+              {visibleHistory.map((snap) => {
+                const weekSegment = snap.weekKey.split("-")[1];
+                const shortWeek = weekSegment ? weekSegment : snap.weekKey;
                 const isCurrentWeek = snap.weekKey === currentWeekKey;
+                const isSelected = inspectedSnapshot?.weekKey === snap.weekKey;
                 const barHeightPct = Math.max(
                   10,
                   Math.min(100, Math.round(snap.processScore)),
                 );
                 return (
-                  <div
+                  <button
                     key={snap.weekKey}
+                    type="button"
                     data-testid={`weekly-review-history-item-${snap.weekKey}`}
                     data-current={isCurrentWeek ? "true" : "false"}
+                    data-selected={isSelected ? "true" : "false"}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectHistoryWeek(snap.weekKey)}
                     title={`${snap.weekKey} (${snap.dateStamp}) · ${snap.processScore}/100 · Grade ${snap.grade}`}
                     className={cn(
-                      "flex min-w-0 max-w-full flex-col items-center gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
+                      "flex min-w-0 max-w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                       isCurrentWeek
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+                      isSelected && "ring-1 ring-[var(--al-gold)]",
                     )}
                   >
-                    <div
+                    <span
                       aria-hidden="true"
                       className="flex h-8 w-5 items-end justify-center overflow-hidden rounded bg-[var(--al-bar-track)] p-0.5"
                     >
-                      <div
+                      <span
                         data-testid={`weekly-review-history-bar-${snap.weekKey}`}
-                        className="w-full rounded-sm transition-all duration-300"
+                        className="block w-full rounded-sm transition-all duration-300"
                         style={{
                           height: `${barHeightPct}%`,
                           backgroundColor: isCurrentWeek
@@ -1940,14 +2047,54 @@ export function WeeklyReviewPacketCard({
                             : scoreBarFillColor(snap.grade),
                         }}
                       />
-                    </div>
+                    </span>
                     <span className="whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums leading-tight">
                       {shortWeek} · {snap.processScore} ({snap.grade})
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
+
+            {inspectedSnapshot && inspectedComparison ? (
+              <div
+                data-testid="weekly-review-history-inspector"
+                aria-live="polite"
+                className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2 text-xs dark:bg-[#161e2e]"
+              >
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                  <span className="min-w-0 break-words font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]">
+                    {inspectedSnapshot.weekKey} · {inspectedSnapshot.dateStamp}{" "}
+                    · {inspectedSnapshot.processScore}/100 (Grade{" "}
+                    {inspectedSnapshot.grade})
+                  </span>
+                  <span
+                    data-testid="weekly-review-history-inspector-delta"
+                    data-direction={inspectedComparison.direction}
+                    className={cn(
+                      "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
+                      inspectedComparison.direction === "up"
+                        ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                        : inspectedComparison.direction === "down"
+                          ? "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-rose-950 dark:text-rose-300"
+                          : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300",
+                    )}
+                  >
+                    {inspectedComparison.label}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="weekly-review-history-inspector-close"
+                  aria-label="Close snapshot comparison"
+                  onClick={handleCloseHistoryInspector}
+                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+                >
+                  <X className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Close</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

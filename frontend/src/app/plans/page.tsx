@@ -443,6 +443,22 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "Rule 501 Snap · 12×/26×/4× · Log Fill · 125 Suites",
   },
   {
+    capability:
+      "Breakeven Alerts, Catalyst Horizons, Tax-Free Yield, Stress At-Risk & Cash/Sector Caps",
+    manual: "Manual sheets",
+    genericAi: "No portfolio state",
+    terminal: "Enterprise PMS",
+    marketPulse: "Rule 501 BE · 14/45/90d · 10–25% Cash · 40–60% Cap",
+  },
+  {
+    capability:
+      "Desk 3-Lens Sorts, Heatmap Zoom, Custom Stop-Width, Snapshot Compare & Store Filter",
+    manual: "Static logs",
+    genericAi: "Stateless threads",
+    terminal: "Fragmented grids",
+    marketPulse: "7/14/30d Zoom · 4–15% Stop · WoW Compare · 139 Suites",
+  },
+  {
     capability: "Typical Monthly Cost",
     manual: "15–30 hrs/mo",
     genericAi: "$20/mo (unverified)",
@@ -475,6 +491,7 @@ const STARTER_FEATURES: readonly string[] = [
   "Milestone Cycle 150 Executive Suite (3,350+ automated tests · 2,540+ frontend across 97 Vitest files · 813 backend Core/API · 135+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): SupplyChainGraph Live Ripple Connection Inspector HUD, keyboard SVG nav & 1-Click Copy Map (.md) (supply-chain-graph.test.tsx, 86th Vitest suite), SectorPulse clickable desk movers, breadth bar, personal In Book / ★ overlay & Compare Top vs Bottom (sector-pulse.test.tsx, 87th Vitest suite), TickerDeskJumpBar 1-Click Mark Reviewed daily triage sync & contextual Compare vs <PEER>, SignalCard non-nested 1-Click ★ Pin, Copy Brief (.md) & privacy-safe In Book badge (signal-card-actions.test.tsx, 88th Vitest suite), BatchProgress calm-luxury progress bar, clickable ticker links & Copy Digest (.md) (batch-progress.test.tsx, 89th Vitest suite), MarketToggle & ThemeToggle tactile \"tick\" audio & zero-API held market count micro-badges (header-toggles.test.tsx, 90th Vitest suite), PipelineTopology calm-luxury brushed-gold running state, top progress summary bar & optional per-stage durationsByNode (pipeline-topology.test.tsx, 91st Vitest suite), ReportTable sortable Newest / Confidence / News brushed-gold pills, 3px confidence micro-bars & Copy Table (.md) (report-table.test.tsx, 92nd Vitest suite), AccuracyStats Calibration Grade Pill (A–D), .al-magnetic-card KPI tiles, per-signal-type progress bars & Copy Stats (.md) (accuracy-stats.test.tsx, 93rd Vitest suite), PipelineRunner live stage durations wired to PipelineTopology, 1-Click Copy Trace (.md), solid Light/Dark editorial craft, interval timer & opt-in completion cue (pipeline-runner.test.tsx, 94th Vitest suite), HubSubNav exported findActiveHubSubNavHref, brushed-gold Light/Dark active pill & tactile \"tick\" audio (hub-sub-nav.test.tsx, 95th Vitest suite), PerformanceCharts (EquityCurveChart) 1-Click Copy Curve (.md), conditional Hide $ privacy mask on US/HK capital lens & tactile preset audio, StateMessage (ErrorState / EmptyState) solid editorial medallions, 1-Click Copy Details (.md) & tactile retry + ReadingProgressBar (state-and-reading-bar.test.tsx, 96th Vitest suite), and AuthGate editorial session-recovery card (Retry Session) & BrandMark collision-free useId() SVG gradients (auth-gate-and-brand-mark.test.tsx, 97th Vitest suite)",
   "Milestone Cycle 155 Executive Suite (3,620+ automated tests · 2,800+ frontend across 111 Vitest files · 813 backend Core/API · 140+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): AnimatedNumber (easeOutCubic, zero setState-in-effect) & RequireAdmin solid editorial 403 gate with signed-in identity pill & Model Settings shortcut (animated-number-and-require-admin.test.tsx, 98th Vitest suite), AppChrome WCAG-AA Skip to main content, print:hidden header & footer quick links (app-chrome.test.tsx, 99th Vitest suite), OvernightDock Copy Summary (.md), ref-gated completion cue & hub-nav contract (overnight-dock-and-hub-nav.test.tsx, Century 100th Vitest suite), bespoke museum-editorial not-found.tsx 404 page with BrandMark medallion, 4 quick desk routes & bubbling Search Desk ⌘K (not-found-page.test.tsx, 101st Vitest suite), error.tsx nested-button HTML fix, rose medallion & 1-Click Copy Diagnostics (.md) (route-error-boundary.test.tsx, 102nd Vitest suite), /login & /signup institutional 3-pill proof strip, rose OAuth alert & dev_login_available parity (auth-pages.test.tsx, 103rd Vitest suite), /admin/system Light/Dark contrast fix, overall readiness pill, Refresh & Copy Health (.md) (admin-system-page.test.tsx, 104th Vitest suite), terms.ts 8 bilingual HKEX flagships + LLY + 6 HKEX/risk concepts & prototype-safe case-insensitive lookupTerm + format.ts non-finite hardening (terms-and-format.test.ts, 105th Vitest suite), /admin brushed-gold medallions & /admin/access 3-tile summary + dismissible rose alert (admin-console.test.tsx, 106th Vitest suite), Term resolveTermHref ticker deep-linking (/tickers?ticker=...), useId() aria-describedby, Open <TICKER> Desk CTA & InfoHint A11y + print:hidden (term-and-info-hint.test.tsx, 107th Vitest suite), price-levels.ts critical regex backtracking bug fix on market-cap scale figures ($450B/$3.5T) & unified SMA-50 parsing (price-levels.test.ts, 108th Vitest suite), citations.ts out-of-bounds \"10\"/\"10-Q\" false-match fix + CJK punctuation + llm-creds.ts storage-quota try/catch hardening (citations-and-llm-creds.test.ts, 109th Vitest suite), RingSVG non-finite NaN strokeDashoffset fix + KpiCard & MetricChip editorial craft (primitives-craft.test.tsx, 110th Vitest suite), and run-dock-events, chat-events, agent-catalog, admin & magnetic-hover hardening (event-bridges-and-helpers.test.ts, 111th Vitest suite)",
   "Milestone Cycle 160 Executive Suite (3,900+ automated tests · 3,080+ frontend across 125 Vitest files · 813 backend Core/API · 145+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): OvernightContext order-preserving ticker dedup, unmount polling cancellation & React 19 ESLint clean (overnight-context.test.tsx, 112th Vitest suite), Term viewport-clamped document.body portal (computeTermTooltipCoords) + ThesisBanner/SectorDot craft (thesis-banner-and-pill.test.tsx, 113th Vitest suite), observability-diagnosis.ts 59.95s → 1m 0.0s minute-carry fix & exact SLA float boundary precision (observability-diagnosis.test.ts, 114th Vitest suite), PortfolioCopilotPanel 5-lens Holdings Sort (Priority, Largest, Worst %, Best %, A–Z) with inline-edit row freeze (portfolio-holdings-sort.test.tsx, 115th Vitest suite), TradeJournalPanel 4-lens R-Multiple & Risk Sort (Newest, Best +R, Worst -R, Risk %) (trade-journal-sort.test.tsx, 116th Vitest suite), CommuteBriefPanel 1-Click Mark All Done & market/bucket-scoped Reset (commute-triage-actions.test.tsx, 117th Vitest suite), ProfileNotebookCard 4-lens Sort (Newest, A–Z, Pinned First, Longest) synced to Blitz & exports (profile-notebook-sort.test.tsx, 118th Vitest suite), DailyActionQueuePanel interactive HKT Session Window Switcher (Auto, 08:15 HK, 12:15 Lunch, 21:00 US, Weekend) + Preview badge (daily-queue-session-switcher.test.tsx, 119th Vitest suite), AppNav Global Armed Alerts Hub instant search (700 → 0700.HK shorthand) & Nearest ↔ A–Z sort (nav-alerts-search-and-sort.test.tsx, 120th Vitest suite), BuyRealityCheckModal Custom Pullback Limit Price + Official HKEX Rule 501 Snap chip (buy-check-custom-limit.test.tsx, 121st Vitest suite), PortfolioPaydayDcaCard Monthly (12×) / Bi-Weekly (26×) / Quarterly (4×) Cadence Selector with 100% Hide $ privacy (payday-dca-cadence.test.tsx, 122nd Vitest suite), PortfolioRebalanceCard 1-Click Arm Trim/Add Alert with HKEX Rule 501 tick-snap (rebalance-arm-alert.test.tsx, 123rd Vitest suite), ScaledEntryTrancheCard 1-Click Log Plan / Log Fill into Trade Journal respecting partial-fill selection (tranche-log-journal.test.tsx, 124th Vitest suite), and WhatIfPriceSimulator Direct Exact Target Price Input + conditional Net BE Fee-Adjusted Break-Even jump pill (what-if-direct-price-and-net-be.test.tsx, 125th Vitest suite)",
+  "Milestone Cycle 165 Executive Suite (4,160+ automated tests · 3,350+ frontend across 139 Vitest files · 813 backend Core/API · 150+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): PortfolioRecoveryStrip 1-Click Arm Breakeven exit alert (Official HKEX Rule 501 \"up\" tick-snap, recovery-arm-breakeven.test.tsx, 126th Vitest suite), PortfolioCatalystRadar interactive 14d / 45d / 90d Horizon Selector (catalyst-radar-horizon.test.tsx, 127th Vitest suite), PortfolioIncomeCard Dividend Ledger 0% Tax-Free (N) filter & Net Cash ↔ Net Yield % sort with Hide $ privacy (income-ledger-sort-and-filter.test.tsx, 128th Vitest suite), PortfolioStressSimulator Per-Holding Breakdown At Risk (N) filter & 3-lens sort Worst Hit / Stop Risk / A–Z (stress-breakdown-filter-and-sort.test.tsx, 129th Vitest suite), PortfolioExposureCard interactive Dry-Powder Cash Floor Tuner 10% / 15% / 20% / 25% with Hide $ privacy (exposure-cash-buffer-floor.test.tsx, 130th Vitest suite), PortfolioSectorBalanceStrip interactive Sector Cap Guard 40% / 50% / 60% & Legend Sort Weight / Holdings / A–Z (sector-balance-cap-and-sort.test.tsx, 131st Vitest suite), PerformanceEquitySimulator Simulated Call Ledger Outcome Filter All / Wins / Losses & 3-Lens Sort Newest / Best % / Worst % with Hide $ privacy (perf-sim-ledger-filter-and-sort.test.tsx, 132nd Vitest suite), FactorAngleMatrix 3-Lens Axis Sort Default / Strongest / Weakest (factor-matrix-sort-order.test.tsx, 133rd Vitest suite), AnalystDebateStrip Specialist Sort Default / Conviction / Dissent First (debate-strip-sort-and-dissent-filter.test.tsx, 134th Vitest suite), DisciplineHeatmapCard interactive 7d / 14d / 30d Heatmap Window Zoom (discipline-heatmap-window-zoom.test.tsx, 135th Vitest suite), PersonalRiskDefaultsCard interactive Custom Stop-Loss Width Sizing Preview 4% / 6% / 12% / 15% & direct numeric input with Hide $ privacy (risk-defaults-custom-stop-preview.test.tsx, 136th Vitest suite), WatchlistRiskGuard interactive 1-Click In Book Scope Toggle (watchlist-risk-guard-in-book-scope.test.tsx, 137th Vitest suite), WeeklyReviewPacketCard interactive Click-to-Compare Historical Snapshot Inspector (weekly-review-history-inspector.test.tsx, 138th Vitest suite), and WorkspaceBackupCard 9-Store Inventory Filter All / Populated / Empty (workspace-backup-store-filter.test.tsx, 139th Vitest suite)",
 ];
 
 const PRO_FEATURES: readonly string[] = [
@@ -500,7 +517,8 @@ const PRO_FEATURES: readonly string[] = [
   "Milestone Cycle 150 Executive Suite (3,350+ automated tests · 2,540+ frontend across 97 Vitest files · 813 backend Core/API · 135+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): SupplyChainGraph Live Ripple Connection Inspector HUD, keyboard SVG nav & 1-Click Copy Map (.md) (supply-chain-graph.test.tsx, 86th Vitest suite), SectorPulse clickable desk movers, breadth bar, personal In Book / ★ overlay & Compare Top vs Bottom (sector-pulse.test.tsx, 87th Vitest suite), TickerDeskJumpBar 1-Click Mark Reviewed daily triage sync & contextual Compare vs <PEER>, SignalCard non-nested 1-Click ★ Pin, Copy Brief (.md) & privacy-safe In Book badge (signal-card-actions.test.tsx, 88th Vitest suite), BatchProgress calm-luxury progress bar, clickable ticker links & Copy Digest (.md) (batch-progress.test.tsx, 89th Vitest suite), MarketToggle & ThemeToggle tactile \"tick\" audio & zero-API held market count micro-badges (header-toggles.test.tsx, 90th Vitest suite), PipelineTopology calm-luxury brushed-gold running state, top progress summary bar & optional per-stage durationsByNode (pipeline-topology.test.tsx, 91st Vitest suite), ReportTable sortable Newest / Confidence / News brushed-gold pills, 3px confidence micro-bars & Copy Table (.md) (report-table.test.tsx, 92nd Vitest suite), AccuracyStats Calibration Grade Pill (A–D), .al-magnetic-card KPI tiles, per-signal-type progress bars & Copy Stats (.md) (accuracy-stats.test.tsx, 93rd Vitest suite), PipelineRunner live stage durations wired to PipelineTopology, 1-Click Copy Trace (.md), solid Light/Dark editorial craft, interval timer & opt-in completion cue (pipeline-runner.test.tsx, 94th Vitest suite), HubSubNav exported findActiveHubSubNavHref, brushed-gold Light/Dark active pill & tactile \"tick\" audio (hub-sub-nav.test.tsx, 95th Vitest suite), PerformanceCharts (EquityCurveChart) 1-Click Copy Curve (.md), conditional Hide $ privacy mask on US/HK capital lens & tactile preset audio, StateMessage (ErrorState / EmptyState) solid editorial medallions, 1-Click Copy Details (.md) & tactile retry + ReadingProgressBar (state-and-reading-bar.test.tsx, 96th Vitest suite), and AuthGate editorial session-recovery card (Retry Session) & BrandMark collision-free useId() SVG gradients (auth-gate-and-brand-mark.test.tsx, 97th Vitest suite)",
   "Milestone Cycle 155 Executive Suite (3,620+ automated tests · 2,800+ frontend across 111 Vitest files · 813 backend Core/API · 140+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): AnimatedNumber (easeOutCubic, zero setState-in-effect) & RequireAdmin solid editorial 403 gate with signed-in identity pill & Model Settings shortcut (animated-number-and-require-admin.test.tsx, 98th Vitest suite), AppChrome WCAG-AA Skip to main content, print:hidden header & footer quick links (app-chrome.test.tsx, 99th Vitest suite), OvernightDock Copy Summary (.md), ref-gated completion cue & hub-nav contract (overnight-dock-and-hub-nav.test.tsx, Century 100th Vitest suite), bespoke museum-editorial not-found.tsx 404 page with BrandMark medallion, 4 quick desk routes & bubbling Search Desk ⌘K (not-found-page.test.tsx, 101st Vitest suite), error.tsx nested-button HTML fix, rose medallion & 1-Click Copy Diagnostics (.md) (route-error-boundary.test.tsx, 102nd Vitest suite), /login & /signup institutional 3-pill proof strip, rose OAuth alert & dev_login_available parity (auth-pages.test.tsx, 103rd Vitest suite), /admin/system Light/Dark contrast fix, overall readiness pill, Refresh & Copy Health (.md) (admin-system-page.test.tsx, 104th Vitest suite), terms.ts 8 bilingual HKEX flagships + LLY + 6 HKEX/risk concepts & prototype-safe case-insensitive lookupTerm + format.ts non-finite hardening (terms-and-format.test.ts, 105th Vitest suite), /admin brushed-gold medallions & /admin/access 3-tile summary + dismissible rose alert (admin-console.test.tsx, 106th Vitest suite), Term resolveTermHref ticker deep-linking (/tickers?ticker=...), useId() aria-describedby, Open <TICKER> Desk CTA & InfoHint A11y + print:hidden (term-and-info-hint.test.tsx, 107th Vitest suite), price-levels.ts critical regex backtracking bug fix on market-cap scale figures ($450B/$3.5T) & unified SMA-50 parsing (price-levels.test.ts, 108th Vitest suite), citations.ts out-of-bounds \"10\"/\"10-Q\" false-match fix + CJK punctuation + llm-creds.ts storage-quota try/catch hardening (citations-and-llm-creds.test.ts, 109th Vitest suite), RingSVG non-finite NaN strokeDashoffset fix + KpiCard & MetricChip editorial craft (primitives-craft.test.tsx, 110th Vitest suite), and run-dock-events, chat-events, agent-catalog, admin & magnetic-hover hardening (event-bridges-and-helpers.test.ts, 111th Vitest suite)",
   "Milestone Cycle 160 Executive Suite (3,900+ automated tests · 3,080+ frontend across 125 Vitest files · 813 backend Core/API · 145+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): OvernightContext order-preserving ticker dedup, unmount polling cancellation & React 19 ESLint clean (overnight-context.test.tsx, 112th Vitest suite), Term viewport-clamped document.body portal (computeTermTooltipCoords) + ThesisBanner/SectorDot craft (thesis-banner-and-pill.test.tsx, 113th Vitest suite), observability-diagnosis.ts 59.95s → 1m 0.0s minute-carry fix & exact SLA float boundary precision (observability-diagnosis.test.ts, 114th Vitest suite), PortfolioCopilotPanel 5-lens Holdings Sort (Priority, Largest, Worst %, Best %, A–Z) with inline-edit row freeze (portfolio-holdings-sort.test.tsx, 115th Vitest suite), TradeJournalPanel 4-lens R-Multiple & Risk Sort (Newest, Best +R, Worst -R, Risk %) (trade-journal-sort.test.tsx, 116th Vitest suite), CommuteBriefPanel 1-Click Mark All Done & market/bucket-scoped Reset (commute-triage-actions.test.tsx, 117th Vitest suite), ProfileNotebookCard 4-lens Sort (Newest, A–Z, Pinned First, Longest) synced to Blitz & exports (profile-notebook-sort.test.tsx, 118th Vitest suite), DailyActionQueuePanel interactive HKT Session Window Switcher (Auto, 08:15 HK, 12:15 Lunch, 21:00 US, Weekend) + Preview badge (daily-queue-session-switcher.test.tsx, 119th Vitest suite), AppNav Global Armed Alerts Hub instant search (700 → 0700.HK shorthand) & Nearest ↔ A–Z sort (nav-alerts-search-and-sort.test.tsx, 120th Vitest suite), BuyRealityCheckModal Custom Pullback Limit Price + Official HKEX Rule 501 Snap chip (buy-check-custom-limit.test.tsx, 121st Vitest suite), PortfolioPaydayDcaCard Monthly (12×) / Bi-Weekly (26×) / Quarterly (4×) Cadence Selector with 100% Hide $ privacy (payday-dca-cadence.test.tsx, 122nd Vitest suite), PortfolioRebalanceCard 1-Click Arm Trim/Add Alert with HKEX Rule 501 tick-snap (rebalance-arm-alert.test.tsx, 123rd Vitest suite), ScaledEntryTrancheCard 1-Click Log Plan / Log Fill into Trade Journal respecting partial-fill selection (tranche-log-journal.test.tsx, 124th Vitest suite), and WhatIfPriceSimulator Direct Exact Target Price Input + conditional Net BE Fee-Adjusted Break-Even jump pill (what-if-direct-price-and-net-be.test.tsx, 125th Vitest suite)",
-  "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified · now 3,900+ total)",
+  "Milestone Cycle 165 Executive Suite (4,160+ automated tests · 3,350+ frontend across 139 Vitest files · 813 backend Core/API · 150+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): PortfolioRecoveryStrip 1-Click Arm Breakeven exit alert (Official HKEX Rule 501 \"up\" tick-snap, recovery-arm-breakeven.test.tsx, 126th Vitest suite), PortfolioCatalystRadar interactive 14d / 45d / 90d Horizon Selector (catalyst-radar-horizon.test.tsx, 127th Vitest suite), PortfolioIncomeCard Dividend Ledger 0% Tax-Free (N) filter & Net Cash ↔ Net Yield % sort with Hide $ privacy (income-ledger-sort-and-filter.test.tsx, 128th Vitest suite), PortfolioStressSimulator Per-Holding Breakdown At Risk (N) filter & 3-lens sort Worst Hit / Stop Risk / A–Z (stress-breakdown-filter-and-sort.test.tsx, 129th Vitest suite), PortfolioExposureCard interactive Dry-Powder Cash Floor Tuner 10% / 15% / 20% / 25% with Hide $ privacy (exposure-cash-buffer-floor.test.tsx, 130th Vitest suite), PortfolioSectorBalanceStrip interactive Sector Cap Guard 40% / 50% / 60% & Legend Sort Weight / Holdings / A–Z (sector-balance-cap-and-sort.test.tsx, 131st Vitest suite), PerformanceEquitySimulator Simulated Call Ledger Outcome Filter All / Wins / Losses & 3-Lens Sort Newest / Best % / Worst % with Hide $ privacy (perf-sim-ledger-filter-and-sort.test.tsx, 132nd Vitest suite), FactorAngleMatrix 3-Lens Axis Sort Default / Strongest / Weakest (factor-matrix-sort-order.test.tsx, 133rd Vitest suite), AnalystDebateStrip Specialist Sort Default / Conviction / Dissent First (debate-strip-sort-and-dissent-filter.test.tsx, 134th Vitest suite), DisciplineHeatmapCard interactive 7d / 14d / 30d Heatmap Window Zoom (discipline-heatmap-window-zoom.test.tsx, 135th Vitest suite), PersonalRiskDefaultsCard interactive Custom Stop-Loss Width Sizing Preview 4% / 6% / 12% / 15% & direct numeric input with Hide $ privacy (risk-defaults-custom-stop-preview.test.tsx, 136th Vitest suite), WatchlistRiskGuard interactive 1-Click In Book Scope Toggle (watchlist-risk-guard-in-book-scope.test.tsx, 137th Vitest suite), WeeklyReviewPacketCard interactive Click-to-Compare Historical Snapshot Inspector (weekly-review-history-inspector.test.tsx, 138th Vitest suite), and WorkspaceBackupCard 9-Store Inventory Filter All / Populated / Empty (workspace-backup-store-filter.test.tsx, 139th Vitest suite)",
+  "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified · now 4,160+ total)",
 ];
 
 const DESK_FEATURES: readonly string[] = [
@@ -522,6 +540,7 @@ const DESK_FEATURES: readonly string[] = [
   "Milestone Cycle 150 Institutional Executive Suite (3,350+ automated tests · 2,540+ frontend across 97 Vitest files · 813 backend Core/API · 135+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): SupplyChainGraph Live Ripple Connection Inspector HUD, keyboard SVG nav & 1-Click Copy Map (.md) (supply-chain-graph.test.tsx, 86th Vitest suite), SectorPulse clickable desk movers, breadth bar, personal In Book / ★ overlay & Compare Top vs Bottom (sector-pulse.test.tsx, 87th Vitest suite), TickerDeskJumpBar 1-Click Mark Reviewed daily triage sync & contextual Compare vs <PEER>, SignalCard non-nested 1-Click ★ Pin, Copy Brief (.md) & privacy-safe In Book badge (signal-card-actions.test.tsx, 88th Vitest suite), BatchProgress calm-luxury progress bar, clickable ticker links & Copy Digest (.md) (batch-progress.test.tsx, 89th Vitest suite), MarketToggle & ThemeToggle tactile \"tick\" audio & zero-API held market count micro-badges (header-toggles.test.tsx, 90th Vitest suite), PipelineTopology calm-luxury brushed-gold running state, top progress summary bar & optional per-stage durationsByNode (pipeline-topology.test.tsx, 91st Vitest suite), ReportTable sortable Newest / Confidence / News brushed-gold pills, 3px confidence micro-bars & Copy Table (.md) (report-table.test.tsx, 92nd Vitest suite), AccuracyStats Calibration Grade Pill (A–D), .al-magnetic-card KPI tiles, per-signal-type progress bars & Copy Stats (.md) (accuracy-stats.test.tsx, 93rd Vitest suite), PipelineRunner live stage durations wired to PipelineTopology, 1-Click Copy Trace (.md), solid Light/Dark editorial craft, interval timer & opt-in completion cue (pipeline-runner.test.tsx, 94th Vitest suite), HubSubNav exported findActiveHubSubNavHref, brushed-gold Light/Dark active pill & tactile \"tick\" audio (hub-sub-nav.test.tsx, 95th Vitest suite), PerformanceCharts (EquityCurveChart) 1-Click Copy Curve (.md), conditional Hide $ privacy mask on US/HK capital lens & tactile preset audio, StateMessage (ErrorState / EmptyState) solid editorial medallions, 1-Click Copy Details (.md) & tactile retry + ReadingProgressBar (state-and-reading-bar.test.tsx, 96th Vitest suite), and AuthGate editorial session-recovery card (Retry Session) & BrandMark collision-free useId() SVG gradients (auth-gate-and-brand-mark.test.tsx, 97th Vitest suite)",
   "Milestone Cycle 155 Institutional Executive Suite (3,620+ automated tests · 2,800+ frontend across 111 Vitest files · 813 backend Core/API · 140+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): AnimatedNumber (easeOutCubic, zero setState-in-effect) & RequireAdmin solid editorial 403 gate with signed-in identity pill & Model Settings shortcut (animated-number-and-require-admin.test.tsx, 98th Vitest suite), AppChrome WCAG-AA Skip to main content, print:hidden header & footer quick links (app-chrome.test.tsx, 99th Vitest suite), OvernightDock Copy Summary (.md), ref-gated completion cue & hub-nav contract (overnight-dock-and-hub-nav.test.tsx, Century 100th Vitest suite), bespoke museum-editorial not-found.tsx 404 page with BrandMark medallion, 4 quick desk routes & bubbling Search Desk ⌘K (not-found-page.test.tsx, 101st Vitest suite), error.tsx nested-button HTML fix, rose medallion & 1-Click Copy Diagnostics (.md) (route-error-boundary.test.tsx, 102nd Vitest suite), /login & /signup institutional 3-pill proof strip, rose OAuth alert & dev_login_available parity (auth-pages.test.tsx, 103rd Vitest suite), /admin/system Light/Dark contrast fix, overall readiness pill, Refresh & Copy Health (.md) (admin-system-page.test.tsx, 104th Vitest suite), terms.ts 8 bilingual HKEX flagships + LLY + 6 HKEX/risk concepts & prototype-safe case-insensitive lookupTerm + format.ts non-finite hardening (terms-and-format.test.ts, 105th Vitest suite), /admin brushed-gold medallions & /admin/access 3-tile summary + dismissible rose alert (admin-console.test.tsx, 106th Vitest suite), Term resolveTermHref ticker deep-linking (/tickers?ticker=...), useId() aria-describedby, Open <TICKER> Desk CTA & InfoHint A11y + print:hidden (term-and-info-hint.test.tsx, 107th Vitest suite), price-levels.ts critical regex backtracking bug fix on market-cap scale figures ($450B/$3.5T) & unified SMA-50 parsing (price-levels.test.ts, 108th Vitest suite), citations.ts out-of-bounds \"10\"/\"10-Q\" false-match fix + CJK punctuation + llm-creds.ts storage-quota try/catch hardening (citations-and-llm-creds.test.ts, 109th Vitest suite), RingSVG non-finite NaN strokeDashoffset fix + KpiCard & MetricChip editorial craft (primitives-craft.test.tsx, 110th Vitest suite), and run-dock-events, chat-events, agent-catalog, admin & magnetic-hover hardening (event-bridges-and-helpers.test.ts, 111th Vitest suite)",
   "Milestone Cycle 160 Institutional Executive Suite (3,900+ automated tests · 3,080+ frontend across 125 Vitest files · 813 backend Core/API · 145+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): OvernightContext order-preserving ticker dedup, unmount polling cancellation & React 19 ESLint clean (overnight-context.test.tsx, 112th Vitest suite), Term viewport-clamped document.body portal (computeTermTooltipCoords) + ThesisBanner/SectorDot craft (thesis-banner-and-pill.test.tsx, 113th Vitest suite), observability-diagnosis.ts 59.95s → 1m 0.0s minute-carry fix & exact SLA float boundary precision (observability-diagnosis.test.ts, 114th Vitest suite), PortfolioCopilotPanel 5-lens Holdings Sort (Priority, Largest, Worst %, Best %, A–Z) with inline-edit row freeze (portfolio-holdings-sort.test.tsx, 115th Vitest suite), TradeJournalPanel 4-lens R-Multiple & Risk Sort (Newest, Best +R, Worst -R, Risk %) (trade-journal-sort.test.tsx, 116th Vitest suite), CommuteBriefPanel 1-Click Mark All Done & market/bucket-scoped Reset (commute-triage-actions.test.tsx, 117th Vitest suite), ProfileNotebookCard 4-lens Sort (Newest, A–Z, Pinned First, Longest) synced to Blitz & exports (profile-notebook-sort.test.tsx, 118th Vitest suite), DailyActionQueuePanel interactive HKT Session Window Switcher (Auto, 08:15 HK, 12:15 Lunch, 21:00 US, Weekend) + Preview badge (daily-queue-session-switcher.test.tsx, 119th Vitest suite), AppNav Global Armed Alerts Hub instant search (700 → 0700.HK shorthand) & Nearest ↔ A–Z sort (nav-alerts-search-and-sort.test.tsx, 120th Vitest suite), BuyRealityCheckModal Custom Pullback Limit Price + Official HKEX Rule 501 Snap chip (buy-check-custom-limit.test.tsx, 121st Vitest suite), PortfolioPaydayDcaCard Monthly (12×) / Bi-Weekly (26×) / Quarterly (4×) Cadence Selector with 100% Hide $ privacy (payday-dca-cadence.test.tsx, 122nd Vitest suite), PortfolioRebalanceCard 1-Click Arm Trim/Add Alert with HKEX Rule 501 tick-snap (rebalance-arm-alert.test.tsx, 123rd Vitest suite), ScaledEntryTrancheCard 1-Click Log Plan / Log Fill into Trade Journal respecting partial-fill selection (tranche-log-journal.test.tsx, 124th Vitest suite), and WhatIfPriceSimulator Direct Exact Target Price Input + conditional Net BE Fee-Adjusted Break-Even jump pill (what-if-direct-price-and-net-be.test.tsx, 125th Vitest suite)",
+  "Milestone Cycle 165 Institutional Executive Suite (4,160+ automated tests · 3,350+ frontend across 139 Vitest files · 813 backend Core/API · 150+ consecutive green push CI cycles · 100.0% Zero-Glass & Zero-Blur across 25 routes & 70+ components): PortfolioRecoveryStrip 1-Click Arm Breakeven exit alert (Official HKEX Rule 501 \"up\" tick-snap, recovery-arm-breakeven.test.tsx, 126th Vitest suite), PortfolioCatalystRadar interactive 14d / 45d / 90d Horizon Selector (catalyst-radar-horizon.test.tsx, 127th Vitest suite), PortfolioIncomeCard Dividend Ledger 0% Tax-Free (N) filter & Net Cash ↔ Net Yield % sort with Hide $ privacy (income-ledger-sort-and-filter.test.tsx, 128th Vitest suite), PortfolioStressSimulator Per-Holding Breakdown At Risk (N) filter & 3-lens sort Worst Hit / Stop Risk / A–Z (stress-breakdown-filter-and-sort.test.tsx, 129th Vitest suite), PortfolioExposureCard interactive Dry-Powder Cash Floor Tuner 10% / 15% / 20% / 25% with Hide $ privacy (exposure-cash-buffer-floor.test.tsx, 130th Vitest suite), PortfolioSectorBalanceStrip interactive Sector Cap Guard 40% / 50% / 60% & Legend Sort Weight / Holdings / A–Z (sector-balance-cap-and-sort.test.tsx, 131st Vitest suite), PerformanceEquitySimulator Simulated Call Ledger Outcome Filter All / Wins / Losses & 3-Lens Sort Newest / Best % / Worst % with Hide $ privacy (perf-sim-ledger-filter-and-sort.test.tsx, 132nd Vitest suite), FactorAngleMatrix 3-Lens Axis Sort Default / Strongest / Weakest (factor-matrix-sort-order.test.tsx, 133rd Vitest suite), AnalystDebateStrip Specialist Sort Default / Conviction / Dissent First (debate-strip-sort-and-dissent-filter.test.tsx, 134th Vitest suite), DisciplineHeatmapCard interactive 7d / 14d / 30d Heatmap Window Zoom (discipline-heatmap-window-zoom.test.tsx, 135th Vitest suite), PersonalRiskDefaultsCard interactive Custom Stop-Loss Width Sizing Preview 4% / 6% / 12% / 15% & direct numeric input with Hide $ privacy (risk-defaults-custom-stop-preview.test.tsx, 136th Vitest suite), WatchlistRiskGuard interactive 1-Click In Book Scope Toggle (watchlist-risk-guard-in-book-scope.test.tsx, 137th Vitest suite), WeeklyReviewPacketCard interactive Click-to-Compare Historical Snapshot Inspector (weekly-review-history-inspector.test.tsx, 138th Vitest suite), and WorkspaceBackupCard 9-Store Inventory Filter All / Populated / Empty (workspace-backup-store-filter.test.tsx, 139th Vitest suite)",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
 ];
 
@@ -637,6 +656,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "SupplyChainGraph Live Ripple Connection Inspector HUD, keyboard SVG nav & 1-Click Copy Map (.md) (supply-chain-graph.test.tsx, 86th Vitest suite), SectorPulse clickable desk movers, breadth bar, personal In Book / ★ overlay & Compare Top vs Bottom (sector-pulse.test.tsx, 87th Vitest suite), and MarketToggle & ThemeToggle tactile \"tick\" audio & zero-API held market count micro-badges (header-toggles.test.tsx, 90th Vitest suite)",
       "terms.ts 8 bilingual HKEX flagships + LLY + 6 HKEX/risk concepts & prototype-safe case-insensitive lookupTerm + format.ts non-finite hardening (terms-and-format.test.ts, 105th Vitest suite), Term resolveTermHref ticker deep-linking (/tickers?ticker=...), useId() aria-describedby, Open <TICKER> Desk CTA & InfoHint A11y + print:hidden (term-and-info-hint.test.tsx, 107th Vitest suite), and RingSVG non-finite NaN strokeDashoffset fix + KpiCard & MetricChip editorial craft (primitives-craft.test.tsx, 110th Vitest suite)",
       "PortfolioCopilotPanel 5-lens Holdings Sort (Priority, Largest, Worst %, Best %, A–Z) with inline-edit row freeze (portfolio-holdings-sort.test.tsx, 115th Vitest suite), PortfolioPaydayDcaCard Monthly (12×) / Bi-Weekly (26×) / Quarterly (4×) Cadence Selector with 100% Hide $ privacy (payday-dca-cadence.test.tsx, 122nd Vitest suite), and PortfolioRebalanceCard 1-Click Arm Trim/Add Alert with HKEX Rule 501 tick-snap (rebalance-arm-alert.test.tsx, 123rd Vitest suite)",
+      "PortfolioRecoveryStrip 1-Click Arm Breakeven exit alert (Official HKEX Rule 501 \"up\" tick-snap, recovery-arm-breakeven.test.tsx, 126th Vitest suite), PortfolioCatalystRadar interactive 14d / 45d / 90d Horizon Selector (catalyst-radar-horizon.test.tsx, 127th Vitest suite), PortfolioIncomeCard Dividend Ledger 0% Tax-Free (N) filter & Net Cash ↔ Net Yield % sort with Hide $ privacy (income-ledger-sort-and-filter.test.tsx, 128th Vitest suite), PortfolioStressSimulator Per-Holding Breakdown At Risk (N) filter & 3-lens sort Worst Hit / Stop Risk / A–Z (stress-breakdown-filter-and-sort.test.tsx, 129th Vitest suite), PortfolioExposureCard interactive Dry-Powder Cash Floor Tuner 10% / 15% / 20% / 25% with Hide $ privacy (exposure-cash-buffer-floor.test.tsx, 130th Vitest suite), and PortfolioSectorBalanceStrip interactive Sector Cap Guard 40% / 50% / 60% & Legend Sort Weight / Holdings / A–Z (sector-balance-cap-and-sort.test.tsx, 131st Vitest suite)",
     ],
     ctaText: "Open Portfolio Co-Pilot",
     href: "/portfolio",
@@ -669,6 +689,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "TickerDeskJumpBar 1-Click Mark Reviewed daily triage sync & contextual Compare vs <PEER>, SignalCard non-nested 1-Click ★ Pin, Copy Brief (.md) & privacy-safe In Book badge (signal-card-actions.test.tsx, 88th Vitest suite), and ReportTable sortable Newest / Confidence / News brushed-gold pills, 3px confidence micro-bars & Copy Table (.md) (report-table.test.tsx, 92nd Vitest suite)",
       "price-levels.ts critical regex backtracking bug fix on market-cap scale figures ($450B/$3.5T) & unified SMA-50 parsing (price-levels.test.ts, 108th Vitest suite), citations.ts out-of-bounds \"10\"/\"10-Q\" false-match fix + CJK punctuation + llm-creds.ts storage-quota try/catch hardening (citations-and-llm-creds.test.ts, 109th Vitest suite), and run-dock-events, chat-events, agent-catalog, admin & magnetic-hover hardening (event-bridges-and-helpers.test.ts, 111th Vitest suite)",
       "BuyRealityCheckModal Custom Pullback Limit Price + Official HKEX Rule 501 Snap chip (buy-check-custom-limit.test.tsx, 121st Vitest suite), ScaledEntryTrancheCard 1-Click Log Plan / Log Fill into Trade Journal respecting partial-fill selection (tranche-log-journal.test.tsx, 124th Vitest suite), and WhatIfPriceSimulator Direct Exact Target Price Input + conditional Net BE Fee-Adjusted Break-Even jump pill (what-if-direct-price-and-net-be.test.tsx, 125th Vitest suite)",
+      "FactorAngleMatrix 3-Lens Axis Sort Default / Strongest / Weakest (factor-matrix-sort-order.test.tsx, 133rd Vitest suite), AnalystDebateStrip Specialist Sort Default / Conviction / Dissent First (debate-strip-sort-and-dissent-filter.test.tsx, 134th Vitest suite), PersonalRiskDefaultsCard interactive Custom Stop-Loss Width Sizing Preview 4% / 6% / 12% / 15% & direct numeric input with Hide $ privacy (risk-defaults-custom-stop-preview.test.tsx, 136th Vitest suite), and WatchlistRiskGuard interactive 1-Click In Book Scope Toggle (watchlist-risk-guard-in-book-scope.test.tsx, 137th Vitest suite)",
     ],
     ctaText: "Run Buy Check on Desk",
     href: "/tickers",
@@ -701,6 +722,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "BatchProgress calm-luxury progress bar, clickable ticker links & Copy Digest (.md) (batch-progress.test.tsx, 89th Vitest suite), HubSubNav exported findActiveHubSubNavHref, brushed-gold Light/Dark active pill & tactile \"tick\" audio (hub-sub-nav.test.tsx, 95th Vitest suite), StateMessage (ErrorState / EmptyState) solid editorial medallions, 1-Click Copy Details (.md) & tactile retry + ReadingProgressBar (state-and-reading-bar.test.tsx, 96th Vitest suite), and AuthGate editorial session-recovery card (Retry Session) & BrandMark collision-free useId() SVG gradients (auth-gate-and-brand-mark.test.tsx, 97th Vitest suite)",
       "AppChrome WCAG-AA Skip to main content, print:hidden header & footer quick links (app-chrome.test.tsx, 99th Vitest suite), OvernightDock Copy Summary (.md), ref-gated completion cue & hub-nav contract (overnight-dock-and-hub-nav.test.tsx, Century 100th Vitest suite), bespoke museum-editorial not-found.tsx 404 page with BrandMark medallion, 4 quick desk routes & bubbling Search Desk ⌘K (not-found-page.test.tsx, 101st Vitest suite), error.tsx nested-button HTML fix, rose medallion & 1-Click Copy Diagnostics (.md) (route-error-boundary.test.tsx, 102nd Vitest suite), and /login & /signup institutional 3-pill proof strip, rose OAuth alert & dev_login_available parity (auth-pages.test.tsx, 103rd Vitest suite)",
       "CommuteBriefPanel 1-Click Mark All Done & market/bucket-scoped Reset (commute-triage-actions.test.tsx, 117th Vitest suite), ProfileNotebookCard 4-lens Sort (Newest, A–Z, Pinned First, Longest) synced to Blitz & exports (profile-notebook-sort.test.tsx, 118th Vitest suite), DailyActionQueuePanel interactive HKT Session Window Switcher (Auto, 08:15 HK, 12:15 Lunch, 21:00 US, Weekend) + Preview badge (daily-queue-session-switcher.test.tsx, 119th Vitest suite), and AppNav Global Armed Alerts Hub instant search (700 → 0700.HK shorthand) & Nearest ↔ A–Z sort (nav-alerts-search-and-sort.test.tsx, 120th Vitest suite)",
+      "DisciplineHeatmapCard interactive 7d / 14d / 30d Heatmap Window Zoom (discipline-heatmap-window-zoom.test.tsx, 135th Vitest suite), WeeklyReviewPacketCard interactive Click-to-Compare Historical Snapshot Inspector (weekly-review-history-inspector.test.tsx, 138th Vitest suite), and WorkspaceBackupCard 9-Store Inventory Filter All / Populated / Empty (workspace-backup-store-filter.test.tsx, 139th Vitest suite)",
     ],
     ctaText: "Inspect 30-Day Heatmap",
     href: "/profile#discipline-heatmap",
@@ -732,6 +754,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "PipelineTopology calm-luxury brushed-gold running state, top progress summary bar & optional per-stage durationsByNode (pipeline-topology.test.tsx, 91st Vitest suite), AccuracyStats Calibration Grade Pill (A–D), .al-magnetic-card KPI tiles, per-signal-type progress bars & Copy Stats (.md) (accuracy-stats.test.tsx, 93rd Vitest suite), PipelineRunner live stage durations wired to PipelineTopology, 1-Click Copy Trace (.md), solid Light/Dark editorial craft, interval timer & opt-in completion cue (pipeline-runner.test.tsx, 94th Vitest suite), PerformanceCharts (EquityCurveChart) 1-Click Copy Curve (.md), conditional Hide $ privacy mask on US/HK capital lens & tactile preset audio & Milestone Cycle 150 Executive Proof Sync across /plans, README.md & Blueprint Section 23 — 3,350+ automated tests (2,540+ frontend across 97 Vitest files + 813 backend Core/API) & 135+ consecutive green push CI cycles (Cycles 15–150)",
       "AnimatedNumber (easeOutCubic, zero setState-in-effect) & RequireAdmin solid editorial 403 gate with signed-in identity pill & Model Settings shortcut (animated-number-and-require-admin.test.tsx, 98th Vitest suite), /admin/system Light/Dark contrast fix, overall readiness pill, Refresh & Copy Health (.md) (admin-system-page.test.tsx, 104th Vitest suite), /admin brushed-gold medallions & /admin/access 3-tile summary + dismissible rose alert (admin-console.test.tsx, 106th Vitest suite) & Milestone Cycle 155 Executive Proof Sync across /plans, README.md & Blueprint Section 24 — 3,620+ automated tests (2,800+ frontend across 111 Vitest files + 813 backend Core/API) & 140+ consecutive green push CI cycles (Cycles 15–155)",
       "TradeJournalPanel 4-lens R-Multiple & Risk Sort (Newest, Best +R, Worst -R, Risk %) (trade-journal-sort.test.tsx, 116th Vitest suite), OvernightContext order-preserving ticker dedup & unmount polling cancellation (overnight-context.test.tsx, 112th Vitest suite), Term viewport-clamped document.body portal (computeTermTooltipCoords) + ThesisBanner/SectorDot craft (thesis-banner-and-pill.test.tsx, 113th Vitest suite), observability-diagnosis.ts 59.95s → 1m 0.0s minute-carry fix & exact SLA float boundary precision (observability-diagnosis.test.ts, 114th Vitest suite) & Milestone Cycle 160 Executive Proof Sync across /plans, README.md & Blueprint Section 25 — 3,900+ automated tests (3,080+ frontend across 125 Vitest files + 813 backend Core/API) & 145+ consecutive green push CI cycles (Cycles 15–160)",
+      "PerformanceEquitySimulator Simulated Call Ledger Outcome Filter All / Wins / Losses & 3-Lens Sort Newest / Best % / Worst % with Hide $ privacy (perf-sim-ledger-filter-and-sort.test.tsx, 132nd Vitest suite), WeeklyReviewPacketCard interactive Click-to-Compare Historical Snapshot Inspector (weekly-review-history-inspector.test.tsx, 138th Vitest suite), WorkspaceBackupCard 9-Store Inventory Filter All / Populated / Empty (workspace-backup-store-filter.test.tsx, 139th Vitest suite) & Milestone Cycle 165 Executive Proof Sync across /plans, README.md & Blueprint Section 26 — 4,160+ automated tests (3,350+ frontend across 139 Vitest files + 813 backend Core/API) & 150+ consecutive green push CI cycles (Cycles 15–165)",
     ],
     ctaText: "Open Mistake Autopsy Coach",
     href: "/profile#trade-journal",
@@ -1011,6 +1034,13 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "- **Cycle 158 (`765f9fa` — 144th Consecutive Green Push CI Cycle · Shattered `3,000+` Frontend Tests & `120` Suites! · `3,814` Tests · `3,001` UI) — Notebook 4-Lens Sort, HKT Session Switcher & Global Alerts Search:** `ProfileNotebookCard` 4-lens Sort (`Newest`, `A–Z`, `Pinned First`, `Longest`) synced to Blitz & exports (`profile-notebook-sort.test.tsx`, 118th Vitest suite); `DailyActionQueuePanel` interactive HKT Session Window Switcher (`Auto`, `08:15 HK`, `12:15 Lunch`, `21:00 US`, `Weekend`) + `Preview` badge (`daily-queue-session-switcher.test.tsx`, 119th Vitest suite); `AppNav` Global Armed Alerts Hub instant search (`700 → 0700.HK` shorthand) & `Nearest` ↔ `A–Z` sort (`nav-alerts-search-and-sort.test.tsx`, **120th Vitest suite**).",
     "- **Cycle 159 (`f9e4d8c` · `3,868` Tests · `123` Suites) — Buy-Check Custom Rule 501 Limit, Payday Cadence Selector & Rebalance Arm Alert:** `BuyRealityCheckModal` Custom Pullback Limit Price + Official HKEX Rule 501 `Snap` chip (`buy-check-custom-limit.test.tsx`, 121st Vitest suite); `PortfolioPaydayDcaCard` Monthly (`12×`) / Bi-Weekly (`26×`) / Quarterly (`4×`) Cadence Selector with 100% `Hide $` privacy (`payday-dca-cadence.test.tsx`, 122nd Vitest suite); `PortfolioRebalanceCard` 1-Click `Arm Trim/Add Alert` with HKEX Rule 501 tick-snap (`rebalance-arm-alert.test.tsx`, 123rd Vitest suite).",
     "- **Milestone Cycle 160 — Tranche 1-Click Journal Logging (124th Suite), What-If Exact Target Price & Net BE Jump Pill (125th Suite) & Executive Proof Sync:** `ScaledEntryTrancheCard` 1-Click `Log Plan` / `Log Fill` into Trade Journal respecting partial-fill selection (`tranche-log-journal.test.tsx`, 124th Vitest suite); `WhatIfPriceSimulator` Direct Exact Target Price Input + conditional `Net BE` Fee-Adjusted Break-Even jump pill (`what-if-direct-price-and-net-be.test.tsx`, **125th Vitest suite**) — shattering **`3,900+` total automated tests (`3,080+` frontend across `125` Vitest files + `813` backend Core/API = `421` Core + `392` API)** & **`145+` consecutive green push CI cycles (Cycles 15–160)** with **10 Shareable `1200×630` Retina PNG Cards** (with `Hide $` privacy masking), **9-Store cross-device JSON backup with live pre-restore diff, FNV-1a integrity checksum & 1-click redacted safe share backup**, and **100.0% Zero-Glass & Zero-Blur Solid Editorial Craft across all 25 Next.js 16 routes & 70+ components**.",
+    "",
+    "## Milestone Cycle 165 Executive Proof (Cycles 161–165)",
+    "- **Cycle 161 (`bd92a19` — 147th Consecutive Green Push CI Cycle · `3,963` Tests · `128` Suites) — Recovery Breakeven Alerts, Catalyst Horizons & Tax-Free Dividend Ledger:** `PortfolioRecoveryStrip` 1-Click `Arm Breakeven` exit alert (Official HKEX Rule 501 `\"up\"` tick-snap, `recovery-arm-breakeven.test.tsx`, 126th Vitest suite); `PortfolioCatalystRadar` interactive `14d` / `45d` / `90d` Horizon Selector (`catalyst-radar-horizon.test.tsx`, 127th Vitest suite); `PortfolioIncomeCard` Dividend Ledger `0% Tax-Free (N)` filter & `Net Cash` ↔ `Net Yield %` sort with `Hide $` privacy (`income-ledger-sort-and-filter.test.tsx`, 128th Vitest suite).",
+    "- **Cycle 162 (`e6cca64` — 148th Consecutive Green Push CI Cycle · Shattered `4,000+` Total Automated Tests Landmark! · `4,017` Tests · `131` Suites) — Stress At-Risk Sort, Dry-Powder Cash Floor & Sector Cap Guard:** `PortfolioStressSimulator` Per-Holding Breakdown `At Risk (N)` filter & 3-lens sort `Worst Hit / Stop Risk / A–Z` (`stress-breakdown-filter-and-sort.test.tsx`, 129th Vitest suite); `PortfolioExposureCard` interactive Dry-Powder Cash Floor Tuner `10% / 15% / 20% / 25%` with `Hide $` privacy (`exposure-cash-buffer-floor.test.tsx`, 130th Vitest suite); `PortfolioSectorBalanceStrip` interactive Sector Cap Guard `40% / 50% / 60%` & Legend Sort `Weight / Holdings / A–Z` (`sector-balance-cap-and-sort.test.tsx`, 131st Vitest suite).",
+    "- **Cycle 163 (`3257ec2` — 149th Consecutive Green Push CI Cycle · `4,071` Tests · `134` Suites) — Paper-Sim Ledger Outcome Filter/Sort, Factor Axis Sort & Analyst Debate Sort:** `PerformanceEquitySimulator` Simulated Call Ledger Outcome Filter `All / Wins / Losses` & 3-Lens Sort `Newest / Best % / Worst %` with `Hide $` privacy (`perf-sim-ledger-filter-and-sort.test.tsx`, 132nd Vitest suite); `FactorAngleMatrix` 3-Lens Axis Sort `Default / Strongest / Weakest` (`factor-matrix-sort-order.test.tsx`, 133rd Vitest suite); `AnalystDebateStrip` Specialist Sort `Default / Conviction / Dissent First` (`debate-strip-sort-and-dissent-filter.test.tsx`, 134th Vitest suite).",
+    "- **Cycle 164 (`94b4ff6` — 150th Consecutive Green Push CI Cycle! · `4,125` Tests · `137` Suites) — Heatmap Window Zoom, Custom Stop-Width Sizing Preview & Watchlist `In Book` Scope:** `DisciplineHeatmapCard` interactive `7d / 14d / 30d` Heatmap Window Zoom (`discipline-heatmap-window-zoom.test.tsx`, 135th Vitest suite); `PersonalRiskDefaultsCard` interactive Custom Stop-Loss Width Sizing Preview `4% / 6% / 12% / 15%` & direct numeric input with `Hide $` privacy (`risk-defaults-custom-stop-preview.test.tsx`, 136th Vitest suite); `WatchlistRiskGuard` interactive 1-Click `In Book` Scope Toggle (`watchlist-risk-guard-in-book-scope.test.tsx`, 137th Vitest suite).",
+    "- **Milestone Cycle 165 — Weekly Snapshot Compare Inspector (138th Suite), 9-Store Inventory Filter (139th Suite) & Executive Proof Sync:** `WeeklyReviewPacketCard` interactive Click-to-Compare Historical Snapshot Inspector (`weekly-review-history-inspector.test.tsx`, 138th Vitest suite); `WorkspaceBackupCard` 9-Store Inventory Filter `All / Populated / Empty` (`workspace-backup-store-filter.test.tsx`, **139th Vitest suite**) — shattering **`4,160+` total automated tests (`3,350+` UI across `139` Vitest files + `813` backend Core/API = `421` Core + `392` API)** & **`150+` consecutive green push CI cycles (Cycles 15–165)** with **10 Shareable `1200×630` Retina PNG Cards** (with `Hide $` privacy masking), **9-Store cross-device JSON backup with live pre-restore diff, FNV-1a integrity checksum & 1-click redacted safe share backup**, and **100.0% Zero-Glass & Zero-Blur Solid Editorial Craft across all 25 Next.js 16 routes & 70+ components**.",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
@@ -1791,7 +1821,7 @@ export default function PlansPage() {
               aria-hidden
             />
             <span className="min-w-0 break-words">
-              Milestone Cycle 160 · 3,900+ Tests (3,080+ UI · 125 Suites) · 145+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass &amp; Zero-Blur (25 Routes)
+              Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass &amp; Zero-Blur (25 Routes)
             </span>
           </span>
         </div>
@@ -2665,6 +2695,208 @@ export default function PlansPage() {
               <span>
                 <strong>PortfolioExposureCard privacy-safe 1-Click Save Exposure Note</strong>{" "}
                 + Executive Proof Sync across /plans, README.md &amp; Blueprint Section 20
+              </span>
+            </li>
+          </ul>
+        </div>
+
+        {/* Milestone Cycle 165 Executive Proof Callout (Solid Opaque Editorial Surface · Zero-Glass & Zero-Blur) */}
+        <div
+          data-testid="plans-cycle-165-proof"
+          className="min-w-0 max-w-full space-y-4 rounded-2xl border border-[var(--al-gold)]/85 bg-white p-5 shadow-sm dark:bg-[#161e2e]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow">MILESTONE CYCLE 165 · EXECUTIVE PROOF</div>
+              <h3 className="mt-1 text-base font-extrabold text-[var(--al-on-surface)]">
+                Cycles 161–165 Delivery Sync — 4,160+ Automated Tests (3,350+ UI), 150+ Consecutive Green Push CI Cycles, +14 Interactive Vitest Suites (125 → 139) &amp; 4,000+ Tests Landmark
+              </h3>
+            </div>
+            <span
+              className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)]/50 bg-[var(--al-gold-container)]/35 px-3 py-1 font-mono text-[11px] font-bold tabular-nums"
+              style={{ color: "var(--al-gold)" }}
+            >
+              4,160+ Tests · 150+ Green CI Cycles
+            </span>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Automated Test Ledger</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                4,160+ Tests
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                3,350+ UI (139 suites) + 813 Backend (421 Core · 392 API)
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">CI &amp; Zero-Blur Streak</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                150+ Cycles
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                Cycles 15–165 Consecutive Green Push CI · 100.0% Zero-Glass &amp; Zero-Blur across all 25 Next.js routes &amp; 70+ components
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Retina PNG &amp; Suites</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                10 Cards · 139 Suites
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                1200×630 Retina PNGs · Zero-Glass &amp; Zero-Blur · +14 new interactive suites (125 → 139) · 9-Store FNV-1a safe backup
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Executive Delivery</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                Cycles 161–165
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                14 New Interactive Suites · +255 Tests · 4,000+ Tests &amp; 150th CI Landmarks · Recovery, Stress, Desk Sorts &amp; Snapshot Inspector
+              </p>
+            </div>
+          </div>
+
+          <ul className="grid min-w-0 grid-cols-1 gap-2 border-t border-[var(--al-outline)]/70 pt-3.5 text-xs leading-5 text-[var(--al-on-surface)] md:grid-cols-2">
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 161 (bd92a19 — 147th CI · 3,963 tests · 128 suites):</strong>{" "}
+                PortfolioRecoveryStrip 1-Click Arm Breakeven exit alert (Official HKEX Rule 501 &quot;up&quot; tick-snap, recovery-arm-breakeven.test.tsx, 126th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>PortfolioCatalystRadar interactive 14d / 45d / 90d Horizon Selector</strong>{" "}
+                (catalyst-radar-horizon.test.tsx, 127th Vitest suite) +{" "}
+                <strong>PortfolioIncomeCard Dividend Ledger 0% Tax-Free (N) filter &amp; Net Cash ↔ Net Yield % sort with Hide $ privacy</strong>{" "}
+                (income-ledger-sort-and-filter.test.tsx, 128th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 162 (e6cca64 — 148th CI · Shattered 4,000+ Total Automated Tests! · 4,017 tests · 131 suites):</strong>{" "}
+                PortfolioStressSimulator Per-Holding Breakdown At Risk (N) filter &amp; 3-lens sort Worst Hit / Stop Risk / A–Z (stress-breakdown-filter-and-sort.test.tsx, 129th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>PortfolioExposureCard interactive Dry-Powder Cash Floor Tuner 10% / 15% / 20% / 25% with Hide $ privacy</strong>{" "}
+                (exposure-cash-buffer-floor.test.tsx, 130th Vitest suite) +{" "}
+                <strong>PortfolioSectorBalanceStrip interactive Sector Cap Guard 40% / 50% / 60% &amp; Legend Sort Weight / Holdings / A–Z</strong>{" "}
+                (sector-balance-cap-and-sort.test.tsx, 131st Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 163 (3257ec2 — 149th CI · 4,071 tests · 134 suites):</strong>{" "}
+                PerformanceEquitySimulator Simulated Call Ledger Outcome Filter All / Wins / Losses &amp; 3-Lens Sort Newest / Best % / Worst % with Hide $ privacy (perf-sim-ledger-filter-and-sort.test.tsx, 132nd Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>FactorAngleMatrix 3-Lens Axis Sort Default / Strongest / Weakest</strong>{" "}
+                (factor-matrix-sort-order.test.tsx, 133rd Vitest suite) +{" "}
+                <strong>AnalystDebateStrip Specialist Sort Default / Conviction / Dissent First</strong>{" "}
+                (debate-strip-sort-and-dissent-filter.test.tsx, 134th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Cycle 164 (94b4ff6 — 150th Consecutive Green Push CI Cycle! · 4,125 tests · 137 suites):</strong>{" "}
+                DisciplineHeatmapCard interactive 7d / 14d / 30d Heatmap Window Zoom (discipline-heatmap-window-zoom.test.tsx, 135th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>PersonalRiskDefaultsCard interactive Custom Stop-Loss Width Sizing Preview 4% / 6% / 12% / 15% &amp; direct numeric input with Hide $ privacy</strong>{" "}
+                (risk-defaults-custom-stop-preview.test.tsx, 136th Vitest suite) +{" "}
+                <strong>WatchlistRiskGuard interactive 1-Click In Book Scope Toggle</strong>{" "}
+                (watchlist-risk-guard-in-book-scope.test.tsx, 137th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Milestone Cycle 165 — WeeklyReviewPacketCard interactive Click-to-Compare Historical Snapshot Inspector</strong>{" "}
+                (weekly-review-history-inspector.test.tsx, 138th Vitest suite)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>WorkspaceBackupCard 9-Store Inventory Filter All / Populated / Empty</strong>{" "}
+                (workspace-backup-store-filter.test.tsx, 139th Vitest suite) + Milestone Cycle 165 Executive Proof Sync across /plans, README.md &amp; Blueprint Section 26
               </span>
             </li>
           </ul>

@@ -90,6 +90,36 @@ export interface WorkspaceBackupPayloadStats {
   checksumHex: string;
 }
 
+export type WorkspaceStoreInventoryFilter = "all" | "active" | "empty";
+
+export interface WorkspaceStoreInventoryItem {
+  readonly id: string;
+  readonly label: string;
+  readonly status: string;
+  readonly active: boolean;
+  readonly tone: "emerald" | "gold" | "muted";
+}
+
+/**
+ * Pure, non-mutating filter over the 9-store workspace inventory list.
+ * Always returns a fresh array:
+ * - `"active"` keeps strictly `item.active === true`
+ * - `"empty"` keeps strictly `item.active === false`
+ * - `"all"` returns a fresh shallow copy `[...items]`
+ */
+export function filterWorkspaceStoreInventory<T extends { active: boolean }>(
+  items: readonly T[],
+  filter: WorkspaceStoreInventoryFilter = "all",
+): T[] {
+  if (filter === "active") {
+    return items.filter((item) => item.active === true);
+  }
+  if (filter === "empty") {
+    return items.filter((item) => item.active === false);
+  }
+  return [...items];
+}
+
 const WORKSPACE_TOTAL_STORES = 9 as const;
 
 function encodeUtf8Bytes(input: string): Uint8Array {
@@ -573,6 +603,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const [copiedJson, setCopiedJson] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedRedacted, setCopiedRedacted] = useState(false);
+  const [storeFilter, setStoreFilter] =
+    useState<WorkspaceStoreInventoryFilter>("all");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteJson, setPasteJson] = useState("");
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
@@ -724,74 +756,95 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
     [pasteDiffPreview],
   );
 
-  const storeInventory = useMemo(
-    () =>
-      [
-        {
-          id: "holdings",
-          label: "Holdings",
-          status: `${liveCounts.holdings} ${liveCounts.holdings === 1 ? "item" : "items"}`,
-          active: liveCounts.holdings > 0,
-          tone: liveCounts.holdings > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "trade-journal",
-          label: "Trade Journal",
-          status: `${liveCounts.trades} ${liveCounts.trades === 1 ? "item" : "items"}`,
-          active: liveCounts.trades > 0,
-          tone: liveCounts.trades > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "discipline-streak",
-          label: "Discipline Streak",
-          status: `${liveCounts.streakDays} ${liveCounts.streakDays === 1 ? "day" : "days"}`,
-          active: liveCounts.streakDays > 0,
-          tone: liveCounts.streakDays > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "price-alerts",
-          label: "Price Alerts",
-          status: `${liveCounts.alerts} ${liveCounts.alerts === 1 ? "item" : "items"}`,
-          active: liveCounts.alerts > 0,
-          tone: liveCounts.alerts > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "risk-rules",
-          label: "Risk Rules",
-          status: liveCounts.riskCustomized ? "Custom" : "Default",
-          active: liveCounts.riskCustomized,
-          tone: liveCounts.riskCustomized ? "gold" : "muted",
-        },
-        {
-          id: "pinned-ideas",
-          label: "Pinned Ideas",
-          status: `${liveCounts.pinnedTickers} ${liveCounts.pinnedTickers === 1 ? "item" : "items"}`,
-          active: liveCounts.pinnedTickers > 0,
-          tone: liveCounts.pinnedTickers > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "private-notebook",
-          label: "Private Notebook",
-          status: `${liveCounts.tickerNotes} ${liveCounts.tickerNotes === 1 ? "item" : "items"}`,
-          active: liveCounts.tickerNotes > 0,
-          tone: liveCounts.tickerNotes > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "commute-triage",
-          label: "Commute Triage",
-          status: `${commuteReviewedCount} ${commuteReviewedCount === 1 ? "item" : "items"}`,
-          active: commuteReviewedCount > 0,
-          tone: commuteReviewedCount > 0 ? "emerald" : "muted",
-        },
-        {
-          id: "desk-weights",
-          label: "Desk Weights",
-          status: liveCounts.hasCustomDeskWeights ? "Custom" : "Default",
-          active: liveCounts.hasCustomDeskWeights,
-          tone: liveCounts.hasCustomDeskWeights ? "gold" : "muted",
-        },
-      ] as const,
+  const storeInventory = useMemo<readonly WorkspaceStoreInventoryItem[]>(
+    () => [
+      {
+        id: "holdings",
+        label: "Holdings",
+        status: `${liveCounts.holdings} ${liveCounts.holdings === 1 ? "item" : "items"}`,
+        active: liveCounts.holdings > 0,
+        tone: liveCounts.holdings > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "trade-journal",
+        label: "Trade Journal",
+        status: `${liveCounts.trades} ${liveCounts.trades === 1 ? "item" : "items"}`,
+        active: liveCounts.trades > 0,
+        tone: liveCounts.trades > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "discipline-streak",
+        label: "Discipline Streak",
+        status: `${liveCounts.streakDays} ${liveCounts.streakDays === 1 ? "day" : "days"}`,
+        active: liveCounts.streakDays > 0,
+        tone: liveCounts.streakDays > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "price-alerts",
+        label: "Price Alerts",
+        status: `${liveCounts.alerts} ${liveCounts.alerts === 1 ? "item" : "items"}`,
+        active: liveCounts.alerts > 0,
+        tone: liveCounts.alerts > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "risk-rules",
+        label: "Risk Rules",
+        status: liveCounts.riskCustomized ? "Custom" : "Default",
+        active: liveCounts.riskCustomized,
+        tone: liveCounts.riskCustomized ? "gold" : "muted",
+      },
+      {
+        id: "pinned-ideas",
+        label: "Pinned Ideas",
+        status: `${liveCounts.pinnedTickers} ${liveCounts.pinnedTickers === 1 ? "item" : "items"}`,
+        active: liveCounts.pinnedTickers > 0,
+        tone: liveCounts.pinnedTickers > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "private-notebook",
+        label: "Private Notebook",
+        status: `${liveCounts.tickerNotes} ${liveCounts.tickerNotes === 1 ? "item" : "items"}`,
+        active: liveCounts.tickerNotes > 0,
+        tone: liveCounts.tickerNotes > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "commute-triage",
+        label: "Commute Triage",
+        status: `${commuteReviewedCount} ${commuteReviewedCount === 1 ? "item" : "items"}`,
+        active: commuteReviewedCount > 0,
+        tone: commuteReviewedCount > 0 ? "emerald" : "muted",
+      },
+      {
+        id: "desk-weights",
+        label: "Desk Weights",
+        status: liveCounts.hasCustomDeskWeights ? "Custom" : "Default",
+        active: liveCounts.hasCustomDeskWeights,
+        tone: liveCounts.hasCustomDeskWeights ? "gold" : "muted",
+      },
+    ],
     [liveCounts, commuteReviewedCount],
+  );
+
+  const activeStoreCount = useMemo(
+    () => storeInventory.filter((s) => s.active).length,
+    [storeInventory],
+  );
+  const emptyStoreCount = storeInventory.length - activeStoreCount;
+  const hasMixedStoreStates = activeStoreCount > 0 && emptyStoreCount > 0;
+  const effectiveStoreFilter: WorkspaceStoreInventoryFilter =
+    hasMixedStoreStates ? storeFilter : "all";
+  const visibleStoreInventory = useMemo(
+    () => filterWorkspaceStoreInventory(storeInventory, effectiveStoreFilter),
+    [storeInventory, effectiveStoreFilter],
+  );
+
+  const handleSelectStoreFilter = useCallback(
+    (mode: WorkspaceStoreInventoryFilter) => {
+      if (effectiveStoreFilter === mode) return;
+      playDeskSound("tick");
+      setStoreFilter(mode);
+    },
+    [effectiveStoreFilter],
   );
 
   const hasPersonalDataToProtect =
@@ -1162,13 +1215,76 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
           </span>
         </div>
 
+        {/* 9-Store Inventory Filter Strip */}
+        {hasMixedStoreStates ? (
+          <div
+            data-testid="workspace-store-filter-bar"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+          >
+            <div
+              data-testid="workspace-store-filter-group"
+              role="group"
+              aria-label="Filter workspace stores"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  {
+                    mode: "all",
+                    testId: "workspace-store-filter-all",
+                    label: `All (${storeInventory.length})`,
+                  },
+                  {
+                    mode: "active",
+                    testId: "workspace-store-filter-active",
+                    label: `Populated (${activeStoreCount})`,
+                  },
+                  {
+                    mode: "empty",
+                    testId: "workspace-store-filter-empty",
+                    label: `Empty (${emptyStoreCount})`,
+                  },
+                ] as const
+              ).map((option) => {
+                const isActive = effectiveStoreFilter === option.mode;
+                return (
+                  <button
+                    key={option.mode}
+                    type="button"
+                    data-testid={option.testId}
+                    aria-pressed={isActive}
+                    data-active={isActive ? "true" : "false"}
+                    onClick={() => handleSelectStoreFilter(option.mode)}
+                    className={`inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 ${
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {effectiveStoreFilter !== "all" ? (
+              <span
+                data-testid="workspace-store-filter-count"
+                className="min-w-0 max-w-full break-words font-mono text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+              >
+                {`Showing ${visibleStoreInventory.length} of ${storeInventory.length} stores`}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* 9-Store Live Inventory Grid */}
         <div
           data-testid="workspace-store-inventory"
           aria-label="9-store live workspace inventory"
           className="grid min-w-0 max-w-full grid-cols-2 gap-2 sm:grid-cols-3"
         >
-          {storeInventory.map((store) => (
+          {visibleStoreInventory.map((store) => (
             <div
               key={store.id}
               data-testid={`workspace-store-item-${store.id}`}
