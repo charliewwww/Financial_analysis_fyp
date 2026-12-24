@@ -18,7 +18,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildRedactedWorkspaceBackupSnapshot,
   buildWorkspaceInventoryMarkdown,
+  computeWorkspaceBackupPayloadStats,
   computeWorkspaceRestoreDiff,
   WorkspaceBackupCard,
 } from "@/components/WorkspaceBackupCard";
@@ -2311,6 +2313,511 @@ describe("Cycle 121 Track 121C: Live Pre-Restore Diff Preview & Copy Inventory (
     const hint = screen.getByTestId("workspace-paste-parse-hint");
     expect(hint.className).toContain("min-w-0");
     expect(hint.className).toContain("max-w-full");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+  });
+});
+
+// ── 8. Cycle 140 Track 140B: Payload Integrity Stats, Health Strip & Safe Share Backup ──
+
+describe("Cycle 140 Track 140B: Payload Integrity Stats, Health Strip & Safe Share Backup", () => {
+  it("computeWorkspaceBackupPayloadStats computes exact UTF-8 byte length, B formatting, 0/9 active count on empty workspace, and deterministic 8-hex FNV-1a checksum changing on delta", () => {
+    const fixedNow = new Date("2026-12-24T03:30:00.000Z");
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+
+    const stats1 = computeWorkspaceBackupPayloadStats(snapshot);
+    const stats2 = computeWorkspaceBackupPayloadStats(snapshot);
+    const expectedBytes = new TextEncoder().encode(
+      JSON.stringify(snapshot),
+    ).length;
+
+    expect(stats1).toEqual(stats2);
+    expect(stats1.sizeBytes).toBe(expectedBytes);
+    expect(stats1.sizeBytes).toBeLessThan(1024);
+    expect(stats1.sizeLabel).toBe(`${expectedBytes} B`);
+    expect(stats1.activeStores).toBe(0);
+    expect(stats1.totalStores).toBe(9);
+    expect(stats1.checksumHex).toMatch(/^[0-9A-F]{8}$/);
+
+    // Multi-byte UTF-8 note increases exact UTF-8 byte length (> UTF-16 .length) and changes FNV-1a checksum
+    saveTickerNote("0700.HK", "騰訊控股 — 關注 400 支撐位", fixedNow);
+    const { snapshot: utf8Snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const serializedUtf8 = JSON.stringify(utf8Snapshot);
+    const utf8Stats = computeWorkspaceBackupPayloadStats(utf8Snapshot);
+
+    expect(utf8Stats.sizeBytes).toBe(
+      new TextEncoder().encode(serializedUtf8).length,
+    );
+    expect(utf8Stats.sizeBytes).toBeGreaterThan(serializedUtf8.length);
+    expect(utf8Stats.activeStores).toBe(1);
+    expect(utf8Stats.totalStores).toBe(9);
+    expect(utf8Stats.checksumHex).toMatch(/^[0-9A-F]{8}$/);
+    expect(utf8Stats.checksumHex).not.toBe(stats1.checksumHex);
+  });
+
+  it("computeWorkspaceBackupPayloadStats formats KB payloads and counts active stores accurately across partial (7/9) and full (9/9) workspaces", () => {
+    const fixedNow = new Date("2026-12-24T03:35:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+
+    const { snapshot: demoSnapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const demoStats = computeWorkspaceBackupPayloadStats(demoSnapshot);
+
+    expect(demoStats.sizeBytes).toBeGreaterThanOrEqual(1024);
+    expect(demoStats.sizeLabel).toBe(
+      `${(demoStats.sizeBytes / 1024).toFixed(1)} KB`,
+    );
+    expect(demoStats.activeStores).toBe(7);
+    expect(demoStats.totalStores).toBe(9);
+    expect(demoStats.checksumHex).toMatch(/^[0-9A-F]{8}$/);
+
+    // Activating custom commute routine + custom desk weights reaches 9/9 active stores
+    window.localStorage.setItem(
+      COMMUTE_ROUTINE_STORAGE_KEY,
+      JSON.stringify({
+        post_us_close: false,
+        hkex_lunch: true,
+        pre_us_open: true,
+      }),
+    );
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify({
+        supply_chain: 1.5,
+        momentum: 0.75,
+        value: 1.25,
+        risk: 2.0,
+        preset: "custom",
+      }),
+    );
+
+    const { snapshot: fullSnapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const fullStats = computeWorkspaceBackupPayloadStats(fullSnapshot);
+
+    expect(fullStats.activeStores).toBe(9);
+    expect(fullStats.totalStores).toBe(9);
+    expect(fullStats.sizeBytes).toBeGreaterThan(demoStats.sizeBytes);
+    expect(fullStats.sizeLabel).toMatch(/^\d+\.\d KB$/);
+    expect(fullStats.checksumHex).toMatch(/^[0-9A-F]{8}$/);
+    expect(fullStats.checksumHex).not.toBe(demoStats.checksumHex);
+  });
+
+  it("buildRedactedWorkspaceBackupSnapshot deep-clones and redacts personal holdings, cash balances, account bankrolls & trade logs while preserving 100% of research setup stores", () => {
+    const fixedNow = new Date("2026-12-24T03:40:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    savePersonalRiskProfile({
+      usAccountUsd: 88_000,
+      hkAccountHkd: 720_000,
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+      customized: true,
+    });
+    const customRoutine = {
+      post_us_close: false,
+      hkex_lunch: true,
+      pre_us_open: true,
+    };
+    const customWeights = {
+      supply_chain: 1.5,
+      momentum: 0.75,
+      value: 1.25,
+      risk: 2.0,
+      preset: "custom" as const,
+    };
+    window.localStorage.setItem(
+      COMMUTE_ROUTINE_STORAGE_KEY,
+      JSON.stringify(customRoutine),
+    );
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(customWeights),
+    );
+
+    const { snapshot: original } = createWorkspaceBackupSnapshot(fixedNow);
+    const redacted = buildRedactedWorkspaceBackupSnapshot(original);
+
+    // 1. Sensitive personal financial stores are redacted completely
+    expect(redacted.stores.portfolio).toEqual({
+      holdings: [],
+      idleCashUsd: 0,
+      idleCashHkd: 0,
+    });
+    expect(redacted.stores.tradeJournal).toEqual([]);
+    expect(redacted.stores.riskProfile).toEqual({
+      usAccountUsd: 25_000,
+      hkAccountHkd: 250_000,
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+      customized: true,
+    });
+
+    // 2. Research setup stores are 100% preserved
+    expect(redacted.stores.pinnedTickers).toEqual(original.stores.pinnedTickers);
+    expect(redacted.stores.tickerNotes).toEqual(original.stores.tickerNotes);
+    expect(redacted.stores.levelAlerts).toEqual(original.stores.levelAlerts);
+    expect(redacted.stores.disciplineStreak).toEqual(
+      original.stores.disciplineStreak,
+    );
+    expect(redacted.stores.deskWeights).toEqual(customWeights);
+    expect(redacted.stores.commuteRoutine).toEqual(customRoutine);
+
+    // 3. Deep-cloned: original snapshot is untouched and mutating redacted never mutates original
+    expect(original.stores.portfolio.holdings).toHaveLength(4);
+    expect(original.stores.portfolio.idleCashUsd).toBe(12_000);
+    expect(original.stores.portfolio.idleCashHkd).toBe(120_000);
+    expect(original.stores.riskProfile.usAccountUsd).toBe(88_000);
+    expect(original.stores.riskProfile.hkAccountHkd).toBe(720_000);
+    expect(original.stores.tradeJournal).toHaveLength(4);
+
+    redacted.stores.pinnedTickers?.push("MUTATED");
+    if (redacted.stores.tickerNotes?.LLY) {
+      redacted.stores.tickerNotes.LLY.note = "Mutated note";
+    }
+    if (redacted.stores.deskWeights) {
+      redacted.stores.deskWeights.risk = 0.5;
+    }
+    expect(original.stores.pinnedTickers).not.toContain("MUTATED");
+    expect(original.stores.tickerNotes?.LLY?.note).not.toBe("Mutated note");
+    expect(original.stores.deskWeights?.risk).toBe(2.0);
+  });
+
+  it("buildRedactedWorkspaceBackupSnapshot produces restore-compatible JSON passing validateAndParseWorkspaceBackup with zero private balance leaks", () => {
+    const fixedNow = new Date("2026-12-24T03:45:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    savePersonalRiskProfile({
+      usAccountUsd: 97_500,
+      hkAccountHkd: 815_000,
+      defaultRiskPct: 1.25,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "SoFi / Saxo",
+      customized: true,
+    });
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify({
+        supply_chain: 1.75,
+        momentum: 1.0,
+        value: 1.25,
+        risk: 1.5,
+        preset: "custom",
+      }),
+    );
+    window.localStorage.setItem(
+      LLM_CREDS_STORAGE_KEY,
+      JSON.stringify({ apiKey: "sk-secret-redacted-never-leak" }),
+    );
+
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const redacted = buildRedactedWorkspaceBackupSnapshot(snapshot);
+    const redactedJson = JSON.stringify(redacted, null, 2);
+
+    expect(redactedJson).not.toContain("97500");
+    expect(redactedJson).not.toContain("815000");
+    expect(redactedJson).not.toContain("120000");
+    expect(redactedJson).not.toContain("demo-tj-msft");
+    expect(redactedJson).not.toContain("sk-secret-redacted-never-leak");
+
+    const parsed = validateAndParseWorkspaceBackup(redactedJson);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.summary).toEqual({
+      holdings: 0,
+      trades: 0,
+      streakDays: 5,
+      alerts: 2,
+      pinnedTickers: 2,
+      tickerNotes: 3,
+      riskCustomized: true,
+      hasCustomDeskWeights: true,
+    });
+
+    // Restoring redacted snapshot onto a clean machine recovers research setup without private finances
+    resetAllPersonalStores();
+    restoreWorkspaceBackupSnapshot(parsed.snapshot);
+
+    expect(getPortfolioState()).toEqual({
+      holdings: [],
+      idleCashUsd: 0,
+      idleCashHkd: 0,
+    });
+    expect(readTradeJournal()).toEqual([]);
+    expect(readPersonalRiskProfile()).toEqual({
+      usAccountUsd: 25_000,
+      hkAccountHkd: 250_000,
+      defaultRiskPct: 1.25,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "SoFi / Saxo",
+      customized: true,
+    });
+    expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(readTickerNotes()).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
+    expect(readStoredDeskWeights()?.supply_chain).toBe(1.75);
+  });
+
+  it("renders live backup-health-strip with exact 9-store integrity telemetry and updates reactively on store changes", () => {
+    const fixedNow = new Date("2026-12-24T04:00:00.000Z");
+    const { snapshot: emptySnapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const emptyStats = computeWorkspaceBackupPayloadStats(emptySnapshot);
+
+    render(<WorkspaceBackupCard now={fixedNow} />);
+
+    const strip = screen.getByTestId("backup-health-strip");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(strip.className).toContain("flex-wrap");
+    expect(strip).toHaveTextContent(
+      `9-Store Integrity · 0/9 active · ${emptyStats.sizeLabel} · #${emptyStats.checksumHex}`,
+    );
+
+    // Mutate all 9 stores live and verify health strip updates instantaneously
+    act(() => {
+      seedGuidedHkUsDemoWorkspace(fixedNow);
+      window.localStorage.setItem(
+        COMMUTE_ROUTINE_STORAGE_KEY,
+        JSON.stringify({
+          post_us_close: false,
+          hkex_lunch: true,
+          pre_us_open: true,
+        }),
+      );
+      window.dispatchEvent(new Event(COMMUTE_ROUTINE_CHANGE_EVENT));
+      window.localStorage.setItem(
+        DESK_WEIGHTS_STORAGE_KEY,
+        JSON.stringify({
+          supply_chain: 1.5,
+          momentum: 1.0,
+          value: 1.25,
+          risk: 2.0,
+          preset: "custom",
+        }),
+      );
+      window.dispatchEvent(new Event(DESK_WEIGHTS_CHANGE_EVENT));
+    });
+
+    const { snapshot: populatedSnapshot } =
+      createWorkspaceBackupSnapshot(fixedNow);
+    const populatedStats =
+      computeWorkspaceBackupPayloadStats(populatedSnapshot);
+
+    expect(populatedStats.activeStores).toBe(9);
+    expect(populatedStats.checksumHex).not.toBe(emptyStats.checksumHex);
+    expect(strip).toHaveTextContent(
+      `9-Store Integrity · 9/9 active · ${populatedStats.sizeLabel} · #${populatedStats.checksumHex}`,
+    );
+  });
+
+  it("Copy Safe Backup copies valid redacted JSON, plays complete cue, flips to single-SVG emerald Copied Safe without literal ✓, and reverts after 2000ms", async () => {
+    vi.useFakeTimers();
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const fixedNow = new Date("2026-12-24T04:15:00.000Z");
+      seedGuidedHkUsDemoWorkspace(fixedNow);
+      savePersonalRiskProfile({
+        usAccountUsd: 120_000,
+        hkAccountHkd: 950_000,
+        defaultRiskPct: 1.75,
+        maxSingleNameCapPct: 22,
+        preferredBroker: "IBKR",
+        customized: true,
+      });
+      window.localStorage.setItem(
+        DESK_WEIGHTS_STORAGE_KEY,
+        JSON.stringify({
+          supply_chain: 1.5,
+          momentum: 0.75,
+          value: 1.25,
+          risk: 2.0,
+          preset: "custom",
+        }),
+      );
+      window.localStorage.setItem(
+        LLM_CREDS_STORAGE_KEY,
+        JSON.stringify({ apiKey: "sk-secret-safe-copy-never-leak" }),
+      );
+
+      render(<WorkspaceBackupCard now={fixedNow} />);
+
+      const summaryBtn = screen.getByTestId("workspace-copy-summary-btn");
+      const safeBtn = screen.getByTestId("backup-copy-redacted-btn");
+
+      expect(summaryBtn.nextElementSibling).toBe(safeBtn);
+      expect(safeBtn).toHaveTextContent("Copy Safe Backup");
+      expect(safeBtn).toHaveAttribute("data-copied", "false");
+      expect(safeBtn).toHaveAttribute(
+        "title",
+        "Copy share-safe JSON backup with personal holdings, cash balances & trade logs redacted",
+      );
+      expect(safeBtn.querySelectorAll("svg")).toHaveLength(1);
+
+      await act(async () => {
+        fireEvent.click(safeBtn);
+      });
+
+      // 1. Copies valid redacted JSON excluding private balances, holdings, trades & API keys
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedText = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedText).not.toContain("120000");
+      expect(copiedText).not.toContain("950000");
+      expect(copiedText).not.toContain("demo-tj-msft");
+      expect(copiedText).not.toContain("sk-secret-safe-copy-never-leak");
+
+      const parsed = validateAndParseWorkspaceBackup(copiedText);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.snapshot.stores.portfolio).toEqual({
+          holdings: [],
+          idleCashUsd: 0,
+          idleCashHkd: 0,
+        });
+        expect(parsed.snapshot.stores.tradeJournal).toEqual([]);
+        expect(parsed.snapshot.stores.riskProfile).toEqual({
+          usAccountUsd: 25_000,
+          hkAccountHkd: 250_000,
+          defaultRiskPct: 1.75,
+          maxSingleNameCapPct: 22,
+          preferredBroker: "IBKR",
+          customized: true,
+        });
+        expect(parsed.snapshot.stores.pinnedTickers).toEqual([
+          "LLY",
+          "9988.HK",
+        ]);
+        expect(Object.keys(parsed.snapshot.stores.tickerNotes ?? {}).sort()).toEqual([
+          "0700.HK",
+          "9988.HK",
+          "LLY",
+        ]);
+        expect(parsed.snapshot.stores.levelAlerts).toHaveLength(2);
+        expect(parsed.snapshot.stores.deskWeights?.preset).toBe("custom");
+      }
+
+      // 2. Plays complete desk sound and does not falsely mark full backup timestamp
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(readLastBackupTimestamp()).toBeNull();
+
+      // 3. Flips to solid emerald single-SVG "Copied Safe" (ZERO literal ✓)
+      expect(safeBtn).toHaveAttribute("data-copied", "true");
+      expect(safeBtn).toHaveTextContent("Copied Safe");
+      expect(safeBtn.textContent).not.toContain("✓");
+      expect(safeBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(safeBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(safeBtn.style.color).toBe("var(--al-green-fg)");
+
+      // 4. Stays Copied Safe at 1900ms, reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(safeBtn).toHaveAttribute("data-copied", "true");
+      expect(safeBtn).toHaveTextContent("Copied Safe");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(safeBtn).toHaveAttribute("data-copied", "false");
+      expect(safeBtn).toHaveTextContent("Copy Safe Backup");
+      expect(safeBtn.style.backgroundColor).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cleans up the Copy Safe Backup 2000ms timer cleanly on unmount with zero React state warnings", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { unmount } = render(<WorkspaceBackupCard />);
+      const safeBtn = screen.getByTestId("backup-copy-redacted-btn");
+
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(safeBtn);
+      });
+      expect(safeBtn).toHaveAttribute("data-copied", "true");
+      expect(safeBtn).toHaveTextContent("Copied Safe");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("shows an inline error and avoids false Copied Safe state or sound when clipboard write fails", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(false);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<WorkspaceBackupCard />);
+    const safeBtn = screen.getByTestId("backup-copy-redacted-btn");
+
+    await act(async () => {
+      fireEvent.click(safeBtn);
+    });
+
+    expect(safeBtn).toHaveAttribute("data-copied", "false");
+    expect(safeBtn).toHaveTextContent("Copy Safe Backup");
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workspace-backup-error")).toHaveTextContent(
+      /clipboard/i,
+    );
+  });
+
+  it("enforces Cycle 140B craft standards: zero .al-glass, zero backdrop-blur, print:hidden, mobile-safe classes, and zero useEffect setState", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const cardSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/WorkspaceBackupCard.tsx"),
+      "utf8",
+    );
+    expect(cardSource).not.toMatch(/\bal-glass\b/);
+    expect(cardSource).not.toMatch(/\bbackdrop-blur\b/);
+
+    render(<WorkspaceBackupCard />);
+
+    const strip = screen.getByTestId("backup-health-strip");
+    const safeBtn = screen.getByTestId("backup-copy-redacted-btn");
+    const card = screen.getByTestId("workspace-backup-card");
+
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(strip.className).toContain("flex-wrap");
+    expect(strip.className).not.toContain("al-glass");
+    expect(strip.className).not.toContain("backdrop-blur");
+
+    expect(safeBtn.className).toContain("al-chip-btn");
+    expect(safeBtn.className).toContain("al-print-hide");
+    expect(safeBtn.className).toContain("print:hidden");
+    expect(safeBtn.className).toContain("max-w-full");
+    expect(safeBtn.className).toContain("shrink-0");
+    expect(safeBtn.className).toContain("whitespace-nowrap");
+    expect(safeBtn.className).not.toContain("al-glass");
+    expect(safeBtn.className).not.toContain("backdrop-blur");
+
+    await act(async () => {
+      fireEvent.click(safeBtn);
+    });
+    expect(safeBtn.className).toContain("print:hidden");
+    expect(card.querySelector(".al-glass")).toBeNull();
     expect(card.innerHTML).not.toContain("al-glass");
     expect(card.innerHTML).not.toContain("backdrop-blur");
   });

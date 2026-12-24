@@ -15,8 +15,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { AppChrome } from "@/components/AppChrome";
 import { FactorAngleMatrix } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
+import { OvernightDock } from "@/components/overnight/OvernightDock";
+import type { OvernightStatus } from "@/components/overnight/OvernightContext";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import { ReadingProgressBar } from "@/components/ReadingProgressBar";
 import { RequireAdmin } from "@/components/RequireAdmin";
@@ -28,10 +31,82 @@ import { MarketProvider } from "@/lib/market-context";
 import { clearPortfolioState, loadSampleHkUsPortfolio } from "@/lib/portfolio-store";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
+const IDLE_OVERNIGHT_STATUS: OvernightStatus = {
+  running: false,
+  mode: null,
+  label: null,
+  tickers: [],
+  currentTicker: null,
+  currentIndex: 0,
+  cycle: 0,
+  completedRuns: 0,
+  failedRuns: 0,
+  startedAt: null,
+  lastError: null,
+};
+
+const {
+  mockUsePathname,
+  mockUseOvernight,
+  mockTriggerKeyboardShortcutsModal,
+} = vi.hoisted(() => ({
+  mockUsePathname: vi.fn<() => string | null>(() => "/portfolio"),
+  mockUseOvernight: vi.fn(() => ({
+    status: {
+      running: false,
+      mode: null,
+      label: null,
+      tickers: [],
+      currentTicker: null,
+      currentIndex: 0,
+      cycle: 0,
+      completedRuns: 0,
+      failedRuns: 0,
+      startedAt: null,
+      lastError: null,
+    } as OvernightStatus,
+    start: vi.fn(),
+    stop: vi.fn(),
+  })),
+  mockTriggerKeyboardShortcutsModal: vi.fn(),
+}));
+
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "1" }),
-  usePathname: () => "/portfolio",
+  usePathname: () => mockUsePathname(),
   useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/components/AppNav", () => ({
+  AppNav: () => <div data-testid="mock-app-nav" />,
+}));
+vi.mock("@/components/CommandPalette", () => ({
+  CommandPalette: () => <div data-testid="mock-command-palette" />,
+}));
+vi.mock("@/components/MobileNav", () => ({
+  MobileNav: () => <div data-testid="mock-mobile-nav" />,
+}));
+vi.mock("@/components/MarketToggle", () => ({
+  MarketToggle: () => <div data-testid="mock-market-toggle" />,
+}));
+vi.mock("@/components/FloatingEvidenceChat", () => ({
+  FloatingEvidenceChat: () => <div data-testid="mock-floating-chat" />,
+}));
+vi.mock("@/components/UserMenu", () => ({
+  UserMenu: () => <div data-testid="mock-user-menu" />,
+}));
+vi.mock("@/components/RunProgressDock", () => ({
+  RunProgressDock: () => <div data-testid="mock-run-progress-dock" />,
+}));
+vi.mock("@/components/AuthGate", () => ({
+  AuthGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+vi.mock("@/components/KeyboardShortcuts", () => ({
+  KeyboardShortcuts: () => null,
+  triggerKeyboardShortcutsModal: () => mockTriggerKeyboardShortcutsModal(),
+}));
+vi.mock("@/components/overnight/OvernightContext", () => ({
+  useOvernight: () => mockUseOvernight(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -147,6 +222,15 @@ function setDocumentScrollMetrics({
 beforeEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
+  mockUsePathname.mockReset();
+  mockUsePathname.mockReturnValue("/portfolio");
+  mockTriggerKeyboardShortcutsModal.mockReset();
+  mockUseOvernight.mockReset();
+  mockUseOvernight.mockReturnValue({
+    status: { ...IDLE_OVERNIGHT_STATUS },
+    start: vi.fn(),
+    stop: vi.fn(),
+  });
 });
 
 afterEach(() => {
@@ -1047,5 +1131,293 @@ describe("Cycle 80B: auth/admin/accuracy zero-.al-glass sweep & permanent global
     }
     expect(accuracyView.container.querySelector(".al-glass")).toBeNull();
     accuracyView.unmount();
+  });
+});
+
+// ── 7. Cycle 140A: Final Zero-backdrop-blur Solidification & Permanent CI Guard ──
+
+function collectUiSourceFiles(dirPath: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectUiSourceFiles(fullPath));
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".tsx") || entry.name.endsWith(".ts"))
+    ) {
+      results.push(fullPath);
+    }
+  }
+  return results.sort();
+}
+
+const BACKDROP_BLUR_UTILITY_RE = /\bbackdrop-blur(?:-[a-z0-9[\]().]+)?(?![a-z0-9_-])/gi;
+const ZERO_BACKDROP_BLUR_PROSE_RE = /\bzero\s+[^"'<>{}=\n]*?`?\bbackdrop-blur\b`?(?!-)/gi;
+
+function findBackdropBlurTokens(source: string): string[] {
+  const codeOnly = stripTsxComments(source);
+  const tokens: string[] = [];
+  for (const line of codeOnly.split(/\r?\n/)) {
+    const isClassExpr = /\bclassName\s*=|\bcn\s*\(/.test(line);
+    const sanitized = isClassExpr
+      ? line
+      : line.replace(ZERO_BACKDROP_BLUR_PROSE_RE, "");
+    const lineMatches = sanitized.match(BACKDROP_BLUR_UTILITY_RE);
+    if (lineMatches) {
+      tokens.push(...lineMatches);
+    }
+  }
+  return tokens;
+}
+
+function assertDomHasZeroGlassOrBackdropBlur(container: HTMLElement): void {
+  expect(container.querySelector(".al-glass")).toBeNull();
+  const elements = [container, ...Array.from(container.querySelectorAll("*"))];
+  for (const el of elements) {
+    const cls = el.getAttribute("class") ?? "";
+    expect(cls, `Element <${el.tagName.toLowerCase()}> must have zero .al-glass`).not.toMatch(
+      /\bal-glass\b/,
+    );
+    expect(
+      cls,
+      `Element <${el.tagName.toLowerCase()}> must have zero backdrop-blur`,
+    ).not.toMatch(/\bbackdrop-blur(?:-[a-z0-9[\]().]+)?(?![a-z0-9_-])/i);
+  }
+}
+
+describe("Cycle 140A: Final Zero-backdrop-blur Museum-Editorial Solidification & Permanent CI Guard", () => {
+  it("enforces 100.0% zero backdrop-blur utility classes recursively across EVERY .ts and .tsx file in src/app/ and src/components/", () => {
+    const srcRoot = path.resolve(__dirname, "..");
+
+    // 1. Explicitly assert the two solidified shell components use crisp solid opaque museum-editorial tokens
+    const appChromeSource = fs.readFileSync(
+      path.join(srcRoot, "components/AppChrome.tsx"),
+      "utf8",
+    );
+    expect(appChromeSource).toContain(
+      '<header className="sticky top-0 z-40 border-b border-[var(--al-outline)] bg-white dark:bg-[#0f172a]">',
+    );
+    expect(findBackdropBlurTokens(appChromeSource)).toEqual([]);
+    expect(stripTsxComments(appChromeSource)).not.toMatch(/\bal-glass\b/);
+
+    const overnightDockSource = fs.readFileSync(
+      path.join(srcRoot, "components/overnight/OvernightDock.tsx"),
+      "utf8",
+    );
+    expect(overnightDockSource).toContain(
+      "border-[var(--al-outline)] bg-white shadow-xl dark:bg-[#161e2e]",
+    );
+    expect(findBackdropBlurTokens(overnightDockSource)).toEqual([]);
+    expect(stripTsxComments(overnightDockSource)).not.toMatch(/\bal-glass\b/);
+
+    // 2. Permanent recursive 100.0% zero-backdrop-blur CI guard across EVERY .ts & .tsx under src/app/ and src/components/
+    const allUiSourceFiles = [
+      ...collectUiSourceFiles(path.join(srcRoot, "app")),
+      ...collectUiSourceFiles(path.join(srcRoot, "components")),
+    ];
+    expect(allUiSourceFiles.length).toBeGreaterThan(50);
+
+    const violations: string[] = [];
+    for (const absPath of allUiSourceFiles) {
+      const relPath = path.relative(srcRoot, absPath).split(path.sep).join("/");
+      const raw = fs.readFileSync(absPath, "utf8");
+      const found = findBackdropBlurTokens(raw);
+      if (found.length > 0) {
+        violations.push(`${relPath} (${found.join(", ")})`);
+      }
+    }
+
+    expect(
+      violations,
+      `Found forbidden backdrop-blur utility class in: ${violations.join("; ")}`,
+    ).toEqual([]);
+  });
+
+  it("verifies findBackdropBlurTokens catches Tailwind backdrop-blur utilities while ignoring comments and plain 'Zero ... backdrop-blur' prose", () => {
+    // Must flag all utility forms
+    expect(
+      findBackdropBlurTokens('<header className="sticky top-0 bg-background/85 backdrop-blur-md">'),
+    ).toEqual(["backdrop-blur-md"]);
+    expect(
+      findBackdropBlurTokens('<div className="rounded-2xl bg-background/95 backdrop-blur">'),
+    ).toEqual(["backdrop-blur"]);
+    expect(
+      findBackdropBlurTokens(
+        'const cls = cn("border", open && "backdrop-blur-xs backdrop-blur-sm backdrop-blur-lg backdrop-blur-[12px]");',
+      ),
+    ).toEqual([
+      "backdrop-blur-xs",
+      "backdrop-blur-sm",
+      "backdrop-blur-lg",
+      "backdrop-blur-[12px]",
+    ]);
+    expect(
+      findBackdropBlurTokens('const surface = "dark:backdrop-blur-xl";'),
+    ).toEqual(["backdrop-blur-xl"]);
+
+    // Must ignore // comments, /* ... */ block comments, JSX {/* ... */} comments, and plain proof prose
+    const allowedSample = [
+      "// Solid surface — zero backdrop-blur-md allowed",
+      "/* Solid opaque institutional surface (ZERO glassmorphism, ZERO backdrop-blur). */",
+      "{/* Crisp solid translucent scrim — zero backdrop-blur */}",
+      "<p>Zero card/nav-pill backdrop-blur · strict Next.js 16 default-only exports</p>",
+      '"100.0% Zero-Glass Solid Editorial Craft (zero card/nav-pill `backdrop-blur`)"',
+    ].join("\n");
+    expect(findBackdropBlurTokens(allowedSample)).toEqual([]);
+  });
+
+  it("OvernightDock returns null when no overnight session is running", () => {
+    mockUseOvernight.mockReturnValue({
+      status: { ...IDLE_OVERNIGHT_STATUS, running: false },
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const { container } = render(<OvernightDock />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("OvernightDock renders solid opaque bg-white dark:bg-[#161e2e] with zero .al-glass, zero backdrop-blur, and live progress telemetry", () => {
+    mockUseOvernight.mockReturnValue({
+      status: {
+        running: true,
+        mode: "loop",
+        label: null,
+        tickers: ["NVDA", "0700.HK"],
+        currentTicker: "NVDA",
+        currentIndex: 0,
+        cycle: 2,
+        completedRuns: 3,
+        failedRuns: 1,
+        startedAt: Date.now() - 65_000,
+        lastError: "Transient provider timeout",
+      },
+      start: vi.fn(),
+      stop: vi.fn(),
+    });
+
+    const { container } = render(<OvernightDock />);
+    const dock = screen.getByRole("status");
+
+    expect(dock).toHaveClass(
+      "border-[var(--al-outline)]",
+      "bg-white",
+      "shadow-xl",
+      "dark:bg-[#161e2e]",
+    );
+    expect(dock.className).not.toContain("bg-background/95");
+    assertDomHasZeroGlassOrBackdropBlur(container);
+
+    expect(screen.getByText("Overnight loop active")).toBeInTheDocument();
+    expect(screen.getByText("NVDA")).toBeInTheDocument();
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    expect(screen.getByText(/Cycle 2/)).toBeInTheDocument();
+    expect(screen.getByText("3 done")).toBeInTheDocument();
+    expect(screen.getByText(/1 failed/)).toBeInTheDocument();
+    expect(screen.getByText("Transient provider timeout")).toBeInTheDocument();
+  });
+
+  it("OvernightDock stops cleanly when the Stop button is clicked", () => {
+    const stopMock = vi.fn();
+    mockUseOvernight.mockReturnValue({
+      status: {
+        running: true,
+        mode: "once",
+        label: "Watchlist Night Sweep",
+        tickers: ["AAPL"],
+        currentTicker: "AAPL",
+        currentIndex: 0,
+        cycle: 1,
+        completedRuns: 0,
+        failedRuns: 0,
+        startedAt: Date.now() - 5_000,
+        lastError: null,
+      },
+      start: vi.fn(),
+      stop: stopMock,
+    });
+
+    render(<OvernightDock />);
+    expect(screen.getByText("Watchlist Night Sweep")).toBeInTheDocument();
+
+    const stopBtn = screen.getByRole("button", { name: "Stop overnight session" });
+    fireEvent.click(stopBtn);
+    expect(stopMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("AppChrome renders a sticky solid opaque museum-editorial <header> (bg-white dark:bg-[#0f172a]) with zero backdrop-blur and zero .al-glass", () => {
+    mockUsePathname.mockReturnValue("/portfolio");
+
+    const { container } = render(
+      <AppChrome>
+        <div data-testid="desk-page-body">Portfolio Desk Body</div>
+      </AppChrome>,
+    );
+
+    const header = screen.getByRole("banner");
+    expect(header).toHaveClass(
+      "sticky",
+      "top-0",
+      "z-40",
+      "border-b",
+      "border-[var(--al-outline)]",
+      "bg-white",
+      "dark:bg-[#0f172a]",
+    );
+    expect(header.className).not.toContain("bg-background/85");
+    assertDomHasZeroGlassOrBackdropBlur(container);
+
+    expect(screen.getByRole("main")).toContainElement(
+      screen.getByTestId("desk-page-body"),
+    );
+    expect(screen.getByLabelText("MarketPulse — Desk")).toBeInTheDocument();
+  });
+
+  it("AppChrome renders the footer disclaimer and ? Shortcuts trigger that invokes triggerKeyboardShortcutsModal", () => {
+    mockUsePathname.mockReturnValue("/signals");
+
+    render(
+      <AppChrome>
+        <div>Signals View</div>
+      </AppChrome>,
+    );
+
+    const footer = screen.getByRole("contentinfo");
+    expect(footer).toHaveTextContent("Not financial advice.");
+
+    const shortcutsButton = screen.getByRole("button", {
+      name: "Show keyboard shortcuts",
+    });
+    expect(shortcutsButton).toHaveTextContent("?");
+    expect(shortcutsButton).toHaveTextContent("Shortcuts");
+
+    fireEvent.click(shortcutsButton);
+    expect(mockTriggerKeyboardShortcutsModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("AppChrome omits header, nav, footer, and floating docks on /login and /signup bare routes (including nested sub-paths)", () => {
+    for (const barePath of ["/login", "/login/callback", "/signup", "/signup/verify"]) {
+      mockUsePathname.mockReturnValue(barePath);
+
+      const { container, unmount } = render(
+        <AppChrome>
+          <div data-testid="bare-auth-page">Auth Route {barePath}</div>
+        </AppChrome>,
+      );
+
+      expect(screen.getByTestId("bare-auth-page")).toHaveTextContent(barePath);
+      expect(screen.queryByRole("banner")).not.toBeInTheDocument();
+      expect(screen.queryByRole("main")).not.toBeInTheDocument();
+      expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Show keyboard shortcuts" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mock-app-nav")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mock-run-progress-dock")).not.toBeInTheDocument();
+      assertDomHasZeroGlassOrBackdropBlur(container);
+
+      unmount();
+    }
   });
 });

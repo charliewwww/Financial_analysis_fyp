@@ -39,7 +39,7 @@ export function OvernightDock() {
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-50 w-[300px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-background/95 shadow-xl backdrop-blur"
+      className="fixed bottom-4 right-4 z-50 w-[300px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--al-outline)] bg-white shadow-xl dark:bg-[#161e2e]"
       role="status"
       aria-live="polite"
     >

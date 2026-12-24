@@ -1,7 +1,14 @@
 "use client";
 
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   AlertCircle,
   Check,
@@ -23,21 +30,32 @@ import { useLevelAlerts } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
-import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  DEFAULT_RISK_PROFILE,
+  usePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { useTickerNotes } from "@/lib/ticker-notes-store";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import {
+  COMMUTE_ROUTINE_CHANGE_EVENT,
+  COMMUTE_ROUTINE_STORAGE_KEY,
   countCompletedDisciplineDays,
   createWorkspaceBackupSnapshot,
+  DEFAULT_WORKSPACE_COMMUTE_ROUTINE,
   downloadWorkspaceBackupJson,
   formatWorkspaceBackupCounts,
   recordLastBackupTimestamp,
   restoreWorkspaceBackupSnapshot,
+  sanitizeDeskWeights,
   useLastBackupTimestamp,
   useStoredDeskWeights,
   validateAndParseWorkspaceBackup,
+  WORKSPACE_BACKUP_APP_NAME,
+  WORKSPACE_BACKUP_SCHEMA_VERSION,
   type WorkspaceBackupCounts,
+  type WorkspaceBackupSnapshot,
+  type WorkspaceCommuteRoutine,
 } from "@/lib/workspace-backup";
 
 export interface WorkspaceBackupCardProps {
@@ -62,6 +80,262 @@ export interface WorkspaceRestoreDiffRow {
 export interface WorkspaceRestoreDiffResult {
   rows: WorkspaceRestoreDiffRow[];
   hasChanges: boolean;
+}
+
+export interface WorkspaceBackupPayloadStats {
+  sizeBytes: number;
+  sizeLabel: string;
+  activeStores: number;
+  totalStores: number;
+  checksumHex: string;
+}
+
+const WORKSPACE_TOTAL_STORES = 9 as const;
+
+function encodeUtf8Bytes(input: string): Uint8Array {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(input);
+  }
+  const bytes: number[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    let codePoint = input.charCodeAt(i);
+    if (codePoint >= 0xd800 && codePoint <= 0xdbff && i + 1 < input.length) {
+      const next = input.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        codePoint = ((codePoint - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i += 1;
+      }
+    }
+    if (codePoint <= 0x7f) {
+      bytes.push(codePoint);
+    } else if (codePoint <= 0x7ff) {
+      bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+    } else if (codePoint <= 0xffff) {
+      bytes.push(
+        0xe0 | (codePoint >> 12),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    } else {
+      bytes.push(
+        0xf0 | (codePoint >> 18),
+        0x80 | ((codePoint >> 12) & 0x3f),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+function computeFnv1a32Hex(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= bytes[i] ?? 0;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).toUpperCase().padStart(8, "0");
+}
+
+function formatPayloadSizeLabel(sizeBytes: number): string {
+  const safeBytes = sanitizeNonNegativeInt(sizeBytes);
+  if (safeBytes < 1024) {
+    return `${safeBytes} B`;
+  }
+  return `${(safeBytes / 1024).toFixed(1)} KB`;
+}
+
+/**
+ * Pure helper computing deterministic UTF-8 payload byte size, human-readable
+ * size label, active store count across all 9 browser-local stores, and an
+ * 8-char uppercase hexadecimal FNV-1a 32-bit integrity checksum.
+ */
+export function computeWorkspaceBackupPayloadStats(
+  snapshot: WorkspaceBackupSnapshot,
+): WorkspaceBackupPayloadStats {
+  const serialized = JSON.stringify(snapshot);
+  const bytes = encodeUtf8Bytes(serialized);
+  const sizeBytes = bytes.length;
+  const sizeLabel = formatPayloadSizeLabel(sizeBytes);
+  const checksumHex = computeFnv1a32Hex(bytes);
+
+  const stores = snapshot.stores;
+  const hasPortfolioData = Boolean(
+    stores?.portfolio &&
+      ((Array.isArray(stores.portfolio.holdings) &&
+        stores.portfolio.holdings.length > 0) ||
+        stores.portfolio.idleCashUsd > 0 ||
+        stores.portfolio.idleCashHkd > 0),
+  );
+  const hasTradeJournalData = Boolean(
+    Array.isArray(stores?.tradeJournal) && stores.tradeJournal.length > 0,
+  );
+  const hasDisciplineData = Boolean(
+    stores?.disciplineStreak &&
+      Object.values(stores.disciplineStreak).some(
+        (record) =>
+          Boolean(record) && (record.completed === true || record.stepsDone > 0),
+      ),
+  );
+  const hasCustomRiskProfile = Boolean(
+    stores?.riskProfile &&
+      (stores.riskProfile.customized ||
+        stores.riskProfile.usAccountUsd !== DEFAULT_RISK_PROFILE.usAccountUsd ||
+        stores.riskProfile.hkAccountHkd !== DEFAULT_RISK_PROFILE.hkAccountHkd ||
+        stores.riskProfile.defaultRiskPct !==
+          DEFAULT_RISK_PROFILE.defaultRiskPct ||
+        stores.riskProfile.maxSingleNameCapPct !==
+          DEFAULT_RISK_PROFILE.maxSingleNameCapPct ||
+        stores.riskProfile.preferredBroker !==
+          DEFAULT_RISK_PROFILE.preferredBroker),
+  );
+  const hasLevelAlerts = Boolean(
+    Array.isArray(stores?.levelAlerts) && stores.levelAlerts.length > 0,
+  );
+  const hasCustomCommuteRoutine = Boolean(
+    stores?.commuteRoutine &&
+      (stores.commuteRoutine.post_us_close !==
+        DEFAULT_WORKSPACE_COMMUTE_ROUTINE.post_us_close ||
+        stores.commuteRoutine.hkex_lunch !==
+          DEFAULT_WORKSPACE_COMMUTE_ROUTINE.hkex_lunch ||
+        stores.commuteRoutine.pre_us_open !==
+          DEFAULT_WORKSPACE_COMMUTE_ROUTINE.pre_us_open),
+  );
+  const hasPinnedTickers = Boolean(
+    Array.isArray(stores?.pinnedTickers) && stores.pinnedTickers.length > 0,
+  );
+  const hasTickerNotes = Boolean(
+    stores?.tickerNotes && Object.keys(stores.tickerNotes).length > 0,
+  );
+  const hasCustomDeskWeights =
+    sanitizeDeskWeights(stores?.deskWeights) !== null;
+
+  const activeFlags = [
+    hasPortfolioData,
+    hasTradeJournalData,
+    hasDisciplineData,
+    hasCustomRiskProfile,
+    hasLevelAlerts,
+    hasCustomCommuteRoutine,
+    hasPinnedTickers,
+    hasTickerNotes,
+    hasCustomDeskWeights,
+  ];
+  const activeStores = activeFlags.filter(Boolean).length;
+
+  return {
+    sizeBytes,
+    sizeLabel,
+    activeStores,
+    totalStores: WORKSPACE_TOTAL_STORES,
+    checksumHex,
+  };
+}
+
+/**
+ * Pure helper returning a deep-cloned, restore-compatible backup snapshot with
+ * personal holdings, idle cash balances, private account bankrolls, and trade
+ * journal entries redacted so research setups can be safely shared.
+ */
+export function buildRedactedWorkspaceBackupSnapshot(
+  snapshot: WorkspaceBackupSnapshot,
+): WorkspaceBackupSnapshot {
+  const cloned = JSON.parse(JSON.stringify(snapshot)) as WorkspaceBackupSnapshot;
+  const stores = cloned.stores;
+
+  if (stores && typeof stores === "object") {
+    if (stores.portfolio !== undefined) {
+      stores.portfolio = {
+        holdings: [],
+        idleCashUsd: 0,
+        idleCashHkd: 0,
+      };
+    }
+
+    if (stores.riskProfile !== undefined) {
+      stores.riskProfile = {
+        ...stores.riskProfile,
+        usAccountUsd: DEFAULT_RISK_PROFILE.usAccountUsd,
+        hkAccountHkd: DEFAULT_RISK_PROFILE.hkAccountHkd,
+      };
+    }
+
+    if (stores.tradeJournal !== undefined) {
+      stores.tradeJournal = [];
+    }
+  }
+
+  return cloned;
+}
+
+let cachedCommuteRoutineRaw: string | null | undefined = undefined;
+let cachedCommuteRoutine: Readonly<WorkspaceCommuteRoutine> =
+  DEFAULT_WORKSPACE_COMMUTE_ROUTINE;
+
+function getCommuteRoutineSnapshot(): Readonly<WorkspaceCommuteRoutine> {
+  if (typeof window === "undefined") return DEFAULT_WORKSPACE_COMMUTE_ROUTINE;
+  try {
+    const raw = window.localStorage.getItem(COMMUTE_ROUTINE_STORAGE_KEY);
+    if (raw === cachedCommuteRoutineRaw) return cachedCommuteRoutine;
+    cachedCommuteRoutineRaw = raw;
+    if (!raw) {
+      cachedCommuteRoutine = DEFAULT_WORKSPACE_COMMUTE_ROUTINE;
+      return cachedCommuteRoutine;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      cachedCommuteRoutine = DEFAULT_WORKSPACE_COMMUTE_ROUTINE;
+      return cachedCommuteRoutine;
+    }
+    const record = parsed as Record<string, unknown>;
+    cachedCommuteRoutine = Object.freeze({
+      post_us_close:
+        typeof record.post_us_close === "boolean"
+          ? record.post_us_close
+          : DEFAULT_WORKSPACE_COMMUTE_ROUTINE.post_us_close,
+      hkex_lunch:
+        typeof record.hkex_lunch === "boolean"
+          ? record.hkex_lunch
+          : DEFAULT_WORKSPACE_COMMUTE_ROUTINE.hkex_lunch,
+      pre_us_open:
+        typeof record.pre_us_open === "boolean"
+          ? record.pre_us_open
+          : DEFAULT_WORKSPACE_COMMUTE_ROUTINE.pre_us_open,
+    });
+    return cachedCommuteRoutine;
+  } catch {
+    cachedCommuteRoutineRaw = undefined;
+    cachedCommuteRoutine = DEFAULT_WORKSPACE_COMMUTE_ROUTINE;
+    return cachedCommuteRoutine;
+  }
+}
+
+function getServerCommuteRoutineSnapshot(): Readonly<WorkspaceCommuteRoutine> {
+  return DEFAULT_WORKSPACE_COMMUTE_ROUTINE;
+}
+
+function subscribeCommuteRoutine(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === COMMUTE_ROUTINE_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(COMMUTE_ROUTINE_CHANGE_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(COMMUTE_ROUTINE_CHANGE_EVENT, handleCustom);
+  };
+}
+
+function useStoredCommuteRoutine(): Readonly<WorkspaceCommuteRoutine> {
+  return useSyncExternalStore(
+    subscribeCommuteRoutine,
+    getCommuteRoutineSnapshot,
+    getServerCommuteRoutineSnapshot,
+  );
 }
 
 function sanitizeNonNegativeInt(value: number): number {
@@ -287,6 +561,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
   const { reviewedTickers } = useCommuteReviewed();
+  const storedCommuteRoutine = useStoredCommuteRoutine();
   const storedDeskWeights = useStoredDeskWeights();
   const lastBackupAt = useLastBackupTimestamp();
   const tickerNotesCount = Object.keys(tickerNotes).length;
@@ -297,6 +572,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const [savedBackup, setSavedBackup] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedRedacted, setCopiedRedacted] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteJson, setPasteJson] = useState("");
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
@@ -307,6 +583,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const savedTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const copiedSummaryTimerRef = useRef<number | null>(null);
+  const copiedRedactedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -326,6 +603,13 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       ) {
         window.clearTimeout(copiedSummaryTimerRef.current);
         copiedSummaryTimerRef.current = null;
+      }
+      if (
+        copiedRedactedTimerRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
+        window.clearTimeout(copiedRedactedTimerRef.current);
+        copiedRedactedTimerRef.current = null;
       }
     };
   }, []);
@@ -356,6 +640,50 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const liveSummaryLabel = useMemo(
     () => formatWorkspaceBackupCounts(liveCounts),
     [liveCounts],
+  );
+
+  const liveSnapshot = useMemo<WorkspaceBackupSnapshot>(
+    () => ({
+      schemaVersion: WORKSPACE_BACKUP_SCHEMA_VERSION,
+      exportedAt:
+        now instanceof Date && Number.isFinite(now.getTime())
+          ? now.toISOString()
+          : (lastBackupAt ?? "1970-01-01T00:00:00.000Z"),
+      app: WORKSPACE_BACKUP_APP_NAME,
+      stores: {
+        portfolio: {
+          holdings: portfolioState.holdings.map((h) => ({ ...h })),
+          idleCashUsd: portfolioState.idleCashUsd,
+          idleCashHkd: portfolioState.idleCashHkd,
+        },
+        tradeJournal: journalEntries.map((entry) => ({ ...entry })),
+        disciplineStreak: disciplineHistory,
+        riskProfile,
+        levelAlerts: levelAlerts.map((rule) => ({ ...rule })),
+        commuteRoutine: { ...storedCommuteRoutine },
+        pinnedTickers: [...pinnedTickers],
+        tickerNotes,
+        deskWeights: storedDeskWeights ? { ...storedDeskWeights } : null,
+      },
+    }),
+    [
+      now,
+      lastBackupAt,
+      portfolioState,
+      journalEntries,
+      disciplineHistory,
+      riskProfile,
+      levelAlerts,
+      storedCommuteRoutine,
+      pinnedTickers,
+      tickerNotes,
+      storedDeskWeights,
+    ],
+  );
+
+  const payloadStats = useMemo(
+    () => computeWorkspaceBackupPayloadStats(liveSnapshot),
+    [liveSnapshot],
   );
 
   const trimmedPasteJson = pasteJson.trim();
@@ -579,6 +907,40 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
     }
   }, [liveCounts, lastBackupAt, commuteReviewedCount, now]);
 
+  const handleCopyRedactedJson = useCallback(async () => {
+    const { snapshot } = createWorkspaceBackupSnapshot(now);
+    const redactedSnapshot = buildRedactedWorkspaceBackupSnapshot(snapshot);
+    const json = JSON.stringify(redactedSnapshot, null, 2);
+    const copied = await copyTextToClipboard(json);
+
+    if (!copied) {
+      if (!mountedRef.current) return;
+      setRestoreStatus(null);
+      setRestoreError(
+        "Could not copy share-safe backup JSON to clipboard.",
+      );
+      return;
+    }
+
+    playDeskSound("complete");
+
+    if (!mountedRef.current) return;
+    setRestoreError(null);
+    setCopiedRedacted(true);
+
+    if (typeof window !== "undefined") {
+      if (copiedRedactedTimerRef.current !== null) {
+        window.clearTimeout(copiedRedactedTimerRef.current);
+      }
+      copiedRedactedTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedRedacted(false);
+        }
+        copiedRedactedTimerRef.current = null;
+      }, 2000);
+    }
+  }, [now]);
+
   const handleTogglePaste = useCallback(() => {
     setPasteOpen((prev) => !prev);
   }, []);
@@ -785,6 +1147,21 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
           </span>
         </div>
 
+        {/* Live 9-Store Integrity & Payload Health Strip */}
+        <div
+          data-testid="backup-health-strip"
+          className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+        >
+          <ShieldCheck
+            className="size-3 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 break-words">
+            {`9-Store Integrity · ${payloadStats.activeStores}/${payloadStats.totalStores} active · ${payloadStats.sizeLabel} · #${payloadStats.checksumHex}`}
+          </span>
+        </div>
+
         {/* 9-Store Live Inventory Grid */}
         <div
           data-testid="workspace-store-inventory"
@@ -910,6 +1287,41 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   aria-hidden="true"
                 />
                 <span>Copy Inventory (.md)</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="backup-copy-redacted-btn"
+            data-copied={copiedRedacted ? "true" : "false"}
+            title="Copy share-safe JSON backup with personal holdings, cash balances & trade logs redacted"
+            onClick={() => void handleCopyRedactedJson()}
+            className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            style={
+              copiedRedacted
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedRedacted ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied Safe</span>
+              </>
+            ) : (
+              <>
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Safe Backup</span>
               </>
             )}
           </button>
