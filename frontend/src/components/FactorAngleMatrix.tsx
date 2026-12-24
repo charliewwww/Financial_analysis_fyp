@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, Copy, Layers, MessageSquare, NotebookPen } from "lucide-react";
+import { Check, Copy, Layers, MessageSquare, MessageSquareText, NotebookPen } from "lucide-react";
 
 import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -85,6 +85,136 @@ export function filterFactorAngleRows(
 }
 
 export type FactorAxisSortMode = "default" | "strongest" | "weakest";
+
+export type FactorGradeBucket = "A" | "B" | "C" | "D";
+
+export interface FactorGradeDistribution {
+  total: number;
+  counts: Record<FactorGradeBucket, number>;
+  strongestAxis: FactorAngleRow | null;
+  weakestAxis: FactorAngleRow | null;
+}
+
+function normalizeFactorGradeBucket(grade: FactorGrade): FactorGradeBucket {
+  if (grade === "A" || grade === "A-") return "A";
+  if (grade === "B+" || grade === "B") return "B";
+  if (grade === "C+" || grade === "C") return "C";
+  return "D";
+}
+
+/**
+ * Pure helper computing normalized 4-bucket (A/B/C/D) grade counts alongside
+ * deterministic strongest and weakest axes (first-item tie-break).
+ */
+export function computeFactorGradeDistribution(
+  rows: readonly FactorAngleRow[],
+): FactorGradeDistribution {
+  const counts: Record<FactorGradeBucket, number> = {
+    A: 0,
+    B: 0,
+    C: 0,
+    D: 0,
+  };
+  if (rows.length === 0) {
+    return {
+      total: 0,
+      counts,
+      strongestAxis: null,
+      weakestAxis: null,
+    };
+  }
+
+  let strongestAxis: FactorAngleRow | null = null;
+  let weakestAxis: FactorAngleRow | null = null;
+
+  for (const row of rows) {
+    counts[normalizeFactorGradeBucket(row.grade)] += 1;
+    if (strongestAxis === null || row.score > strongestAxis.score) {
+      strongestAxis = row;
+    }
+    if (weakestAxis === null || row.score < weakestAxis.score) {
+      weakestAxis = row;
+    }
+  }
+
+  return {
+    total: rows.length,
+    counts,
+    strongestAxis,
+    weakestAxis,
+  };
+}
+
+/**
+ * Builds a crisp, single-line, privacy-safe Evidence Chat interrogation prompt
+ * covering every watch-risk factor axis (< 65) for the normalized ticker.
+ */
+export function buildFactorWatchRisksPrompt(
+  ticker: string,
+  watchRows: readonly FactorAngleRow[],
+): string {
+  if (watchRows.length === 0) return "";
+  const activeWatchRows = watchRows.filter((row) => row.score < 65);
+  if (activeWatchRows.length === 0) return "";
+
+  const cleanSymbol = collapseWhitespace(ticker).toUpperCase() || "this ticker";
+  const axisSummaries = activeWatchRows.map((row) => {
+    const label = collapseWhitespace(row.label);
+    const grade = collapseWhitespace(row.grade);
+    const read = collapseWhitespace(row.read);
+    return read
+      ? `${label} (${grade}, ${row.score}/100 — ${read})`
+      : `${label} (${grade}, ${row.score}/100)`;
+  });
+
+  const axisNoun = activeWatchRows.length === 1 ? "axis" : "axes";
+  const dragNoun = activeWatchRows.length === 1 ? "this drag factor" : "these drag factors";
+
+  return collapseWhitespace(
+    `Audit the ${activeWatchRows.length} watch-risk factor ${axisNoun} (<65) on ${cleanSymbol}: ${axisSummaries.join("; ")}. What verified evidence or catalyst resolves ${dragNoun} before sizing?`,
+  );
+}
+
+const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
+  bucket: FactorGradeBucket;
+  tierLabel: string;
+  barClass: string;
+  dotClass: string;
+  activePillClass: string;
+}> = [
+  {
+    bucket: "A",
+    tierLabel: "A-tier (80-100)",
+    barClass: "bg-emerald-600 dark:bg-emerald-400",
+    dotClass: "bg-emerald-600 dark:bg-emerald-400",
+    activePillClass:
+      "border-emerald-600/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+  },
+  {
+    bucket: "B",
+    tierLabel: "B-tier (65-79)",
+    barClass: "bg-[var(--al-gold)]",
+    dotClass: "bg-[var(--al-gold)]",
+    activePillClass:
+      "border-[var(--al-gold)]/55 bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+  },
+  {
+    bucket: "C",
+    tierLabel: "C-tier (48-64)",
+    barClass: "bg-amber-500 dark:bg-amber-400",
+    dotClass: "bg-amber-500 dark:bg-amber-400",
+    activePillClass:
+      "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+  },
+  {
+    bucket: "D",
+    tierLabel: "D-tier (<48)",
+    barClass: "bg-rose-600 dark:bg-rose-400",
+    dotClass: "bg-rose-600 dark:bg-rose-400",
+    activePillClass:
+      "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-300",
+  },
+];
 
 export function sortFactorAngleRows(
   rows: readonly FactorAngleRow[],
@@ -1121,8 +1251,15 @@ export function FactorAngleMatrix({
     [matrix],
   );
 
-  const watchCount = useMemo(
-    () => (matrix ? filterFactorAngleRows(matrix.rows, "watch").length : 0),
+  const watchRows = useMemo(
+    () => (matrix ? filterFactorAngleRows(matrix.rows, "watch") : []),
+    [matrix],
+  );
+
+  const watchCount = watchRows.length;
+
+  const gradeDistribution = useMemo(
+    () => computeFactorGradeDistribution(matrix ? matrix.rows : []),
     [matrix],
   );
 
@@ -1193,6 +1330,18 @@ export function FactorAngleMatrix({
     const detail: OpenEvidenceChatDetail & { prompt: string } = {
       ticker: symbol,
       prompt: tension.prompt,
+    };
+    openEvidenceChat(detail);
+  }
+
+  function handleAskWatchRisks() {
+    if (watchRows.length === 0) return;
+    const prompt = buildFactorWatchRisksPrompt(symbol, watchRows);
+    if (!prompt) return;
+    playDeskSound("tick");
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: symbol,
+      prompt,
     };
     openEvidenceChat(detail);
   }
@@ -1306,6 +1455,20 @@ export function FactorAngleMatrix({
           </span>
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden">
+            {watchRows.length > 0 ? (
+              <button
+                type="button"
+                data-testid="factor-ask-watch-btn"
+                data-watch-count={watchRows.length}
+                onClick={handleAskWatchRisks}
+                title={`Ask Evidence Chat about ${watchRows.length} ${symbol} watch-risk ${watchRows.length === 1 ? "axis" : "axes"} scoring below 65`}
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+              >
+                <MessageSquareText className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Ask Watch Risks ({watchRows.length})</span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               data-testid="factor-matrix-copy-btn"
@@ -1362,12 +1525,16 @@ export function FactorAngleMatrix({
           style={
             tension.mode === "split"
               ? {
-                  borderColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+                  borderTopColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+                  borderRightColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+                  borderBottomColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
                   borderLeftColor: "var(--al-gold)",
                   background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface-elevated))",
                 }
               : {
-                  borderColor: "var(--al-outline)",
+                  borderTopColor: "var(--al-outline)",
+                  borderRightColor: "var(--al-outline)",
+                  borderBottomColor: "var(--al-outline)",
                   borderLeftColor:
                     tension.mode === "caution"
                       ? "var(--al-on-surface-muted)"
@@ -1426,6 +1593,105 @@ export function FactorAngleMatrix({
             />
             <span>Ask Co-Pilot About This Tension →</span>
           </button>
+        </div>
+      ) : null}
+
+      {/* Axis Grade Distribution Mini-Strip */}
+      {gradeDistribution.total > 0 ? (
+        <div
+          data-testid="factor-grade-spectrum"
+          aria-label={`${symbol} axis grade distribution: ${gradeDistribution.counts.A} A, ${gradeDistribution.counts.B} B, ${gradeDistribution.counts.C} C, ${gradeDistribution.counts.D} D`}
+          className="flex min-w-0 max-w-full flex-col gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <span
+                className="font-mono text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Grade Mix
+              </span>
+              {GRADE_SPECTRUM_BUCKETS.map((item, idx) => {
+                const count = gradeDistribution.counts[item.bucket];
+                return (
+                  <React.Fragment key={item.bucket}>
+                    {idx > 0 ? (
+                      <span
+                        className="text-[10px]"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                        aria-hidden="true"
+                      >
+                        ·
+                      </span>
+                    ) : null}
+                    <span
+                      data-testid={`factor-spectrum-bucket-${item.bucket}`}
+                      data-count={count}
+                      title={`${item.tierLabel}: ${count} of ${gradeDistribution.total} axes`}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                        count > 0
+                          ? item.activePillClass
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-60",
+                      )}
+                    >
+                      <span
+                        className={cn("size-1.5 shrink-0 rounded-full", item.dotClass)}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {count}
+                        {item.bucket}
+                      </span>
+                    </span>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {gradeDistribution.strongestAxis && gradeDistribution.weakestAxis ? (
+              <div
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                <span
+                  data-testid="factor-spectrum-lead"
+                  className="min-w-0 break-words font-medium text-foreground tabular-nums"
+                >
+                  Lead: {gradeDistribution.strongestAxis.label} ({gradeDistribution.strongestAxis.score})
+                </span>
+                <span aria-hidden="true">·</span>
+                <span
+                  data-testid="factor-spectrum-watch"
+                  className="min-w-0 break-words font-medium tabular-nums"
+                >
+                  Watch: {gradeDistribution.weakestAxis.label} ({gradeDistribution.weakestAxis.score})
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          <div
+            data-testid="factor-grade-spectrum-bar"
+            aria-hidden="true"
+            className="flex h-1.5 w-full min-w-0 overflow-hidden rounded-full"
+            style={{ background: "var(--al-bar-track)" }}
+          >
+            {GRADE_SPECTRUM_BUCKETS.map((item) => {
+              const count = gradeDistribution.counts[item.bucket];
+              if (count === 0) return null;
+              const widthPct = (count / gradeDistribution.total) * 100;
+              return (
+                <div
+                  key={item.bucket}
+                  data-testid={`factor-spectrum-segment-${item.bucket}`}
+                  data-count={count}
+                  className={cn("h-full transition-all duration-300", item.barClass)}
+                  style={{ width: `${widthPct}%` }}
+                />
+              );
+            })}
+          </div>
         </div>
       ) : null}
 

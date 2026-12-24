@@ -1149,9 +1149,20 @@ export function CitationDrawer({
     }
   }
 
+  function readTickerFromLocation(): string {
+    if (typeof window === "undefined") return "";
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return (params.get("ticker") ?? "").trim().toUpperCase();
+    } catch {
+      return "";
+    }
+  }
+
   function handleAskChatOnSource() {
     if (!activeEntry) return;
-    const normalizedTicker = (ticker ?? "").trim().toUpperCase();
+    const normalizedTicker =
+      (ticker ?? "").trim().toUpperCase() || readTickerFromLocation();
     const detail: OpenEvidenceChatDetail & { prompt: string } = {
       ticker: normalizedTicker,
       prompt: buildCitationAskChatPrompt(activeEntry.src, normalizedTicker),

@@ -11,9 +11,11 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Search,
   Target,
   TrendingDown,
   TrendingUp,
+  X,
   XCircle,
 } from "lucide-react";
 
@@ -75,6 +77,53 @@ function formatSignedPct(value: number, digits = 1): string {
   const rounded = Number(value.toFixed(digits));
   const sign = rounded > 0 ? "+" : "";
   return `${sign}${rounded.toFixed(digits)}%`;
+}
+
+function useCopyFeedback(resetMs = 2000): {
+  copied: boolean;
+  copyAndConfirm: (text: string, onCopied?: () => void) => Promise<boolean>;
+} {
+  const [copied, setCopied] = React.useState(false);
+  const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const copyAndConfirm = React.useCallback(
+    async (text: string, onCopied?: () => void): Promise<boolean> => {
+      if (!text) return false;
+      try {
+        const ok = await copyTextToClipboard(text);
+        if (!ok || !isMountedRef.current) return false;
+        onCopied?.();
+        setCopied(true);
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current);
+        }
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          if (isMountedRef.current) {
+            setCopied(false);
+          }
+        }, resetMs);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [resetMs],
+  );
+
+  return { copied, copyAndConfirm };
 }
 
 // ── 1. EquityCurveChart ──────────────────────────────────────────────────────
@@ -1729,6 +1778,28 @@ type CallOutcomeStatus = "HIT" | "MISS" | "PENDING" | "UNSCORED";
 
 export type OutcomeStreakFilter = "all" | "hit" | "miss" | "pending";
 
+export interface OutcomeStreakMarkdownInput {
+  calls: readonly PerformanceCall[];
+  streakText: string;
+  activeFilterLabel?: string | null;
+  outcomeFilter?: OutcomeStreakFilter;
+  query?: string | null;
+}
+
+const OUTCOME_FILTER_DISPLAY_LABELS: Record<OutcomeStreakFilter, string> = {
+  all: "All Outcomes",
+  hit: "Hits",
+  miss: "Misses",
+  pending: "Pending",
+};
+
+const OUTCOME_FILTER_MARKDOWN_LABELS: Record<OutcomeStreakFilter, string> = {
+  all: "All Outcomes",
+  hit: "Hits Only",
+  miss: "Misses Only",
+  pending: "Pending Only",
+};
+
 function classifyOutcome(call: PerformanceCall): CallOutcomeStatus {
   if (call.correct === true) return "HIT";
   if (call.correct === false) return "MISS";
@@ -1752,6 +1823,137 @@ export function filterOutcomeStreakCalls(
     if (filter === "miss") return status === "MISS";
     return status !== "HIT" && status !== "MISS";
   });
+}
+
+function normalizeHkexStreakQuery(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const match = /^(?:HKEX:)?0*([1-9]\d{0,3})(?:\.HK)?$/.exec(cleaned);
+  if (!match) return null;
+  return `${match[1].padStart(4, "0")}.HK`;
+}
+
+function canonicalizeHkexCallTicker(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const match = /^(?:HKEX:0*([1-9]\d{0,3})(?:\.HK)?|0*([1-9]\d{0,3})\.HK)$/.exec(
+    cleaned,
+  );
+  if (!match) return null;
+  const digits = match[1] ?? match[2];
+  return `${digits.padStart(4, "0")}.HK`;
+}
+
+/**
+ * Pure non-mutating ticker search filter for OutcomeStreakRibbon.
+ * Returns a shallow copy when `query.trim()` is empty. Matches trimmed
+ * case-insensitive substrings on `(call.ticker ?? "").toUpperCase()` plus
+ * canonical HKEX numeric shorthand (1–4 significant digits such as `"700"`,
+ * `"0700"`, `"00700"`, `"700.hk"`, `"HKEX:700"` -> `"0700.HK"`, without
+ * false-matching `"007"` or `"007.HK"` to `"0700.HK"`).
+ */
+export function filterOutcomeStreakByQuery(
+  calls: readonly PerformanceCall[],
+  query: string,
+): PerformanceCall[] {
+  const trimmed = (query ?? "").trim();
+  if (!trimmed) {
+    return [...calls];
+  }
+
+  const upperQuery = trimmed.toUpperCase();
+  const hkexCanonicalQuery = normalizeHkexStreakQuery(trimmed);
+
+  return calls.filter((call) => {
+    const tickerUpper = (call.ticker ?? "").trim().toUpperCase();
+    if (!tickerUpper) return false;
+    if (tickerUpper.includes(upperQuery)) return true;
+    if (hkexCanonicalQuery) {
+      const callHkex = canonicalizeHkexCallTicker(tickerUpper);
+      if (callHkex === hkexCanonicalQuery) return true;
+    }
+    return false;
+  });
+}
+
+function sanitizeStreakMarkdownText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function escapeStreakMarkdownCell(raw: string | null | undefined): string {
+  const cleaned = sanitizeStreakMarkdownText(raw);
+  if (!cleaned) return "—";
+  return cleaned.replaceAll("|", "\\|");
+}
+
+/**
+ * Pure Markdown receipt builder for OutcomeStreakRibbon 1-click clipboard copy.
+ * Returns `""` when `calls.length === 0`. Escapes pipes/newlines cleanly in
+ * table cells and emits zero personal dollar amounts.
+ */
+export function buildOutcomeStreakMarkdown({
+  calls,
+  streakText,
+  activeFilterLabel,
+  outcomeFilter = "all",
+  query,
+}: OutcomeStreakMarkdownInput): string {
+  if (calls.length === 0) {
+    return "";
+  }
+
+  let hitCount = 0;
+  let missCount = 0;
+  let pendingCount = 0;
+  for (const call of calls) {
+    const status = classifyOutcome(call);
+    if (status === "HIT") hitCount += 1;
+    else if (status === "MISS") missCount += 1;
+    else pendingCount += 1;
+  }
+
+  const safeStreakText =
+    sanitizeStreakMarkdownText(streakText) || "No scored streak yet";
+  const safeFilterLabel = sanitizeStreakMarkdownText(activeFilterLabel);
+  const safeQuery = sanitizeStreakMarkdownText(query).replace(/`/g, "");
+  const callsUnit = calls.length === 1 ? "call" : "calls";
+
+  const scopeParts: string[] = [];
+  if (safeFilterLabel) {
+    scopeParts.push(safeFilterLabel);
+  }
+  scopeParts.push(OUTCOME_FILTER_MARKDOWN_LABELS[outcomeFilter]);
+  if (safeQuery) {
+    scopeParts.push(`Search: \`${safeQuery}\``);
+  }
+  const scopeText = `${scopeParts.join(" · ")} (${calls.length} ${callsUnit})`;
+
+  const lines: string[] = [
+    "# MarketPulse Outcome Streak Receipt",
+    "",
+    `- **Current Streak:** ${safeStreakText}`,
+    `- **Scope / Filter:** ${scopeText}`,
+    `- **Tally:** ${hitCount} Hit · ${missCount} Miss · ${pendingCount} Pending`,
+    "",
+    "| Ticker | Direction | 5d Move | Outcome |",
+    "| --- | --- | --- | --- |",
+  ];
+
+  for (const call of calls) {
+    const status = classifyOutcome(call);
+    const tickerCell = escapeStreakMarkdownCell(call.ticker);
+    const directionCell = escapeStreakMarkdownCell(
+      call.direction ? call.direction.toUpperCase() : "",
+    );
+    const moveCell =
+      call.change_pct != null && Number.isFinite(call.change_pct)
+        ? formatSignedPct(call.change_pct, 1)
+        : "—";
+    lines.push(`| ${tickerCell} | ${directionCell} | ${moveCell} | ${status} |`);
+  }
+
+  return lines.join("\n");
 }
 
 function buildCallTooltip(
@@ -1806,6 +2008,9 @@ export function OutcomeStreakRibbon({
   const [hoveredKey, setHoveredKey] = React.useState<string | null>(null);
   const [statusFilter, setStatusFilter] =
     React.useState<OutcomeStreakFilter>("all");
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const { copied: copiedStreak, copyAndConfirm: copyStreakFeedback } =
+    useCopyFeedback(2000);
   const visible = calls.slice(0, maxItems);
 
   if (visible.length === 0) {
@@ -1842,6 +2047,8 @@ export function OutcomeStreakRibbon({
     (missCount > 0 ? 1 : 0) +
     (pendingCount > 0 ? 1 : 0);
   const showOutcomeFilter = visible.length > 1 && distinctStatusCount >= 2;
+  const showTickerSearch = visible.length >= 4;
+  const showControlsBar = showOutcomeFilter || showTickerSearch;
 
   const effectiveFilter: OutcomeStreakFilter =
     !showOutcomeFilter ||
@@ -1851,6 +2058,9 @@ export function OutcomeStreakRibbon({
       ? "all"
       : statusFilter;
 
+  const effectiveSearchQuery = showTickerSearch ? searchQuery : "";
+  const trimmedSearchQuery = effectiveSearchQuery.trim();
+
   const streakText =
     streak.kind === "hit"
       ? `${streak.count} Hit streak`
@@ -1858,7 +2068,10 @@ export function OutcomeStreakRibbon({
         ? `${streak.count} Miss streak`
         : "No scored streak yet";
 
-  const displayedCalls = filterOutcomeStreakCalls(visible, effectiveFilter);
+  const displayedCalls = filterOutcomeStreakByQuery(
+    filterOutcomeStreakCalls(visible, effectiveFilter),
+    effectiveSearchQuery,
+  );
   const displayedItems = displayedCalls.map((call, index) => {
     const status = classifyOutcome(call);
     const key = `${call.source}-${call.id}-${index}`;
@@ -1898,8 +2111,46 @@ export function OutcomeStreakRibbon({
     playDeskSound("tick");
   };
 
-  const defaultReadoutCaption =
-    effectiveFilter === "all"
+  const handleClearTickerSearch = () => {
+    setSearchQuery("");
+    setHoveredKey(null);
+    playDeskSound("tick");
+  };
+
+  const handleResetStreakFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+    setHoveredKey(null);
+    playDeskSound("tick");
+  };
+
+  const handleCopyStreak = () => {
+    const markdown = buildOutcomeStreakMarkdown({
+      calls: displayedCalls,
+      streakText,
+      activeFilterLabel,
+      outcomeFilter: effectiveFilter,
+      query: effectiveSearchQuery,
+    });
+    if (!markdown) return;
+    void copyStreakFeedback(markdown, () => {
+      playDeskSound("complete");
+    });
+  };
+
+  const defaultReadoutCaption = trimmedSearchQuery
+    ? displayedItems.length === 0
+      ? effectiveFilter === "all"
+        ? `No calls matching "${trimmedSearchQuery}" in latest ${visible.length} calls`
+        : `No ${effectiveFilter} calls matching "${trimmedSearchQuery}" in latest ${visible.length} calls`
+      : effectiveFilter === "all"
+        ? `Showing ${displayedItems.length} ${
+            displayedItems.length === 1 ? "match" : "matches"
+          } for "${trimmedSearchQuery}" of ${visible.length} · Hover to inspect`
+        : `Showing ${displayedItems.length} ${effectiveFilter} ${
+            displayedItems.length === 1 ? "match" : "matches"
+          } for "${trimmedSearchQuery}" of ${visible.length} · Hover to inspect`
+    : effectiveFilter === "all"
       ? `Latest ${visible.length} calls (newest first) · Hover to inspect`
       : `Showing ${displayedItems.length} ${effectiveFilter} ${
           displayedItems.length === 1 ? "call" : "calls"
@@ -1910,7 +2161,7 @@ export function OutcomeStreakRibbon({
       className={cn("min-w-0 max-w-full space-y-3", className)}
       data-testid="outcome-streak-ribbon"
     >
-      {/* Summary header: Current streak + Hit / Miss / Pending tally */}
+      {/* Summary header: Current streak + Hit / Miss / Pending tally + Copy Streak */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <span className="al-eyebrow">Current streak</span>
@@ -1956,159 +2207,285 @@ export function OutcomeStreakRibbon({
           ) : null}
         </div>
 
-        <div
-          data-testid="streak-tally"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-3 tabular-nums font-mono text-[11px] font-semibold"
-        >
-          <span
-            className="inline-flex items-center gap-1"
-            style={{ color: "var(--al-green-fg)" }}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+          <div
+            data-testid="streak-tally"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-3 tabular-nums font-mono text-[11px] font-semibold"
           >
-            <CheckCircle2 className="size-3" aria-hidden="true" />
-            {hitCount} Hit
-          </span>
-          <span
-            className="inline-flex items-center gap-1"
-            style={{ color: "var(--al-red-fg)" }}
-          >
-            <XCircle className="size-3" aria-hidden="true" />
-            {missCount} Miss
-          </span>
-          <span
-            className="inline-flex items-center gap-1"
-            style={{ color: "var(--al-gray-fg)" }}
-          >
-            <Clock className="size-3" aria-hidden="true" />
-            {pendingCount} Pending
-          </span>
+            <span
+              className="inline-flex items-center gap-1"
+              style={{ color: "var(--al-green-fg)" }}
+            >
+              <CheckCircle2 className="size-3" aria-hidden="true" />
+              {hitCount} Hit
+            </span>
+            <span
+              className="inline-flex items-center gap-1"
+              style={{ color: "var(--al-red-fg)" }}
+            >
+              <XCircle className="size-3" aria-hidden="true" />
+              {missCount} Miss
+            </span>
+            <span
+              className="inline-flex items-center gap-1"
+              style={{ color: "var(--al-gray-fg)" }}
+            >
+              <Clock className="size-3" aria-hidden="true" />
+              {pendingCount} Pending
+            </span>
+          </div>
+
+          {displayedItems.length > 0 ? (
+            <button
+              type="button"
+              data-testid="streak-copy-btn"
+              data-copied={copiedStreak ? "true" : "false"}
+              onClick={handleCopyStreak}
+              aria-label={
+                copiedStreak
+                  ? "Copied outcome streak Markdown"
+                  : "Copy outcome streak as Markdown"
+              }
+              title="Copy outcome streak receipt as Markdown"
+              className={cn(
+                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                copiedStreak
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+              )}
+            >
+              {copiedStreak ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden="true" />
+                  <span>Copied Streak</span>
+                </>
+              ) : (
+                <>
+                  <Copy
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Copy Streak</span>
+                </>
+              )}
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {/* Conditional interactive outcome status filter bar */}
-      {showOutcomeFilter ? (
+      {/* Conditional interactive outcome filter pills + ticker search controls bar */}
+      {showControlsBar ? (
         <div
-          role="group"
-          aria-label="Filter recent call outcomes"
-          data-testid="streak-outcome-filter"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+          data-testid="streak-controls-bar"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
         >
-          {filterOptions.map((opt) => {
-            const isActive = effectiveFilter === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                data-testid={`streak-filter-${opt.id}`}
-                aria-pressed={isActive}
-                data-active={isActive ? "true" : "false"}
-                disabled={opt.disabled}
-                onClick={() => handleSelectOutcomeFilter(opt.id, opt.disabled)}
+          {showOutcomeFilter ? (
+            <div
+              role="group"
+              aria-label="Filter recent call outcomes"
+              data-testid="streak-outcome-filter"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+            >
+              {filterOptions.map((opt) => {
+                const isActive = effectiveFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`streak-filter-${opt.id}`}
+                    aria-pressed={isActive}
+                    data-active={isActive ? "true" : "false"}
+                    disabled={opt.disabled}
+                    onClick={() =>
+                      handleSelectOutcomeFilter(opt.id, opt.disabled)
+                    }
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-45",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                    )}
+                  >
+                    {`${opt.label} (${opt.count})`}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {showTickerSearch ? (
+            <div className="relative w-full min-w-0 max-w-full sm:w-44">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                data-testid="streak-ticker-search-input"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setHoveredKey(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchQuery) {
+                    e.preventDefault();
+                    handleClearTickerSearch();
+                  }
+                }}
+                placeholder="Search ticker (NVDA, 700…)"
+                aria-label="Search recent call outcomes by ticker"
                 className={cn(
-                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-45",
-                  isActive
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  "w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1 pl-7 font-mono text-[11px] font-medium text-[var(--al-on-surface)] placeholder:font-sans placeholder:text-[var(--al-on-surface-muted)] transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/40",
+                  searchQuery ? "pr-7" : "pr-2.5",
                 )}
-              >
-                {`${opt.label} (${opt.count})`}
-              </button>
-            );
-          })}
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  data-testid="streak-ticker-search-clear"
+                  aria-label="Clear ticker search"
+                  onClick={handleClearTickerSearch}
+                  className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      {/* Mini semantic status pill ribbon (latest first) */}
-      <div
-        role="list"
-        aria-label={
-          effectiveFilter === "all"
-            ? `Latest ${visible.length} call outcomes`
-            : `Filtered ${displayedItems.length} ${effectiveFilter} call outcomes of ${visible.length}`
-        }
-        className="flex min-w-0 max-w-full flex-wrap gap-1.5"
-      >
-        {displayedItems.map(({ call, status, key, tooltip }) => {
-          const tileStyle: React.CSSProperties =
-            status === "HIT"
-              ? {
-                  backgroundColor: "var(--al-green-bg)",
-                  color: "var(--al-green-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-bullish) 36%, transparent)",
-                }
-              : status === "MISS"
-                ? {
-                    backgroundColor: "var(--al-red-bg)",
-                    color: "var(--al-red-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bearish) 36%, transparent)",
-                  }
-                : {
-                    backgroundColor: "var(--al-gray-bg)",
-                    color: "var(--al-gray-fg)",
-                    borderColor: "var(--al-outline)",
-                  };
-
-          const dotColor =
-            status === "HIT"
-              ? "var(--al-bullish)"
-              : status === "MISS"
-                ? "var(--al-bearish)"
-                : "var(--al-on-surface-muted)";
-
-          const pillContent = (
-            <>
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: dotColor }}
-              />
-              <span className="font-mono text-[11px] font-bold tracking-tight">
-                {call.ticker}
-              </span>
-            </>
-          );
-
-          const sharedClass =
-            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 leading-none transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--al-gold)]";
-
-          return (
-            <div key={key} role="listitem">
-              {call.signal_card_id != null ? (
-                <Link
-                  href={`/signals/${call.signal_card_id}`}
-                  title={tooltip}
-                  aria-label={tooltip}
-                  data-outcome={status.toLowerCase()}
-                  className={cn(sharedClass, "cursor-pointer")}
-                  style={tileStyle}
-                  onMouseEnter={() => setHoveredKey(key)}
-                  onMouseLeave={() => setHoveredKey(null)}
-                  onFocus={() => setHoveredKey(key)}
-                  onBlur={() => setHoveredKey(null)}
-                >
-                  {pillContent}
-                </Link>
-              ) : (
-                <span
-                  title={tooltip}
-                  aria-label={tooltip}
-                  data-outcome={status.toLowerCase()}
-                  tabIndex={0}
-                  className={cn(sharedClass, "cursor-default")}
-                  style={tileStyle}
-                  onMouseEnter={() => setHoveredKey(key)}
-                  onMouseLeave={() => setHoveredKey(null)}
-                  onFocus={() => setHoveredKey(key)}
-                  onBlur={() => setHoveredKey(null)}
-                >
-                  {pillContent}
+      {/* Mini semantic status pill ribbon (latest first) or graceful empty search state */}
+      {displayedItems.length === 0 ? (
+        <div
+          data-testid="streak-search-empty"
+          role="status"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)]/60 px-3.5 py-3 text-xs text-[var(--al-on-surface-muted)]"
+        >
+          <p className="min-w-0 leading-relaxed">
+            No recent calls match{" "}
+            {trimmedSearchQuery ? (
+              <>
+                <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                  “{trimmedSearchQuery}”
                 </span>
-              )}
-            </div>
-          );
-        })}
-      </div>
+                {effectiveFilter !== "all"
+                  ? ` in ${OUTCOME_FILTER_DISPLAY_LABELS[effectiveFilter]}`
+                  : ""}
+              </>
+            ) : (
+              "the active filter"
+            )}
+            .
+          </p>
+          <button
+            type="button"
+            data-testid="streak-search-reset-btn"
+            onClick={handleResetStreakFilters}
+            className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+          >
+            Reset Filters
+          </button>
+        </div>
+      ) : (
+        <div
+          role="list"
+          aria-label={
+            trimmedSearchQuery
+              ? effectiveFilter === "all"
+                ? `Filtered ${displayedItems.length} call outcomes matching ${trimmedSearchQuery} of ${visible.length}`
+                : `Filtered ${displayedItems.length} ${effectiveFilter} call outcomes matching ${trimmedSearchQuery} of ${visible.length}`
+              : effectiveFilter === "all"
+                ? `Latest ${visible.length} call outcomes`
+                : `Filtered ${displayedItems.length} ${effectiveFilter} call outcomes of ${visible.length}`
+          }
+          className="flex min-w-0 max-w-full flex-wrap gap-1.5"
+        >
+          {displayedItems.map(({ call, status, key, tooltip }) => {
+            const tileStyle: React.CSSProperties =
+              status === "HIT"
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 36%, transparent)",
+                  }
+                : status === "MISS"
+                  ? {
+                      backgroundColor: "var(--al-red-bg)",
+                      color: "var(--al-red-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bearish) 36%, transparent)",
+                    }
+                  : {
+                      backgroundColor: "var(--al-gray-bg)",
+                      color: "var(--al-gray-fg)",
+                      borderColor: "var(--al-outline)",
+                    };
+
+            const dotColor =
+              status === "HIT"
+                ? "var(--al-bullish)"
+                : status === "MISS"
+                  ? "var(--al-bearish)"
+                  : "var(--al-on-surface-muted)";
+
+            const pillContent = (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: dotColor }}
+                />
+                <span className="font-mono text-[11px] font-bold tracking-tight">
+                  {call.ticker}
+                </span>
+              </>
+            );
+
+            const sharedClass =
+              "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 leading-none transition-transform duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--al-gold)]";
+
+            return (
+              <div key={key} role="listitem">
+                {call.signal_card_id != null ? (
+                  <Link
+                    href={`/signals/${call.signal_card_id}`}
+                    title={tooltip}
+                    aria-label={tooltip}
+                    data-outcome={status.toLowerCase()}
+                    className={cn(sharedClass, "cursor-pointer")}
+                    style={tileStyle}
+                    onMouseEnter={() => setHoveredKey(key)}
+                    onMouseLeave={() => setHoveredKey(null)}
+                    onFocus={() => setHoveredKey(key)}
+                    onBlur={() => setHoveredKey(null)}
+                  >
+                    {pillContent}
+                  </Link>
+                ) : (
+                  <span
+                    title={tooltip}
+                    aria-label={tooltip}
+                    data-outcome={status.toLowerCase()}
+                    tabIndex={0}
+                    className={cn(sharedClass, "cursor-default")}
+                    style={tileStyle}
+                    onMouseEnter={() => setHoveredKey(key)}
+                    onMouseLeave={() => setHoveredKey(null)}
+                    onFocus={() => setHoveredKey(key)}
+                    onBlur={() => setHoveredKey(null)}
+                  >
+                    {pillContent}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Live hover caption bar */}
       <div

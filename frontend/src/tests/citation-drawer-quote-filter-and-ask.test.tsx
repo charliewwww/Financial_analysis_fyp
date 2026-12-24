@@ -753,6 +753,34 @@ describe("CitationDrawer — 1-Click Ask Chat on Source & craft guardrails", () 
       expect(receivedEvents).toHaveLength(1);
       expect(mockPlayDeskSound).toHaveBeenCalledWith("tick");
       expect(onCloseNoTicker).toHaveBeenCalledTimes(1);
+
+      // Defensive URL fallback: when ticker prop is omitted but ?ticker=NVDA is in URL,
+      // CitationDrawer resolves NVDA and dispatches OPEN_EVIDENCE_CHAT_EVENT cleanly.
+      openChatSpy.mockClear();
+      mockPlayDeskSound.mockClear();
+      const onCloseUrlFallback = vi.fn();
+      const prevUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      window.history.replaceState({}, "", "/tickers?ticker=nvda");
+      try {
+        rerender(
+          <CitationDrawer
+            open
+            onClose={onCloseUrlFallback}
+            sources={MIXED_QUOTE_SOURCES}
+            activeSourceId="src-unverified-quoted"
+          />,
+        );
+        fireEvent.click(screen.getByTestId("citation-ask-chat-btn"));
+        expect(openChatSpy).toHaveBeenCalledTimes(1);
+        expect(openChatSpy).toHaveBeenCalledWith({
+          ticker: "NVDA",
+          prompt: buildCitationAskChatPrompt(MIXED_QUOTE_SOURCES[3], "NVDA"),
+        });
+        expect(receivedEvents).toHaveLength(2);
+        expect(onCloseUrlFallback).toHaveBeenCalledTimes(1);
+      } finally {
+        window.history.replaceState({}, "", prevUrl || "/");
+      }
     } finally {
       window.removeEventListener(chatEvents.OPEN_EVIDENCE_CHAT_EVENT, listener);
     }

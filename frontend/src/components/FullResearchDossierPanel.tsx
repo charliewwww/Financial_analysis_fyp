@@ -4421,6 +4421,7 @@ export function FullResearchDossierPanel({
         sources={richSources}
         activeSourceId={activeSourceId}
         activeLabel={activeCiteLabel}
+        ticker={dossier.ticker}
       />
     </section>
   );

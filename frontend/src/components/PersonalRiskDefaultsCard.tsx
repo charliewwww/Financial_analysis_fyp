@@ -16,7 +16,7 @@ import {
   TrendingDown,
 } from "lucide-react";
 
-import { playDeskSound } from "@/lib/desk-audio";
+import { playDeskSound, type DeskSoundCue } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   PREFERRED_BROKERS,
@@ -81,6 +81,44 @@ export interface SingleStopSizingResult {
 export const DRAWDOWN_LOSS_STREAKS = [3, 5, 10] as const;
 export type DrawdownLossStreak = (typeof DRAWDOWN_LOSS_STREAKS)[number];
 export type DrawdownSurvivalTier = "resilient" | "balanced" | "elevated";
+
+export const RECOVERY_REWARD_OPTIONS = [1, 1.5, 2] as const;
+export type RecoveryRewardMultiple = (typeof RECOVERY_REWARD_OPTIONS)[number];
+
+export interface RecoveryWinsInput {
+  remainingPct: number;
+  riskPct: number;
+  rewardR: number;
+}
+
+/**
+ * Pure compounded breakeven recovery trade counter: given remaining equity %
+ * after a losing streak, returns the exact integer count of consecutive
+ * `+rewardR × riskPct` wins required to reach >= 100% equity.
+ * Returns `0` when already at >= 100% equity or when any input is invalid.
+ */
+export function computeRecoveryWinsNeeded({
+  remainingPct,
+  riskPct,
+  rewardR,
+}: RecoveryWinsInput): number {
+  if (
+    !Number.isFinite(remainingPct) ||
+    remainingPct <= 0 ||
+    remainingPct >= 100
+  ) {
+    return 0;
+  }
+  if (!Number.isFinite(riskPct) || riskPct <= 0) return 0;
+  if (!Number.isFinite(rewardR) || rewardR <= 0) return 0;
+
+  const gainFraction = (riskPct * rewardR) / 100;
+  if (!Number.isFinite(gainFraction) || gainFraction <= 0) return 0;
+
+  const exactWins = Math.log(100 / remainingPct) / Math.log(1 + gainFraction);
+  if (!Number.isFinite(exactWins) || exactWins <= 0) return 0;
+  return Math.max(1, Math.ceil(exactWins - 1e-9));
+}
 
 export interface DrawdownSurvivalStep {
   streak: DrawdownLossStreak;
@@ -260,6 +298,61 @@ export function computeHkexLotAffordability({
       fitsWithinCap,
     };
   });
+}
+
+export type HkexLotFitFilter = "all" | "fits" | "over";
+
+/**
+ * Pure non-mutating filter over HKEX board-lot rows by cap-fit verdict.
+ */
+export function filterHkexLotRows<T extends { fitsWithinCap: boolean }>(
+  rows: readonly T[],
+  filter: HkexLotFitFilter,
+): T[] {
+  if (filter === "fits") {
+    return rows.filter((row) => row.fitsWithinCap === true);
+  }
+  if (filter === "over") {
+    return rows.filter((row) => row.fitsWithinCap === false);
+  }
+  return rows.slice();
+}
+
+/**
+ * Pure minimum HKEX account size calculator: finds the largest 1-lot cost
+ * across `lotRows` (defaulting to `HKEX_BENCHMARK_LOT_SPECS`), divides by
+ * `safeCapPct / 100`, rounds UP cleanly to the nearest HK$10,000, and clamps
+ * to `RISK_PROFILE_BOUNDS.hkAccountHkd`.
+ */
+export function computeMinHkexAccountForAllLots(
+  capPct: number,
+  lotRows?: readonly { oneLotCostHkd: number }[],
+): number {
+  const costs = lotRows
+    ? lotRows.map((row) => sanitizePositiveNumber(row.oneLotCostHkd))
+    : HKEX_BENCHMARK_LOT_SPECS.map((spec) => spec.boardLot * spec.refPriceHkd);
+
+  const maxOneLotCost = costs.reduce(
+    (max, cost) => (cost > max ? cost : max),
+    0,
+  );
+  const safeCapPct =
+    Number.isFinite(capPct) && capPct > 0
+      ? Math.min(100, capPct)
+      : RISK_PROFILE_BOUNDS.maxSingleNameCapPct.min;
+
+  const rawNeeded = (maxOneLotCost * 100) / safeCapPct;
+  if (!Number.isFinite(rawNeeded)) {
+    return RISK_PROFILE_BOUNDS.hkAccountHkd.max;
+  }
+
+  const roundedUp =
+    rawNeeded > 0 ? Math.ceil(rawNeeded / 10_000 - 1e-9) * 10_000 : 0;
+
+  return Math.min(
+    RISK_PROFILE_BOUNDS.hkAccountHkd.max,
+    Math.max(RISK_PROFILE_BOUNDS.hkAccountHkd.min, roundedUp),
+  );
 }
 
 function formatHkexMaxLotsLabel(maxLotsWithinCap: number): string {
@@ -559,6 +652,8 @@ export function PersonalRiskDefaultsCard() {
   const [copiedRules, setCopiedRules] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
   const [customStopInput, setCustomStopInput] = useState<string>("");
+  const [hkexLotFilter, setHkexLotFilter] = useState<HkexLotFitFilter>("all");
+  const [recoveryR, setRecoveryR] = useState<RecoveryRewardMultiple>(2);
 
   const mountedRef = useRef(true);
   const syncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -579,8 +674,8 @@ export function PersonalRiskDefaultsCard() {
     };
   }, []);
 
-  function triggerSyncedFeedback() {
-    playDeskSound("tick");
+  function triggerSyncedFeedback(sound: DeskSoundCue = "tick") {
+    playDeskSound(sound);
     setSyncedFlash(true);
     if (syncedTimerRef.current !== null) {
       clearTimeout(syncedTimerRef.current);
@@ -705,6 +800,7 @@ export function PersonalRiskDefaultsCard() {
   function handleResetDefaults() {
     setUsDraft(null);
     setHkDraft(null);
+    setHkexLotFilter("all");
     resetPersonalRiskProfile();
     triggerSyncedFeedback();
   }
@@ -768,6 +864,35 @@ export function PersonalRiskDefaultsCard() {
     maxSingleNameCapPct: profile.maxSingleNameCapPct,
   });
   const hkexFitCount = hkexLotRows.filter((row) => row.fitsWithinCap).length;
+  const overCapCount = hkexLotRows.length - hkexFitCount;
+  const hasMixedLotFit = hkexFitCount > 0 && overCapCount > 0;
+  const effectiveLotFilter: HkexLotFitFilter = hasMixedLotFit
+    ? hkexLotFilter
+    : "all";
+  const visibleHkexLotRows = filterHkexLotRows(hkexLotRows, effectiveLotFilter);
+  const minHkexAccountNeeded = computeMinHkexAccountForAllLots(
+    profile.maxSingleNameCapPct,
+    hkexLotRows,
+  );
+
+  function handleHkexLotFilterSelect(nextFilter: HkexLotFitFilter) {
+    if (effectiveLotFilter === nextFilter) return;
+    setHkexLotFilter(nextFilter);
+    playDeskSound("tick");
+  }
+
+  function handleFitAllHkexLots() {
+    setHkDraft(null);
+    setHkexLotFilter("all");
+    savePersonalRiskProfile({ hkAccountHkd: minHkexAccountNeeded });
+    triggerSyncedFeedback("complete");
+  }
+
+  function handleRecoveryRSelect(nextR: RecoveryRewardMultiple) {
+    if (recoveryR === nextR) return;
+    setRecoveryR(nextR);
+    playDeskSound("tick");
+  }
   const activePersona = findMatchingPersona(
     profile.defaultRiskPct,
     profile.maxSingleNameCapPct,
@@ -1567,57 +1692,111 @@ export function PersonalRiskDefaultsCard() {
                 stop-outs at {fmtRiskPct(drawdownSurvival.riskPct)}% risk/trade.
               </p>
             </div>
-            <span
-              data-testid="risk-survival-tier"
-              data-tier={drawdownSurvival.tier}
-              className={cn(
-                "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap",
-                drawdownSurvival.tier === "resilient"
-                  ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  : drawdownSurvival.tier === "balanced"
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200",
-              )}
-            >
-              {drawdownSurvival.tierLabel}
-            </span>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <div
+                role="group"
+                data-testid="risk-survival-rr-group"
+                aria-label="Recovery win multiple"
+                className="al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                <span className="mr-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                  Recovery:
+                </span>
+                {RECOVERY_REWARD_OPTIONS.map((multiple) => {
+                  const isActive = recoveryR === multiple;
+                  return (
+                    <button
+                      key={multiple}
+                      type="button"
+                      data-testid={`risk-survival-rr-${multiple}`}
+                      aria-pressed={isActive}
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleRecoveryRSelect(multiple)}
+                      className={cn(
+                        "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                      )}
+                    >
+                      {`${multiple}R`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span
+                data-testid="risk-survival-tier"
+                data-tier={drawdownSurvival.tier}
+                className={cn(
+                  "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap",
+                  drawdownSurvival.tier === "resilient"
+                    ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : drawdownSurvival.tier === "balanced"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200",
+                )}
+              >
+                {drawdownSurvival.tierLabel}
+              </span>
+            </div>
           </div>
 
           <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-3">
-            {drawdownSurvival.steps.map((step) => (
-              <div
-                key={step.streak}
-                data-testid={`risk-survival-${step.streak}`}
-                className="min-w-0 max-w-full space-y-1.5 rounded-lg border border-[var(--al-outline)] bg-white p-3 dark:bg-[#0f172a]"
-              >
-                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1.5">
-                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
-                    {step.streak} Losses
-                  </span>
-                  <span className="font-mono text-[11px] font-semibold tabular-nums text-rose-700 dark:text-rose-300">
-                    -{fmtAllocPct(step.drawdownPct)}%
-                  </span>
-                </div>
+            {drawdownSurvival.steps.map((step) => {
+              const winsNeeded = computeRecoveryWinsNeeded({
+                remainingPct: step.remainingPct,
+                riskPct: drawdownSurvival.riskPct,
+                rewardR: recoveryR,
+              });
+              return (
+                <div
+                  key={step.streak}
+                  data-testid={`risk-survival-${step.streak}`}
+                  className="min-w-0 max-w-full space-y-1.5 rounded-lg border border-[var(--al-outline)] bg-white p-3 dark:bg-[#0f172a]"
+                >
+                  <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1.5">
+                    <span className="text-xs font-bold text-[var(--al-on-surface)]">
+                      {step.streak} Losses
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-rose-700 dark:text-rose-300">
+                      -{fmtAllocPct(step.drawdownPct)}%
+                    </span>
+                  </div>
 
-                <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 font-mono tabular-nums">
-                  <span className="text-base font-bold text-[var(--al-on-surface)]">
-                    {fmtAllocPct(step.remainingPct)}%
-                  </span>
-                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
-                    equity left
-                  </span>
-                </div>
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 font-mono tabular-nums">
+                    <span className="text-base font-bold text-[var(--al-on-surface)]">
+                      {fmtAllocPct(step.remainingPct)}%
+                    </span>
+                    <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                      equity left
+                    </span>
+                  </div>
 
-                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1 border-t border-[var(--al-outline)]/70 pt-1.5 text-[11px]">
-                  <span className="text-[var(--al-on-surface-muted)]">
-                    Rebound needed
-                  </span>
-                  <span className="font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
-                    +{fmtAllocPct(step.reboundNeededPct)}%
-                  </span>
+                  <div className="space-y-1 border-t border-[var(--al-outline)]/70 pt-1.5 text-[11px]">
+                    <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1">
+                      <span className="text-[var(--al-on-surface-muted)]">
+                        Rebound needed
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                        +{fmtAllocPct(step.reboundNeededPct)}%
+                      </span>
+                    </div>
+                    <div
+                      data-testid={`risk-survival-wins-${step.streak}`}
+                      className="flex min-w-0 flex-wrap items-baseline justify-between gap-1 tabular-nums"
+                    >
+                      <span className="text-[var(--al-on-surface-muted)]">
+                        {`Wins @ ${recoveryR}R`}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                        {`${winsNeeded} ${winsNeeded === 1 ? "win" : "wins"}`}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -1662,8 +1841,79 @@ export function PersonalRiskDefaultsCard() {
             </span>
           </div>
 
+          {(hasMixedLotFit || overCapCount > 0) && (
+            <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+              {hasMixedLotFit ? (
+                <div
+                  role="group"
+                  data-testid="hkex-lot-filter-group"
+                  aria-label="Filter HKEX board-lot benchmarks"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      {
+                        id: "all" as const,
+                        label: `All (${hkexLotRows.length})`,
+                      },
+                      {
+                        id: "fits" as const,
+                        label: `Fits Cap (${hkexFitCount})`,
+                      },
+                      {
+                        id: "over" as const,
+                        label: `Over Cap (${overCapCount})`,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const isActive = effectiveLotFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`hkex-lot-filter-${opt.id}`}
+                        aria-pressed={isActive}
+                        data-active={isActive ? "true" : "false"}
+                        onClick={() => handleHkexLotFilterSelect(opt.id)}
+                        className={cn(
+                          "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {overCapCount > 0 ? (
+                <button
+                  type="button"
+                  data-testid="hkex-lot-fit-all-btn"
+                  onClick={handleFitAllHkexLots}
+                  title={
+                    hideMoney
+                      ? "Raise HKEX account to the minimum balance so all benchmark lots fit within your single-name cap"
+                      : `Raise HKEX account to ${fmtCash(minHkexAccountNeeded, "HK$")} so all ${hkexLotRows.length} benchmark board lots fit within your ${profile.maxSingleNameCapPct}% cap`
+                  }
+                  className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                >
+                  <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {hideMoney
+                      ? "Set Min Account to Fit All"
+                      : `Set ${fmtCash(minHkexAccountNeeded, "HK$")} to Fit All`}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          )}
+
           <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {hkexLotRows.map((row) => (
+            {visibleHkexLotRows.map((row) => (
               <div
                 key={row.ticker}
                 data-testid={`hkex-lot-check-${row.ticker}`}
