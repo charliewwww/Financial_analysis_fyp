@@ -12,6 +12,10 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  UnifiedKeyboardShortcutsHost,
+  setKeyboardShortcutsModalOpen,
+} from "@/components/KeyboardShortcuts";
+import {
   KeyboardShortcutsModal,
   buildKeyboardShortcutsMarkdown,
   type ShortcutMarkdownFilterOptions,
@@ -675,5 +679,204 @@ describe("KeyboardShortcutsModal filtered-aware copy button & architecture guard
       target: { value: "zzz" },
     });
     assertCleanDom();
+  });
+});
+
+// ── 5. Live-Host Parity (`UnifiedKeyboardShortcutsHost` in KeyboardShortcuts.tsx) ─
+
+describe("UnifiedKeyboardShortcutsHost live-host parity", () => {
+  afterEach(() => {
+    act(() => {
+      setKeyboardShortcutsModalOpen(false);
+    });
+  });
+
+  it("renders shortcuts-match-count (20 shortcuts), shortcuts-slash-hint (/), and Copy Cheat-Sheet when opened via ?", () => {
+    render(<UnifiedKeyboardShortcutsHost />);
+    const modal = openShortcutsModal();
+
+    const scopeGroup = within(modal).getByTestId("shortcuts-scope-filter");
+    const counter = within(scopeGroup).getByTestId("shortcuts-match-count");
+    expect(counter).toHaveTextContent("20 shortcuts");
+    expect(counter).toHaveAttribute("aria-live", "polite");
+    expect(counter).toHaveAttribute("data-filtered", "false");
+    expect(counter).toHaveClass("ml-auto", "min-w-0", "max-w-full");
+    expect(counter.className).toContain("border-slate-200");
+    expect(counter.className).toContain("bg-slate-50");
+    expect(counter.className).toContain("dark:border-slate-700");
+    expect(counter.className).toContain("dark:bg-[#1e293b]");
+
+    const slashHint = within(modal).getByTestId("shortcuts-slash-hint");
+    expect(slashHint.tagName).toBe("KBD");
+    expect(slashHint).toHaveTextContent("/");
+    expect(slashHint).toHaveAttribute("aria-hidden", "true");
+    expect(slashHint).toHaveClass("pointer-events-none");
+    expect(within(modal).queryByTestId("shortcuts-filter-clear")).not.toBeInTheDocument();
+
+    const copyBtn = within(modal).getByTestId("shortcuts-copy-btn");
+    expect(copyBtn).toBeEnabled();
+    expect(copyBtn.textContent).toBe("Copy Cheat-Sheet");
+    expect(copyBtn.textContent).not.toContain("✓");
+
+    // Solid-surface architecture guard (zero .al-glass / backdrop-blur)
+    const portalRoot = modal.parentElement!;
+    expect(portalRoot.querySelector(".al-glass")).toBeNull();
+    expect(modal.className).not.toMatch(/\bbackdrop-blur/i);
+    expect(screen.getByTestId("keyboard-shortcuts-backdrop").className).not.toMatch(
+      /\bbackdrop-blur/i,
+    );
+  });
+
+  it("focuses shortcuts-filter-input & plays tick on / and swaps shortcuts-slash-hint to shortcuts-filter-clear on input", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(<UnifiedKeyboardShortcutsHost />);
+    const modal = openShortcutsModal();
+    const input = within(modal).getByTestId(
+      "shortcuts-filter-input",
+    ) as HTMLInputElement;
+    const closeBtn = within(modal).getByRole("button", {
+      name: "Close keyboard shortcuts",
+    });
+
+    closeBtn.focus();
+    expect(document.activeElement).toBe(closeBtn);
+    soundSpy.mockClear();
+
+    const slashEvent = new KeyboardEvent("keydown", {
+      key: "/",
+      bubbles: true,
+      cancelable: true,
+    });
+    const dispatchResult = window.dispatchEvent(slashEvent);
+    expect(dispatchResult).toBe(false);
+    expect(slashEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // Typing swaps slash hint to inline clear button
+    fireEvent.change(input, { target: { value: "blitz" } });
+    expect(within(modal).queryByTestId("shortcuts-slash-hint")).not.toBeInTheDocument();
+    const clearBtn = within(modal).getByTestId("shortcuts-filter-clear");
+    expect(clearBtn).toBeInTheDocument();
+
+    // Pressing / again while focused elsewhere refocuses and selects non-empty text
+    const blitzBtn = within(modal).getByTestId("shortcuts-scope-blitz");
+    blitzBtn.focus();
+    const selectSpy = vi.spyOn(input, "select");
+    soundSpy.mockClear();
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(input);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // Clicking clear restores slash hint and keeps focus on filter input
+    fireEvent.click(clearBtn);
+    expect(input).toHaveValue("");
+    expect(document.activeElement).toBe(input);
+    expect(within(modal).getByTestId("shortcuts-slash-hint")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("shortcuts-filter-clear")).not.toBeInTheDocument();
+  });
+
+  it("updates shortcuts-match-count to Showing 5 of 20 (brushed-gold) & Copy Filtered (5) on 30s Blitz, copying ONLY filtered Markdown with emerald Copied & single SVG check", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(<UnifiedKeyboardShortcutsHost />);
+    const modal = openShortcutsModal();
+    const counter = within(modal).getByTestId("shortcuts-match-count");
+    const copyBtn = within(modal).getByTestId("shortcuts-copy-btn");
+
+    fireEvent.click(within(modal).getByTestId("shortcuts-scope-blitz"));
+
+    expect(counter).toHaveTextContent("Showing 5 of 20");
+    expect(counter).toHaveAttribute("data-filtered", "true");
+    expect(counter.className).toContain("border-[var(--al-gold)]");
+    expect(counter.className).toContain("bg-[#fef9eb]");
+    expect(counter.className).toContain("text-[#7c5a00]");
+    expect(counter.className).toContain("dark:bg-[#241d0c]");
+    expect(counter.className).toContain("dark:text-[#f5d57a]");
+
+    expect(copyBtn).toBeEnabled();
+    expect(copyBtn.textContent).toBe("Copy Filtered (5)");
+
+    soundSpy.mockClear();
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMd = String(copySpy.mock.calls[0]?.[0] ?? "");
+    expect(copiedMd).toContain(
+      "> Filtered view (5 of 20 shortcuts · Scope: 30s Blitz)",
+    );
+    expect(copiedMd).toContain("## Workspace & 60s Blitz Commands");
+    expect(copiedMd).toContain("Jump to Next Unreviewed Stock");
+    expect(copiedMd).toContain("Mark Reviewed (HKT Sync) & Advance");
+    expect(copiedMd).not.toContain("## Decision Desk & Private Notes");
+    expect(copiedMd).not.toContain("## Quick Navigation Chords (G then key)");
+    expect(copiedMd).not.toContain("Move Down / Up");
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(copyBtn.textContent).toBe("Copied");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(copyBtn.className).toContain("bg-emerald-50");
+    expect(copyBtn.className).toContain("text-emerald-700");
+    expect(copyBtn.className).toContain("dark:bg-[#0f2922]");
+    expect(copyBtn.className).toContain("dark:text-emerald-300");
+
+    // Changing scope clears Copied synchronously back to unfiltered label
+    fireEvent.click(within(modal).getByTestId("shortcuts-scope-all"));
+    expect(copyBtn.textContent).toBe("Copy Cheat-Sheet");
+    expect(counter).toHaveTextContent("20 shortcuts");
+  });
+
+  it("shows Showing 0 of 20, disables shortcuts-copy-btn on non-matching query (zzzz), and resets cleanly via shortcuts-filter-reset", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    render(<UnifiedKeyboardShortcutsHost />);
+    const modal = openShortcutsModal();
+    const input = within(modal).getByTestId("shortcuts-filter-input");
+    const counter = within(modal).getByTestId("shortcuts-match-count");
+    const copyBtn = within(modal).getByTestId("shortcuts-copy-btn");
+
+    fireEvent.change(input, { target: { value: "zzzz" } });
+
+    expect(counter).toHaveTextContent("Showing 0 of 20");
+    expect(counter).toHaveAttribute("data-filtered", "true");
+    expect(counter.className).toContain("border-rose-300");
+    expect(counter.className).toContain("bg-rose-50");
+    expect(counter.className).toContain("text-rose-700");
+    expect(counter.className).toContain("dark:border-rose-500/40");
+    expect(counter.className).toContain("dark:bg-[#2b141a]");
+    expect(counter.className).toContain("dark:text-rose-300");
+
+    expect(copyBtn).toBeDisabled();
+    expect(copyBtn.textContent).toBe("Copy Filtered (0)");
+    expect(copyBtn.className).toContain("cursor-not-allowed");
+    expect(copyBtn.className).toContain("opacity-50");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copySpy).not.toHaveBeenCalled();
+
+    // Reset via empty-state reset button restores unfiltered 20 shortcuts & enabled Copy Cheat-Sheet
+    fireEvent.click(within(modal).getByTestId("shortcuts-filter-reset"));
+    expect(input).toHaveValue("");
+    expect(document.activeElement).toBe(input);
+    expect(counter).toHaveTextContent("20 shortcuts");
+    expect(counter).toHaveAttribute("data-filtered", "false");
+    expect(copyBtn).toBeEnabled();
+    expect(copyBtn.textContent).toBe("Copy Cheat-Sheet");
+    expect(within(modal).getByTestId("shortcuts-slash-hint")).toBeInTheDocument();
   });
 });

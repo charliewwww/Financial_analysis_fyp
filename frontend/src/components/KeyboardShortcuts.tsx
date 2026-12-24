@@ -415,37 +415,108 @@ function matchesGoToShortcut(
   return haystack.includes(normalizedQuery);
 }
 
-function buildUnifiedShortcutsMarkdown(): string {
-  const lines: string[] = [
-    "# MarketPulse Keyboard Shortcuts Cheat-Sheet",
-    "",
-    "## Workspace & 60s Blitz Commands",
-    "",
-    "| Keys | Action | Scope | Details |",
-    "| --- | --- | --- | --- |",
-    ...WORKSPACE_BLITZ_SHORTCUTS.map(
-      (entry) =>
-        `| ${escapeUnifiedMarkdownCell(formatUnifiedKeysMarkdown(entry))} | ${escapeUnifiedMarkdownCell(entry.title)} | ${escapeUnifiedMarkdownCell(entry.scope)} | ${escapeUnifiedMarkdownCell(entry.detail)} |`,
-    ),
-    "",
-    "## Decision Desk & Private Notes",
-    "",
-    "| Keys | Action | Scope | Details |",
-    "| --- | --- | --- | --- |",
-    ...[...DECISION_DESK_SHORTCUTS, ...PRIVATE_NOTES_SHORTCUTS].map(
-      (entry) =>
-        `| ${escapeUnifiedMarkdownCell(formatUnifiedKeysMarkdown(entry))} | ${escapeUnifiedMarkdownCell(entry.title)} | ${escapeUnifiedMarkdownCell(entry.scope)} | ${escapeUnifiedMarkdownCell(entry.detail)} |`,
-    ),
-    "",
-    "## Quick Navigation Chords (G then key)",
-    "",
-    "| Keys | Destination | Route | Details |",
-    "| --- | --- | --- | --- |",
-    ...GO_TO_SHORTCUTS.map(
-      (item) =>
-        `| G then ${escapeUnifiedMarkdownCell(item.key)} | ${escapeUnifiedMarkdownCell(item.label)} | ${escapeUnifiedMarkdownCell(item.href)} | ${escapeUnifiedMarkdownCell(item.description)} |`,
-    ),
-  ];
+type UnifiedShortcutScopeFilter = "all" | "global" | "blitz" | "desk";
+
+const UNIFIED_SCOPE_FILTER_OPTIONS: readonly {
+  id: UnifiedShortcutScopeFilter;
+  label: string;
+}[] = [
+  { id: "all", label: "All" },
+  { id: "global", label: "Global & List" },
+  { id: "blitz", label: "30s Blitz" },
+  { id: "desk", label: "Desk & Notes" },
+] as const;
+
+const TOTAL_UNIFIED_SHORTCUTS =
+  WORKSPACE_BLITZ_SHORTCUTS.length +
+  DECISION_DESK_SHORTCUTS.length +
+  PRIVATE_NOTES_SHORTCUTS.length +
+  GO_TO_SHORTCUTS.length;
+
+interface UnifiedShortcutsMarkdownOptions {
+  workspaceShortcuts: readonly ShortcutEntry[];
+  deskShortcuts: readonly ShortcutEntry[];
+  notesShortcuts: readonly ShortcutEntry[];
+  goToShortcuts: readonly GoToShortcut[];
+  query?: string;
+  scope?: UnifiedShortcutScopeFilter;
+}
+
+function buildUnifiedShortcutsMarkdown(
+  options?: UnifiedShortcutsMarkdownOptions,
+): string {
+  const scope: UnifiedShortcutScopeFilter = options?.scope ?? "all";
+  const trimmedQuery = options?.query?.trim() ?? "";
+  const isFiltered = trimmedQuery.length > 0 || scope !== "all";
+
+  const workspaceEntries = options
+    ? options.workspaceShortcuts
+    : WORKSPACE_BLITZ_SHORTCUTS;
+  const deskAndNotesEntries = options
+    ? [...options.deskShortcuts, ...options.notesShortcuts]
+    : [...DECISION_DESK_SHORTCUTS, ...PRIVATE_NOTES_SHORTCUTS];
+  const goToEntries = options ? options.goToShortcuts : GO_TO_SHORTCUTS;
+
+  const lines: string[] = ["# MarketPulse Keyboard Shortcuts Cheat-Sheet"];
+
+  if (isFiltered) {
+    const matchedCount =
+      workspaceEntries.length +
+      deskAndNotesEntries.length +
+      goToEntries.length;
+    const scopeLabel =
+      scope === "all"
+        ? null
+        : (UNIFIED_SCOPE_FILTER_OPTIONS.find((opt) => opt.id === scope)
+            ?.label ?? null);
+    lines.push(
+      "",
+      `> Filtered view (${matchedCount} of ${TOTAL_UNIFIED_SHORTCUTS} shortcuts${scopeLabel ? ` · Scope: ${scopeLabel}` : ""}${trimmedQuery ? ` · Query: "${trimmedQuery}"` : ""})`,
+    );
+  }
+
+  if (workspaceEntries.length > 0) {
+    lines.push(
+      "",
+      "## Workspace & 60s Blitz Commands",
+      "",
+      "| Keys | Action | Scope | Details |",
+      "| --- | --- | --- | --- |",
+      ...workspaceEntries.map(
+        (entry) =>
+          `| ${escapeUnifiedMarkdownCell(formatUnifiedKeysMarkdown(entry))} | ${escapeUnifiedMarkdownCell(entry.title)} | ${escapeUnifiedMarkdownCell(entry.scope)} | ${escapeUnifiedMarkdownCell(entry.detail)} |`,
+      ),
+    );
+  }
+
+  if (deskAndNotesEntries.length > 0) {
+    lines.push(
+      "",
+      "## Decision Desk & Private Notes",
+      "",
+      "| Keys | Action | Scope | Details |",
+      "| --- | --- | --- | --- |",
+      ...deskAndNotesEntries.map(
+        (entry) =>
+          `| ${escapeUnifiedMarkdownCell(formatUnifiedKeysMarkdown(entry))} | ${escapeUnifiedMarkdownCell(entry.title)} | ${escapeUnifiedMarkdownCell(entry.scope)} | ${escapeUnifiedMarkdownCell(entry.detail)} |`,
+      ),
+    );
+  }
+
+  if (goToEntries.length > 0) {
+    lines.push(
+      "",
+      "## Quick Navigation Chords (G then key)",
+      "",
+      "| Keys | Destination | Route | Details |",
+      "| --- | --- | --- | --- |",
+      ...goToEntries.map(
+        (item) =>
+          `| G then ${escapeUnifiedMarkdownCell(item.key)} | ${escapeUnifiedMarkdownCell(item.label)} | ${escapeUnifiedMarkdownCell(item.href)} | ${escapeUnifiedMarkdownCell(item.description)} |`,
+      ),
+    );
+  }
+
   return lines.join("\n");
 }
 
@@ -462,49 +533,78 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
     return nextHostId;
   });
   const closeButtonRef = React.useRef<HTMLButtonElement>(null);
+  const filterInputRef = React.useRef<HTMLInputElement>(null);
   const [filterQuery, setFilterQuery] = React.useState("");
   const filterQueryRef = React.useRef("");
-  const [scopeFilter, setScopeFilter] = React.useState<
-    "all" | "global" | "blitz" | "desk"
-  >("all");
+  const [scopeFilter, setScopeFilter] =
+    React.useState<UnifiedShortcutScopeFilter>("all");
+  const scopeFilterRef = React.useRef<UnifiedShortcutScopeFilter>("all");
   const [copiedCheatSheet, setCopiedCheatSheet] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
+  const copyRequestIdRef = React.useRef(0);
+  const isMountedRef = React.useRef(true);
 
-  const updateFilterQuery = React.useCallback((next: string) => {
-    filterQueryRef.current = next;
-    setFilterQuery(next);
-  }, []);
-
-  const clearCopyState = React.useCallback(() => {
+  const clearCopyTimer = React.useCallback(() => {
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-    setCopiedCheatSheet(false);
   }, []);
+
+  const clearCopyState = React.useCallback(() => {
+    copyRequestIdRef.current += 1;
+    clearCopyTimer();
+    setCopiedCheatSheet(false);
+  }, [clearCopyTimer]);
+
+  const updateFilterQuery = React.useCallback(
+    (next: string) => {
+      filterQueryRef.current = next;
+      setFilterQuery(next);
+      clearCopyState();
+    },
+    [clearCopyState],
+  );
+
+  const updateScopeFilter = React.useCallback(
+    (next: UnifiedShortcutScopeFilter) => {
+      scopeFilterRef.current = next;
+      setScopeFilter(next);
+      clearCopyState();
+    },
+    [clearCopyState],
+  );
+
+  const handleScopeFilterChange = React.useCallback(
+    (next: UnifiedShortcutScopeFilter) => {
+      if (next === scopeFilterRef.current) return;
+      updateScopeFilter(next);
+      playDeskSound("tick");
+    },
+    [updateScopeFilter],
+  );
 
   const closeModal = React.useCallback(
     (forNavigation = false) => {
       updateFilterQuery("");
-      setScopeFilter("all");
-      clearCopyState();
+      updateScopeFilter("all");
       if (forNavigation) {
         closeKeyboardShortcutsModalForNavigation();
       } else {
         setKeyboardShortcutsModalOpen(false);
       }
     },
-    [clearCopyState, updateFilterQuery],
+    [updateFilterQuery, updateScopeFilter],
   );
 
   React.useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
+      isMountedRef.current = false;
+      copyRequestIdRef.current += 1;
+      clearCopyTimer();
     };
-  }, []);
+  }, [clearCopyTimer]);
 
   const isOpen = React.useSyncExternalStore(
     subscribeShortcutsStore,
@@ -547,7 +647,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
     };
   }, [closeModal, isPrimaryHost]);
 
-  // Global `?` toggle & layered `Escape` dismissal (capture phase on primary host only).
+  // Global `?` toggle, `/` instant filter focus & layered `Escape` dismissal (capture phase on primary host only).
   React.useEffect(() => {
     if (!isPrimaryHost) return;
 
@@ -559,7 +659,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
       if (event.key === "Escape" && getShortcutsModalOpen()) {
         event.preventDefault();
         event.stopPropagation();
-        if (filterQueryRef.current.trim().length > 0) {
+        if (filterQueryRef.current.length > 0) {
           updateFilterQuery("");
           return;
         }
@@ -572,6 +672,20 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
         isEditableTarget(event.target) ||
         isEditableTarget(document.activeElement)
       ) {
+        return;
+      }
+
+      if (event.key === "/" && getShortcutsModalOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        const inputEl = filterInputRef.current;
+        if (inputEl) {
+          inputEl.focus();
+          if (inputEl.value.length > 0) {
+            inputEl.select();
+          }
+        }
+        playDeskSound("tick");
         return;
       }
 
@@ -655,21 +769,49 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
     filteredDeskShortcuts.length +
     filteredNotesShortcuts.length +
     filteredGoToShortcuts.length;
+  const isFiltered = normalizedQuery.length > 0 || scopeFilter !== "all";
 
   const handleCopyCheatSheet = React.useCallback(async () => {
-    const markdown = buildUnifiedShortcutsMarkdown();
+    if (totalMatches === 0) return;
+    const markdown = isFiltered
+      ? buildUnifiedShortcutsMarkdown({
+          workspaceShortcuts: filteredWorkspaceShortcuts,
+          deskShortcuts: filteredDeskShortcuts,
+          notesShortcuts: filteredNotesShortcuts,
+          goToShortcuts: filteredGoToShortcuts,
+          query: filterQuery,
+          scope: scopeFilter,
+        })
+      : buildUnifiedShortcutsMarkdown();
+    const requestId = ++copyRequestIdRef.current;
     const ok = await copyTextToClipboard(markdown);
-    if (!ok) return;
+    if (
+      !ok ||
+      !isMountedRef.current ||
+      copyRequestIdRef.current !== requestId
+    ) {
+      return;
+    }
     playDeskSound("tick");
     setCopiedCheatSheet(true);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
+    clearCopyTimer();
     copyTimerRef.current = window.setTimeout(() => {
-      setCopiedCheatSheet(false);
       copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedCheatSheet(false);
+      }
     }, 1800);
-  }, []);
+  }, [
+    clearCopyTimer,
+    filterQuery,
+    filteredDeskShortcuts,
+    filteredGoToShortcuts,
+    filteredNotesShortcuts,
+    filteredWorkspaceShortcuts,
+    isFiltered,
+    scopeFilter,
+    totalMatches,
+  ]);
 
   if (!isClient || !isPrimaryHost || !isOpen) return null;
 
@@ -742,22 +884,25 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
           className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]"
         >
           {/* Live Instant Filter Input */}
-          <div className="relative min-w-0 max-w-full">
+          <div className="relative flex min-w-0 max-w-full items-center">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+              className="pointer-events-none absolute left-3 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
               aria-hidden="true"
             />
             <input
+              ref={filterInputRef}
               type="text"
               value={filterQuery}
               onChange={(event) => updateFilterQuery(event.target.value)}
               data-testid="shortcuts-filter-input"
               aria-label="Filter keyboard shortcuts"
               placeholder="Filter shortcuts by key, action, or route…"
+              autoComplete="off"
+              spellCheck={false}
               className={cn(
                 "min-h-9 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-                "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
-                "dark:border-slate-700 dark:bg-[#0f172a]",
+                "transition-colors duration-150 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                "dark:border-slate-700 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]",
               )}
             />
             {filterQuery.length > 0 ? (
@@ -765,33 +910,37 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
                 type="button"
                 data-testid="shortcuts-filter-clear"
                 aria-label="Clear shortcut filter"
-                onClick={() => updateFilterQuery("")}
+                onClick={() => {
+                  updateFilterQuery("");
+                  filterInputRef.current?.focus();
+                }}
                 className={cn(
-                  "absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md",
+                  "absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md",
                   "text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--al-on-surface)]",
                   "dark:hover:bg-slate-700/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 )}
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>
-            ) : null}
+            ) : (
+              <kbd
+                data-testid="shortcuts-slash-hint"
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2 inline-flex size-5 items-center justify-center rounded-md border border-slate-200 bg-white font-mono text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]"
+              >
+                /
+              </kbd>
+            )}
           </div>
 
-          {/* 1-Click Category Scope Filter Pills */}
+          {/* 1-Click Category Scope Filter Pills + Live Match Counter */}
           <div
             data-testid="shortcuts-scope-filter"
             role="group"
             aria-label="Filter shortcuts by scope"
             className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
           >
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "global", label: "Global & List" },
-                { id: "blitz", label: "30s Blitz" },
-                { id: "desk", label: "Desk & Notes" },
-              ] as const
-            ).map((opt) => {
+            {UNIFIED_SCOPE_FILTER_OPTIONS.map((opt) => {
               const active = scopeFilter === opt.id;
               return (
                 <button
@@ -799,14 +948,9 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
                   type="button"
                   data-testid={`shortcuts-scope-${opt.id}`}
                   aria-pressed={active}
-                  onClick={() => {
-                    if (scopeFilter !== opt.id) {
-                      setScopeFilter(opt.id);
-                      playDeskSound("tick");
-                    }
-                  }}
+                  onClick={() => handleScopeFilterChange(opt.id)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
@@ -816,6 +960,24 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
                 </button>
               );
             })}
+
+            <span
+              data-testid="shortcuts-match-count"
+              aria-live="polite"
+              data-filtered={isFiltered ? "true" : "false"}
+              className={cn(
+                "ml-auto inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150",
+                !isFiltered
+                  ? "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#1e293b]"
+                  : totalMatches === 0
+                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-[#2b141a] dark:text-rose-300"
+                    : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+              )}
+            >
+              {isFiltered
+                ? `Showing ${totalMatches} of ${TOTAL_UNIFIED_SHORTCUTS}`
+                : `${TOTAL_UNIFIED_SHORTCUTS} shortcuts`}
+            </span>
           </div>
 
           {totalMatches === 0 ? (
@@ -837,7 +999,8 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
                 data-testid="shortcuts-filter-reset"
                 onClick={() => {
                   updateFilterQuery("");
-                  setScopeFilter("all");
+                  updateScopeFilter("all");
+                  filterInputRef.current?.focus();
                 }}
                 className="inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
@@ -1078,17 +1241,20 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
         {/* Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] text-[var(--al-on-surface-muted)] sm:px-5 dark:border-slate-700 dark:bg-[#0f172a]">
           <span className="min-w-0">Paused automatically while typing in inputs or forms.</span>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
               data-testid="shortcuts-copy-btn"
+              disabled={totalMatches === 0}
               onClick={() => void handleCopyCheatSheet()}
               className={cn(
-                "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
+                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
-                copiedCheatSheet
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : "border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b]",
+                totalMatches === 0
+                  ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-50 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-500"
+                  : copiedCheatSheet
+                    ? "cursor-pointer border-emerald-600/40 bg-emerald-50 text-emerald-700 active:scale-[0.985] dark:border-emerald-500/45 dark:bg-[#0f2922] dark:text-emerald-300"
+                    : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.985] dark:border-slate-700 dark:bg-[#1e293b]",
               )}
             >
               {copiedCheatSheet ? (
@@ -1099,7 +1265,11 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
               ) : (
                 <>
                   <Copy className="size-3 shrink-0" aria-hidden="true" />
-                  <span>Copy Cheat-Sheet</span>
+                  <span>
+                    {isFiltered
+                      ? `Copy Filtered (${totalMatches})`
+                      : "Copy Cheat-Sheet"}
+                  </span>
                 </>
               )}
             </button>

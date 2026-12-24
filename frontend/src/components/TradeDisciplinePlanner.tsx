@@ -380,6 +380,25 @@ function isPositiveFinite(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
+export const CUSTOM_RISK_MIN_PCT = 0.25;
+export const CUSTOM_RISK_MAX_PCT = 3.0;
+
+export function clampCustomRiskPct(raw: string | number): number | null {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return round2(
+      Math.min(CUSTOM_RISK_MAX_PCT, Math.max(CUSTOM_RISK_MIN_PCT, raw)),
+    );
+  }
+  const cleaned = raw.trim().replace(/%$/, "").trim();
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return round2(
+    Math.min(CUSTOM_RISK_MAX_PCT, Math.max(CUSTOM_RISK_MIN_PCT, parsed)),
+  );
+}
+
 function isValidRiskPct(value: unknown): value is TradeRiskPct {
   return (
     typeof value === "number" &&
@@ -2040,6 +2059,10 @@ export function TradeDisciplinePlanner({
     currencyKey: string;
     value: string;
   } | null>(null);
+  const [riskDraft, setRiskDraft] = useState<{
+    syncKey: string;
+    value: string;
+  } | null>(null);
   const [anchorSelection, setAnchorSelection] = useState<{
     ticker: string;
     anchor: TradeEntryAnchor;
@@ -2605,6 +2628,12 @@ export function TradeDisciplinePlanner({
     customDraft && customDraft.currencyKey === currencyKey
       ? customDraft.value
       : String(activeAccountSize);
+  const activeRiskDraft =
+    riskDraft && riskDraft.syncKey === profileSyncKey ? riskDraft.value : null;
+  const riskInputDisplayValue =
+    activeRiskDraft !== null
+      ? activeRiskDraft
+      : formatRiskPctText(prefs.riskPct);
 
   const savedAccountForMarket = isHk
     ? riskProfile.hkAccountHkd
@@ -2661,12 +2690,47 @@ export function TradeDisciplinePlanner({
     setCustomDraft(null);
   }
 
-  function handleRiskChange(nextRisk: TradeRiskPct) {
+  function commitRiskPct(nextRisk: TradeRiskPct) {
     const nextPrefs: PersistedSizerPrefs = { ...prefs, riskPct: nextRisk };
     clearSavedDefaultFlash();
     setLocalOverride({ syncKey: profileSyncKey, prefs: nextPrefs });
     writePersistedPrefs(nextPrefs);
     playDeskSound("tick");
+  }
+
+  function handleRiskChange(nextRisk: TradeRiskPct) {
+    setRiskDraft(null);
+    commitRiskPct(nextRisk);
+  }
+
+  function handleCustomRiskChange(raw: string) {
+    setRiskDraft({ syncKey: profileSyncKey, value: raw });
+    const cleaned = raw.trim().replace(/%$/, "").trim();
+    if (!cleaned) return;
+    const parsed = Number(cleaned);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= CUSTOM_RISK_MIN_PCT &&
+      parsed <= CUSTOM_RISK_MAX_PCT
+    ) {
+      const normalized = clampCustomRiskPct(parsed);
+      if (
+        normalized !== null &&
+        Math.abs(normalized - prefs.riskPct) >= 0.001
+      ) {
+        commitRiskPct(normalized);
+      }
+    }
+  }
+
+  function handleCustomRiskBlur() {
+    if (activeRiskDraft !== null) {
+      const clamped = clampCustomRiskPct(activeRiskDraft);
+      if (clamped !== null && Math.abs(clamped - prefs.riskPct) >= 0.001) {
+        commitRiskPct(clamped);
+      }
+    }
+    setRiskDraft(null);
   }
 
   function handleSaveAsDefault() {
@@ -2681,6 +2745,7 @@ export function TradeDisciplinePlanner({
       riskPct: saved.defaultRiskPct,
     });
     setCustomDraft(null);
+    setRiskDraft(null);
     setLocalOverride(null);
     playDeskSound("complete");
     setSavedAsDefault(true);
@@ -3270,7 +3335,7 @@ export function TradeDisciplinePlanner({
               <div
                 role="group"
                 aria-label="Max risk per trade"
-                className="flex min-w-0 flex-wrap items-center gap-1.5"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
               >
                 {prefs.riskPct === 0.25 ? (
                   <button
@@ -3298,7 +3363,10 @@ export function TradeDisciplinePlanner({
                     <span className="font-normal opacity-80">
                       {Math.abs(prefs.riskPct - 1.5) < 0.001
                         ? "Moderate"
-                        : "Profile"}
+                        : Math.abs(prefs.riskPct - riskProfile.defaultRiskPct) <
+                            0.001
+                          ? "Profile"
+                          : "Custom"}
                     </span>
                   </button>
                 ) : null}
@@ -3318,6 +3386,35 @@ export function TradeDisciplinePlanner({
                     </button>
                   );
                 })}
+                <div className="relative inline-flex min-w-0 max-w-full items-center">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min={CUSTOM_RISK_MIN_PCT}
+                    max={CUSTOM_RISK_MAX_PCT}
+                    step="0.25"
+                    data-testid="planner-custom-risk-input"
+                    aria-label="Custom max risk per trade percent"
+                    value={riskInputDisplayValue}
+                    onChange={(event) =>
+                      handleCustomRiskChange(event.target.value)
+                    }
+                    onBlur={handleCustomRiskBlur}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        handleCustomRiskBlur();
+                      }
+                    }}
+                    className="h-7 w-20 min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pl-2.5 pr-6 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                  />
+                  <span
+                    className="pointer-events-none absolute right-2.5 font-mono text-[11px] font-semibold"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                    aria-hidden="true"
+                  >
+                    %
+                  </span>
+                </div>
               </div>
               {regimeData && regimePillText ? (
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pt-0.5">

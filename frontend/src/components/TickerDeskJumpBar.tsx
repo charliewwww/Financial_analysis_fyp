@@ -9,6 +9,8 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  Copy,
+  Link2,
   MessageSquareText,
   NotebookPen,
   ShieldCheck,
@@ -28,6 +30,7 @@ import {
   normalizePortfolioTicker,
   usePortfolioState,
 } from "@/lib/portfolio-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   removeTickerNote,
   saveTickerNote,
@@ -127,6 +130,62 @@ export function selectDeskJumpComparePeer(
 
   return null;
 }
+
+/**
+ * Builds a canonical shareable Decision Desk URL for `ticker`.
+ * Preserves a non-empty `compare` query param from `currentSearch` when it
+ * resolves to a ticker distinct from `ticker` (including HKEX aliases).
+ * Returns an absolute URL when `origin` is a valid `http://` or `https://`
+ * origin (trimmed, no trailing slash); otherwise returns a relative `/tickers?...` path.
+ */
+export function buildDeskShareUrl(
+  ticker: string,
+  origin?: string | null,
+  currentSearch?: string | null,
+): string {
+  const normalized = ticker.trim().toUpperCase().replace(/\s+/g, "");
+  if (!normalized) return "";
+
+  let qs = `ticker=${encodeURIComponent(normalized)}`;
+
+  const trimmedSearch =
+    typeof currentSearch === "string" ? currentSearch.trim() : "";
+  if (trimmedSearch) {
+    const params = new URLSearchParams(trimmedSearch);
+    const rawCompare = params.get("compare");
+    const normalizedCompare = rawCompare
+      ? rawCompare.trim().toUpperCase().replace(/\s+/g, "")
+      : "";
+    if (
+      normalizedCompare &&
+      normalizedCompare !== normalized &&
+      normalizeDeskTickerKey(normalizedCompare) !==
+        normalizeDeskTickerKey(normalized)
+    ) {
+      qs += `&compare=${encodeURIComponent(normalizedCompare)}`;
+    }
+  }
+
+  const trimmedOrigin = typeof origin === "string" ? origin.trim() : "";
+  if (trimmedOrigin && /^https?:\/\//i.test(trimmedOrigin)) {
+    const cleanOrigin = trimmedOrigin.replace(/\/+$/, "");
+    try {
+      const parsed = new URL(cleanOrigin);
+      if (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        Boolean(parsed.host)
+      ) {
+        return `${cleanOrigin}/tickers?${qs}`;
+      }
+    } catch {
+      // Malformed origin -> fall back to relative URL
+    }
+  }
+
+  return `/tickers?${qs}`;
+}
+
+const COPY_FEEDBACK_RESET_MS = 1800;
 
 const CYCLER_PILL_CLASS =
   "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full whitespace-nowrap items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]";
@@ -323,6 +382,13 @@ export function TickerDeskJumpBar({
     string | null
   >(null);
   const [noteDraft, setNoteDraft] = React.useState("");
+  const [copiedLinkTicker, setCopiedLinkTicker] = React.useState<string | null>(
+    null,
+  );
+  const [copiedNoteState, setCopiedNoteState] = React.useState<{
+    ticker: string;
+    text: string;
+  } | null>(null);
   const [notePopoverPos, setNotePopoverPos] = React.useState<{
     top: number;
     left?: number;
@@ -333,6 +399,44 @@ export function TickerDeskJumpBar({
   const noteTriggerRef = React.useRef<HTMLButtonElement>(null);
   const notePopoverRef = React.useRef<HTMLDivElement>(null);
   const noteTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const copyLinkTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const copyNoteTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const copyLinkRequestIdRef = React.useRef(0);
+  const copyNoteRequestIdRef = React.useRef(0);
+  const isMountedRef = React.useRef(true);
+  const latestNormalizedTickerRef = React.useRef(normalizedTicker);
+
+  React.useEffect(() => {
+    latestNormalizedTickerRef.current = normalizedTicker;
+  }, [normalizedTicker]);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyLinkTimerRef.current !== null) {
+        clearTimeout(copyLinkTimerRef.current);
+        copyLinkTimerRef.current = null;
+      }
+      if (copyNoteTimerRef.current !== null) {
+        clearTimeout(copyNoteTimerRef.current);
+        copyNoteTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const resetCopiedNoteState = React.useCallback(() => {
+    copyNoteRequestIdRef.current += 1;
+    if (copyNoteTimerRef.current !== null) {
+      clearTimeout(copyNoteTimerRef.current);
+      copyNoteTimerRef.current = null;
+    }
+    setCopiedNoteState(null);
+  }, []);
 
   const noteOpen =
     Boolean(normalizedTicker) && openNoteForTicker === normalizedTicker;
@@ -351,6 +455,7 @@ export function TickerDeskJumpBar({
         !noteContainerRef.current?.contains(target) &&
         !notePopoverRef.current?.contains(target)
       ) {
+        resetCopiedNoteState();
         setOpenNoteForTicker(null);
       }
     }
@@ -358,6 +463,7 @@ export function TickerDeskJumpBar({
     function onDocumentKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
+        resetCopiedNoteState();
         setOpenNoteForTicker(null);
         noteTriggerRef.current?.focus();
       }
@@ -380,7 +486,7 @@ export function TickerDeskJumpBar({
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [noteOpen]);
+  }, [noteOpen, resetCopiedNoteState]);
 
   const propEnabledSections = React.useMemo(
     () =>
@@ -595,6 +701,7 @@ export function TickerDeskJumpBar({
 
   function handleToggleNotePopover() {
     if (!normalizedTicker) return;
+    resetCopiedNoteState();
     if (noteOpen) {
       setOpenNoteForTicker(null);
       return;
@@ -606,11 +713,13 @@ export function TickerDeskJumpBar({
   }
 
   function handleCloseNotePopover() {
+    resetCopiedNoteState();
     setOpenNoteForTicker(null);
     noteTriggerRef.current?.focus();
   }
 
   function handleQuickSnippet(snippet: string) {
+    resetCopiedNoteState();
     setNoteDraft((prev) => {
       const trimmed = prev.trim();
       if (!trimmed) {
@@ -629,6 +738,7 @@ export function TickerDeskJumpBar({
     if (!normalizedTicker) return;
     saveTickerNote(normalizedTicker, noteDraft);
     playDeskSound("complete");
+    resetCopiedNoteState();
     setOpenNoteForTicker(null);
     noteTriggerRef.current?.focus();
   }
@@ -637,9 +747,109 @@ export function TickerDeskJumpBar({
     if (!normalizedTicker) return;
     removeTickerNote(normalizedTicker);
     setNoteDraft("");
+    resetCopiedNoteState();
     playDeskSound("tick");
     setOpenNoteForTicker(null);
     noteTriggerRef.current?.focus();
+  }
+
+  const trimmedNoteDraft = noteDraft.trim();
+  const isLinkCopied =
+    Boolean(normalizedTicker) && copiedLinkTicker === normalizedTicker;
+  const isNoteCopied =
+    noteOpen &&
+    Boolean(trimmedNoteDraft) &&
+    copiedNoteState?.ticker === normalizedTicker &&
+    copiedNoteState?.text === trimmedNoteDraft;
+
+  async function handleCopyLinkClick() {
+    if (!normalizedTicker) return;
+    const targetTicker = normalizedTicker;
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : null;
+    const search =
+      typeof window !== "undefined" ? window.location.search : null;
+    const shareUrl = buildDeskShareUrl(targetTicker, origin, search);
+    if (!shareUrl) return;
+
+    copyLinkRequestIdRef.current += 1;
+    const requestId = copyLinkRequestIdRef.current;
+
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(shareUrl);
+    } catch {
+      ok = false;
+    }
+
+    if (
+      !ok ||
+      !isMountedRef.current ||
+      copyLinkRequestIdRef.current !== requestId ||
+      latestNormalizedTickerRef.current !== targetTicker
+    ) {
+      return;
+    }
+
+    playDeskSound("tick");
+    setCopiedLinkTicker(targetTicker);
+
+    if (copyLinkTimerRef.current !== null) {
+      clearTimeout(copyLinkTimerRef.current);
+    }
+    copyLinkTimerRef.current = setTimeout(() => {
+      copyLinkTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedLinkTicker((current) =>
+          current === targetTicker ? null : current,
+        );
+      }
+    }, COPY_FEEDBACK_RESET_MS);
+  }
+
+  async function handleCopyNoteClick() {
+    if (!normalizedTicker || !trimmedNoteDraft) return;
+    const targetTicker = normalizedTicker;
+    const targetDraft = trimmedNoteDraft;
+    const payload = `[${targetTicker}] ${targetDraft}`;
+
+    copyNoteRequestIdRef.current += 1;
+    const requestId = copyNoteRequestIdRef.current;
+
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(payload);
+    } catch {
+      ok = false;
+    }
+
+    if (
+      !ok ||
+      !isMountedRef.current ||
+      copyNoteRequestIdRef.current !== requestId ||
+      latestNormalizedTickerRef.current !== targetTicker
+    ) {
+      return;
+    }
+
+    playDeskSound("tick");
+    setCopiedNoteState({ ticker: targetTicker, text: targetDraft });
+
+    if (copyNoteTimerRef.current !== null) {
+      clearTimeout(copyNoteTimerRef.current);
+    }
+    copyNoteTimerRef.current = setTimeout(() => {
+      copyNoteTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedNoteState((current) =>
+          current &&
+          current.ticker === targetTicker &&
+          current.text === targetDraft
+            ? null
+            : current,
+        );
+      }
+    }, COPY_FEEDBACK_RESET_MS);
   }
 
   const pinned =
@@ -873,6 +1083,40 @@ export function TickerDeskJumpBar({
 
           <button
             type="button"
+            data-testid="jump-bar-copy-link-btn"
+            data-copied={isLinkCopied ? "true" : "false"}
+            onClick={() => void handleCopyLinkClick()}
+            title={
+              isLinkCopied
+                ? `Copied Decision Desk link for ${normalizedTicker}`
+                : `Copy Decision Desk link for ${normalizedTicker}`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
+              isLinkCopied
+                ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]",
+            )}
+          >
+            {isLinkCopied ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Link2
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Link</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="jump-bar-pin-btn"
             aria-pressed={pinned}
             onClick={handlePinClick}
@@ -1001,9 +1245,10 @@ export function TickerDeskJumpBar({
                   rows={3}
                   maxLength={TICKER_NOTE_MAX_LENGTH}
                   value={noteDraft}
-                  onChange={(e) =>
-                    setNoteDraft(e.target.value.slice(0, TICKER_NOTE_MAX_LENGTH))
-                  }
+                  onChange={(e) => {
+                    setNoteDraft(e.target.value.slice(0, TICKER_NOTE_MAX_LENGTH));
+                    resetCopiedNoteState();
+                  }}
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                       e.preventDefault();
@@ -1048,8 +1293,8 @@ export function TickerDeskJumpBar({
                 </div>
 
                 {/* Footer actions */}
-                <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-700">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-700">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     {hasSavedNote ? (
                       <button
                         type="button"
@@ -1060,6 +1305,44 @@ export function TickerDeskJumpBar({
                         Clear
                       </button>
                     ) : null}
+
+                    {trimmedNoteDraft.length > 0 ? (
+                      <button
+                        type="button"
+                        data-testid="ticker-note-copy-btn"
+                        data-copied={isNoteCopied ? "true" : "false"}
+                        onClick={() => void handleCopyNoteClick()}
+                        title={
+                          isNoteCopied
+                            ? `Copied private note for ${normalizedTicker}`
+                            : `Copy private note for ${normalizedTicker}`
+                        }
+                        className={cn(
+                          "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
+                          isNoteCopied
+                            ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                            : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]",
+                        )}
+                      >
+                        {isNoteCopied ? (
+                          <>
+                            <Check
+                              className="size-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy
+                              className="size-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Copy Note</span>
+                          </>
+                        )}
+                      </button>
+                    ) : null}
                   </div>
 
                   <button
@@ -1067,7 +1350,7 @@ export function TickerDeskJumpBar({
                     data-testid="ticker-note-save-btn"
                     onClick={handleSaveNote}
                     title="Save private note (Cmd/Ctrl+Enter)"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)]/70 bg-[var(--al-gold-container)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)]/70 bg-[var(--al-gold-container)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                   >
                     <span>Save Note</span>
                   </button>

@@ -2478,7 +2478,7 @@ describe("Cycle 100C Milestone Cycle 100 Executive Proof Sync", () => {
     // Updated Problem-Solver suite summary banner (now Milestone Cycle 150) while preserving Cycle 100 landmark card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves earlier milestone callouts alongside Milestone Cycle 100 landmark
@@ -2750,14 +2750,14 @@ describe("Cycle 100C Milestone Cycle 100 Executive Proof Sync", () => {
     );
 
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
     expect(readmeSource).toContain("421");
     expect(readmeSource).toContain("392");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
     expect(readmeSource).toContain("10 Institutional `1200×630` Retina PNG Cards");
     expect(readmeSource).toContain("Privacy-Safe Portfolio Stress-Test Survival Card");
     expect(readmeSource).toContain("9-Store Full-Workspace `.json` Backup & Atomic Restore");
@@ -2803,7 +2803,7 @@ describe("Cycle 105C Milestone Cycle 105 Executive Proof Sync", () => {
     // Updated Problem-Solver suite summary banner (now Milestone Cycle 150) while preserving Cycle 105 proof card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves all earlier milestone callouts alongside headline Cycle 105 card
@@ -3107,13 +3107,13 @@ describe("Cycle 105C Milestone Cycle 105 Executive Proof Sync", () => {
 
     // Active Milestone Cycle 150 Executive badge & ledger
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
     expect(readmeSource).toContain("813` backend Core/API");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
 
     // Cycles 101–105 deliverables preserved in README.md
     expect(readmeSource).toContain("Broker Fee Reality Toggle");
@@ -3163,7 +3163,7 @@ describe("Cycle 110C Milestone Cycle 110 Executive Proof Sync", () => {
     // Updated Problem-Solver suite summary banner (now Milestone Cycle 150) while preserving Cycle 110 proof card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves all earlier milestone callouts alongside headline Cycle 110 card
@@ -3423,7 +3423,7 @@ describe("Cycle 115C Milestone Cycle 115 Centennial Proof Sync", () => {
     // Active Problem-Solver suite summary banner synced to Milestone Cycle 150 while preserving Cycle 115 proof card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves all historical Cycle 80–110 callouts intact
@@ -3653,12 +3653,12 @@ describe("Cycle 115C Milestone Cycle 115 Centennial Proof Sync", () => {
 
     // README.md preserves all Cycle 111–115 deliverables while advancing active badge & ledger to Milestone Cycle 150
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
     expect(readmeSource).toContain("WeeklyReviewPacketCard");
     expect(readmeSource).toContain("Jump to Weakest Pillar");
     expect(readmeSource).toContain("analyst-debate-strip.test.tsx");
@@ -3704,7 +3704,7 @@ describe("Milestone Cycle 120 Executive Proof Sync (Cycles 116–120)", () => {
     // Active Problem-Solver suite summary banner synced to Milestone Cycle 150 while preserving Cycle 120 proof card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves all historical Cycle 80–115 callouts intact
@@ -3969,12 +3969,12 @@ describe("Milestone Cycle 120 Executive Proof Sync (Cycles 116–120)", () => {
 
     // README.md preserves all Cycle 116–120 deliverables while advancing active badge & ledger to Milestone Cycle 150
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
     expect(readmeSource).toContain("performance-my-book.test.tsx");
     expect(readmeSource).toContain("floating-evidence-chat.test.tsx");
     expect(readmeSource).toContain("Apply 0.5% Defensive Cap");
@@ -4025,7 +4025,7 @@ describe("Milestone Cycle 125 Executive Proof Sync (Cycles 121–125)", () => {
     // Active Problem-Solver suite summary banner synced to Milestone Cycle 150 while preserving Cycle 125 proof card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves all historical Cycle 80–120 callouts intact
@@ -4178,7 +4178,7 @@ describe("Milestone Cycle 125 Executive Proof Sync (Cycles 121–125)", () => {
 
       // Managed credits line keeps 1,435+ tests verified while advancing total to 3,350+
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       const comparisonSection = screen.getByRole("region", {
         name: /why marketpulse wins comparison matrix/i,
@@ -4297,13 +4297,13 @@ describe("Milestone Cycle 125 Executive Proof Sync (Cycles 121–125)", () => {
 
     // README.md preserves all Cycle 121–125 deliverables while advancing active badge & ledger to Milestone Cycle 150
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
     expect(readmeSource).toContain("Step 2 Top Setup Cycler");
     expect(readmeSource).toContain("12-Month Annualized Payday Pace Strip");
     expect(readmeSource).toContain("Current → Incoming");
@@ -4353,7 +4353,7 @@ describe("Milestone Cycle 130 Executive Proof Sync (Cycles 126–130)", () => {
     // Active Problem-Solver suite summary banner synced to Milestone Cycle 150 while preserving Cycle 130 proof card
     const suite = screen.getByTestId("plans-problem-solver-suite");
     expect(suite).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
 
     // Preserves all historical Cycle 80–125 callouts intact
@@ -4513,7 +4513,7 @@ describe("Milestone Cycle 130 Executive Proof Sync (Cycles 126–130)", () => {
 
       // Managed credits line keeps 1,435+ tests verified while advancing total to 3,350+
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 126–130 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -4657,13 +4657,13 @@ describe("Milestone Cycle 130 Executive Proof Sync (Cycles 126–130)", () => {
 
     // README.md preserves all Cycle 126–130 deliverables while advancing active badge & ledger to Milestone Cycle 150
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
     expect(readmeSource).toContain("Master 1-Click `Hide $` Privacy Mask");
     expect(readmeSource).toContain("Skip In-Book (N)");
     expect(readmeSource).toContain("Arm Missing Stops (N)");
@@ -4776,7 +4776,7 @@ describe("Milestone Cycle 135 Executive Proof Sync (Cycles 131–135)", () => {
 
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass(
       "min-w-0",
@@ -4904,7 +4904,7 @@ describe("Milestone Cycle 135 Executive Proof Sync (Cycles 131–135)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 131–135 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -5043,13 +5043,13 @@ describe("Milestone Cycle 135 Executive Proof Sync (Cycles 131–135)", () => {
 
     // Synced README.md active Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
 
     // Cycles 131–135 highlights
     expect(readmeSource).toContain("Live Personal Peer Chips");
@@ -5162,7 +5162,7 @@ describe("Milestone Cycle 140 Executive Proof Sync (Cycles 136–140)", () => {
 
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass(
       "min-w-0",
@@ -5299,7 +5299,7 @@ describe("Milestone Cycle 140 Executive Proof Sync (Cycles 136–140)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 136–140 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -5446,13 +5446,13 @@ describe("Milestone Cycle 140 Executive Proof Sync (Cycles 136–140)", () => {
 
     // Synced README.md active Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
 
     // Cycles 136–140 highlights
     expect(readmeSource).toContain("PageIndex (N)");
@@ -5548,7 +5548,7 @@ describe("Milestone Cycle 145 Executive Proof Sync (Cycles 141–145)", () => {
     // Subtitle pill synced to active Milestone Cycle 150 and strictly mobile-safe (never shrink-0)
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
     expect(subtitlePill.className).not.toContain("shrink-0");
@@ -5677,7 +5677,7 @@ describe("Milestone Cycle 145 Executive Proof Sync (Cycles 141–145)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 141–145 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -5811,13 +5811,13 @@ describe("Milestone Cycle 145 Executive Proof Sync (Cycles 141–145)", () => {
 
     // Synced README.md active Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
 
     // Cycles 141–145 highlights
     expect(readmeSource).toContain("Board-Lot Cap Affordability Check");
@@ -5914,7 +5914,7 @@ describe("Milestone Cycle 150 Executive Proof Sync (Cycles 146–150)", () => {
     // Subtitle pill synced to Milestone Cycle 150 and strictly mobile-safe (never shrink-0)
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
     expect(subtitlePill.className).not.toContain("shrink-0");
@@ -6043,7 +6043,7 @@ describe("Milestone Cycle 150 Executive Proof Sync (Cycles 146–150)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 146–150 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -6177,13 +6177,13 @@ describe("Milestone Cycle 150 Executive Proof Sync (Cycles 146–150)", () => {
 
     // Synced README.md Milestone Cycle 150 badge & headline proof metrics
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
 
     // Cycles 146–150 highlights (+12 new dedicated Vitest suites: 86th–97th)
     expect(readmeSource).toContain("supply-chain-graph.test.tsx");
@@ -6287,7 +6287,7 @@ describe("Milestone Cycle 155 Executive Proof Sync (Cycles 151–155)", () => {
     // Subtitle pill synced to Milestone Cycle 155 and strictly mobile-safe (never shrink-0)
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
     expect(subtitlePill.className).not.toContain("shrink-0");
@@ -6440,7 +6440,7 @@ describe("Milestone Cycle 155 Executive Proof Sync (Cycles 151–155)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 151–155 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -6574,13 +6574,13 @@ describe("Milestone Cycle 155 Executive Proof Sync (Cycles 151–155)", () => {
 
     // Synced README.md Milestone Cycle 155 badge & headline proof metrics
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
 
     // Cycles 151–155 highlights (+14 new dedicated Vitest suites: 98th–111th)
     expect(readmeSource).toContain("animated-number-and-require-admin.test.tsx");
@@ -6687,7 +6687,7 @@ describe("Milestone Cycle 160 Executive Proof Sync (Cycles 156–160)", () => {
     // Subtitle pill synced to Milestone Cycle 160 and strictly mobile-safe (never shrink-0)
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
     expect(subtitlePill.className).not.toContain("shrink-0");
@@ -6853,7 +6853,7 @@ describe("Milestone Cycle 160 Executive Proof Sync (Cycles 156–160)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycle 156–160 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -6987,13 +6987,13 @@ describe("Milestone Cycle 160 Executive Proof Sync (Cycles 156–160)", () => {
 
     // Synced README.md Milestone Cycle 160 badge & headline proof metrics
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
 
     // Cycles 156–160 highlights (+14 new dedicated Vitest suites: 112th–125th)
     expect(readmeSource).toContain("overnight-context.test.tsx");
@@ -7099,7 +7099,7 @@ describe("Milestone Cycle 165 Executive Proof Sync (Cycles 161–165)", () => {
     // Subtitle pill synced to Milestone Cycle 165 and strictly mobile-safe (never shrink-0)
     const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitlePill).toHaveTextContent(
-      "Milestone Cycle 165 · 4,160+ Tests (3,350+ UI · 139 Suites) · 150+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
     );
     expect(subtitlePill).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
     expect(subtitlePill.className).not.toContain("shrink-0");
@@ -7268,7 +7268,7 @@ describe("Milestone Cycle 165 Executive Proof Sync (Cycles 161–165)", () => {
       }
 
       const proCard = screen.getByTestId("tier-card-pro");
-      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,160+ total");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
 
       // Problem-Solver pillars carry Cycles 161–165 highlights
       expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
@@ -7395,13 +7395,13 @@ describe("Milestone Cycle 165 Executive Proof Sync (Cycles 161–165)", () => {
 
     // Synced README.md Milestone Cycle 165 badge, headline metrics & Cycles 161–165 highlights
     expect(readmeSource).toContain(
-      "Tests-4%2C160%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C350%2B%20UI",
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
     );
-    expect(readmeSource).toContain("Milestone Cycle 165");
-    expect(readmeSource).toContain("4,160+ passing automated tests");
-    expect(readmeSource).toContain("**3,350+** passing across **139** Vitest files");
-    expect(readmeSource).toContain("150+ consecutive green push CI cycles");
-    expect(readmeSource).toContain("Cycles 15–165");
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
     expect(readmeSource).toContain("recovery-arm-breakeven.test.tsx");
     expect(readmeSource).toContain("catalyst-radar-horizon.test.tsx");
     expect(readmeSource).toContain("income-ledger-sort-and-filter.test.tsx");
@@ -7426,6 +7426,409 @@ describe("Milestone Cycle 165 Executive Proof Sync (Cycles 161–165)", () => {
     expect(readmeSource).not.toContain("145+ consecutive green push CI cycles");
     expect(readmeSource).not.toContain("Milestone Cycle 160");
     expect(readmeSource).not.toContain("Cycles 15–160");
+
+    // Strict public repository hygiene (zero local machine filesystem paths)
+    const winHomePathRe = new RegExp("[A-Za-z]:\\\\Users\\\\", "i");
+    expect(readmeSource).not.toMatch(winHomePathRe);
+    expect(plansSource).not.toMatch(winHomePathRe);
+    expect(readmeSource).not.toMatch(/\/Users\/[a-z0-9._-]+\//i);
+    expect(plansSource).not.toMatch(/\/Users\/[a-z0-9._-]+\//i);
+  });
+});
+
+describe("Milestone Cycle 170 Executive Proof Sync (Cycles 166–170)", () => {
+  it("renders plans-cycle-170-proof directly above preserved plans-cycle-165-proof with 4 magnetic KPI tiles (4,420+ Tests, 155+ Cycles, 10 Cards · 153 Suites, Cycles 166–170) and solid opaque Zero-Glass & Zero-Blur craft", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    // Preserves all historical Cycle 80–165 callouts intact
+    expect(screen.getByTestId("plans-cycle-80-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-85-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-90-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-95-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-100-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-105-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-110-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-115-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-120-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-125-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-130-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-135-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-140-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-145-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-150-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-155-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-160-proof")).toBeInTheDocument();
+    const cycle165Proof = screen.getByTestId("plans-cycle-165-proof");
+    expect(cycle165Proof).toBeInTheDocument();
+
+    const cycle170Proof = screen.getByTestId("plans-cycle-170-proof");
+    expect(cycle170Proof).toBeInTheDocument();
+    // Renders directly ABOVE preserved plans-cycle-165-proof
+    expect(
+      cycle170Proof.compareDocumentPosition(cycle165Proof) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Solid opaque surface with gold border, mobile safety, zero .al-glass, zero backdrop-blur
+    expect(cycle170Proof.className).toContain("min-w-0");
+    expect(cycle170Proof.className).toContain("max-w-full");
+    expect(cycle170Proof.className).toContain("bg-white");
+    expect(cycle170Proof.className).toContain("dark:bg-[#161e2e]");
+    expect(cycle170Proof.className).toContain("border-[var(--al-gold)]/85");
+    expect(cycle170Proof.className).not.toContain("al-glass");
+    expect(cycle170Proof.className).not.toContain("backdrop-blur");
+    expect(cycle170Proof.querySelector(".al-glass")).toBeNull();
+    expect(cycle170Proof.querySelector('[class*="backdrop-blur"]')).toBeNull();
+
+    // 4 magnetic KPI tiles + header metrics
+    expect(cycle170Proof.querySelectorAll(".al-magnetic-card")).toHaveLength(4);
+    expect(cycle170Proof).toHaveTextContent("MILESTONE CYCLE 170 · EXECUTIVE PROOF");
+    expect(cycle170Proof).toHaveTextContent("4,420+ Tests · 155+ Green CI Cycles");
+    expect(cycle170Proof).toHaveTextContent("4,420+ Tests");
+    expect(cycle170Proof).toHaveTextContent("3,600+ UI (153 suites) + 813 Backend");
+    expect(cycle170Proof).toHaveTextContent("155+ Cycles");
+    expect(cycle170Proof).toHaveTextContent("Cycles 15–170 Consecutive Green Push CI");
+    expect(cycle170Proof).toHaveTextContent("10 Cards · 153 Suites");
+    expect(cycle170Proof).toHaveTextContent("1200×630 Retina PNGs · Zero-Glass & Zero-Blur");
+    expect(cycle170Proof).toHaveTextContent("Cycles 166–170");
+    expect(cycle170Proof).toHaveTextContent("14 New Interactive Suites · +256 Tests");
+
+    // Subtitle pill synced to Milestone Cycle 170 and strictly mobile-safe (never shrink-0)
+    const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
+    expect(subtitlePill).toHaveTextContent(
+      "Milestone Cycle 170 · 4,420+ Tests (3,600+ UI · 153 Suites) · 155+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Safe Backup · 100.0% Zero-Glass & Zero-Blur (25 Routes)",
+    );
+    expect(subtitlePill).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
+    expect(subtitlePill.className).not.toContain("shrink-0");
+    const innerSpan = subtitlePill.querySelector("span");
+    expect(innerSpan).not.toBeNull();
+    expect(innerSpan!).toHaveClass("min-w-0", "break-words");
+  });
+
+  it("highlights all Cycles 166–170 deliverables (f144306, afa5712, 974a8f1, 3c889da, Milestone Cycle 170, 140th–153rd Vitest suites) inside plans-cycle-170-proof", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    const cycle170Proof = screen.getByTestId("plans-cycle-170-proof");
+
+    // Cycle 166 (f144306 — 152nd CI · 4,219 tests · 142 suites)
+    expect(cycle170Proof).toHaveTextContent(
+      "Cycle 166 (f144306 — 152nd CI · 4,219 tests · 142 suites):",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "PinnedIdeasRibbon 3-Lens Sort Pinned / Conviction / A–Z synced to Blitz All, Compare Top 2 & Copy List (pinned-ribbon-sort-order.test.tsx, 140th Vitest suite)",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "QuickPortfolioBadge Quick Budget Sizer Presets ($2.5k/$5k/$10k US, HK$20k/50k/100k HKEX) & 1-Click HKEX Odd-Lot Board-Lot Snap",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "quick-portfolio-budget-presets.test.tsx, 141st Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "SpendBoard Model Breakdown 4-Lens Sort Tokens / Runs / Evidence % / Cost & Custom Monthly Ticker Pace Input 1..500 with Hide $ privacy",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "spend-board-model-sort-and-pace.test.tsx, 142nd Vitest suite",
+    );
+
+    // Cycle 167 (afa5712 — 153rd CI · 4,273 tests · 145 suites)
+    expect(cycle170Proof).toHaveTextContent(
+      "Cycle 167 (afa5712 — 153rd CI · 4,273 tests · 145 suites):",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "CitationDrawer 3-Lens Source Sort Order / PageIndex First / Newest synced to stepping & Copy All",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "citation-drawer-sort-order.test.tsx, 143rd Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "PortfolioRiskAllocator Candidate Table Sized Only Filter & 4-Lens Sort Priority / Largest / Risk % / A–Z with Hide $ privacy",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "allocator-row-filter-and-sort.test.tsx, 144th Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "SignalEvidenceChat Briefing Depth Lens Modifier Standard / 3-Bullet Brief / Devil's Advocate",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "evidence-chat-response-style.test.tsx, 145th Vitest suite",
+    );
+
+    // Cycle 168 (974a8f1 — 154th CI · 4,327 tests · 148 suites)
+    expect(cycle170Proof).toHaveTextContent(
+      "Cycle 168 (974a8f1 — 154th CI · 4,327 tests · 148 suites):",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "FullResearchDossierPanel Audit Claim Filter All / Verified / Warnings & 1-Click Copy Claims (.md)",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "dossier-audit-claim-filter.test.tsx, 146th Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "AgentGallery 3 Institutional Specialist Starter Templates (HKEX Southbound Flow, Earnings & Guidance Tone, Options & Volatility Flow) & Sandbox In Book Filter",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "agent-gallery-starter-templates.test.tsx, 147th Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "TickerComparePanel Desk Divergence Spotlight & Differences Only Toggle",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "ticker-compare-differences-filter.test.tsx, 148th Vitest suite",
+    );
+
+    // Cycle 169 (3c889da — 155th CI · Shattered 150+ Vitest Suites Landmark! · 4,381 tests · 151 suites)
+    expect(cycle170Proof).toHaveTextContent(
+      "Cycle 169 (3c889da — 155th CI · Shattered 150+ Vitest Suites Landmark! · 4,381 tests · 151 suites):",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "MarketSessionPulseBar Interactive All-3-Rituals HKT Timeline Strip (08:15 HK / 12:15 Lunch / 21:00 US) & Ritual Preview",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "session-pulse-ritual-preview.test.tsx, 149th Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "KeyboardShortcutsModal Live Match Counter, Slash (/) Instant Filter Focus & Filtered-Aware Markdown Copy",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "keyboard-shortcuts-match-count-and-copy.test.tsx, 150th Vitest Suite Landmark!",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "FloatingEvidenceChat Conditional Quick-Jump Source Filter (All / Book / Pins / Notes) & 1-Click Copy Context Brief",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "floating-chat-quick-filter-and-copy.test.tsx, 151st Vitest suite",
+    );
+
+    // Milestone Cycle 170 (152nd–153rd Vitest suites)
+    expect(cycle170Proof).toHaveTextContent(
+      "Milestone Cycle 170 — TickerDeskJumpBar 1-Click Copy Link Desk Share Utility & Private Note Popover Copy Note",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "desk-jump-bar-copy-link-and-note.test.tsx, 152nd Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "TradeDisciplinePlanner Interactive Custom Risk % Direct Input (0.25%–3.0% step 0.25%) with Hide $ privacy & HKEX board-lot sync",
+    );
+    expect(cycle170Proof).toHaveTextContent(
+      "planner-custom-risk-input.test.tsx, 153rd Vitest suite",
+    );
+    expect(cycle170Proof).toHaveTextContent("Blueprint Section 27");
+  });
+
+  it("syncs all 3 tier cards, Problem-Solver pillars, 4-column Comparison Matrix, and Copy Executive Brief Markdown to Milestone Cycle 170 while preserving Cycle 165 intact", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      for (const tierTestId of [
+        "tier-card-starter",
+        "tier-card-pro",
+        "tier-card-desk",
+      ] as const) {
+        const tierCard = screen.getByTestId(tierTestId);
+        // Preserves Cycle 165
+        expect(tierCard).toHaveTextContent("4,160+ automated tests");
+        // Appends Milestone Cycle 170
+        expect(tierCard).toHaveTextContent("4,420+ automated tests");
+        expect(tierCard).toHaveTextContent("3,600+ frontend across 153 Vitest files");
+        expect(tierCard).toHaveTextContent("155+ consecutive green push CI cycles");
+        expect(tierCard).toHaveTextContent(
+          "pinned-ribbon-sort-order.test.tsx, 140th Vitest suite",
+        );
+        expect(tierCard).toHaveTextContent(
+          "citation-drawer-sort-order.test.tsx, 143rd Vitest suite",
+        );
+        expect(tierCard).toHaveTextContent(
+          "dossier-audit-claim-filter.test.tsx, 146th Vitest suite",
+        );
+        expect(tierCard).toHaveTextContent(
+          "keyboard-shortcuts-match-count-and-copy.test.tsx, 150th Vitest Suite Landmark",
+        );
+        expect(tierCard).toHaveTextContent(
+          "desk-jump-bar-copy-link-and-note.test.tsx, 152nd Vitest suite",
+        );
+        expect(tierCard).toHaveTextContent(
+          "planner-custom-risk-input.test.tsx, 153rd Vitest suite",
+        );
+      }
+
+      const proCard = screen.getByTestId("tier-card-pro");
+      expect(proCard).toHaveTextContent("1,435+ tests verified · now 4,420+ total");
+
+      // Problem-Solver pillars carry Cycles 166–170 highlights
+      expect(screen.getByTestId("problem-solver-card-portfolio-copilot")).toHaveTextContent(
+        "PortfolioRiskAllocator Candidate Table Sized Only Filter & 4-Lens Sort Priority / Largest / Risk % / A–Z with Hide $ privacy",
+      );
+      expect(screen.getByTestId("problem-solver-card-anti-fomo-buy-gate")).toHaveTextContent(
+        "TradeDisciplinePlanner Interactive Custom Risk % Direct Input (0.25%–3.0% step 0.25%) with Hide $ privacy & HKEX board-lot sync",
+      );
+      expect(screen.getByTestId("problem-solver-card-daily-queue-streak-drift")).toHaveTextContent(
+        "MarketSessionPulseBar Interactive All-3-Rituals HKT Timeline Strip (08:15 HK / 12:15 Lunch / 21:00 US) & Ritual Preview",
+      );
+      expect(screen.getByTestId("problem-solver-card-autopsy-whatif-png")).toHaveTextContent(
+        "4,420+ automated tests (3,600+ frontend across 153 Vitest files + 813 backend Core/API) & 155+ consecutive green push CI cycles (Cycles 15–170)",
+      );
+
+      const comparisonSection = screen.getByRole("region", {
+        name: /why marketpulse wins comparison matrix/i,
+      });
+      const table = within(comparisonSection).getByRole("table");
+      expect(table).toHaveTextContent(
+        "Pinned/Citation/Spend/Allocator Sorts, Budget Sizer, Odd-Lot Snap & Briefing Depth",
+      );
+      expect(table).toHaveTextContent(
+        "Audit Claim Filter, Specialist Templates, Compare Diffs, 3-Ritual Strip & Custom Risk %",
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+
+      // Preserves Cycle 165 Markdown section intact
+      expect(briefMd).toContain("## Milestone Cycle 165 Executive Proof (Cycles 161–165)");
+
+      // Appends Milestone Cycle 170 Markdown section
+      expect(briefMd).toContain("## Milestone Cycle 170 Executive Proof (Cycles 166–170)");
+      expect(briefMd).toContain("Cycle 166 (`f144306`");
+      expect(briefMd).toContain("Cycle 167 (`afa5712`");
+      expect(briefMd).toContain("Cycle 168 (`974a8f1`");
+      expect(briefMd).toContain("Cycle 169 (`3c889da`");
+      expect(briefMd).toContain("`4,420+` total automated tests");
+      expect(briefMd).toContain("`3,600+` UI across `153` Vitest files");
+      expect(briefMd).toContain("`155+` consecutive green push CI cycles (Cycles 15–170)");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("enforces strict Next.js 16 default-only export, SWC </strong>{\" \"} spacing with zero glued text in plans-cycle-170-proof, permanent Zero-.al-glass, zero hyphenated backdrop-blur tokens, synced README.md Milestone Cycle 170 metrics, and strict public privacy hygiene", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const PlansModule = await import("@/app/plans/page");
+    expect(Object.keys(PlansModule)).toEqual(["default"]);
+    expect(typeof PlansModule.default).toBe("function");
+
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+    const readmeSource = fs.readFileSync(
+      path.resolve(__dirname, "../../../README.md"),
+      "utf8",
+    );
+
+    expect(plansSource).not.toMatch(/\bal-glass\b/);
+    expect(plansSource).not.toMatch(/\bbackdrop-blur\b/);
+
+    // Enforce SWC JSXText </strong>{" "} spacing on every non-terminal </strong> in plans/page.tsx
+    const sourceStrongMatches = Array.from(
+      plansSource.matchAll(/<\/strong>([\s\S]{0,24})/g),
+    );
+    expect(sourceStrongMatches.length).toBeGreaterThanOrEqual(248);
+    for (const match of sourceStrongMatches) {
+      const trailing = match[1] ?? "";
+      const isTerminalBeforeCloseSpan = trailing.trimStart().startsWith("</span");
+      if (!isTerminalBeforeCloseSpan) {
+        expect(
+          trailing.startsWith('{" "}'),
+          `Missing explicit {" "} immediately after </strong> near: "${trailing.slice(0, 24)}"`,
+        ).toBe(true);
+      }
+    }
+
+    const { container } = renderWithProviders(<PlansModule.default />);
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelectorAll('[class*="al-glass"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[class*="backdrop-blur"]')).toHaveLength(0);
+
+    // Zero glued text in rendered plans-cycle-170-proof
+    const cycle170Text = screen.getByTestId("plans-cycle-170-proof").textContent ?? "";
+    expect(cycle170Text).not.toContain("suites):PinnedIdeasRibbon");
+    expect(cycle170Text).not.toContain("Snap(quick-portfolio");
+    expect(cycle170Text).not.toContain("privacy(spend-board");
+    expect(cycle170Text).not.toContain("suites):CitationDrawer");
+    expect(cycle170Text).not.toContain("privacy(allocator-row");
+    expect(cycle170Text).not.toContain("Advocate(evidence-chat");
+    expect(cycle170Text).not.toContain("suites):FullResearchDossierPanel");
+    expect(cycle170Text).not.toContain("Filter(agent-gallery");
+    expect(cycle170Text).not.toContain("Toggle(ticker-compare");
+    expect(cycle170Text).not.toContain("suites):MarketSessionPulseBar");
+    expect(cycle170Text).not.toContain("Copy(keyboard-shortcuts");
+    expect(cycle170Text).not.toContain("Brief(floating-chat");
+    expect(cycle170Text).not.toContain("Note(desk-jump-bar");
+    expect(cycle170Text).not.toContain("sync(planner-custom-risk");
+    expect(cycle170Text).toContain("suites): PinnedIdeasRibbon");
+    expect(cycle170Text).toContain("Snap (quick-portfolio-budget-presets.test.tsx");
+    expect(cycle170Text).toContain("privacy (spend-board-model-sort-and-pace.test.tsx");
+    expect(cycle170Text).toContain("suites): CitationDrawer");
+    expect(cycle170Text).toContain("privacy (allocator-row-filter-and-sort.test.tsx");
+    expect(cycle170Text).toContain("Advocate (evidence-chat-response-style.test.tsx");
+    expect(cycle170Text).toContain("suites): FullResearchDossierPanel");
+    expect(cycle170Text).toContain("Filter (agent-gallery-starter-templates.test.tsx");
+    expect(cycle170Text).toContain("Toggle (ticker-compare-differences-filter.test.tsx");
+    expect(cycle170Text).toContain("suites): MarketSessionPulseBar");
+    expect(cycle170Text).toContain("Copy (keyboard-shortcuts-match-count-and-copy.test.tsx");
+    expect(cycle170Text).toContain("Brief (floating-chat-quick-filter-and-copy.test.tsx");
+    expect(cycle170Text).toContain("Note (desk-jump-bar-copy-link-and-note.test.tsx");
+    expect(cycle170Text).toContain("sync (planner-custom-risk-input.test.tsx");
+
+    // Synced README.md Milestone Cycle 170 badge, headline metrics & Cycles 166–170 highlights
+    expect(readmeSource).toContain(
+      "Tests-4%2C420%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%203%2C600%2B%20UI",
+    );
+    expect(readmeSource).toContain("Milestone Cycle 170");
+    expect(readmeSource).toContain("4,420+ passing automated tests");
+    expect(readmeSource).toContain("**3,600+** passing across **153** Vitest files");
+    expect(readmeSource).toContain("155+ consecutive green push CI cycles");
+    expect(readmeSource).toContain("Cycles 15–170");
+    expect(readmeSource).toContain("pinned-ribbon-sort-order.test.tsx");
+    expect(readmeSource).toContain("quick-portfolio-budget-presets.test.tsx");
+    expect(readmeSource).toContain("spend-board-model-sort-and-pace.test.tsx");
+    expect(readmeSource).toContain("citation-drawer-sort-order.test.tsx");
+    expect(readmeSource).toContain("allocator-row-filter-and-sort.test.tsx");
+    expect(readmeSource).toContain("evidence-chat-response-style.test.tsx");
+    expect(readmeSource).toContain("dossier-audit-claim-filter.test.tsx");
+    expect(readmeSource).toContain("agent-gallery-starter-templates.test.tsx");
+    expect(readmeSource).toContain("ticker-compare-differences-filter.test.tsx");
+    expect(readmeSource).toContain("session-pulse-ritual-preview.test.tsx");
+    expect(readmeSource).toContain("keyboard-shortcuts-match-count-and-copy.test.tsx");
+    expect(readmeSource).toContain("floating-chat-quick-filter-and-copy.test.tsx");
+    expect(readmeSource).toContain("desk-jump-bar-copy-link-and-note.test.tsx");
+    expect(readmeSource).toContain("planner-custom-risk-input.test.tsx");
+
+    // Zero stale Cycle 165 active metrics remaining in README.md
+    expect(readmeSource).not.toContain("Tests-4%2C160%2B");
+    expect(readmeSource).not.toContain("4,160+ passing automated tests");
+    expect(readmeSource).not.toContain("**3,350+** passing across **139** Vitest files");
+    expect(readmeSource).not.toContain("3,350+ Vitest tests across 139");
+    expect(readmeSource).not.toContain("3,350+ tests across 139");
+    expect(readmeSource).not.toContain("150+ consecutive green push CI cycles");
+    expect(readmeSource).not.toContain("Milestone Cycle 165");
+    expect(readmeSource).not.toContain("Cycles 15–165");
 
     // Strict public repository hygiene (zero local machine filesystem paths)
     const winHomePathRe = new RegExp("[A-Za-z]:\\\\Users\\\\", "i");
