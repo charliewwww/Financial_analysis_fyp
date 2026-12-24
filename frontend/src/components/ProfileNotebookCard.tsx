@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,6 +19,11 @@ import {
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker } from "@/lib/market-context";
+import {
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import { usePortfolioState } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   clearTickerNotes,
@@ -91,7 +97,7 @@ export const NOTEBOOK_TEMPLATE_CHIPS: readonly NotebookTemplateChip[] = [
   { id: "risk", label: "Thesis Risk", prefix: "Key invalidation risk: " },
 ] as const;
 
-type NotebookMarketFilter = "all" | "hk" | "us";
+type NotebookMarketFilter = "all" | "hk" | "us" | "in_book";
 
 function applyNotebookTemplatePrefix(current: string, prefix: string): string {
   const trimmedStart = current.trimStart();
@@ -185,6 +191,8 @@ export function downloadPrivateNotebookMarkdown(
 
 export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const notesMap = useTickerNotes();
+  const portfolio = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   const [addTicker, setAddTicker] = useState("");
@@ -229,31 +237,62 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     [notesMap],
   );
 
-  const effectiveMarketFilter: NotebookMarketFilter =
-    notes.length >= 2 ? marketFilter : "all";
+  const ownedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const holding of portfolio.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const sym = normalizeNoteTicker(holding.ticker);
+      if (sym) {
+        set.add(sym);
+      }
+    }
+    return set;
+  }, [portfolio.holdings]);
+
+  const pinnedTickerSet = useMemo(
+    () => new Set(pinnedTickers),
+    [pinnedTickers],
+  );
 
   const marketCounts = useMemo(() => {
     let hk = 0;
     let us = 0;
+    let inBook = 0;
     for (const entry of notes) {
       if (marketForTicker(entry.ticker) === "hk") {
         hk += 1;
       } else {
         us += 1;
       }
+      if (ownedTickerSet.has(normalizeNoteTicker(entry.ticker))) {
+        inBook += 1;
+      }
     }
-    return { all: notes.length, hk, us };
-  }, [notes]);
+    return { all: notes.length, hk, us, inBook };
+  }, [notes, ownedTickerSet]);
+
+  const ownedNoteCount = marketCounts.inBook;
+
+  const effectiveMarketFilter: NotebookMarketFilter =
+    notes.length < 2
+      ? "all"
+      : marketFilter === "in_book" && ownedNoteCount === 0
+        ? "all"
+        : marketFilter;
 
   const filteredNotes = useMemo(() => {
     const byMarket =
       effectiveMarketFilter === "all"
         ? notes
-        : notes.filter((entry) =>
-            effectiveMarketFilter === "hk"
-              ? marketForTicker(entry.ticker) === "hk"
-              : marketForTicker(entry.ticker) !== "hk",
-          );
+        : effectiveMarketFilter === "in_book"
+          ? notes.filter((entry) =>
+              ownedTickerSet.has(normalizeNoteTicker(entry.ticker)),
+            )
+          : notes.filter((entry) =>
+              effectiveMarketFilter === "hk"
+                ? marketForTicker(entry.ticker) === "hk"
+                : marketForTicker(entry.ticker) !== "hk",
+            );
 
     const rawQuery = searchQuery.trim();
     if (!rawQuery || notes.length < 2) return byMarket;
@@ -274,7 +313,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
       }
       return false;
     });
-  }, [notes, effectiveMarketFilter, searchQuery]);
+  }, [notes, effectiveMarketFilter, ownedTickerSet, searchQuery]);
 
   const normalizedAddPreview = useMemo(
     () => normalizeNoteTicker(addTicker),
@@ -456,6 +495,47 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     setMarketFilter("all");
     playDeskSound("tick");
   }, []);
+
+  const handleTogglePin = useCallback((ticker: string) => {
+    togglePinnedTicker(ticker);
+    playDeskSound("tick");
+  }, []);
+
+  const filterPills = useMemo((): ReadonlyArray<{
+    readonly id: NotebookMarketFilter;
+    readonly label: string;
+    readonly testId: string;
+  }> => {
+    const base: Array<{
+      readonly id: NotebookMarketFilter;
+      readonly label: string;
+      readonly testId: string;
+    }> = [
+      {
+        id: "all",
+        label: `All (${marketCounts.all})`,
+        testId: "notebook-filter-all",
+      },
+      {
+        id: "hk",
+        label: `HKEX (${marketCounts.hk})`,
+        testId: "notebook-filter-hk",
+      },
+      {
+        id: "us",
+        label: `US (${marketCounts.us})`,
+        testId: "notebook-filter-us",
+      },
+    ];
+    if (ownedNoteCount > 0) {
+      base.push({
+        id: "in_book",
+        label: `In Book (${ownedNoteCount})`,
+        testId: "notebook-filter-in-book",
+      });
+    }
+    return base;
+  }, [marketCounts.all, marketCounts.hk, marketCounts.us, ownedNoteCount]);
 
   return (
     <section
@@ -714,25 +794,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               data-testid="notebook-market-filter-group"
               className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
             >
-              {(
-                [
-                  {
-                    id: "all",
-                    label: `All (${marketCounts.all})`,
-                    testId: "notebook-filter-all",
-                  },
-                  {
-                    id: "hk",
-                    label: `HKEX (${marketCounts.hk})`,
-                    testId: "notebook-filter-hk",
-                  },
-                  {
-                    id: "us",
-                    label: `US (${marketCounts.us})`,
-                    testId: "notebook-filter-us",
-                  },
-                ] as const
-              ).map((pill) => {
+              {filterPills.map((pill) => {
                 const isActive = effectiveMarketFilter === pill.id;
                 return (
                   <button
@@ -807,7 +869,11 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
             <span className="min-w-0 break-words">
               {searchQuery.trim()
                 ? <>No notes matching &ldquo;{searchQuery.trim()}&rdquo;.</>
-                : `No ${effectiveMarketFilter === "hk" ? "HKEX" : "US"} notes saved yet.`}
+                : effectiveMarketFilter === "hk"
+                  ? "No HKEX notes saved yet."
+                  : effectiveMarketFilter === "us"
+                    ? "No US notes saved yet."
+                    : "No In Book notes saved yet."}
             </span>
             <button
               type="button"
@@ -826,6 +892,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
             {filteredNotes.map((entry) => {
               const marketTag = resolveMarketTag(entry.ticker);
               const isEditing = editingTicker === entry.ticker;
+              const isInBook = ownedTickerSet.has(
+                normalizeNoteTicker(entry.ticker),
+              );
+              const isPinned = pinnedTickerSet.has(entry.ticker);
               const updatedIso = formatUpdatedIsoDate(entry.updatedAt);
 
               return (
@@ -836,7 +906,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 transition-colors hover:border-[var(--al-gold)]/45 dark:bg-[#0f172a]"
                 >
                   <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
-                    {/* Left metadata: ticker badge + market tag + date */}
+                    {/* Left metadata: ticker badge + market tag + In Book micro-badge + date */}
                     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                       <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] dark:bg-[#161e2e]">
                         {entry.ticker}
@@ -863,6 +933,16 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                         {marketTag}
                       </span>
 
+                      {isInBook ? (
+                        <span
+                          data-testid={`notebook-in-book-${entry.ticker}`}
+                          title="Held in portfolio"
+                          className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        >
+                          In Book
+                        </span>
+                      ) : null}
+
                       <time
                         dateTime={entry.updatedAt || undefined}
                         title={entry.updatedAt || undefined}
@@ -873,9 +953,36 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                       </time>
                     </div>
 
-                    {/* Right sibling controls: Edit, Delete, Desk → (zero nested interactive controls) */}
+                    {/* Right sibling controls: Pin, Edit, Delete, Desk → (zero nested interactive controls) */}
                     {!isEditing ? (
-                      <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
+                      <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`notebook-pin-btn-${entry.ticker}`}
+                          aria-pressed={isPinned}
+                          aria-label={
+                            isPinned
+                              ? `Unpin ${entry.ticker}`
+                              : `Pin ${entry.ticker}`
+                          }
+                          onClick={() => handleTogglePin(entry.ticker)}
+                          className={cn(
+                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            isPinned
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          )}
+                        >
+                          <Star
+                            className={cn(
+                              "size-3 shrink-0",
+                              isPinned && "fill-current",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>{isPinned ? "Pinned" : "Pin"}</span>
+                        </button>
+
                         <button
                           type="button"
                           data-testid={`notebook-edit-btn-${entry.ticker}`}

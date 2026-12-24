@@ -8,6 +8,9 @@ import {
   Calculator,
   Check,
   Copy,
+  Eye,
+  EyeOff,
+  NotebookPen,
   TrendingUp,
 } from "lucide-react";
 
@@ -21,6 +24,11 @@ import {
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  sanitizeTickerNoteText,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
+import { cn } from "@/lib/utils";
 
 export const UNDERWATER_MIN_DRAWDOWN_PCT = -0.1;
 export const DEFAULT_HALVE_BREAKEVEN_FRACTION = 0.5;
@@ -29,6 +37,9 @@ export const TRIM_ONE_THIRD_PAIN_FRACTION = 0.67;
 const FLOAT_EPSILON = 1e-9;
 const SNAP_EPSILON = 1e-7;
 const COPY_FEEDBACK_MS = 2000;
+const SAVE_NOTE_FEEDBACK_MS = 2000;
+const MONEY_MASK = "••••";
+const BRIEF_HIDDEN_MONEY = "[Hidden]";
 
 export interface UnderwaterRecoveryRowInput {
   ticker: string;
@@ -391,6 +402,48 @@ export function computeUnderwaterRecoveryRows(
 }
 
 /**
+ * Builds a concise `<= 200`-character private thesis note capturing drawdown %,
+ * required rally %, active target mode (`Halve rebound` vs `Trim 1/3`), exact
+ * add shares/lots, and new blended average cost (omitting dollar capital totals
+ * when `hideMoney` is active).
+ */
+export function buildUnderwaterRecoveryNoteSummary(
+  row: UnderwaterRecoveryRow,
+  plan: HalveBreakevenPlan | null,
+  targetGainFraction: number = DEFAULT_HALVE_BREAKEVEN_FRACTION,
+  hideMoney: boolean = false,
+): string {
+  const safeFraction =
+    typeof targetGainFraction === "number" &&
+    Number.isFinite(targetGainFraction) &&
+    targetGainFraction > FLOAT_EPSILON &&
+    targetGainFraction < 1 - FLOAT_EPSILON
+      ? targetGainFraction
+      : DEFAULT_HALVE_BREAKEVEN_FRACTION;
+  const isHalveMode =
+    Math.abs(safeFraction - DEFAULT_HALVE_BREAKEVEN_FRACTION) < 0.01;
+  const modeLabel = isHalveMode ? "Halve rebound" : "Trim 1/3";
+  const base = `Recovery: ${row.drawdownPct.toFixed(1)}% (needs +${row.requiredRallyPct.toFixed(1)}%)`;
+
+  if (!plan) {
+    return sanitizeTickerNoteText(
+      `${base} · Spot ${fmtPrice(row.spotPrice, row.currencyPrefix)} vs Avg ${fmtPrice(row.avgCost, row.currencyPrefix)}`,
+    );
+  }
+
+  const lotsSuffix =
+    plan.addBoardLots != null
+      ? ` (${formatBoardLotsLabel(plan.addBoardLots)})`
+      : "";
+  const capitalSegment = hideMoney
+    ? ""
+    : ` · +${fmtGapMoney(plan.extraCapitalRequired, row.currencyPrefix)}`;
+  const rawNote = `${base} · ${modeLabel}: +${plan.addShares.toLocaleString("en-US")} sh${lotsSuffix}${capitalSegment} → avg ${fmtPrice(plan.newBlendedAvgCost, row.currencyPrefix)} (+${plan.newGainNeededPct.toFixed(1)}%)`;
+
+  return sanitizeTickerNoteText(rawNote);
+}
+
+/**
  * Builds a crisp Markdown recovery & average-down reality brief listing every
  * underwater holding, drawdown %, required rebound %, hard-stop status, and exact
  * Halve-Breakeven (or Trim-1/3) average-down math.
@@ -399,6 +452,7 @@ export function buildUnderwaterRecoveryPlanMarkdown(
   items: readonly (UnderwaterRecoveryRow | UnderwaterRecoveryRowInput)[],
   displayCurrency: PortfolioCurrency = "HKD",
   targetGainFraction: number = DEFAULT_HALVE_BREAKEVEN_FRACTION,
+  hideMoney: boolean = false,
 ): string {
   const safeFraction =
     typeof targetGainFraction === "number" &&
@@ -419,6 +473,9 @@ export function buildUnderwaterRecoveryPlanMarkdown(
   if (normalizedRows.length === 0) {
     lines.push(
       `- **Display Currency:** ${displayCurrency}`,
+      ...(hideMoney
+        ? [`- **Privacy Mask:** Enabled (${BRIEF_HIDDEN_MONEY})`]
+        : []),
       "- **Underwater Positions:** 0 — no underwater holdings require recovery math.",
     );
     return lines.join("\n");
@@ -441,6 +498,11 @@ export function buildUnderwaterRecoveryPlanMarkdown(
         ? "Halve Required Rebound (-50%)"
         : "Trim 1/3 Rebound Pain (-33%)"
     }`,
+    ...(hideMoney
+      ? [
+          `- **Privacy Mask:** Enabled (${BRIEF_HIDDEN_MONEY} — dollar break-even gaps & extra capital masked)`,
+        ]
+      : []),
     "- **Loss-Asymmetry Rule:** -10% needs +11.1% · -20% needs +25.0% · -33% needs +50.0%",
     "",
     `| Ticker | Market | Spot / Avg | Drawdown | Rebound Needed | Hard Stop | ${
@@ -477,7 +539,9 @@ export function buildUnderwaterRecoveryPlanMarkdown(
         plan.addBoardLots != null && plan.boardLotSize != null
           ? `+${plan.addShares.toLocaleString("en-US")} sh (${formatBoardLotsLabel(plan.addBoardLots)} · ${plan.boardLotSize}/lot)`
           : `+${plan.addShares.toLocaleString("en-US")} sh`;
-      capitalCell = `+${fmtGapMoney(plan.extraCapitalRequired, row.currencyPrefix)}`;
+      capitalCell = hideMoney
+        ? BRIEF_HIDDEN_MONEY
+        : `+${fmtGapMoney(plan.extraCapitalRequired, row.currencyPrefix)}`;
       newBreakevenCell = `${fmtPrice(plan.newBlendedAvgCost, row.currencyPrefix)} (+${plan.newGainNeededPct.toFixed(1)}%)`;
     }
 
@@ -509,20 +573,30 @@ export function PortfolioRecoveryStrip({
   const levelAlerts = useLevelAlerts();
 
   const [copiedPlan, setCopiedPlan] = useState(false);
+  const [hideMoney, setHideMoney] = useState(false);
+  const [savedNoteTickers, setSavedNoteTickers] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [targetFraction, setTargetFraction] = useState<number>(
     DEFAULT_HALVE_BREAKEVEN_FRACTION,
   );
   const copyTimerRef = useRef<number | null>(null);
+  const saveNoteTimersRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
+    const saveTimers = saveNoteTimersRef.current;
     return () => {
       mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
+      for (const timerId of saveTimers.values()) {
+        window.clearTimeout(timerId);
+      }
+      saveTimers.clear();
     };
   }, []);
 
@@ -595,11 +669,57 @@ export function PortfolioRecoveryStrip({
     setTargetFraction(nextFraction);
   }
 
+  function handleTogglePrivacyMask() {
+    playDeskSound("tick");
+    setHideMoney((prev) => !prev);
+  }
+
+  function handleSaveRecoveryNote(
+    row: UnderwaterRecoveryRow,
+    plan: HalveBreakevenPlan | null,
+  ) {
+    const noteText = buildUnderwaterRecoveryNoteSummary(
+      row,
+      plan,
+      targetFraction,
+      hideMoney,
+    );
+    if (!noteText) return;
+    const saved = saveTickerNote(row.ticker, noteText);
+    if (!saved) return;
+
+    playDeskSound("complete");
+    setSavedNoteTickers((prev) => {
+      if (prev.has(row.ticker)) return prev;
+      const next = new Set(prev);
+      next.add(row.ticker);
+      return next;
+    });
+
+    const existingTimer = saveNoteTimersRef.current.get(row.ticker);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const timerId = window.setTimeout(() => {
+      saveNoteTimersRef.current.delete(row.ticker);
+      if (mountedRef.current) {
+        setSavedNoteTickers((prev) => {
+          if (!prev.has(row.ticker)) return prev;
+          const next = new Set(prev);
+          next.delete(row.ticker);
+          return next;
+        });
+      }
+    }, SAVE_NOTE_FEEDBACK_MS);
+    saveNoteTimersRef.current.set(row.ticker, timerId);
+  }
+
   async function handleCopyRecoveryPlan() {
     const markdown = buildUnderwaterRecoveryPlanMarkdown(
       underwaterRows,
       resolvedDisplayCurrency,
       targetFraction,
+      hideMoney,
     );
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
@@ -667,6 +787,37 @@ export function PortfolioRecoveryStrip({
           >
             {underwaterRows.length} underwater
           </span>
+
+          <button
+            type="button"
+            data-testid="recovery-privacy-toggle-btn"
+            data-active={hideMoney ? "true" : "false"}
+            aria-pressed={hideMoney}
+            onClick={handleTogglePrivacyMask}
+            title={
+              hideMoney
+                ? "Show dollar break-even gaps and extra capital in recovery rows and exported plan"
+                : "Hide dollar break-even gaps and extra capital in recovery rows and exported plan"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"
@@ -780,6 +931,7 @@ export function PortfolioRecoveryStrip({
             halvePlan?.addBoardLots != null
               ? formatBoardLotsLabel(halvePlan.addBoardLots)
               : null;
+          const isNoteSaved = savedNoteTickers.has(row.ticker);
 
           return (
             <div
@@ -851,8 +1003,9 @@ export function PortfolioRecoveryStrip({
                     className="font-semibold"
                     style={{ color: "var(--al-red-fg)" }}
                   >
-                    {fmtGapMoney(row.gapToBreakevenLocal, row.currencyPrefix)}{" "}
-                    to break even
+                    {hideMoney
+                      ? `${MONEY_MASK} to break even`
+                      : `${fmtGapMoney(row.gapToBreakevenLocal, row.currencyPrefix)} to break even`}
                   </span>
                 </div>
 
@@ -888,10 +1041,12 @@ export function PortfolioRecoveryStrip({
                       </span>{" "}
                       +{halvePlan.addShares.toLocaleString("en-US")} sh
                       {lotsLabel ? ` (${lotsLabel})` : ""} · +
-                      {fmtGapMoney(
-                        halvePlan.extraCapitalRequired,
-                        row.currencyPrefix,
-                      )}{" "}
+                      {hideMoney
+                        ? MONEY_MASK
+                        : fmtGapMoney(
+                            halvePlan.extraCapitalRequired,
+                            row.currencyPrefix,
+                          )}{" "}
                       → avg{" "}
                       <strong
                         className={
@@ -926,7 +1081,7 @@ export function PortfolioRecoveryStrip({
                 )}
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
                   data-testid={`recovery-plan-${row.ticker}`}
@@ -948,6 +1103,45 @@ export function PortfolioRecoveryStrip({
                 >
                   <Calculator className="size-3 shrink-0" aria-hidden="true" />
                   <span>Avg-Down Sim</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid={`recovery-save-note-${row.ticker}`}
+                  data-saved={isNoteSaved ? "true" : "false"}
+                  onClick={() => handleSaveRecoveryNote(row, halvePlan)}
+                  title={
+                    isNoteSaved
+                      ? `Saved ${row.ticker} recovery math to private ticker note`
+                      : `Save ${row.ticker} recovery math to private ticker note`
+                  }
+                  aria-label={
+                    isNoteSaved
+                      ? `Saved ${row.ticker} recovery math to private note`
+                      : `Save ${row.ticker} recovery math to private note`
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isNoteSaved
+                      ? "border-emerald-600/40 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
+                  )}
+                >
+                  {isNoteSaved ? (
+                    <>
+                      <Check className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <NotebookPen
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Save to Note</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>

@@ -20,9 +20,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildUnderwaterRecoveryNoteSummary,
   buildUnderwaterRecoveryPlanMarkdown,
   computeHalveBreakevenPlan,
   computeUnderwaterRecoveryRows,
+  DEFAULT_HALVE_BREAKEVEN_FRACTION,
   PortfolioRecoveryStrip,
   TRIM_ONE_THIRD_PAIN_FRACTION,
   type UnderwaterRecoveryRowInput,
@@ -40,6 +42,11 @@ import {
 } from "@/lib/portfolio-store";
 import { resetPersonalRiskProfile } from "@/lib/risk-profile-store";
 import * as tearSheet from "@/lib/tear-sheet";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   clearTradeJournal,
@@ -110,6 +117,7 @@ beforeEach(() => {
   clearPortfolioCatalystCache();
   resetPersonalRiskProfile();
   clearTradeJournal();
+  clearTickerNotes();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
     items: [
@@ -230,6 +238,7 @@ afterEach(() => {
   clearPortfolioCatalystCache();
   resetPersonalRiskProfile();
   clearTradeJournal();
+  clearTickerNotes();
 });
 
 // ── 1. Pure Loss-Asymmetry Math (`computeUnderwaterRecoveryRows`) ────────────
@@ -1397,5 +1406,566 @@ describe("Cycle 102C: PortfolioRecoveryStrip Halve-Breakeven UI, Copy Plan & Zer
     expect(
       screen.getByTestId("recovery-avgdown-math-0700.HK").className,
     ).toContain("max-w-full");
+  });
+});
+
+// ── 5. Cycle 120A: Hide $ Privacy Mask & Per-Row Save to Note ───────────────
+
+describe("Cycle 120A: Hide $ Privacy Mask & Per-Row Save to Note", () => {
+  it("toggles Hide $ privacy mask with brushed-gold active state and tick sound, masking dollar gaps and extra capital with bullets while preserving %, prices, and share/lot counts", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320, // -20.0%, needs +25.0%, gap HK$16,000, halve add +200 sh (2 lots) +HK$64,000 -> avg HK$360.00
+            currency: "HKD",
+          },
+          {
+            ticker: "NVDA",
+            shares: 20,
+            avgCost: 150,
+            spotPrice: 120, // -20.0%, needs +25.0%, gap $600, halve add +20 sh +$2,400 -> avg $135.00
+            currency: "USD",
+            stopPrice: 112,
+          },
+        ]}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("recovery-privacy-toggle-btn");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-active", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+    expect(privacyBtn.className).toContain("border-[var(--al-outline)]");
+    expect(privacyBtn.className).toContain("bg-slate-50");
+    expect(privacyBtn.className).toContain("dark:bg-[#1e293b]");
+
+    // Initially visible dollar totals
+    expect(screen.getByTestId("recovery-gap-0700.HK")).toHaveTextContent(
+      "HK$16,000 to break even",
+    );
+    expect(screen.getByTestId("recovery-gap-NVDA")).toHaveTextContent(
+      "$600 to break even",
+    );
+    expect(
+      screen.getByTestId("recovery-avgdown-math-0700.HK"),
+    ).toHaveTextContent("+HK$64,000");
+    expect(screen.getByTestId("recovery-avgdown-math-NVDA")).toHaveTextContent(
+      "+$2,400",
+    );
+
+    // Enable privacy mask -> fires tick, applies brushed-gold active styling, masks only dollar totals
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveAttribute("data-active", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Dollar gaps masked cleanly
+    expect(screen.getByTestId("recovery-gap-0700.HK")).toHaveTextContent(
+      "•••• to break even",
+    );
+    expect(screen.getByTestId("recovery-gap-0700.HK").textContent).not.toContain(
+      "HK$16,000",
+    );
+    expect(screen.getByTestId("recovery-gap-NVDA")).toHaveTextContent(
+      "•••• to break even",
+    );
+    expect(screen.getByTestId("recovery-gap-NVDA").textContent).not.toContain(
+      "$600",
+    );
+
+    // Extra capital masked cleanly while shares/lots, blended avg price, and rebound % stay visible
+    const tencentMath = screen.getByTestId("recovery-avgdown-math-0700.HK");
+    expect(tencentMath).toHaveTextContent(
+      "Halve rebound (+12.5%): +200 sh (2 lots) · +•••• → avg HK$360.00",
+    );
+    expect(tencentMath.textContent).not.toContain("HK$64,000");
+
+    const nvdaMath = screen.getByTestId("recovery-avgdown-math-NVDA");
+    expect(nvdaMath).toHaveTextContent(
+      "Halve rebound (+12.5%): +20 sh · +•••• → avg $135.00",
+    );
+    expect(nvdaMath.textContent).not.toContain("$2,400");
+
+    // Drawdown %, required rally %, and Spot vs Avg prices remain fully visible
+    expect(screen.getByTestId("recovery-drawdown-0700.HK")).toHaveTextContent(
+      "-20.0%",
+    );
+    expect(screen.getByTestId("recovery-needed-0700.HK")).toHaveTextContent(
+      "Needs +25.0%",
+    );
+    expect(screen.getByTestId("recovery-row-0700.HK")).toHaveTextContent(
+      "Spot HK$320.00 vs Avg HK$400.00",
+    );
+    expect(screen.getByTestId("recovery-row-NVDA")).toHaveTextContent(
+      "Spot $120.00 vs Avg $150.00",
+    );
+
+    // Toggle back off -> plays tick & restores raw dollar figures
+    soundSpy.mockClear();
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(screen.getByTestId("recovery-gap-0700.HK")).toHaveTextContent(
+      "HK$16,000 to break even",
+    );
+    expect(
+      screen.getByTestId("recovery-avgdown-math-NVDA"),
+    ).toHaveTextContent("+$2,400");
+  });
+
+  it("extends buildUnderwaterRecoveryPlanMarkdown with backward-compatible 4th param hideMoney=true replacing dollar totals with [Hidden] and zero dollar leaks", () => {
+    const sampleRows: UnderwaterRecoveryRowInput[] = [
+      {
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 400,
+        spotPrice: 320,
+        currency: "HKD",
+        hasHardStop: false,
+      },
+      {
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 100,
+        spotPrice: 88,
+        currency: "USD",
+        stopPrice: 82,
+        hasHardStop: true,
+      },
+    ];
+
+    const maskedHalve = buildUnderwaterRecoveryPlanMarkdown(
+      sampleRows,
+      "HKD",
+      DEFAULT_HALVE_BREAKEVEN_FRACTION,
+      true,
+    );
+
+    expect(maskedHalve).toContain("**Privacy Mask:** Enabled ([Hidden]");
+    expect(maskedHalve).toContain(
+      "| 0700.HK | HKEX | HK$320.00 / HK$400.00 | -20.0% | +25.0% | Unstopped (Caution) | +200 sh (2 lots · 100/lot) | [Hidden] | HK$360.00 (+12.5%) |",
+    );
+    expect(maskedHalve).toContain(
+      "| NVDA | US | $88.00 / $100.00 | -12.0% | +13.6% | Armed ($82.00) | +20 sh | [Hidden] | $94.00 (+6.8%) |",
+    );
+    // Zero raw dollar capital totals or dollar break-even gaps leaked
+    expect(maskedHalve).not.toContain("64,000");
+    expect(maskedHalve).not.toContain("16,000");
+    expect(maskedHalve).not.toContain("1,760");
+    expect(maskedHalve).not.toContain("$240");
+
+    // Trim 1/3 mode with hideMoney=true also masks capital with [Hidden]
+    const maskedTrimThird = buildUnderwaterRecoveryPlanMarkdown(
+      sampleRows,
+      "USD",
+      TRIM_ONE_THIRD_PAIN_FRACTION,
+      true,
+    );
+    expect(maskedTrimThird).toContain("Trim-1/3 Add");
+    expect(maskedTrimThird).toContain("| [Hidden] |");
+    expect(maskedTrimThird).not.toContain("32,000");
+
+    // Empty rows fallback with hideMoney=true stays clean
+    const maskedEmpty = buildUnderwaterRecoveryPlanMarkdown(
+      [],
+      "USD",
+      DEFAULT_HALVE_BREAKEVEN_FRACTION,
+      true,
+    );
+    expect(maskedEmpty).toContain("**Privacy Mask:** Enabled ([Hidden])");
+
+    // Backward-compatible 3-arg call keeps dollar capital intact
+    const unmasked = buildUnderwaterRecoveryPlanMarkdown(
+      sampleRows,
+      "HKD",
+      DEFAULT_HALVE_BREAKEVEN_FRACTION,
+    );
+    expect(unmasked).toContain("+HK$64,000");
+    expect(unmasked).toContain("+$1,760");
+    expect(unmasked).not.toContain("[Hidden]");
+  });
+
+  it("wires active Hide $ privacy state into Copy Recovery Plan clipboard Markdown export", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    render(
+      <PortfolioRecoveryStrip
+        displayCurrency="HKD"
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320,
+            currency: "HKD",
+          },
+          {
+            ticker: "NVDA",
+            shares: 20,
+            avgCost: 150,
+            spotPrice: 120,
+            currency: "USD",
+            stopPrice: 112,
+          },
+        ]}
+      />,
+    );
+
+    // Enable Hide $ and switch to Trim 1/3 Pain before copying
+    fireEvent.click(screen.getByTestId("recovery-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("recovery-target-trim-third"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("recovery-copy-plan-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const maskedMd = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(maskedMd).toContain("Trim-1/3 Add");
+    expect(maskedMd).toContain("[Hidden]");
+    expect(maskedMd).toContain("+100 sh (1 lot · 100/lot)");
+    expect(maskedMd).toContain("+10 sh");
+    expect(maskedMd).not.toContain("32,000");
+    expect(maskedMd).not.toContain("16,000");
+    expect(maskedMd).not.toContain("1,200");
+    expect(maskedMd).not.toContain("$600");
+
+    // Disable Hide $ and copy again -> raw extra capital returns cleanly
+    fireEvent.click(screen.getByTestId("recovery-privacy-toggle-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("recovery-copy-plan-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(2);
+    const unmaskedMd = copySpy.mock.calls[1]?.[0] ?? "";
+    expect(unmaskedMd).toContain("+HK$32,000");
+    expect(unmaskedMd).toContain("+$1,200");
+    expect(unmaskedMd).not.toContain("[Hidden]");
+  });
+
+  it("persists concise <=200-char recovery math to ticker-notes-store for both US and HKEX lot-snapped holdings in Halve mode and plays complete sound", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320,
+            currency: "HKD",
+          },
+          {
+            ticker: "NVDA",
+            shares: 20,
+            avgCost: 150,
+            spotPrice: 120,
+            currency: "USD",
+            stopPrice: 112,
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("recovery-save-note-0700.HK"));
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const hkNote = getTickerNote("0700.HK");
+    expect(hkNote).not.toBeNull();
+    expect(hkNote!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hkNote!.note).toContain("-20.0%");
+    expect(hkNote!.note).toContain("+25.0%");
+    expect(hkNote!.note).toContain("Halve rebound");
+    expect(hkNote!.note).toContain("+200 sh (2 lots)");
+    expect(hkNote!.note).toContain("+HK$64,000");
+    expect(hkNote!.note).toContain("HK$360.00");
+
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("recovery-save-note-NVDA"));
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const usNote = getTickerNote("NVDA");
+    expect(usNote).not.toBeNull();
+    expect(usNote!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(usNote!.note).toContain("-20.0%");
+    expect(usNote!.note).toContain("+25.0%");
+    expect(usNote!.note).toContain("Halve rebound");
+    expect(usNote!.note).toContain("+20 sh");
+    expect(usNote!.note).toContain("+$2,400");
+    expect(usNote!.note).toContain("$135.00");
+  });
+
+  it("saves Trim 1/3 recovery math and omits dollar capital totals in saved ticker notes when Hide $ is active", () => {
+    render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320, // Trim 1/3: +100 sh (1 lot), +HK$32,000 -> avg HK$373.33
+            currency: "HKD",
+          },
+          {
+            ticker: "AAPL",
+            shares: 100,
+            avgCost: 100,
+            spotPrice: 80, // Trim 1/3: +50 sh, +$4,000 -> avg $93.33
+            currency: "USD",
+          },
+        ]}
+      />,
+    );
+
+    // Switch to Trim 1/3 Pain without Hide $ -> saves Trim 1/3 note including +$4,000
+    fireEvent.click(screen.getByTestId("recovery-target-trim-third"));
+    fireEvent.click(screen.getByTestId("recovery-save-note-AAPL"));
+
+    const aaplUnmasked = getTickerNote("AAPL");
+    expect(aaplUnmasked).not.toBeNull();
+    expect(aaplUnmasked!.note.length).toBeLessThanOrEqual(
+      TICKER_NOTE_MAX_LENGTH,
+    );
+    expect(aaplUnmasked!.note).toContain("-20.0%");
+    expect(aaplUnmasked!.note).toContain("+25.0%");
+    expect(aaplUnmasked!.note).toContain("Trim 1/3");
+    expect(aaplUnmasked!.note).toContain("+50 sh");
+    expect(aaplUnmasked!.note).toContain("+$4,000");
+    expect(aaplUnmasked!.note).toContain("$93.33");
+
+    // Enable Hide $ -> saving notes now omits dollar capital totals completely
+    fireEvent.click(screen.getByTestId("recovery-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("recovery-save-note-0700.HK"));
+    fireEvent.click(screen.getByTestId("recovery-save-note-AAPL"));
+
+    const hkHidden = getTickerNote("0700.HK");
+    expect(hkHidden).not.toBeNull();
+    expect(hkHidden!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hkHidden!.note).toContain("-20.0%");
+    expect(hkHidden!.note).toContain("+25.0%");
+    expect(hkHidden!.note).toContain("Trim 1/3");
+    expect(hkHidden!.note).toContain("+100 sh (1 lot)");
+    expect(hkHidden!.note).toContain("HK$373.33");
+    expect(hkHidden!.note).not.toContain("32,000");
+    expect(hkHidden!.note).not.toContain("16,000");
+
+    const aaplHidden = getTickerNote("AAPL");
+    expect(aaplHidden).not.toBeNull();
+    expect(aaplHidden!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(aaplHidden!.note).toContain("Trim 1/3");
+    expect(aaplHidden!.note).toContain("+50 sh");
+    expect(aaplHidden!.note).toContain("$93.33");
+    expect(aaplHidden!.note).not.toContain("4,000");
+    expect(aaplHidden!.note).not.toContain("2,000");
+  });
+
+  it("flips ONLY the clicked row's Save to Note button to solid emerald single-check Saved (zero literal checkmark) and resets independently after 2000ms", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <PortfolioRecoveryStrip
+          rows={[
+            {
+              ticker: "0700.HK",
+              shares: 200,
+              avgCost: 400,
+              spotPrice: 320,
+              currency: "HKD",
+            },
+            {
+              ticker: "NVDA",
+              shares: 20,
+              avgCost: 150,
+              spotPrice: 120,
+              currency: "USD",
+              stopPrice: 112,
+            },
+          ]}
+        />,
+      );
+
+      const hkBtn = screen.getByTestId("recovery-save-note-0700.HK");
+      const nvdaBtn = screen.getByTestId("recovery-save-note-NVDA");
+
+      expect(hkBtn).toHaveTextContent("Save to Note");
+      expect(hkBtn).toHaveAttribute("data-saved", "false");
+      expect(nvdaBtn).toHaveTextContent("Save to Note");
+      expect(nvdaBtn).toHaveAttribute("data-saved", "false");
+
+      // Click 0700.HK at t=0 -> ONLY 0700.HK flips to solid emerald Saved with single <Check /> icon
+      fireEvent.click(hkBtn);
+      expect(hkBtn).toHaveAttribute("data-saved", "true");
+      expect(hkBtn).toHaveTextContent("Saved");
+      expect(hkBtn.textContent).not.toContain("✓");
+      expect(hkBtn.querySelector("svg")).not.toBeNull();
+      expect(hkBtn.className).toContain("bg-emerald-50");
+      expect(hkBtn.className).toContain("text-emerald-800");
+      expect(hkBtn.className).toContain("dark:bg-emerald-950");
+      expect(hkBtn.className).toContain("dark:text-emerald-300");
+
+      // Sibling NVDA button stays completely untouched
+      expect(nvdaBtn).toHaveAttribute("data-saved", "false");
+      expect(nvdaBtn).toHaveTextContent("Save to Note");
+
+      // At t=1000ms, click NVDA so both rows have overlapping independent timers
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      fireEvent.click(nvdaBtn);
+      expect(hkBtn).toHaveTextContent("Saved");
+      expect(nvdaBtn).toHaveTextContent("Saved");
+      expect(nvdaBtn.textContent).not.toContain("✓");
+
+      // At t=1950ms, 0700.HK is still Saved; at t=2050ms, 0700.HK resets while NVDA stays Saved
+      act(() => {
+        vi.advanceTimersByTime(950);
+      });
+      expect(hkBtn).toHaveTextContent("Saved");
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(hkBtn).toHaveTextContent("Save to Note");
+      expect(hkBtn).toHaveAttribute("data-saved", "false");
+      expect(nvdaBtn).toHaveTextContent("Saved");
+      expect(nvdaBtn).toHaveAttribute("data-saved", "true");
+
+      // At t=3050ms, NVDA resets cleanly too
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(nvdaBtn).toHaveTextContent("Save to Note");
+      expect(nvdaBtn).toHaveAttribute("data-saved", "false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears all pending per-ticker Save to Note timers cleanly on unmount without post-unmount state updates", () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      const { unmount } = render(
+        <PortfolioRecoveryStrip
+          rows={[
+            {
+              ticker: "0700.HK",
+              shares: 200,
+              avgCost: 400,
+              spotPrice: 320,
+              currency: "HKD",
+            },
+            {
+              ticker: "NVDA",
+              shares: 20,
+              avgCost: 150,
+              spotPrice: 120,
+              currency: "USD",
+            },
+          ]}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("recovery-save-note-0700.HK"));
+      fireEvent.click(screen.getByTestId("recovery-save-note-NVDA"));
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      // Both per-ticker Map timers must be cleared on unmount
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces zero .al-glass / backdrop-blur, print:hidden on privacy & save-note buttons, mobile-safe wrap guards, and <=200-char fallback note formatting", () => {
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/PortfolioRecoveryStrip.tsx",
+    );
+    const source = fs.readFileSync(sourcePath, "utf8");
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toContain("backdrop-blur");
+    expect(source).not.toContain("✓");
+
+    const { container } = render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 400,
+            spotPrice: 320,
+            currency: "HKD",
+          },
+        ]}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("recovery-privacy-toggle-btn");
+    const saveNoteBtn = screen.getByTestId("recovery-save-note-0700.HK");
+
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+    expect(saveNoteBtn.className).toContain("al-print-hide");
+    expect(saveNoteBtn.className).toContain("print:hidden");
+    expect(saveNoteBtn.parentElement?.className).toContain("min-w-0");
+    expect(saveNoteBtn.parentElement?.className).toContain("max-w-full");
+    expect(saveNoteBtn.parentElement?.className).toContain("flex-wrap");
+    expect(saveNoteBtn.parentElement?.className).toContain("print:hidden");
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Pure note helper handles null plan cleanly within 200-char ceiling
+    const fallbackNote = buildUnderwaterRecoveryNoteSummary(
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        currencyPrefix: "$",
+        shares: 0,
+        avgCost: 150,
+        spotPrice: 120,
+        drawdownPct: -20,
+        requiredRallyPct: 25,
+        gapToBreakevenLocal: 0,
+        stopPrice: null,
+        hasHardStop: false,
+        boardLotSize: null,
+      },
+      null,
+      DEFAULT_HALVE_BREAKEVEN_FRACTION,
+      true,
+    );
+    expect(fallbackNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(fallbackNote).toContain("-20.0%");
+    expect(fallbackNote).toContain("+25.0%");
   });
 });
