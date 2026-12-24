@@ -1,6 +1,10 @@
 "use client";
 
-import type { AccuracyStats } from "@/types/api";
+import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy } from "lucide-react";
+
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import {
   Card,
   CardContent,
@@ -15,54 +19,390 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
+import type { AccuracyStats } from "@/types/api";
+
+export type AccuracyCalibrationGrade = "A" | "B" | "C" | "D" | "Pending";
+export type AccuracyCalibrationTone =
+  | "strong"
+  | "good"
+  | "mixed"
+  | "weak"
+  | "pending";
+
+export interface AccuracyCalibrationResult {
+  grade: AccuracyCalibrationGrade;
+  label: string;
+  tone: AccuracyCalibrationTone;
+}
 
 interface AccuracyStatsDisplayProps {
   stats: AccuracyStats;
+}
+
+type SignalBarTone = "emerald" | "gold" | "rose" | "neutral";
+
+function formatWholeCount(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  return Math.round(value).toLocaleString("en-US");
+}
+
+function formatOneDecimalPct(value: number): string {
+  return `${value.toFixed(1)}%`;
+}
+
+function formatTwoDecimalPct(value: number): string {
+  return `${value.toFixed(2)}%`;
+}
+
+function formatNullablePct(
+  value: number | null | undefined,
+  decimals: number,
+): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return `${value.toFixed(decimals)}%`;
+}
+
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+/**
+ * Classifies institutional prediction calibration grade from directional
+ * accuracy percentage and number of checked outcomes.
+ */
+export function computeAccuracyCalibrationGrade(
+  directionAccuracyPct: number | null | undefined,
+  checked: number,
+): AccuracyCalibrationResult {
+  if (
+    typeof checked !== "number" ||
+    !Number.isFinite(checked) ||
+    checked <= 0 ||
+    directionAccuracyPct == null ||
+    !Number.isFinite(directionAccuracyPct)
+  ) {
+    return {
+      grade: "Pending",
+      label: "Awaiting Outcomes",
+      tone: "pending",
+    };
+  }
+
+  if (directionAccuracyPct >= 75) {
+    return {
+      grade: "A",
+      label: "Institutional Edge",
+      tone: "strong",
+    };
+  }
+  if (directionAccuracyPct >= 60) {
+    return {
+      grade: "B",
+      label: "Constructive Edge",
+      tone: "good",
+    };
+  }
+  if (directionAccuracyPct >= 50) {
+    return {
+      grade: "C",
+      label: "Balanced Calibration",
+      tone: "mixed",
+    };
+  }
+  return {
+    grade: "D",
+    label: "Below Baseline",
+    tone: "weak",
+  };
+}
+
+/**
+ * Builds a clean institutional Markdown accuracy summary with calibration grade,
+ * overall KPI table, and optional per-signal-type accuracy breakdown table.
+ */
+export function buildAccuracyStatsMarkdown(stats: AccuracyStats): string {
+  const calibration = computeAccuracyCalibrationGrade(
+    stats.direction_accuracy_pct,
+    stats.checked,
+  );
+  const accuracyDisplay = formatNullablePct(stats.direction_accuracy_pct, 1);
+  const errorDisplay = formatNullablePct(stats.avg_absolute_error_pct, 2);
+
+  const lines: string[] = [
+    "# MarketPulse Prediction Accuracy Summary",
+    "",
+    `- **Calibration Grade:** Grade ${calibration.grade} · ${calibration.label}`,
+    "",
+    "| Metric | Value | Detail |",
+    "| --- | --- | --- |",
+    `| Total Predictions | ${stats.total} | ${stats.checked} checked · ${stats.unchecked} unchecked |`,
+    `| Direction Accuracy | ${accuracyDisplay} | ${stats.direction_correct}/${stats.checked} checked (${stats.direction_incorrect} incorrect) |`,
+    `| Avg Absolute Error | ${errorDisplay} | Mean 1W magnitude deviation |`,
+    `| Unchecked | ${stats.unchecked} | Awaiting price data |`,
+  ];
+
+  const byType = Object.entries(stats.by_signal_type ?? {});
+  if (byType.length > 0) {
+    lines.push(
+      "",
+      "## Accuracy by Signal Type",
+      "",
+      "| Signal Type | Total | Correct | Accuracy |",
+      "| --- | --- | --- | --- |",
+    );
+    for (const [type, breakdown] of byType) {
+      const label = escapeMarkdownCell(type);
+      const pct = formatNullablePct(breakdown.accuracy_pct, 1);
+      lines.push(
+        `| ${label} | ${breakdown.total} | ${breakdown.correct} | ${pct} |`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function gradePillClasses(tone: AccuracyCalibrationTone): string {
+  switch (tone) {
+    case "strong":
+      return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700/70 dark:bg-[#0f2922] dark:text-emerald-300";
+    case "good":
+      return "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+    case "mixed":
+      return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700/70 dark:bg-[#2a1f0b] dark:text-amber-300";
+    case "weak":
+      return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800/80 dark:bg-[#2a1218] dark:text-rose-300";
+    case "pending":
+    default:
+      return "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300";
+  }
+}
+
+function resolveSignalBarMeta(accuracyPct: number | null | undefined): {
+  pct: number;
+  tone: SignalBarTone;
+  fillClass: string;
+} {
+  if (typeof accuracyPct !== "number" || !Number.isFinite(accuracyPct)) {
+    return {
+      pct: 0,
+      tone: "neutral",
+      fillClass: "bg-slate-300 dark:bg-slate-600",
+    };
+  }
+  const clamped = Number(Math.max(0, Math.min(100, accuracyPct)).toFixed(1));
+  if (accuracyPct >= 65) {
+    return {
+      pct: clamped,
+      tone: "emerald",
+      fillClass: "bg-emerald-600 dark:bg-emerald-500",
+    };
+  }
+  if (accuracyPct >= 50) {
+    return {
+      pct: clamped,
+      tone: "gold",
+      fillClass: "bg-[var(--al-gold)]",
+    };
+  }
+  return {
+    pct: clamped,
+    tone: "rose",
+    fillClass: "bg-rose-600 dark:bg-rose-500",
+  };
 }
 
 function StatBlock({
   label,
   value,
   sub,
+  testId,
 }: {
   label: string;
-  value: string | number;
+  value: ReactNode;
   sub?: string;
+  testId: string;
 }) {
+  const magneticProps = useMagneticPointerProps<HTMLDivElement>();
+
   return (
-    <div className="flex flex-col gap-0.5">
-      <span className="text-2xl font-bold tabular-nums">{value}</span>
-      <span className="text-xs text-muted-foreground">{label}</span>
+    <div
+      data-testid={testId}
+      {...magneticProps}
+      className="al-magnetic-card min-w-0 flex flex-col gap-0.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#0f172a]"
+    >
+      <div className="text-2xl font-bold tabular-nums text-foreground">
+        {value}
+      </div>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
       {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
     </div>
   );
 }
 
 export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
-  const byType = Object.entries(stats.by_signal_type);
+  const [copiedStats, setCopiedStats] = useState(false);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const calibration = computeAccuracyCalibrationGrade(
+    stats.direction_accuracy_pct,
+    stats.checked,
+  );
+  const byType = Object.entries(stats.by_signal_type ?? {});
+
+  async function handleCopyStats() {
+    const markdown = buildAccuracyStatsMarkdown(stats);
+    if (!markdown) return;
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedStats(true);
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      copyResetTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedStats(false);
+      }
+    }, 2000);
+  }
 
   return (
-    <div className="space-y-6">
+    <div
+      data-testid="accuracy-stats-display"
+      className="min-w-0 max-w-full space-y-6"
+    >
       {/* Top-level numbers */}
-      <Card>
+      <Card
+        data-testid="accuracy-stats-overall-card"
+        className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 dark:bg-[#161e2e]"
+      >
         <CardHeader>
-          <CardTitle>Overall Accuracy</CardTitle>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <CardTitle>Overall Accuracy</CardTitle>
+              <span
+                data-testid="accuracy-stats-grade-pill"
+                data-grade={calibration.grade}
+                data-tone={calibration.tone}
+                className={cn(
+                  "inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold tracking-tight",
+                  gradePillClasses(calibration.tone),
+                )}
+              >
+                {`Grade ${calibration.grade} · ${calibration.label}`}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="accuracy-stats-copy-btn"
+              data-copied={copiedStats ? "true" : "false"}
+              onClick={() => void handleCopyStats()}
+              aria-label={
+                copiedStats
+                  ? "Copied prediction accuracy summary"
+                  : "Copy prediction accuracy summary as Markdown"
+              }
+              title="Copy Stats (.md)"
+              className={cn(
+                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                copiedStats
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
+              )}
+            >
+              {copiedStats ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden />
+                  <span>Copy Stats</span>
+                </>
+              )}
+            </button>
+          </div>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-2 gap-6 sm:grid-cols-4">
-            <StatBlock label="Total predictions" value={stats.total} />
+          <div className="grid min-w-0 grid-cols-2 gap-3.5 sm:grid-cols-4">
             <StatBlock
+              testId="accuracy-kpi-tile-total"
+              label="Total predictions"
+              value={
+                <AnimatedNumber
+                  value={stats.total}
+                  format={formatWholeCount}
+                  testId="accuracy-kpi-total"
+                />
+              }
+            />
+            <StatBlock
+              testId="accuracy-kpi-tile-direction"
               label="Direction accuracy"
-              value={stats.direction_accuracy_pct != null ? `${stats.direction_accuracy_pct.toFixed(1)}%` : "—"}
+              value={
+                stats.direction_accuracy_pct != null &&
+                Number.isFinite(stats.direction_accuracy_pct) ? (
+                  <AnimatedNumber
+                    value={stats.direction_accuracy_pct}
+                    format={formatOneDecimalPct}
+                    testId="accuracy-kpi-direction"
+                  />
+                ) : (
+                  <span data-testid="accuracy-kpi-direction" className="tabular-nums">
+                    —
+                  </span>
+                )
+              }
               sub={`${stats.direction_correct}/${stats.checked} checked`}
             />
             <StatBlock
+              testId="accuracy-kpi-tile-error"
               label="Avg absolute error"
-              value={stats.avg_absolute_error_pct != null ? `${stats.avg_absolute_error_pct.toFixed(2)}%` : "—"}
+              value={
+                stats.avg_absolute_error_pct != null &&
+                Number.isFinite(stats.avg_absolute_error_pct) ? (
+                  <AnimatedNumber
+                    value={stats.avg_absolute_error_pct}
+                    format={formatTwoDecimalPct}
+                    testId="accuracy-kpi-error"
+                  />
+                ) : (
+                  <span data-testid="accuracy-kpi-error" className="tabular-nums">
+                    —
+                  </span>
+                )
+              }
             />
             <StatBlock
+              testId="accuracy-kpi-tile-unchecked"
               label="Unchecked"
-              value={stats.unchecked}
+              value={
+                <AnimatedNumber
+                  value={stats.unchecked}
+                  format={formatWholeCount}
+                  testId="accuracy-kpi-unchecked"
+                />
+              }
               sub="awaiting price data"
             />
           </div>
@@ -71,11 +411,14 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
 
       {/* Per signal type */}
       {byType.length > 0 && (
-        <Card>
+        <Card
+          data-testid="accuracy-stats-by-type-card"
+          className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 dark:bg-[#161e2e]"
+        >
           <CardHeader>
             <CardTitle>By Signal Type</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="min-w-0 max-w-full">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -86,16 +429,52 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {byType.map(([type, breakdown]) => (
-                  <TableRow key={type}>
-                    <TableCell className="capitalize">{type}</TableCell>
-                    <TableCell className="text-right">{breakdown.total}</TableCell>
-                    <TableCell className="text-right">{breakdown.correct}</TableCell>
-                    <TableCell className="text-right font-medium">
-                      {breakdown.accuracy_pct == null ? "—" : `${breakdown.accuracy_pct.toFixed(1)}%`}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {byType.map(([type, breakdown]) => {
+                  const bar = resolveSignalBarMeta(breakdown.accuracy_pct);
+                  const hasPct =
+                    typeof breakdown.accuracy_pct === "number" &&
+                    Number.isFinite(breakdown.accuracy_pct);
+
+                  return (
+                    <TableRow key={type}>
+                      <TableCell className="capitalize">{type}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {breakdown.total}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {breakdown.correct}
+                      </TableCell>
+                      <TableCell className="text-right font-medium">
+                        <div className="flex items-center justify-end gap-3">
+                          <div
+                            data-testid={`accuracy-type-bar-${type}`}
+                            data-tone={bar.tone}
+                            role="progressbar"
+                            aria-label={`${type} accuracy`}
+                            aria-valuenow={bar.pct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            className="h-2 w-20 shrink-0 overflow-hidden rounded-full bg-slate-200 sm:w-24 dark:bg-slate-800"
+                          >
+                            <div
+                              data-testid={`accuracy-type-bar-fill-${type}`}
+                              className={cn(
+                                "h-full rounded-full transition-all duration-300",
+                                bar.fillClass,
+                              )}
+                              style={{ width: `${bar.pct}%` }}
+                            />
+                          </div>
+                          <span className="w-12 shrink-0 text-right tabular-nums">
+                            {hasPct
+                              ? `${(breakdown.accuracy_pct as number).toFixed(1)}%`
+                              : "—"}
+                          </span>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </CardContent>
