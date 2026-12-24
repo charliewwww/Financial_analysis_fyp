@@ -36,6 +36,20 @@ import { cn } from "@/lib/utils";
 export const SINGLE_SECTOR_CONCENTRATION_PCT = 50;
 export const TECH_CLUSTER_CONCENTRATION_PCT = 65;
 
+export const SECTOR_CAP_PRESETS = [40, 50, 60] as const;
+export type SectorCapPreset = (typeof SECTOR_CAP_PRESETS)[number];
+export type SectorLegendSortMode = "weight" | "count" | "alpha";
+
+const SECTOR_LEGEND_SORT_OPTIONS: ReadonlyArray<{
+  mode: SectorLegendSortMode;
+  label: string;
+  testId: string;
+}> = [
+  { mode: "weight", label: "Weight", testId: "sector-sort-weight" },
+  { mode: "count", label: "Holdings", testId: "sector-sort-count" },
+  { mode: "alpha", label: "A–Z", testId: "sector-sort-alpha" },
+];
+
 export type PortfolioSectorName =
   | "Semiconductors & AI Hardware"
   | "Software & Cloud"
@@ -510,19 +524,62 @@ function resolveRowDisplayValue(
 }
 
 /**
+ * Pure comparator for ordering portfolio sector legend buckets without mutating
+ * the input array. Supports descending display value (`"weight"`), descending
+ * holding count (`"count"`), and alphabetical sector name (`"alpha"`).
+ */
+export function sortPortfolioSectorBuckets(
+  sectors: readonly PortfolioSectorBucket[],
+  sortBy: SectorLegendSortMode = "weight",
+): PortfolioSectorBucket[] {
+  const copy = [...sectors];
+  if (copy.length <= 1) return copy;
+
+  if (sortBy === "count") {
+    return copy.sort((a, b) => {
+      if (b.holdingCount !== a.holdingCount) {
+        return b.holdingCount - a.holdingCount;
+      }
+      if (b.valueDisplay !== a.valueDisplay) {
+        return b.valueDisplay - a.valueDisplay;
+      }
+      return a.sector.localeCompare(b.sector);
+    });
+  }
+
+  if (sortBy === "alpha") {
+    return copy.sort((a, b) => a.sector.localeCompare(b.sector));
+  }
+
+  return copy.sort((a, b) => {
+    if (b.valueDisplay !== a.valueDisplay) {
+      return b.valueDisplay - a.valueDisplay;
+    }
+    return a.sector.localeCompare(b.sector);
+  });
+}
+
+/**
  * Computes invested-equity sector weights in `displayCurrency`, combined
  * Tech / AI & Internet clustering %, and concentration flags:
- * `hasSectorConcentration = topSector.weightPct > 50 || techClusterPct > 65`.
+ * `hasSectorConcentration = topSector.weightPct > effectiveCapPct || techClusterPct > 65`.
  */
 export function computePortfolioSectorBalance(
   rows: readonly PortfolioSectorBalanceRowInput[],
   fxRate: number = DEFAULT_USD_HKD_FX,
   displayCurrency: PortfolioCurrency = "HKD",
+  singleSectorCapPct: number = SINGLE_SECTOR_CONCENTRATION_PCT,
 ): PortfolioSectorBalanceSummary {
   const safeFx =
     typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
       ? fxRate
       : DEFAULT_USD_HKD_FX;
+  const effectiveCapPct =
+    typeof singleSectorCapPct === "number" &&
+    Number.isFinite(singleSectorCapPct) &&
+    singleSectorCapPct > 0
+      ? Math.round(singleSectorCapPct)
+      : SINGLE_SECTOR_CONCENTRATION_PCT;
 
   const valueByTicker = new Map<string, number>();
 
@@ -640,8 +697,7 @@ export function computePortfolioSectorBalance(
 
   const topSector = sectors[0] ?? null;
   const hasSingleSectorConcentration =
-    topSector !== null &&
-    topSector.weightPct > SINGLE_SECTOR_CONCENTRATION_PCT;
+    topSector !== null && topSector.weightPct > effectiveCapPct;
   const hasTechClusterConcentration =
     techClusterPct > TECH_CLUSTER_CONCENTRATION_PCT;
   const hasSectorConcentration =
@@ -750,6 +806,11 @@ export function PortfolioSectorBalanceStrip({
   const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
     null,
   );
+  const [sectorCapPct, setSectorCapPct] = useState<SectorCapPreset>(
+    SINGLE_SECTOR_CONCENTRATION_PCT,
+  );
+  const [legendSortBy, setLegendSortBy] =
+    useState<SectorLegendSortMode>("weight");
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -770,13 +831,19 @@ export function PortfolioSectorBalanceStrip({
   }, []);
 
   const summary = useMemo(
-    () => computePortfolioSectorBalance(rows, fxRate, displayCurrency),
-    [rows, fxRate, displayCurrency],
+    () =>
+      computePortfolioSectorBalance(rows, fxRate, displayCurrency, sectorCapPct),
+    [rows, fxRate, displayCurrency, sectorCapPct],
   );
 
   const diversification = useMemo(
     () => computeSectorDiversificationScore(summary.sectors),
     [summary.sectors],
+  );
+
+  const sortedLegendBuckets = useMemo(
+    () => sortPortfolioSectorBuckets(summary.sectors, legendSortBy),
+    [summary.sectors, legendSortBy],
   );
 
   if (summary.sectors.length === 0) {
@@ -785,10 +852,10 @@ export function PortfolioSectorBalanceStrip({
 
   const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
   const leadTicker = summary.topSector?.tickers[0] ?? null;
-  // Scoped confirmation key so lead ticker, lead sector, or sector count changes auto-reset without useEffect setState.
+  // Scoped confirmation key so lead ticker, lead sector, sector count, or cap changes auto-reset without useEffect setState.
   const noteScopeKey =
     leadTicker !== null
-      ? `${leadTicker}:${summary.topSector?.slug}:${summary.sectorCount}`
+      ? `${leadTicker}:${summary.topSector?.slug}:${summary.sectorCount}:${sectorCapPct}`
       : null;
   const isNoteSaved =
     noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
@@ -824,6 +891,18 @@ export function PortfolioSectorBalanceStrip({
   function handleToggleHideMoney() {
     playDeskSound("tick");
     setHideMoney((prev) => !prev);
+  }
+
+  function handleSelectSectorCap(nextCap: SectorCapPreset) {
+    if (nextCap === sectorCapPct) return;
+    setSectorCapPct(nextCap);
+    playDeskSound("tick");
+  }
+
+  function handleSelectLegendSort(nextSort: SectorLegendSortMode) {
+    if (nextSort === legendSortBy) return;
+    setLegendSortBy(nextSort);
+    playDeskSound("tick");
   }
 
   async function handleCopySectorMix() {
@@ -881,7 +960,7 @@ export function PortfolioSectorBalanceStrip({
       return `Tech & Internet Cluster ${summary.techClusterPct.toFixed(1)}% · High correlated beta`;
     }
     if (summary.topSector) {
-      return `${summary.topSector.sector} ${summary.topSector.weightPct.toFixed(1)}% · Above ${SINGLE_SECTOR_CONCENTRATION_PCT}% sector cap`;
+      return `${summary.topSector.sector} ${summary.topSector.weightPct.toFixed(1)}% · Above ${sectorCapPct}% sector cap`;
     }
     return "High sector concentration detected";
   })();
@@ -919,7 +998,7 @@ export function PortfolioSectorBalanceStrip({
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               Invested equity mapped across US &amp; HKEX sectors — flags &gt;
-              {SINGLE_SECTOR_CONCENTRATION_PCT}% single-sector or &gt;
+              {sectorCapPct}% single-sector or &gt;
               {TECH_CLUSTER_CONCENTRATION_PCT}% combined Tech, AI &amp; Internet
               clustering.
             </p>
@@ -1233,9 +1312,90 @@ export function PortfolioSectorBalanceStrip({
           })}
         </div>
 
+        {/* Interactive Cap Tuner & Legend Sort Control Bar */}
+        <div
+          data-testid="sector-balance-controls"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+        >
+          <div
+            data-testid="sector-cap-tuner"
+            role="group"
+            aria-label="Single-sector concentration cap presets"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            <span
+              className="text-[11px] font-semibold"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Sector Cap:
+            </span>
+            {SECTOR_CAP_PRESETS.map((pct) => {
+              const isActive = sectorCapPct === pct;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  data-testid={`sector-cap-preset-${pct}`}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectSectorCap(pct)}
+                  className={cn(
+                    "inline-flex shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  )}
+                >
+                  {pct}%
+                </button>
+              );
+            })}
+          </div>
+
+          {summary.sectors.length >= 2 && (
+            <div
+              data-testid="sector-sort-group"
+              role="group"
+              aria-label="Sort sector legend"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              <span
+                className="text-[11px] font-semibold"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Sort:
+              </span>
+              {SECTOR_LEGEND_SORT_OPTIONS.map((option) => {
+                const isActive = legendSortBy === option.mode;
+                return (
+                  <button
+                    key={option.mode}
+                    type="button"
+                    data-testid={option.testId}
+                    data-active={isActive ? "true" : "false"}
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectLegendSort(option.mode)}
+                    className={cn(
+                      "inline-flex shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Interactive Sector Legend Pills */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {summary.sectors.map((bucket) => {
+        <div
+          data-testid="sector-balance-legend"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+        >
+          {sortedLegendBuckets.map((bucket) => {
             const isSelected = effectiveSelectedSlug === bucket.slug;
             const isActive = visualHighlightSlug === bucket.slug;
             return (

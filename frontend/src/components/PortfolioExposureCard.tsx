@@ -43,6 +43,20 @@ import { cn } from "@/lib/utils";
 
 export const SINGLE_STOCK_CAP_PCT = 30;
 export const SINGLE_NAME_CAP_PRESETS = [20, 25, 30, 35] as const;
+export const CASH_FLOOR_PRESETS = [10, 15, 20, 25] as const;
+export type CashFloorPreset = (typeof CASH_FLOOR_PRESETS)[number];
+export const DEFAULT_CASH_FLOOR_PCT: CashFloorPreset = 15;
+export type CashBufferHealthStatus = "surplus" | "on_target" | "below_floor";
+
+export interface PortfolioCashBufferSummary {
+  targetCashFloorPct: number;
+  currentCashPct: number;
+  targetCashDisplay: number;
+  deltaCashDisplay: number;
+  deltaPct: number;
+  status: CashBufferHealthStatus;
+}
+
 const MONEY_MASK = "••••";
 
 export type ExposureBucketKey = "hkex" | "us" | "cash";
@@ -130,6 +144,113 @@ function round1(value: number): number {
 function fmtWholeMoney(value: number, prefix: "$" | "HK$"): string {
   if (!Number.isFinite(value)) return `${prefix}0`;
   return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+/**
+ * Pure Dry-Powder Cash Floor evaluator comparing idle cash against a target
+ * cash floor percentage (`10%`, `15%`, `20%`, `25%`; default `15%`).
+ * Classifies `|deltaPct| <= 0.5` as `"on_target"`, `> 0.5` as `"surplus"`,
+ * and `< -0.5` as `"below_floor"`.
+ */
+export function computeCashBufferStatus({
+  totalEquityDisplay,
+  cashValueDisplay,
+  targetCashFloorPct = DEFAULT_CASH_FLOOR_PCT,
+}: {
+  totalEquityDisplay: number;
+  cashValueDisplay: number;
+  targetCashFloorPct?: number;
+}): PortfolioCashBufferSummary {
+  const roundedTarget =
+    typeof targetCashFloorPct === "number" &&
+    Number.isFinite(targetCashFloorPct) &&
+    targetCashFloorPct > 0 &&
+    targetCashFloorPct <= 100
+      ? Math.round(targetCashFloorPct)
+      : DEFAULT_CASH_FLOOR_PCT;
+  const target =
+    roundedTarget > 0 ? roundedTarget : DEFAULT_CASH_FLOOR_PCT;
+
+  const equity =
+    typeof totalEquityDisplay === "number" &&
+    Number.isFinite(totalEquityDisplay) &&
+    totalEquityDisplay >= 0
+      ? totalEquityDisplay
+      : 0;
+  const cash =
+    typeof cashValueDisplay === "number" &&
+    Number.isFinite(cashValueDisplay) &&
+    cashValueDisplay >= 0
+      ? cashValueDisplay
+      : 0;
+
+  if (equity <= 0) {
+    return {
+      targetCashFloorPct: target,
+      currentCashPct: 0,
+      targetCashDisplay: 0,
+      deltaCashDisplay: 0,
+      deltaPct: round1(-target),
+      status: "below_floor",
+    };
+  }
+
+  const currentCashPct = round1((cash / equity) * 100);
+  const targetCashDisplay = round2((equity * target) / 100);
+  const deltaCashDisplay = round2(cash - targetCashDisplay);
+  const deltaPct = round1(currentCashPct - target);
+  const status: CashBufferHealthStatus =
+    Math.abs(deltaPct) <= 0.5
+      ? "on_target"
+      : deltaPct > 0.5
+        ? "surplus"
+        : "below_floor";
+
+  return {
+    targetCashFloorPct: target,
+    currentCashPct,
+    targetCashDisplay,
+    deltaCashDisplay,
+    deltaPct,
+    status,
+  };
+}
+
+function formatCashBufferStatusLabel({
+  cashBuffer,
+  cashValueDisplay,
+  prefix,
+  maskBalances,
+}: {
+  cashBuffer: PortfolioCashBufferSummary;
+  cashValueDisplay: number;
+  prefix: "$" | "HK$";
+  maskBalances: boolean;
+}): string {
+  const safeCashValue =
+    typeof cashValueDisplay === "number" &&
+    Number.isFinite(cashValueDisplay) &&
+    cashValueDisplay >= 0
+      ? cashValueDisplay
+      : 0;
+
+  if (maskBalances) {
+    if (cashBuffer.status === "surplus") {
+      return `Surplus +${Math.abs(cashBuffer.deltaPct).toFixed(1)}% deployable (${cashBuffer.currentCashPct.toFixed(1)}% vs ${cashBuffer.targetCashFloorPct}% floor)`;
+    }
+    if (cashBuffer.status === "on_target") {
+      return `On target (${cashBuffer.currentCashPct.toFixed(1)}% vs ${cashBuffer.targetCashFloorPct}% floor)`;
+    }
+    return `Shortfall -${Math.abs(cashBuffer.deltaPct).toFixed(1)}% below ${cashBuffer.targetCashFloorPct}% floor (${cashBuffer.currentCashPct.toFixed(1)}% cash)`;
+  }
+
+  if (cashBuffer.status === "surplus") {
+    return `Surplus +${fmtWholeMoney(cashBuffer.deltaCashDisplay, prefix)} (+${Math.abs(cashBuffer.deltaPct).toFixed(1)}% above ${cashBuffer.targetCashFloorPct}% floor)`;
+  }
+  if (cashBuffer.status === "on_target") {
+    return `On target (${fmtWholeMoney(safeCashValue, prefix)} · ${cashBuffer.currentCashPct.toFixed(1)}%)`;
+  }
+  return `Shortfall -${fmtWholeMoney(cashBuffer.deltaCashDisplay, prefix)} (-${Math.abs(cashBuffer.deltaPct).toFixed(1)}% below ${cashBuffer.targetCashFloorPct}% floor)`;
 }
 
 /**
@@ -331,6 +452,7 @@ export interface PortfolioExposureBriefParams {
   maskBalances?: boolean;
   singleNameCapPct: number;
   fxRate: number;
+  cashFloorPct?: number;
 }
 
 /**
@@ -345,6 +467,7 @@ export function buildPortfolioExposureBriefMarkdown({
   maskBalances = true,
   singleNameCapPct,
   fxRate,
+  cashFloorPct,
 }: PortfolioExposureBriefParams): string {
   const effectiveCapPct =
     typeof singleNameCapPct === "number" &&
@@ -396,6 +519,22 @@ export function buildPortfolioExposureBriefMarkdown({
       `- HKEX Equity: ${fmtWholeMoney(exposure.hkexValueDisplay, prefix)} (${exposure.hkexPct.toFixed(1)}% · ${hkexCountLabel})`,
       `- US Equity: ${fmtWholeMoney(exposure.usValueDisplay, prefix)} (${exposure.usPct.toFixed(1)}% · ${usCountLabel})`,
       `- Idle Cash: ${fmtWholeMoney(exposure.cashValueDisplay, prefix)} (${exposure.cashPct.toFixed(1)}%)`,
+    );
+  }
+  if (cashFloorPct !== undefined) {
+    const buf = computeCashBufferStatus({
+      totalEquityDisplay: exposure.totalEquityDisplay,
+      cashValueDisplay: exposure.cashValueDisplay,
+      targetCashFloorPct: cashFloorPct,
+    });
+    const statusLabel = formatCashBufferStatusLabel({
+      cashBuffer: buf,
+      cashValueDisplay: exposure.cashValueDisplay,
+      prefix,
+      maskBalances,
+    });
+    lines.push(
+      `- Dry-Powder Cash Floor (${buf.targetCashFloorPct}%): ${statusLabel}`,
     );
   }
 
@@ -545,6 +684,9 @@ export function PortfolioExposureCard({
 
   // Privacy-safe by default: mask exact balances so users never accidentally leak $ amounts.
   const [maskBalances, setMaskBalances] = useState<boolean>(true);
+  const [cashFloorPct, setCashFloorPct] = useState<CashFloorPreset>(
+    DEFAULT_CASH_FLOOR_PCT,
+  );
   const [overCapOnly, setOverCapOnly] = useState<boolean>(false);
   const [hoveredBucket, setHoveredBucket] = useState<ExposureBucketKey | null>(
     null,
@@ -604,9 +746,25 @@ export function PortfolioExposureCard({
     ],
   );
 
+  const cashBuffer = useMemo(
+    () =>
+      computeCashBufferStatus({
+        totalEquityDisplay: exposure.totalEquityDisplay,
+        cashValueDisplay: exposure.cashValueDisplay,
+        targetCashFloorPct: cashFloorPct,
+      }),
+    [exposure.totalEquityDisplay, exposure.cashValueDisplay, cashFloorPct],
+  );
+
   if (rows.length === 0) return null;
 
   const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
+  const cashBufferStatusText = formatCashBufferStatusLabel({
+    cashBuffer,
+    cashValueDisplay: exposure.cashValueDisplay,
+    prefix: displayPrefix,
+    maskBalances,
+  });
   const activeBucket = hoveredBucket ?? pinnedBucket;
   const primaryOverCap = exposure.overCapHoldings[0] ?? null;
   // Purely derived so raising the cap preset cleanly falls back to all holdings with zero setState-in-effect.
@@ -641,6 +799,12 @@ export function PortfolioExposureCard({
 
   function handleSelectSingleNameCap(capPct: number) {
     savePersonalRiskProfile({ maxSingleNameCapPct: capPct });
+    playDeskSound("tick");
+  }
+
+  function handleSelectCashFloor(pct: CashFloorPreset) {
+    if (pct === cashFloorPct) return;
+    setCashFloorPct(pct);
     playDeskSound("tick");
   }
 
@@ -680,6 +844,7 @@ export function PortfolioExposureCard({
       maskBalances,
       singleNameCapPct,
       fxRate,
+      cashFloorPct,
     });
     const ok = await copyTextToClipboard(markdown);
     if (!mountedRef.current || !ok) return;
@@ -1209,6 +1374,79 @@ export function PortfolioExposureCard({
               Cash {exposure.cashPct.toFixed(1)}%
             </span>
           )}
+        </div>
+
+        {/* Interactive Dry-Powder Cash Floor Strip */}
+        <div
+          data-testid="exposure-cash-buffer-strip"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <span
+              className="font-mono text-[10px] font-semibold uppercase tracking-wide"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Dry-Powder Floor:
+            </span>
+            <div
+              role="group"
+              aria-label="Dry-powder cash floor presets"
+              className="inline-flex max-w-full flex-wrap items-center gap-1"
+            >
+              {CASH_FLOOR_PRESETS.map((pct) => {
+                const isActive = cashFloorPct === pct;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    data-testid={`exposure-cash-floor-${pct}`}
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectCashFloor(pct)}
+                    className={cn(
+                      "cursor-pointer select-none rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-slate-100",
+                    )}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            data-testid="exposure-cash-buffer-status"
+            data-status={cashBuffer.status}
+            data-masked={maskBalances ? "true" : "false"}
+            role="status"
+            className={cn(
+              "inline-flex min-w-0 max-w-full items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+              cashBuffer.status === "on_target"
+                ? "border-[var(--al-outline)] bg-slate-100 text-slate-700 dark:bg-[#0f172a] dark:text-slate-200"
+                : undefined,
+            )}
+            style={
+              cashBuffer.status === "surplus"
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : cashBuffer.status === "below_floor"
+                  ? {
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+                    }
+                  : undefined
+            }
+          >
+            {cashBufferStatusText}
+          </div>
         </div>
       </div>
 

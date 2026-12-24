@@ -649,6 +649,73 @@ export function buildHoldingStressBreakdown({
   return breakdown;
 }
 
+export type StressBreakdownSortMode = "worst_impact" | "stop_risk" | "alpha";
+
+export interface FilterAndSortStressBreakdownOptions {
+  atRiskOnly?: boolean;
+  sortBy?: StressBreakdownSortMode;
+}
+
+const STOP_RISK_PRIORITY: Readonly<Record<HoldingStressStopStatus, number>> = {
+  breached: 0,
+  no_stop: 1,
+  safe: 2,
+};
+
+const STRESS_BREAKDOWN_SORT_OPTIONS: readonly {
+  mode: StressBreakdownSortMode;
+  label: string;
+}[] = [
+  { mode: "worst_impact", label: "Worst Hit" },
+  { mode: "stop_risk", label: "Stop Risk" },
+  { mode: "alpha", label: "A–Z" },
+] as const;
+
+/**
+ * Pure, non-mutating filter & 3-lens sort helper for Per-Holding Stress Impact
+ * Breakdown rows. Always returns a fresh array.
+ */
+export function filterAndSortStressBreakdownRows(
+  rows: readonly HoldingStressBreakdownRow[],
+  options: FilterAndSortStressBreakdownOptions = {},
+): HoldingStressBreakdownRow[] {
+  const atRiskOnly = options.atRiskOnly === true;
+  const sortBy: StressBreakdownSortMode = options.sortBy ?? "worst_impact";
+
+  const next = atRiskOnly
+    ? rows.filter(
+        (row) =>
+          row.stopStatus === "breached" || row.stopStatus === "no_stop",
+      )
+    : rows.slice();
+
+  next.sort((a, b) => {
+    if (sortBy === "alpha") {
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    if (sortBy === "stop_risk") {
+      const rankDiff =
+        STOP_RISK_PRIORITY[a.stopStatus] - STOP_RISK_PRIORITY[b.stopStatus];
+      if (rankDiff !== 0) return rankDiff;
+      if (Math.abs(a.deltaDisplay - b.deltaDisplay) > FLOAT_EPSILON) {
+        return a.deltaDisplay - b.deltaDisplay;
+      }
+      return a.ticker.localeCompare(b.ticker);
+    }
+
+    if (Math.abs(a.deltaDisplay - b.deltaDisplay) > FLOAT_EPSILON) {
+      return a.deltaDisplay - b.deltaDisplay;
+    }
+    if (Math.abs(a.shockPct - b.shockPct) > FLOAT_EPSILON) {
+      return a.shockPct - b.shockPct;
+    }
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return next;
+}
+
 export interface PortfolioStressNoteSummaryInput {
   scenarioLabel: string;
   worstHit: HoldingStressBreakdownRow;
@@ -744,6 +811,10 @@ export function PortfolioStressSimulator({
   const [maskBalances, setMaskBalances] = useState<boolean>(true);
   const [savedShareCard, setSavedShareCard] = useState<boolean>(false);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
+  const [breakdownAtRiskOnly, setBreakdownAtRiskOnly] =
+    useState<boolean>(false);
+  const [breakdownSortBy, setBreakdownSortBy] =
+    useState<StressBreakdownSortMode>("worst_impact");
   const [armedUnprotectedCount, setArmedUnprotectedCount] = useState<
     number | null
   >(null);
@@ -836,6 +907,30 @@ export function PortfolioStressSimulator({
       effectiveUsShock,
       effectiveHkShock,
     ],
+  );
+
+  const atRiskCount = useMemo(
+    () =>
+      breakdownRows.reduce(
+        (count, row) =>
+          row.stopStatus === "breached" || row.stopStatus === "no_stop"
+            ? count + 1
+            : count,
+        0,
+      ),
+    [breakdownRows],
+  );
+  const hasMixedRiskStatuses =
+    atRiskCount > 0 && atRiskCount < breakdownRows.length;
+  const effectiveAtRiskOnly = breakdownAtRiskOnly && hasMixedRiskStatuses;
+
+  const visibleBreakdownRows = useMemo(
+    () =>
+      filterAndSortStressBreakdownRows(breakdownRows, {
+        atRiskOnly: effectiveAtRiskOnly,
+        sortBy: breakdownSortBy,
+      }),
+    [breakdownRows, effectiveAtRiskOnly, breakdownSortBy],
   );
 
   if (rows.length === 0) return null;
@@ -1018,6 +1113,17 @@ export function PortfolioStressSimulator({
 
   function handleToggleBreakdown() {
     setShowBreakdown((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleToggleBreakdownAtRisk() {
+    setBreakdownAtRiskOnly((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleSelectBreakdownSort(mode: StressBreakdownSortMode) {
+    if (mode === breakdownSortBy) return;
+    setBreakdownSortBy(mode);
     playDeskSound("tick");
   }
 
@@ -1811,13 +1917,72 @@ export function PortfolioStressSimulator({
               )}
             </div>
 
-            {showBreakdown && (
-              <span
-                className="text-[11px] font-medium"
-                style={{ color: "var(--al-on-surface-muted)" }}
+            {showBreakdown && breakdownRows.length >= 2 && (
+              <div
+                data-testid="stress-breakdown-controls"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
               >
-                Sorted worst-hit first
-              </span>
+                {hasMixedRiskStatuses && (
+                  <button
+                    type="button"
+                    data-testid="stress-breakdown-atrisk-toggle"
+                    aria-pressed={effectiveAtRiskOnly}
+                    title="Filter breakdown to holdings with breached stops or no stop-loss configured"
+                    onClick={handleToggleBreakdownAtRisk}
+                    className={cn(
+                      "inline-flex shrink-0 max-w-full items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      effectiveAtRiskOnly
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                    )}
+                  >
+                    <ShieldAlert
+                      className="size-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>At Risk ({atRiskCount})</span>
+                  </button>
+                )}
+
+                {effectiveAtRiskOnly && (
+                  <span
+                    data-testid="stress-breakdown-count"
+                    className="font-mono text-[11px] font-medium tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Showing {visibleBreakdownRows.length} of{" "}
+                    {breakdownRows.length}
+                  </span>
+                )}
+
+                <div
+                  data-testid="stress-breakdown-sort-group"
+                  role="group"
+                  aria-label="Sort per-holding stress impact"
+                  className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
+                >
+                  {STRESS_BREAKDOWN_SORT_OPTIONS.map((option) => {
+                    const isActive = breakdownSortBy === option.mode;
+                    return (
+                      <button
+                        key={option.mode}
+                        type="button"
+                        data-testid={`stress-breakdown-sort-${option.mode}`}
+                        aria-pressed={isActive}
+                        onClick={() => handleSelectBreakdownSort(option.mode)}
+                        className={cn(
+                          "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
 
@@ -1841,7 +2006,7 @@ export function PortfolioStressSimulator({
 
               {/* Responsive Holding Rows */}
               <div className="divide-y divide-[var(--al-outline)]">
-                {breakdownRows.map((row) => {
+                {visibleBreakdownRows.map((row) => {
                   const stopBadgeVariant =
                     row.stopStatus === "breached"
                       ? "red"
