@@ -85,6 +85,7 @@ export interface CommandPaletteProps {
 
 type CommandGroupId =
   | "recent"
+  | "book"
   | "portfolio"
   | "pinned"
   | "compare"
@@ -173,6 +174,35 @@ const PINNED_IDEA_KEYWORDS = [
   "ideas",
 ] as const;
 
+const BOOK_FILTER_QUERIES = new Set<string>([
+  "book",
+  "in book",
+  "my book",
+  "held",
+  "holdings",
+  "持倉",
+  "持股",
+  "持仓",
+]);
+
+export function isBookFilterQuery(query: string): boolean {
+  const normalized = query.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!normalized) return false;
+  return BOOK_FILTER_QUERIES.has(normalized);
+}
+
+function canonicalizePortfolioTicker(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return "";
+  const withoutSuffix = cleaned.endsWith(".HK") ? cleaned.slice(0, -3) : cleaned;
+  if (/^\d{1,5}$/.test(withoutSuffix)) {
+    const num = Number.parseInt(withoutSuffix, 10);
+    if (!Number.isFinite(num) || num <= 0) return "";
+    return `${String(num).padStart(4, "0")}.HK`;
+  }
+  return cleaned;
+}
+
 interface PortfolioHoldingSummary {
   ticker: string;
   shares: number;
@@ -208,7 +238,7 @@ function parsePortfolioHoldings(raw: string): readonly PortfolioHoldingSummary[]
           : typeof rec.symbol === "string"
             ? rec.symbol
             : "";
-      const ticker = rawTicker.trim().toUpperCase().replace(/\s+/g, "");
+      const ticker = canonicalizePortfolioTicker(rawTicker);
       if (!ticker || seen.has(ticker)) continue;
 
       const rawShares =
@@ -986,6 +1016,7 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
 
 const GROUP_LABELS: Record<CommandGroupId, string> = {
   recent: "Recent",
+  book: "YOUR PORTFOLIO BOOK",
   portfolio: "Your Portfolio",
   pinned: "Pinned Ideas",
   compare: "Head-to-Head Compare",
@@ -999,6 +1030,7 @@ const GROUP_LABELS: Record<CommandGroupId, string> = {
 
 const GROUP_ORDER: CommandGroupId[] = [
   "recent",
+  "book",
   "portfolio",
   "pinned",
   "compare",
@@ -1287,12 +1319,14 @@ function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
   }
   if (item.tickerSymbol) {
     const recentSubtitle =
+      item.group === "book" ||
       item.group === "portfolio" ||
       item.group === "pinned" ||
       item.group === "notes"
         ? (TICKER_NAME_BY_SYMBOL.get(item.tickerSymbol) ?? item.subtitle)
         : item.subtitle;
     const recentBadge =
+      item.group === "book" ||
       item.group === "portfolio" ||
       item.group === "pinned" ||
       item.group === "notes"
@@ -1649,6 +1683,56 @@ function noteEntryToCommandItem(entry: TickerNoteEntry): LinkCommandItem {
   };
 }
 
+function bookHoldingToCommandItem(
+  holding: PortfolioHoldingSummary,
+): LinkCommandItem {
+  const ticker = holding.ticker;
+  const aliasDef = TICKER_ALIAS_BY_SYMBOL.get(ticker);
+  const companyName = aliasDef?.name ?? TICKER_NAME_BY_SYMBOL.get(ticker);
+  const targetMarket = marketForTicker(ticker);
+  const exchangeLabel = targetMarket === "hk" ? "HKEX" : "US";
+  const sharesLabel = `${formatHoldingShares(holding.shares)} sh`;
+  const prefix = holding.currency === "HKD" ? "HK$" : "$";
+  const avgPart =
+    holding.avgCost != null
+      ? `Avg ${prefix}${holding.avgCost.toLocaleString("en-US", {
+          maximumFractionDigits: 2,
+        })}`
+      : null;
+  const subtitleParts = [companyName, sharesLabel, avgPart].filter(
+    (part): part is string => Boolean(part),
+  );
+
+  return {
+    id: `book-holding-${ticker}`,
+    kind: "link",
+    group: "book",
+    label: ticker,
+    subtitle: subtitleParts.join(" · "),
+    badge: exchangeLabel,
+    testId: `cmdk-book-row-${ticker}`,
+    tickerSymbol: ticker,
+    href: `/tickers?ticker=${encodeURIComponent(ticker)}`,
+    keywords: [
+      ticker,
+      companyName ?? "",
+      exchangeLabel,
+      sharesLabel,
+      "book",
+      "in book",
+      "my book",
+      "held",
+      "holdings",
+      "持倉",
+      "持股",
+      "持仓",
+      ...(aliasDef ? [...aliasDef.aliases, ...aliasDef.keywords] : []),
+    ],
+    icon: Briefcase,
+    targetMarket,
+  };
+}
+
 function pinnedTickerToCommandItem(ticker: string): LinkCommandItem {
   const aliasDef = TICKER_ALIAS_BY_SYMBOL.get(ticker);
   const companyName = aliasDef?.name ?? TICKER_NAME_BY_SYMBOL.get(ticker);
@@ -1869,6 +1953,13 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     setActiveIndex(0);
     inputRef.current?.focus();
   }, [query]);
+
+  const handleClearBookFilter = React.useCallback(() => {
+    setQuery("");
+    setActiveIndex(0);
+    playDeskSound("tick");
+    inputRef.current?.focus();
+  }, []);
 
   // Global Cmd+K / Ctrl+K shortcut & Escape dismissal.
   React.useEffect(() => {
@@ -2214,6 +2305,13 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       ];
     }
 
+    const isBookQuery = isBookFilterQuery(normalized);
+    const bookQueryMatches: LinkCommandItem[] =
+      isBookQuery && portfolioHoldings.length > 0
+        ? portfolioHoldings.map(bookHoldingToCommandItem)
+        : [];
+    const bookQueryHrefs = new Set(bookQueryMatches.map((item) => item.href));
+
     const isPinnedQuery = matchesPinnedIdeasQuery(normalized);
     const pinnedQueryMatches: LinkCommandItem[] =
       isPinnedQuery && pinnedTickers.length > 0
@@ -2227,7 +2325,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     const isNoteTriggerQuery = matchesNoteTriggerQuery(normalized);
     const allSavedNotes = Object.values(tickerNotes);
     const noteQueryMatches: LinkCommandItem[] =
-      allSavedNotes.length > 0
+      allSavedNotes.length > 0 && bookQueryMatches.length === 0
         ? (() => {
             const sortedNotes = [...allSavedNotes].sort((a, b) => {
               const tA = Date.parse(a.updatedAt);
@@ -2263,7 +2361,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
     const isAlertIntentQuery = matchesAlertIntentQuery(normalized);
     const alertQueryMatches: LinkCommandItem[] =
-      levelAlerts.length > 0
+      levelAlerts.length > 0 && bookQueryMatches.length === 0
         ? matchArmedAlerts(levelAlerts, normalized).map(alertRuleToCommandItem)
         : [];
 
@@ -2283,26 +2381,31 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       workflowMatches.push(item);
     }
 
-    const dedupedBaseMatched = baseMatched.filter(
-      (item) =>
-        !(
-          item.kind === "link" &&
-          (pinnedQueryHrefs.has(item.href) ||
-            ((item.group === "actions" || item.group === "workspaces") &&
-              workflowHrefs.has(item.href)))
-        ),
-    );
+    const dedupedBaseMatched = isBookQuery
+      ? []
+      : baseMatched.filter(
+          (item) =>
+            !(
+              item.kind === "link" &&
+              (pinnedQueryHrefs.has(item.href) ||
+                bookQueryHrefs.has(item.href) ||
+                ((item.group === "actions" || item.group === "workspaces") &&
+                  workflowHrefs.has(item.href)))
+            ),
+        );
 
     const existingTickers = new Set(
-      [...pinnedQueryMatches, ...dedupedBaseMatched]
+      [...bookQueryMatches, ...pinnedQueryMatches, ...dedupedBaseMatched]
         .map((item) => item.tickerSymbol)
         .filter((sym): sym is string => Boolean(sym)),
     );
-    const extendedTickerMatches = EXTENDED_TICKER_ALIASES.filter(
-      (def) =>
-        !existingTickers.has(def.symbol.toUpperCase()) &&
-        matchesExtendedTickerAlias(def, normalized),
-    ).map(tickerDefToCommandItem);
+    const extendedTickerMatches = isBookQuery
+      ? []
+      : EXTENDED_TICKER_ALIASES.filter(
+          (def) =>
+            !existingTickers.has(def.symbol.toUpperCase()) &&
+            matchesExtendedTickerAlias(def, normalized),
+        ).map(tickerDefToCommandItem);
 
     const demoActionMatches: ActionCommandItem[] = matchesGuidedDemoQuery(
       normalized,
@@ -2342,6 +2445,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       : [];
 
     const matched = [
+      ...bookQueryMatches,
       ...pinnedQueryMatches,
       ...noteQueryMatches,
       ...alertQueryMatches,
@@ -2353,6 +2457,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       (a, b) => {
         if (
           a.group !== b.group ||
+          a.group === "book" ||
           a.group === "notes" ||
           a.group === "alerts"
         ) {
@@ -2433,6 +2538,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     if (
       customTicker &&
       !hasExactNonTickerKeywordMatch(matched, normalized) &&
+      !isBookQuery &&
       !isPinnedQuery &&
       !isNoteTriggerQuery &&
       !isAlertIntentQuery
@@ -2501,6 +2607,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     allItems,
     query,
     recentCommandItems,
+    portfolioHoldings,
     portfolioCommandItems,
     pinnedTickers,
     tickerNotes,
@@ -2591,9 +2698,14 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const normalizedQuery = query.trim().toLowerCase();
   const isPinnedFilterActive =
     pinnedTickers.length > 0 && matchesPinnedIdeasQuery(normalizedQuery);
+  const isBookFilterActive =
+    portfolioHoldings.length > 0 && isBookFilterQuery(normalizedQuery);
   const showQuickChips =
-    (levelAlerts.length > 0 || savedNotesCount > 0 || pinnedTickers.length > 0) &&
-    (normalizedQuery === "" || isPinnedFilterActive);
+    (portfolioHoldings.length > 0 ||
+      levelAlerts.length > 0 ||
+      savedNotesCount > 0 ||
+      pinnedTickers.length > 0) &&
+    (normalizedQuery === "" || isPinnedFilterActive || isBookFilterActive);
   const showEmptyDemoStrip =
     normalizedQuery === "" &&
     !guidedDemoActive &&
@@ -2723,7 +2835,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                 </button>
               </div>
 
-              {/* Contextual Personal Quick-Filter Chips Bar (alerts, notes, or pinned ideas) */}
+              {/* Contextual Personal Quick-Filter Chips Bar (book, alerts, notes, or pinned ideas) */}
               {showQuickChips && (
                 <div
                   data-testid="cmdk-quick-chips"
@@ -2731,6 +2843,38 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                   aria-label="Quick desk filters"
                   className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2 dark:border-slate-700 dark:bg-[#0f172a]"
                 >
+                  {portfolioHoldings.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="cmdk-chip-book"
+                      aria-pressed={isBookFilterActive}
+                      data-active={isBookFilterActive ? "true" : "false"}
+                      onClick={() => {
+                        setQuery(isBookFilterActive ? "" : "book");
+                        setActiveIndex(0);
+                        playDeskSound("tick");
+                        inputRef.current?.focus();
+                      }}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
+                        "transition-colors duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isBookFilterActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                      )}
+                    >
+                      <Briefcase
+                        className={cn(
+                          "size-3 shrink-0",
+                          isBookFilterActive ? "text-current" : "text-[var(--al-gold)]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>In Book ({portfolioHoldings.length})</span>
+                    </button>
+                  )}
+
                   {levelAlerts.length > 0 && (
                     <button
                       type="button"
@@ -2893,15 +3037,17 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                         role="group"
                         aria-label={section.label}
                         data-testid={
-                          section.id === "portfolio"
-                            ? "cmdk-portfolio-group"
-                            : section.id === "pinned"
-                              ? "cmdk-pinned-group"
-                              : section.id === "notes"
-                                ? "cmdk-notes-group"
-                                : section.id === "alerts"
-                                  ? "cmdk-alerts-section"
-                                  : undefined
+                          section.id === "book"
+                            ? "cmdk-group-book"
+                            : section.id === "portfolio"
+                              ? "cmdk-portfolio-group"
+                              : section.id === "pinned"
+                                ? "cmdk-pinned-group"
+                                : section.id === "notes"
+                                  ? "cmdk-notes-group"
+                                  : section.id === "alerts"
+                                    ? "cmdk-alerts-section"
+                                    : undefined
                         }
                       >
                         <div className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-1">
@@ -2911,6 +3057,16 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               type="button"
                               onClick={clearRecentItems}
                               title="Clear recent inspections"
+                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            >
+                              Clear
+                            </button>
+                          ) : section.id === "book" ? (
+                            <button
+                              type="button"
+                              data-testid="cmdk-book-clear-btn"
+                              onClick={handleClearBookFilter}
+                              title="Clear portfolio book filter"
                               className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                             >
                               Clear
@@ -2931,6 +3087,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                           {section.entries.map(({ item, flatIndex }) => {
                             const selected = flatIndex === clampedIndex;
                             const Icon = item.icon;
+                            const isBookItem = item.group === "book";
                             const isPinnedItem = item.group === "pinned";
                             const isNoteItem = item.group === "notes";
                             const isAlertItem =
@@ -2941,6 +3098,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             const isTicker =
                               (item.group === "tickers" && !item.highlight) ||
                               (item.group === "recent" && Boolean(item.tickerSymbol)) ||
+                              (item.group === "book" && Boolean(item.tickerSymbol)) ||
                               (item.group === "portfolio" && Boolean(item.tickerSymbol)) ||
                               (item.group === "pinned" && Boolean(item.tickerSymbol)) ||
                               isAlertItem;
@@ -2986,6 +3144,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         ? ""
                                         : selected ||
                                             item.highlight ||
+                                            isBookItem ||
                                             isPinnedItem ||
                                             isNoteItem
                                           ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
@@ -3007,7 +3166,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         isPinnedItem && "fill-current",
                                       )}
                                       style={
-                                        isPinnedItem || isNoteItem
+                                        isBookItem || isPinnedItem || isNoteItem
                                           ? { color: "var(--al-gold)" }
                                           : undefined
                                       }

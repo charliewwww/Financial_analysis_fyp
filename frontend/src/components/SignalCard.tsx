@@ -24,10 +24,12 @@ import {
   ArrowUpRight,
   BookOpen,
   Check,
+  CheckCircle2,
   Copy,
   Eye,
   MessageSquareText,
   Minus,
+  NotebookPen,
   ShieldCheck,
   Star,
   TrendingDown,
@@ -36,6 +38,7 @@ import {
 } from "lucide-react";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
@@ -45,6 +48,10 @@ import {
 } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 
 const SIGNAL_COLORS: Record<string, string> = {
   BULLISH:
@@ -169,10 +176,10 @@ function evidenceBarColor(pct: number): string {
 function canonicalSignalTicker(raw: string | null | undefined): string {
   const norm = (raw ?? "").trim().toUpperCase().replace(/\s+/g, "");
   if (!norm) return "";
-  const hkMatch = norm.match(/^0*(\d{1,5})\.HK$/);
+  const hkMatch = norm.match(/^0*(\d{1,5})(?:\.HK)?$/);
   if (hkMatch) {
     const num = Number.parseInt(hkMatch[1], 10);
-    if (Number.isFinite(num) && num > 0) {
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
       const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
       return `${padded}.HK`;
     }
@@ -255,6 +262,59 @@ export function buildSignalCardBriefMarkdown(
   lines.push("", `Verified sources: ${verifiedSourceCount}`);
 
   return lines.join("\n");
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const collapsed = raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length <= maxLength) return collapsed;
+  const budget = Math.max(1, maxLength - 1);
+  return `${collapsed.slice(0, budget).trimEnd()}…`;
+}
+
+/**
+ * Pure helper building a compact, `TICKER_NOTE_MAX_LENGTH`-safe private thesis
+ * snippet for a single SignalCard, stripping `[SOURCE: ...]` tokens and inline
+ * Markdown so zero citation or formatting clutter enters the user's notebook.
+ */
+export function buildSignalCardNoteText(
+  card: SignalCard,
+  deskLabel?: string | null,
+): string {
+  const resolvedDesk =
+    stripInlineMarkupAndSourceTags(deskLabel)
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim() || "Signal";
+  const signal =
+    (card.signal ?? "NEUTRAL").toString().trim().toUpperCase() || "NEUTRAL";
+  const hasConviction =
+    card.conviction_stated !== false &&
+    typeof card.conviction === "number" &&
+    Number.isFinite(card.conviction);
+  const convictionPart = hasConviction
+    ? ` · ${Math.round(card.conviction as number)}/5`
+    : "";
+  const evidencePct = computeEvidencePct(card.confidence);
+  const evidencePart = evidencePct != null ? ` · ${evidencePct}%` : "";
+
+  const cleanedSummary = (
+    stripInlineMarkupAndSourceTags(card.one_line) ||
+    stripInlineMarkupAndSourceTags(card.key_catalyst) ||
+    stripInlineMarkupAndSourceTags(card.key_risk)
+  )
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const prefix = `[${resolvedDesk}] ${signal}${convictionPart}${evidencePart}`;
+  const full = cleanedSummary ? `${prefix}: ${cleanedSummary}` : prefix;
+  return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
 }
 
 export interface DeskSplit {
@@ -468,8 +528,11 @@ export function SignalCardItem({
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
   const portfolioState = usePortfolioState();
   const pinnedTickers = usePinnedTickers();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const [copiedCardId, setCopiedCardId] = useState<number | null>(null);
+  const [savedNoteCardId, setSavedNoteCardId] = useState<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -479,6 +542,10 @@ export function SignalCardItem({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -506,8 +573,23 @@ export function SignalCardItem({
     );
   }, [pinnedTickers, canonicalTicker]);
 
+  const matchingReviewedKeys = useMemo(() => {
+    if (!canonicalTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalSignalTicker(raw) === canonicalTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, canonicalTicker]);
+
   const isPinned = matchedPinnedSymbol !== null;
   const isCopied = copiedCardId === card.id;
+  const isSavedNote = savedNoteCardId === card.id;
+  const effectiveReviewed = Boolean(
+    reviewedToday || matchingReviewedKeys.length > 0,
+  );
 
   const handleTogglePin = () => {
     const target = matchedPinnedSymbol ?? canonicalTicker;
@@ -533,6 +615,42 @@ export function SignalCardItem({
       copyTimerRef.current = null;
       setCopiedCardId((prev) => (prev === targetId ? null : prev));
     }, 2000);
+  };
+
+  const handleSaveNote = () => {
+    if (!canonicalTicker) return;
+    const targetId = card.id;
+    const noteText = buildSignalCardNoteText(card, cleanedDeskLabel || null);
+    const saved = saveTickerNote(card.ticker, noteText);
+    if (!saved || !isMountedRef.current) return;
+    playDeskSound("complete");
+    setSavedNoteCardId(targetId);
+    if (saveNoteTimerRef.current !== null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      saveNoteTimerRef.current = null;
+      if (isMountedRef.current) {
+        setSavedNoteCardId((prev) => (prev === targetId ? null : prev));
+      }
+    }, 2000);
+  };
+
+  const handleToggleReviewed = () => {
+    if (!canonicalTicker) return;
+    if (effectiveReviewed) {
+      if (matchingReviewedKeys.length > 0) {
+        for (const key of matchingReviewedKeys) {
+          toggleReviewed(key);
+        }
+      } else {
+        toggleReviewed(canonicalTicker);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    toggleReviewed(canonicalTicker);
+    playDeskSound("complete");
   };
 
   const evidencePct = computeEvidencePct(card.confidence);
@@ -591,7 +709,7 @@ export function SignalCardItem({
                   <span>In Book</span>
                 </span>
               ) : null}
-              {reviewedToday ? (
+              {effectiveReviewed ? (
                 <span
                   data-testid="signal-card-reviewed-badge"
                   aria-label="Reviewed today"
@@ -818,7 +936,7 @@ export function SignalCardItem({
 
       {/* Non-link sibling action bar: interactive controls NEVER nested inside <a> */}
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 rounded-b-xl bg-muted/50 px-4 text-xs text-muted-foreground ${
+        className={`flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-b-xl bg-muted/50 px-4 text-xs text-muted-foreground ${
           onQuickInspect
             ? "justify-end pb-3.5 pt-0"
             : "justify-between border-t border-border/60 py-2.5"
@@ -829,7 +947,7 @@ export function SignalCardItem({
             #{card.id}
           </span>
         ) : null}
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
             data-testid={`signal-card-pin-${card.id}`}
@@ -891,6 +1009,71 @@ export function SignalCardItem({
               />
             )}
             <span>{isCopied ? "Copied" : "Copy Brief"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`signal-card-note-${card.id}`}
+            data-saved={isSavedNote ? "true" : "false"}
+            disabled={!canonicalTicker}
+            onClick={handleSaveNote}
+            aria-label={
+              isSavedNote
+                ? `Saved ${card.ticker} signal #${card.id} to private notebook`
+                : `Save ${card.ticker} signal #${card.id} to private notebook`
+            }
+            title={
+              isSavedNote
+                ? `Saved ${card.ticker} signal #${card.id} to private notebook`
+                : `Save ${card.ticker} signal #${card.id} thesis to private notebook`
+            }
+            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+              isSavedNote
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+            }`}
+          >
+            {isSavedNote ? (
+              <Check className="size-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <NotebookPen
+                className="size-3 shrink-0 text-[var(--al-on-surface-muted)]"
+                aria-hidden="true"
+              />
+            )}
+            <span>{isSavedNote ? "Saved" : "Save Note"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`signal-card-review-${card.id}`}
+            aria-pressed={effectiveReviewed}
+            data-reviewed={effectiveReviewed ? "true" : "false"}
+            disabled={!canonicalTicker}
+            onClick={handleToggleReviewed}
+            aria-label={
+              effectiveReviewed
+                ? `Unmark ${card.ticker} reviewed today`
+                : `Mark ${card.ticker} reviewed today`
+            }
+            title={
+              effectiveReviewed
+                ? `Unmark ${card.ticker} reviewed today`
+                : `Mark ${card.ticker} reviewed today (syncs across Home & Watchlist)`
+            }
+            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+              effectiveReviewed
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+            }`}
+          >
+            {effectiveReviewed ? (
+              <Check className="size-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <CheckCircle2
+                className="size-3 shrink-0 text-[var(--al-on-surface-muted)]"
+                aria-hidden="true"
+              />
+            )}
+            <span>{effectiveReviewed ? "Reviewed" : "Review"}</span>
           </button>
           <button
             type="button"

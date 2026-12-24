@@ -267,6 +267,73 @@ export function buildRunDockSummaryMarkdown(runs: readonly RunSummary[]): string
   return lines.join("\n");
 }
 
+export type DockTickerStatus = "running" | "failed" | "ready";
+export type DockStatusFilter = "all" | DockTickerStatus;
+
+export interface DockTickerGroup {
+  ticker: string;
+  rows: RunSummary[];
+  activeRows: RunSummary[];
+  failedRows: RunSummary[];
+  status: DockTickerStatus;
+  current: RunSummary | undefined;
+}
+
+export const RUN_DOCK_DEFAULT_VISIBLE_TICKERS = 12;
+
+/**
+ * Group dock runs by `run.ticker` preserving exact insertion order and
+ * assigning priority status: running > failed > ready.
+ */
+export function groupDockRunsByTicker(
+  runs: readonly RunSummary[],
+): DockTickerGroup[] {
+  const byTicker = new Map<string, RunSummary[]>();
+  for (const run of runs) {
+    const existing = byTicker.get(run.ticker);
+    if (existing) {
+      existing.push(run);
+    } else {
+      byTicker.set(run.ticker, [run]);
+    }
+  }
+
+  const groups: DockTickerGroup[] = [];
+  for (const [ticker, rows] of byTicker.entries()) {
+    const activeRows = rows.filter(
+      (run) => run.status === "pending" || run.status === "running",
+    );
+    const failedRows = rows.filter((run) => run.status === "failed");
+    const status: DockTickerStatus =
+      activeRows.length > 0
+        ? "running"
+        : failedRows.length > 0
+          ? "failed"
+          : "ready";
+    const current = activeRows[0] ?? failedRows[0] ?? rows[0];
+    groups.push({
+      ticker,
+      rows,
+      activeRows,
+      failedRows,
+      status,
+      current,
+    });
+  }
+  return groups;
+}
+
+/**
+ * Filter grouped dock tickers by status. Returns all groups when `filter === "all"`.
+ */
+export function filterDockTickerGroups(
+  groups: readonly DockTickerGroup[],
+  filter: DockStatusFilter = "all",
+): DockTickerGroup[] {
+  if (filter === "all") return [...groups];
+  return groups.filter((group) => group.status === filter);
+}
+
 export function RunProgressDock() {
   const [minimizedActiveScope, setMinimizedActiveScope] = useState<MinimizedActiveScope | null>(
     null,
@@ -275,6 +342,8 @@ export function RunProgressDock() {
     signature: string;
     expanded: boolean;
   } | null>(null);
+  const [statusFilter, setStatusFilter] = useState<DockStatusFilter>("all");
+  const [showAllTickers, setShowAllTickers] = useState(false);
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => readDismissedKeys());
   const [now, setNow] = useState(() => Date.now());
   const [optimisticLaunches, setOptimisticLaunches] = useState<OptimisticLaunch[]>([]);
@@ -326,6 +395,8 @@ export function RunProgressDock() {
       fastPollUntilRef.current = startedAt + OPTIMISTIC_TTL_MS;
       setMinimizedActiveScope(null);
       setFinishedViewOverride(null);
+      setStatusFilter("all");
+      setShowAllTickers(false);
       setCopiedSummary(false);
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current);
@@ -486,6 +557,42 @@ export function RunProgressDock() {
     return Array.from(map.values());
   }, [active, undismissedDone]);
 
+  const tickerGroups = useMemo(() => groupDockRunsByTicker(visible), [visible]);
+  const { runningCount, readyCount, failedCount } = useMemo(() => {
+    let runningTickers = 0;
+    let readyTickers = 0;
+    let failedTickers = 0;
+    for (const group of tickerGroups) {
+      if (group.status === "running") runningTickers += 1;
+      else if (group.status === "failed") failedTickers += 1;
+      else readyTickers += 1;
+    }
+    return {
+      runningCount: runningTickers,
+      readyCount: readyTickers,
+      failedCount: failedTickers,
+    };
+  }, [tickerGroups]);
+
+  const distinctStatusCount =
+    (runningCount > 0 ? 1 : 0) +
+    (readyCount > 0 ? 1 : 0) +
+    (failedCount > 0 ? 1 : 0);
+
+  const effectiveStatusFilter: DockStatusFilter =
+    statusFilter === "running" && runningCount === 0
+      ? "all"
+      : statusFilter === "ready" && readyCount === 0
+        ? "all"
+        : statusFilter === "failed" && failedCount === 0
+          ? "all"
+          : statusFilter;
+
+  const filteredTickerGroups = useMemo(
+    () => filterDockTickerGroups(tickerGroups, effectiveStatusFilter),
+    [tickerGroups, effectiveStatusFilter],
+  );
+
   const finishedSignature = useMemo(() => {
     if (active.length > 0 || undismissedDone.length === 0) return "";
     return undismissedDone.map(finishedRunKey).sort().join("|");
@@ -578,6 +685,8 @@ export function RunProgressDock() {
     if (hasActiveRuns || undismissedDone.length === 0) return;
     const keysToDismiss = undismissedDone.map(finishedRunKey);
     setFinishedViewOverride(null);
+    setStatusFilter("all");
+    setShowAllTickers(false);
     setCopiedSummary(false);
     if (copyResetTimerRef.current !== null) {
       clearTimeout(copyResetTimerRef.current);
@@ -607,6 +716,64 @@ export function RunProgressDock() {
       }
     }, 2000);
   }
+
+  function handleSelectStatusFilter(next: DockStatusFilter) {
+    if (next === effectiveStatusFilter) {
+      if (statusFilter !== next) setStatusFilter(next);
+      return;
+    }
+    playDeskSound("tick");
+    setStatusFilter(next);
+  }
+
+  function handleToggleShowAllTickers() {
+    playDeskSound("tick");
+    setShowAllTickers((prev) => !prev);
+  }
+
+  const statusFilterPills: Array<{
+    value: DockStatusFilter;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      value: "all",
+      label: `All (${tickerGroups.length})`,
+      testId: "run-dock-filter-all",
+    },
+  ];
+  if (runningCount > 0) {
+    statusFilterPills.push({
+      value: "running",
+      label: `Running (${runningCount})`,
+      testId: "run-dock-filter-running",
+    });
+  }
+  if (readyCount > 0) {
+    statusFilterPills.push({
+      value: "ready",
+      label: `Ready (${readyCount})`,
+      testId: "run-dock-filter-ready",
+    });
+  }
+  if (failedCount > 0) {
+    statusFilterPills.push({
+      value: "failed",
+      label: `Failed (${failedCount})`,
+      testId: "run-dock-filter-failed",
+    });
+  }
+
+  const hasOverflowTickers =
+    filteredTickerGroups.length > RUN_DOCK_DEFAULT_VISIBLE_TICKERS;
+  const displayedTickerGroups =
+    hasOverflowTickers && !showAllTickers
+      ? filteredTickerGroups.slice(0, RUN_DOCK_DEFAULT_VISIBLE_TICKERS)
+      : filteredTickerGroups;
+  const hiddenCount = Math.max(
+    0,
+    filteredTickerGroups.length - RUN_DOCK_DEFAULT_VISIBLE_TICKERS,
+  );
 
   const stocksRunning = new Set(active.map((run) => run.ticker)).size;
   const headline =
@@ -803,56 +970,108 @@ export function RunProgressDock() {
           />
         </div>
 
-        <ul className="max-h-52 space-y-1 overflow-y-auto">
-          {Array.from(
-            visible.reduce((map, run) => {
-              const rows = map.get(run.ticker) ?? [];
-              rows.push(run);
-              map.set(run.ticker, rows);
-              return map;
-            }, new Map<string, RunSummary[]>()),
-          )
-            .slice(0, 12)
-            .map(([ticker, rows]) => {
-              const activeRows = rows.filter((run) => run.status === "pending" || run.status === "running");
-              const failedRows = rows.filter((run) => run.status === "failed");
-              const current = activeRows[0] ?? rows[0];
-              const onStage = current ? stageSeconds(current) : null;
+        {distinctStatusCount >= 2 ? (
+          <div
+            data-testid="run-dock-status-filter"
+            role="group"
+            aria-label="Filter batch tickers by status"
+            className="print:hidden mb-2 flex min-w-0 max-w-full flex-wrap items-center gap-1"
+          >
+            {statusFilterPills.map((pill) => {
+              const active = effectiveStatusFilter === pill.value;
               return (
-                <li key={ticker} className="flex items-center gap-2 px-1 py-0.5 text-[11px]">
-                  <span
-                    className="inline-block size-1.5 shrink-0 rounded-full"
-                    style={{ background: statusTint[current?.status ?? "running"] }}
-                    aria-hidden
-                  />
-                  {ticker.trim().length > 0 && ticker.trim().toUpperCase() !== "BATCH" ? (
-                    <Link
-                      href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
-                      data-testid={`run-dock-ticker-link-${ticker}`}
-                      className="rounded-sm font-mono font-semibold transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    >
-                      {ticker}
-                    </Link>
-                  ) : (
-                    <span className="font-mono font-semibold">{ticker}</span>
+                <button
+                  key={pill.value}
+                  type="button"
+                  data-testid={pill.testId}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => handleSelectStatusFilter(pill.value)}
+                  className={cn(
+                    "inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-slate-100",
                   )}
-                  <span className="truncate text-muted-foreground">
-                    {activeRows.length
-                      ? `${activeRows.length} analyst${activeRows.length === 1 ? "" : "s"}`
-                      : failedRows.length
-                        ? `${failedRows.length} failed`
-                        : "ready"}
-                    {current?.status === "pending" && current.current_node === "starting"
-                      ? " · starting"
-                      : current?.status === "running" && current.current_node
-                        ? ` · ${current.current_node}`
-                        : ""}
-                    {onStage != null ? ` · ${formatDuration(onStage)}` : ""}
-                  </span>
-                </li>
+                >
+                  {pill.label}
+                </button>
               );
             })}
+          </div>
+        ) : null}
+
+        <ul
+          className={cn(
+            showAllTickers ? "max-h-72" : "max-h-52",
+            "min-w-0 max-w-full space-y-1 overflow-y-auto",
+          )}
+        >
+          {displayedTickerGroups.map((group) => {
+            const { ticker, activeRows, failedRows, current } = group;
+            const onStage = current ? stageSeconds(current) : null;
+            return (
+              <li
+                key={ticker}
+                data-testid="run-dock-ticker-row"
+                data-ticker-status={group.status}
+                className="flex min-w-0 items-center gap-2 px-1 py-0.5 text-[11px]"
+              >
+                <span
+                  className="inline-block size-1.5 shrink-0 rounded-full"
+                  style={{ background: statusTint[current?.status ?? "running"] }}
+                  aria-hidden
+                />
+                {ticker.trim().length > 0 && ticker.trim().toUpperCase() !== "BATCH" ? (
+                  <Link
+                    href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+                    data-testid={`run-dock-ticker-link-${ticker}`}
+                    className="rounded-sm font-mono font-semibold transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    {ticker}
+                  </Link>
+                ) : (
+                  <span className="font-mono font-semibold">{ticker}</span>
+                )}
+                <span className="truncate text-muted-foreground">
+                  {activeRows.length
+                    ? `${activeRows.length} analyst${activeRows.length === 1 ? "" : "s"}`
+                    : failedRows.length
+                      ? `${failedRows.length} failed`
+                      : "ready"}
+                  {current?.status === "pending" && current.current_node === "starting"
+                    ? " · starting"
+                    : current?.status === "running" && current.current_node
+                      ? ` · ${current.current_node}`
+                      : ""}
+                  {onStage != null ? ` · ${formatDuration(onStage)}` : ""}
+                </span>
+              </li>
+            );
+          })}
         </ul>
+
+        {hasOverflowTickers ? (
+          <button
+            type="button"
+            data-testid="run-dock-expand-list-btn"
+            aria-expanded={showAllTickers}
+            onClick={handleToggleShowAllTickers}
+            className="print:hidden mt-1.5 inline-flex w-full min-w-0 max-w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold tabular-nums text-slate-600 transition-colors hover:border-[var(--al-gold)]/55 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-slate-100"
+          >
+            {showAllTickers ? (
+              <>
+                <ChevronUp className="size-3 shrink-0" aria-hidden />
+                <span>{`Show first ${RUN_DOCK_DEFAULT_VISIBLE_TICKERS}`}</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="size-3 shrink-0" aria-hidden />
+                <span>{`Show all ${filteredTickerGroups.length} tickers (+${hiddenCount} more)`}</span>
+              </>
+            )}
+          </button>
+        ) : null}
 
         {failureSummary && !hasActiveRuns ? (
           <div
