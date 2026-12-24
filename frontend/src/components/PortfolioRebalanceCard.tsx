@@ -9,10 +9,13 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   Receipt,
   RotateCcw,
   Scale,
   Sparkles,
+  StickyNote,
   Target,
 } from "lucide-react";
 
@@ -36,12 +39,20 @@ import {
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export const REBALANCE_CONCENTRATION_CAP_PCT = 30;
 export const REBALANCE_UNDO_DURATION_MS = 5000;
 export const REBALANCE_FOCUS_HIGHLIGHT_MS = 1200;
 export const REBALANCE_COPY_FEEDBACK_MS = 2000;
+export const REBALANCE_SAVE_NOTE_FEEDBACK_MS = 2000;
+
+const MONEY_MASK = "••••";
+const TICKET_HIDDEN_MONEY = "[Hidden]";
 
 export type RebalanceMode = "trim" | "add";
 
@@ -156,6 +167,27 @@ export interface RebalanceBrokerOrderTicketInput {
   brokerLabel?: string;
   estimatedFeeLocal?: number | null;
   stampDutyOneWay?: number | null;
+  /** When true, masks dollar cash/P&L/fee amounts with `[Hidden]` while preserving ticker, mode, shares/lots, execution price, and post-trade weight %. */
+  hideMoney?: boolean;
+}
+
+export interface RebalanceNoteSummaryInput {
+  ticker: string;
+  mode: RebalanceMode;
+  actionShares: number;
+  executionPrice: number;
+  currency: PortfolioCurrency;
+  boardLotSize?: number | null;
+  currentWeightPct: number;
+  newWeightPct: number;
+  cashDeltaLocal?: number | null;
+  realizedPnlLocal?: number | null;
+  effectiveBreakEvenPrice?: number | null;
+  isHouseMoney?: boolean;
+  newAvgCost?: number | null;
+  remainingShares?: number | null;
+  /** When true, omits raw dollar cash/P&L totals while preserving shares/lots, execution price, weight shift, House Money, and blended avg cost. */
+  hideMoney?: boolean;
 }
 
 export type TargetWeightPresetId = "10" | "15" | "20" | "cap";
@@ -827,10 +859,12 @@ export function buildRebalanceBrokerOrderTicket({
   brokerLabel,
   estimatedFeeLocal,
   stampDutyOneWay,
+  hideMoney = false,
 }: RebalanceBrokerOrderTicketInput): string {
   const sym = normalizePortfolioTicker(ticker) || ticker.trim().toUpperCase();
   const isHkex = currency === "HKD" || sym.endsWith(".HK");
   const prefix: "$" | "HK$" = currency === "HKD" ? "HK$" : "$";
+  const maskMoney = Boolean(hideMoney);
 
   const resolvedBoardLot =
     boardLotSize === undefined
@@ -907,7 +941,10 @@ export function buildRebalanceBrokerOrderTicket({
       typeof realizedPnlLocal === "number" && Number.isFinite(realizedPnlLocal)
         ? realizedPnlLocal
         : 0;
-    line2 = `POST-TRADE: ${postQtyBase} remaining · Realized P&L ${fmtSignedCompactMoney(safeRealized, prefix)} · New Weight ${safeNewWeightPct.toFixed(1)}%`;
+    const realizedPnlText = maskMoney
+      ? TICKET_HIDDEN_MONEY
+      : fmtSignedCompactMoney(safeRealized, prefix);
+    line2 = `POST-TRADE: ${postQtyBase} remaining · Realized P&L ${realizedPnlText} · New Weight ${safeNewWeightPct.toFixed(1)}%`;
   }
 
   const brokerText =
@@ -922,23 +959,158 @@ export function buildRebalanceBrokerOrderTicket({
 
   let line3: string;
   if (hasFee) {
+    const feeText = maskMoney
+      ? TICKET_HIDDEN_MONEY
+      : fmtPrice(estimatedFeeLocal as number, prefix);
     if (isHkex) {
       const hasStampAmount =
         typeof stampDutyOneWay === "number" &&
         Number.isFinite(stampDutyOneWay) &&
         stampDutyOneWay > 0;
       const stampSuffix = hasStampAmount
-        ? ` (incl. HKEX 0.10% stamp duty ${fmtMoney(stampDutyOneWay as number, prefix)})`
+        ? ` (incl. HKEX 0.10% stamp duty ${maskMoney ? TICKET_HIDDEN_MONEY : fmtMoney(stampDutyOneWay as number, prefix)})`
         : " (incl. HKEX 0.10% stamp duty)";
-      line3 = `BROKER: ${brokerText} · Est. Fees ${fmtPrice(estimatedFeeLocal as number, prefix)}${stampSuffix}`;
+      line3 = `BROKER: ${brokerText} · Est. Fees ${feeText}${stampSuffix}`;
     } else {
-      line3 = `BROKER: ${brokerText} · Est. Fees ${fmtPrice(estimatedFeeLocal as number, prefix)} · Order Value ${fmtMoney(orderValue, prefix)}`;
+      const orderValueText = maskMoney
+        ? TICKET_HIDDEN_MONEY
+        : fmtMoney(orderValue, prefix);
+      line3 = `BROKER: ${brokerText} · Est. Fees ${feeText} · Order Value ${orderValueText}`;
     }
   } else {
-    line3 = `BROKER: ${brokerText} · Order Value ${fmtMoney(orderValue, prefix)}`;
+    const orderValueText = maskMoney
+      ? TICKET_HIDDEN_MONEY
+      : fmtMoney(orderValue, prefix);
+    line3 = `BROKER: ${brokerText} · Order Value ${orderValueText}`;
   }
 
   return `${line1}\n${line2}\n${line3}`;
+}
+
+/**
+ * Builds a concise `<= 200`-char private ticker notebook summary for a simulated
+ * Trim / Add ticket (respecting `hideMoney` by omitting raw dollar cash & P&L totals).
+ */
+export function buildRebalanceNoteSummary({
+  ticker,
+  mode,
+  actionShares,
+  executionPrice,
+  currency,
+  boardLotSize,
+  currentWeightPct,
+  newWeightPct,
+  cashDeltaLocal,
+  realizedPnlLocal,
+  effectiveBreakEvenPrice,
+  isHouseMoney = false,
+  newAvgCost,
+  remainingShares,
+  hideMoney = false,
+}: RebalanceNoteSummaryInput): string {
+  const sym = normalizePortfolioTicker(ticker) || ticker.trim().toUpperCase();
+  const isHkex = currency === "HKD" || sym.endsWith(".HK");
+  const prefix: "$" | "HK$" = currency === "HKD" ? "HK$" : "$";
+  const maskMoney = Boolean(hideMoney);
+
+  const resolvedBoardLot =
+    boardLotSize === undefined
+      ? isHkex
+        ? (getHkexBoardLotSize(sym) ?? 100)
+        : null
+      : typeof boardLotSize === "number" &&
+          Number.isFinite(boardLotSize) &&
+          boardLotSize > 0
+        ? Math.floor(boardLotSize)
+        : null;
+
+  const safeActionShares =
+    typeof actionShares === "number" &&
+    Number.isFinite(actionShares) &&
+    actionShares > 0
+      ? round2(actionShares)
+      : 0;
+  const safePrice =
+    typeof executionPrice === "number" &&
+    Number.isFinite(executionPrice) &&
+    executionPrice > 0
+      ? executionPrice
+      : 0;
+  const safeCurrentWeight =
+    typeof currentWeightPct === "number" && Number.isFinite(currentWeightPct)
+      ? round1(Math.max(0, currentWeightPct))
+      : 0;
+  const safeNewWeight =
+    typeof newWeightPct === "number" && Number.isFinite(newWeightPct)
+      ? round1(Math.max(0, newWeightPct))
+      : 0;
+
+  const modeLabel = mode === "add" ? "Add" : "Trim";
+  const qtyText = formatLotAwareShares(safeActionShares, resolvedBoardLot);
+  const parts: string[] = [
+    `${modeLabel} ${sym} ${qtyText} @ ${fmtPrice(safePrice, prefix)} (was ${safeCurrentWeight.toFixed(1)}% -> ${safeNewWeight.toFixed(1)}%)`,
+  ];
+
+  if (mode === "trim") {
+    if (isHouseMoney) {
+      parts.push("House Money");
+    } else if (
+      typeof remainingShares === "number" &&
+      Number.isFinite(remainingShares) &&
+      remainingShares <= FLOAT_EPSILON
+    ) {
+      parts.push("Full exit");
+    }
+
+    if (
+      !maskMoney &&
+      typeof realizedPnlLocal === "number" &&
+      Number.isFinite(realizedPnlLocal)
+    ) {
+      parts.push(`Realized ${fmtSignedCompactMoney(realizedPnlLocal, prefix)}`);
+    }
+
+    if (
+      !maskMoney &&
+      typeof cashDeltaLocal === "number" &&
+      Number.isFinite(cashDeltaLocal) &&
+      cashDeltaLocal > FLOAT_EPSILON
+    ) {
+      parts.push(`Cash +${fmtMoney(cashDeltaLocal, prefix)}`);
+    }
+
+    if (
+      !isHouseMoney &&
+      typeof effectiveBreakEvenPrice === "number" &&
+      Number.isFinite(effectiveBreakEvenPrice) &&
+      effectiveBreakEvenPrice > 0
+    ) {
+      parts.push(`Net BE ${fmtPrice(effectiveBreakEvenPrice, prefix)}`);
+    }
+  } else {
+    const safeNewAvg =
+      typeof newAvgCost === "number" &&
+      Number.isFinite(newAvgCost) &&
+      newAvgCost > 0
+        ? newAvgCost
+        : safePrice;
+    parts.push(`New avg ${fmtPrice(safeNewAvg, prefix)}`);
+
+    if (
+      !maskMoney &&
+      typeof cashDeltaLocal === "number" &&
+      Number.isFinite(cashDeltaLocal) &&
+      Math.abs(cashDeltaLocal) > FLOAT_EPSILON
+    ) {
+      parts.push(`Cash -${fmtMoney(Math.abs(cashDeltaLocal), prefix)}`);
+    }
+  }
+
+  const singleLine = parts.join(" · ").replace(/[\r\n]+/g, " ").trim();
+  if (singleLine.length <= TICKER_NOTE_MAX_LENGTH) {
+    return singleLine;
+  }
+  return singleLine.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
 }
 
 function fmtSignedPct(value: number): string {
@@ -1015,7 +1187,9 @@ export function PortfolioRebalanceCard({
   );
   const [activeTargetPreset, setActiveTargetPreset] =
     useState<TargetWeightPresetId | null>(null);
+  const [hideMoney, setHideMoney] = useState(false);
   const [orderCopied, setOrderCopied] = useState(false);
+  const [noteSaved, setNoteSaved] = useState(false);
   const [lastFocusSeq, setLastFocusSeq] = useState<number | null>(null);
   const [highlightedFocusSeq, setHighlightedFocusSeq] = useState<
     number | null
@@ -1023,6 +1197,7 @@ export function PortfolioRebalanceCard({
   const [localUndoSummary, setLocalUndoSummary] = useState<string | null>(null);
   const localUndoTimerRef = useRef<number | null>(null);
   const copyOrderTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   if (focusCommand && focusCommand.seq !== lastFocusSeq) {
@@ -1070,6 +1245,10 @@ export function PortfolioRebalanceCard({
       if (copyOrderTimerRef.current !== null) {
         window.clearTimeout(copyOrderTimerRef.current);
         copyOrderTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -1214,11 +1393,25 @@ export function PortfolioRebalanceCard({
       ? Math.floor(preview.currentShares / preview.boardLot)
       : null;
 
+  function clearSaveNoteFeedback() {
+    if (saveNoteTimerRef.current !== null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+      saveNoteTimerRef.current = null;
+    }
+    setNoteSaved(false);
+  }
+
+  function handleTogglePrivacyMask() {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   function handleSelectHolding(holding: RebalanceHoldingInput) {
     const nextSym = normalizePortfolioTicker(holding.ticker);
     if (nextSym === activeSym) return;
     setSelectedTicker(nextSym);
     setActiveTargetPreset(null);
+    clearSaveNoteFeedback();
     const nextShares =
       mode === "trim"
         ? computeTrimPresetShares(holding, 0.25)
@@ -1231,6 +1424,7 @@ export function PortfolioRebalanceCard({
     if (nextMode === mode || !activeHolding) return;
     setMode(nextMode);
     setActiveTargetPreset(null);
+    clearSaveNoteFeedback();
     const nextShares =
       nextMode === "trim"
         ? computeTrimPresetShares(activeHolding, 0.25)
@@ -1344,6 +1538,7 @@ export function PortfolioRebalanceCard({
       brokerLabel: brokerFeeLabel,
       estimatedFeeLocal: oneWayFee ? oneWayFee.oneWayCost : null,
       stampDutyOneWay: oneWayFee ? oneWayFee.stampDutyOneWay : null,
+      hideMoney,
     });
 
     playDeskSound("tick");
@@ -1366,6 +1561,50 @@ export function PortfolioRebalanceCard({
       }
       copyOrderTimerRef.current = null;
     }, REBALANCE_COPY_FEEDBACK_MS);
+  }
+
+  function handleSaveTicketToNote() {
+    if (!preview || !preview.canApply || preview.actionShares <= 0) return;
+
+    const noteText = buildRebalanceNoteSummary({
+      ticker: preview.ticker,
+      mode: preview.mode,
+      actionShares: preview.actionShares,
+      executionPrice: preview.spotPrice,
+      currency: preview.currency,
+      boardLotSize: preview.boardLot,
+      currentWeightPct: preview.currentWeightPct,
+      newWeightPct: preview.newWeightPct,
+      cashDeltaLocal:
+        preview.mode === "trim"
+          ? preview.cashFreedLocal
+          : preview.cashSpentLocal,
+      realizedPnlLocal:
+        preview.mode === "trim" ? preview.realizedPnlLocal : null,
+      effectiveBreakEvenPrice:
+        preview.mode === "trim" ? preview.effectiveBreakEvenPrice : null,
+      isHouseMoney: preview.mode === "trim" ? preview.isHouseMoney : false,
+      newAvgCost: preview.mode === "add" ? preview.newAvgCost : null,
+      remainingShares:
+        preview.mode === "trim" ? preview.remainingShares : preview.newShares,
+      hideMoney,
+    });
+
+    const saved = saveTickerNote(preview.ticker, noteText);
+    if (!saved) return;
+
+    playDeskSound("complete");
+    if (!mountedRef.current) return;
+    setNoteSaved(true);
+    if (saveNoteTimerRef.current !== null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setNoteSaved(false);
+      }
+      saveNoteTimerRef.current = null;
+    }, REBALANCE_SAVE_NOTE_FEEDBACK_MS);
   }
 
   function handleApplyClick() {
@@ -1410,7 +1649,7 @@ export function PortfolioRebalanceCard({
     if (undoSummary === undefined) {
       const summary =
         payload.mode === "trim"
-          ? `Trimmed ${fmtShares(payload.actionShares)} sh ${payload.ticker} · +${fmtMoney(payload.cashDeltaLocal, preview.currencyPrefix)} idle cash`
+          ? `Trimmed ${fmtShares(payload.actionShares)} sh ${payload.ticker} · +${hideMoney ? MONEY_MASK : fmtMoney(payload.cashDeltaLocal, preview.currencyPrefix)} idle cash`
           : `Added ${fmtShares(payload.actionShares)} sh ${payload.ticker} · Blended avg ${fmtPrice(payload.newAvgCost, preview.currencyPrefix)}`;
       setLocalUndoSummary(summary);
       clearLocalUndoTimer();
@@ -1483,16 +1722,49 @@ export function PortfolioRebalanceCard({
           </div>
         </div>
 
-        <div className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-1.5 font-mono text-[11px] tabular-nums">
-          <span className="font-bold text-[var(--al-on-surface)]">
-            {preview.ticker}
-          </span>
-          <span style={{ color: "var(--al-on-surface-muted)" }}>
-            {" "}
-            · {fmtShares(preview.currentShares)} sh @{" "}
-            {fmtPrice(preview.currentAvgCost, preview.currencyPrefix)} · Spot{" "}
-            {fmtPrice(preview.spotPrice, preview.currencyPrefix)}
-          </span>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-1.5 font-mono text-[11px] tabular-nums">
+            <span className="font-bold text-[var(--al-on-surface)]">
+              {preview.ticker}
+            </span>
+            <span style={{ color: "var(--al-on-surface-muted)" }}>
+              {" "}
+              · {fmtShares(preview.currentShares)} sh @{" "}
+              {fmtPrice(preview.currentAvgCost, preview.currencyPrefix)} · Spot{" "}
+              {fmtPrice(preview.spotPrice, preview.currencyPrefix)}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="rebalance-privacy-toggle-btn"
+            data-active={hideMoney ? "true" : "false"}
+            aria-pressed={hideMoney}
+            onClick={handleTogglePrivacyMask}
+            title={
+              hideMoney
+                ? "Show dollar cash, P&L, and fee totals"
+                : "Hide dollar cash, P&L, and fee totals for screenshots"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -1639,16 +1911,20 @@ export function PortfolioRebalanceCard({
               <span>
                 Idle {preview.currency} cash:{" "}
                 <strong className="text-[var(--al-on-surface)]">
-                  {fmtMoney(availableIdleCashLocal, preview.currencyPrefix)}
+                  {hideMoney
+                    ? MONEY_MASK
+                    : fmtMoney(availableIdleCashLocal, preview.currencyPrefix)}
                 </strong>
                 {preview.boardLot != null && (
                   <>
                     {" "}
                     · 1 lot = {preview.boardLot.toLocaleString("en-US")} sh (
-                    {fmtMoney(
-                      preview.boardLot * preview.spotPrice,
-                      preview.currencyPrefix,
-                    )}
+                    {hideMoney
+                      ? MONEY_MASK
+                      : fmtMoney(
+                          preview.boardLot * preview.spotPrice,
+                          preview.currencyPrefix,
+                        )}
                     )
                   </>
                 )}
@@ -1753,16 +2029,24 @@ export function PortfolioRebalanceCard({
               <div
                 data-testid="rebalance-kpi-cash"
                 className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums"
-                style={{ color: "var(--al-green-fg)" }}
+                style={{
+                  color: hideMoney
+                    ? "var(--al-on-surface)"
+                    : "var(--al-green-fg)",
+                }}
               >
-                <AnimatedNumber
-                  value={preview.cashFreedLocal}
-                  format={(v) =>
-                    v > 0.005
-                      ? `+${fmtMoney(v, preview.currencyPrefix)}`
-                      : fmtMoney(0, preview.currencyPrefix)
-                  }
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK}</span>
+                ) : (
+                  <AnimatedNumber
+                    value={preview.cashFreedLocal}
+                    format={(v) =>
+                      v > 0.005
+                        ? `+${fmtMoney(v, preview.currencyPrefix)}`
+                        : fmtMoney(0, preview.currencyPrefix)
+                    }
+                  />
+                )}
               </div>
               <div
                 className="mt-1 font-mono text-[11px] tabular-nums"
@@ -1770,7 +2054,7 @@ export function PortfolioRebalanceCard({
               >
                 Trim {fmtShares(preview.actionShares)} sh
                 {preview.currency !== preview.displayCurrency
-                  ? ` · ≈ ${fmtMoney(preview.cashFreedDisplay, preview.displayPrefix)}`
+                  ? ` · ≈ ${hideMoney ? MONEY_MASK : fmtMoney(preview.cashFreedDisplay, preview.displayPrefix)}`
                   : ""}
               </div>
             </div>
@@ -1795,12 +2079,20 @@ export function PortfolioRebalanceCard({
               <div
                 data-testid="rebalance-kpi-pnl-or-avg"
                 className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums"
-                style={{ color: signedColor(preview.realizedPnlLocal) }}
+                style={{
+                  color: hideMoney
+                    ? "var(--al-on-surface)"
+                    : signedColor(preview.realizedPnlLocal),
+                }}
               >
-                <AnimatedNumber
-                  value={preview.realizedPnlLocal}
-                  format={(v) => fmtSignedMoney(v, preview.currencyPrefix)}
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK}</span>
+                ) : (
+                  <AnimatedNumber
+                    value={preview.realizedPnlLocal}
+                    format={(v) => fmtSignedMoney(v, preview.currencyPrefix)}
+                  />
+                )}
               </div>
               <div
                 data-testid="rebalance-kpi-breakeven"
@@ -1859,10 +2151,14 @@ export function PortfolioRebalanceCard({
                 data-testid="rebalance-kpi-cash"
                 className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
               >
-                <AnimatedNumber
-                  value={preview.cashSpentLocal}
-                  format={(v) => fmtMoney(v, preview.currencyPrefix)}
-                />
+                {hideMoney ? (
+                  <span>{MONEY_MASK}</span>
+                ) : (
+                  <AnimatedNumber
+                    value={preview.cashSpentLocal}
+                    format={(v) => fmtMoney(v, preview.currencyPrefix)}
+                  />
+                )}
               </div>
               <div
                 className="mt-1 font-mono text-[11px] tabular-nums"
@@ -1875,10 +2171,12 @@ export function PortfolioRebalanceCard({
                 {exceedsIdleCash ? (
                   <span>
                     Exceeds idle cash by{" "}
-                    {fmtMoney(
-                      preview.cashSpentLocal - availableIdleCashLocal,
-                      preview.currencyPrefix,
-                    )}
+                    {hideMoney
+                      ? MONEY_MASK
+                      : fmtMoney(
+                          preview.cashSpentLocal - availableIdleCashLocal,
+                          preview.currencyPrefix,
+                        )}
                   </span>
                 ) : (
                   <span>
@@ -1981,11 +2279,15 @@ export function PortfolioRebalanceCard({
             <span>
               Est. 1-way fee ({brokerFeeLabel}):{" "}
               <strong className="text-[var(--al-on-surface)]">
-                {fmtPrice(oneWayFee.oneWayCost, preview.currencyPrefix)}
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtPrice(oneWayFee.oneWayCost, preview.currencyPrefix)}
               </strong>{" "}
               ({oneWayFee.oneWayPct.toFixed(2)}%)
               {preview.currency === "HKD"
-                ? ` (incl. HK$${oneWayFee.stampDutyOneWay.toLocaleString("en-US")} stamp duty)`
+                ? hideMoney
+                  ? ` (incl. ${MONEY_MASK} stamp duty)`
+                  : ` (incl. HK$${oneWayFee.stampDutyOneWay.toLocaleString("en-US")} stamp duty)`
                 : ""}
             </span>
           </span>
@@ -1994,8 +2296,8 @@ export function PortfolioRebalanceCard({
             style={{ color: "var(--al-on-surface)" }}
           >
             {mode === "trim"
-              ? `Net freed: ${fmtPrice(Math.max(0, preview.cashFreedLocal - oneWayFee.oneWayCost), preview.currencyPrefix)}`
-              : `Total incl. fee: ${fmtPrice(preview.cashSpentLocal + oneWayFee.oneWayCost, preview.currencyPrefix)}`}
+              ? `Net freed: ${hideMoney ? MONEY_MASK : fmtPrice(Math.max(0, preview.cashFreedLocal - oneWayFee.oneWayCost), preview.currencyPrefix)}`
+              : `Total incl. fee: ${hideMoney ? MONEY_MASK : fmtPrice(preview.cashSpentLocal + oneWayFee.oneWayCost, preview.currencyPrefix)}`}
           </span>
         </div>
       )}
@@ -2067,13 +2369,14 @@ export function PortfolioRebalanceCard({
       {/* Footer CTA Row */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)]/70 pt-3">
         <span
+          data-testid="rebalance-footer-summary"
           className="min-w-0 flex-1 basis-56 break-words font-mono text-[11px] tabular-nums"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
           {preview.canApply
             ? mode === "trim"
-              ? `Updates ${preview.ticker} to ${fmtShares(preview.remainingShares)} sh & credits ${fmtMoney(preview.cashFreedLocal, preview.currencyPrefix)} to idle ${preview.currency} cash.`
-              : `Updates ${preview.ticker} to ${fmtShares(preview.newShares)} sh @ ${fmtPrice(preview.newAvgCost, preview.currencyPrefix)} avg & deducts ${fmtMoney(preview.cashSpentLocal, preview.currencyPrefix)} from idle ${preview.currency} cash.`
+              ? `Updates ${preview.ticker} to ${fmtShares(preview.remainingShares)} sh & credits ${hideMoney ? MONEY_MASK : fmtMoney(preview.cashFreedLocal, preview.currencyPrefix)} to idle ${preview.currency} cash.`
+              : `Updates ${preview.ticker} to ${fmtShares(preview.newShares)} sh @ ${fmtPrice(preview.newAvgCost, preview.currencyPrefix)} avg & deducts ${hideMoney ? MONEY_MASK : fmtMoney(preview.cashSpentLocal, preview.currencyPrefix)} from idle ${preview.currency} cash.`
             : mode === "add" && preview.boardLot != null
               ? `Enter at least 1 board lot (${preview.boardLot} sh) to simulate an HKEX add.`
               : "Enter a share quantity above 0 to apply rebalance."}
@@ -2107,6 +2410,39 @@ export function PortfolioRebalanceCard({
                   aria-hidden="true"
                 />
                 <span>Copy Broker Order</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="rebalance-save-note-btn"
+            data-saved={noteSaved ? "true" : "false"}
+            disabled={!preview.canApply || preview.actionShares <= 0}
+            onClick={handleSaveTicketToNote}
+            title={`Save ${preview.ticker} rebalance ticket summary to private ticker notebook`}
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50",
+              noteSaved
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+              (!preview.canApply || preview.actionShares <= 0) &&
+                "cursor-not-allowed opacity-45",
+            )}
+          >
+            {noteSaved ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved to Note</span>
+              </>
+            ) : (
+              <>
+                <StickyNote
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Save Ticket to Note</span>
               </>
             )}
           </button>

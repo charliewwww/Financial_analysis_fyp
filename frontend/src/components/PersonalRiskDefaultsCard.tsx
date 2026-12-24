@@ -6,10 +6,13 @@ import {
   Calculator,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   PieChart,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  TrendingDown,
 } from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
@@ -62,6 +65,80 @@ export const DESK_RISK_PERSONAS: readonly DeskRiskPersona[] = [
 
 export const SIZING_STOP_WIDTHS = [5, 8, 10] as const;
 export type SizingStopWidthPct = (typeof SIZING_STOP_WIDTHS)[number];
+
+export const DRAWDOWN_LOSS_STREAKS = [3, 5, 10] as const;
+export type DrawdownLossStreak = (typeof DRAWDOWN_LOSS_STREAKS)[number];
+export type DrawdownSurvivalTier = "resilient" | "balanced" | "elevated";
+
+export interface DrawdownSurvivalStep {
+  streak: DrawdownLossStreak;
+  remainingPct: number;
+  drawdownPct: number;
+  reboundNeededPct: number;
+}
+
+export interface DrawdownSurvivalResult {
+  riskPct: number;
+  steps: DrawdownSurvivalStep[];
+  tier: DrawdownSurvivalTier;
+  tierLabel: string;
+}
+
+export interface BuildRiskRulesMarkdownOptions {
+  hideMoney?: boolean;
+}
+
+const MASKED_MONEY = "••••";
+const MARKDOWN_HIDDEN_MONEY = "[Hidden]";
+
+const DRAWDOWN_TIER_LABELS: Record<DrawdownSurvivalTier, string> = {
+  resilient: "Sleep-Well Resilient",
+  balanced: "Balanced Drawdown",
+  elevated: "Elevated Swing",
+};
+
+function round1(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 10) / 10;
+}
+
+/**
+ * Pure compounded consecutive-loss drawdown survival calculator across
+ * 3, 5, and 10 consecutive -1R stop-outs.
+ */
+export function computeDrawdownSurvival(
+  riskPct: number,
+): DrawdownSurvivalResult {
+  const safeRisk = Math.min(100, sanitizePositiveNumber(riskPct));
+  const steps: DrawdownSurvivalStep[] = DRAWDOWN_LOSS_STREAKS.map((streak) => {
+    const remainingPct = round1(Math.pow(1 - safeRisk / 100, streak) * 100);
+    const drawdownPct = round1(100 - remainingPct);
+    const reboundNeededPct =
+      remainingPct > 0 ? round1((100 / remainingPct - 1) * 100) : 0;
+
+    return {
+      streak,
+      remainingPct,
+      drawdownPct,
+      reboundNeededPct,
+    };
+  });
+
+  const tenLossDrawdown = steps[steps.length - 1]?.drawdownPct ?? 0;
+  const tier: DrawdownSurvivalTier =
+    tenLossDrawdown <= 10
+      ? "resilient"
+      : tenLossDrawdown <= 15
+        ? "balanced"
+        : "elevated";
+
+  return {
+    riskPct: safeRisk,
+    steps,
+    tier,
+    tierLabel: DRAWDOWN_TIER_LABELS[tier],
+  };
+}
 
 export interface SizingCheatSheetInput {
   accountSize: number;
@@ -171,7 +248,9 @@ function fmtCash(value: number, prefix: "$" | "HK$"): string {
 /**
  * Builds a Notion/Obsidian-ready Markdown risk rulebook containing the user's
  * US ($) and HKEX (HK$) accounts, preferred broker, risk/concentration caps,
- * and 5% / 8% / 10% stop-width position-sizing tables.
+ * 5% / 8% / 10% stop-width position-sizing tables, and consecutive-loss
+ * drawdown survival metrics. When `options?.hideMoney` is true, all dollar
+ * amounts are redacted as `[Hidden]` so zero raw balances leak.
  */
 export function buildRiskRulesMarkdown(
   profile: Pick<
@@ -182,7 +261,12 @@ export function buildRiskRulesMarkdown(
     | "maxSingleNameCapPct"
     | "preferredBroker"
   >,
+  options?: BuildRiskRulesMarkdownOptions,
 ): string {
+  const hideMoney = Boolean(options?.hideMoney);
+  const formatMoney = (value: number, prefix: "$" | "HK$"): string =>
+    hideMoney ? MARKDOWN_HIDDEN_MONEY : fmtCash(value, prefix);
+
   const usSheet = computeSizingCheatSheet({
     accountSize: profile.usAccountUsd,
     riskPct: profile.defaultRiskPct,
@@ -193,6 +277,7 @@ export function buildRiskRulesMarkdown(
     riskPct: profile.defaultRiskPct,
     maxSingleNameCapPct: profile.maxSingleNameCapPct,
   });
+  const drawdownSurvival = computeDrawdownSurvival(profile.defaultRiskPct);
   const matchedPersona = findMatchingPersona(
     profile.defaultRiskPct,
     profile.maxSingleNameCapPct,
@@ -209,10 +294,21 @@ export function buildRiskRulesMarkdown(
     "| --- | ---: | ---: | --- |",
     ...sheet.rows.map((row) => {
       const status = row.isCapClamped
-        ? `Cap clamped (from ${fmtCash(row.rawPositionSize, prefix)})`
+        ? hideMoney
+          ? "Cap clamped"
+          : `Cap clamped (from ${fmtCash(row.rawPositionSize, prefix)})`
         : "Within cap";
-      return `| ${row.stopPct}% Stop | ${fmtCash(row.cappedPositionSize, prefix)} | ${fmtAllocPct(row.allocationPct)}% | ${status} |`;
+      return `| ${row.stopPct}% Stop | ${formatMoney(row.cappedPositionSize, prefix)} | ${fmtAllocPct(row.allocationPct)}% | ${status} |`;
     }),
+  ];
+
+  const renderSurvivalTable = (): string[] => [
+    "| Losing Streak | Remaining Equity | Cumulative Drawdown | Rebound Needed |",
+    "| --- | ---: | ---: | ---: |",
+    ...drawdownSurvival.steps.map(
+      (step) =>
+        `| ${step.streak} Losses (-1R) | ${fmtAllocPct(step.remainingPct)}% | -${fmtAllocPct(step.drawdownPct)}% | +${fmtAllocPct(step.reboundNeededPct)}% |`,
+    ),
   ];
 
   const lines: string[] = [
@@ -220,8 +316,11 @@ export function buildRiskRulesMarkdown(
     "",
     `- **Desk Persona:** ${matchedPersona ? `${matchedPersona.label} (${matchedPersona.summary})` : `Custom (${fmtRiskPct(profile.defaultRiskPct)}% risk · ${profile.maxSingleNameCapPct}% cap)`}`,
     `- **Preferred Broker:** ${profile.preferredBroker}`,
-    `- **US Account ($):** ${fmtCash(usSheet.accountSize, "$")} · Max Risk/Trade: ${fmtCash(usSheet.maxRiskAmount, "$")} · Max Single-Name Cap: ${fmtCash(usSheet.maxPositionCapAmount, "$")}`,
-    `- **HKEX Account (HK$):** ${fmtCash(hkSheet.accountSize, "HK$")} · Max Risk/Trade: ${fmtCash(hkSheet.maxRiskAmount, "HK$")} · Max Single-Name Cap: ${fmtCash(hkSheet.maxPositionCapAmount, "HK$")}`,
+    ...(hideMoney
+      ? [`- **Privacy Mask:** Enabled (${MARKDOWN_HIDDEN_MONEY})`]
+      : []),
+    `- **US Account ($):** ${formatMoney(usSheet.accountSize, "$")} · Max Risk/Trade: ${formatMoney(usSheet.maxRiskAmount, "$")} · Max Single-Name Cap: ${formatMoney(usSheet.maxPositionCapAmount, "$")}`,
+    `- **HKEX Account (HK$):** ${formatMoney(hkSheet.accountSize, "HK$")} · Max Risk/Trade: ${formatMoney(hkSheet.maxRiskAmount, "HK$")} · Max Single-Name Cap: ${formatMoney(hkSheet.maxPositionCapAmount, "HK$")}`,
     `- **Default Risk per Trade:** ${fmtRiskPct(usSheet.riskPct)}%`,
     `- **Max Single-Name Cap:** ${usSheet.maxSingleNameCapPct}%`,
     "",
@@ -233,8 +332,14 @@ export function buildRiskRulesMarkdown(
     "",
     ...renderTable(hkSheet, "HK$"),
     "",
+    "## Consecutive-Loss Drawdown Survival",
+    "",
+    `- **Resilience Tier:** ${drawdownSurvival.tierLabel} (${fmtRiskPct(drawdownSurvival.riskPct)}% risk/trade)`,
+    "",
+    ...renderSurvivalTable(),
+    "",
     anyClamped
-      ? `> **Cap Clamping Note:** Stop-width tiers marked **Cap clamped** are automatically capped at your ${usSheet.maxSingleNameCapPct}% Max Single-Name Cap (${fmtCash(usSheet.maxPositionCapAmount, "$")} US / ${fmtCash(hkSheet.maxPositionCapAmount, "HK$")} HKEX) so tight stop-losses never breach position concentration limits.`
+      ? `> **Cap Clamping Note:** Stop-width tiers marked **Cap clamped** are automatically capped at your ${usSheet.maxSingleNameCapPct}% Max Single-Name Cap (${formatMoney(usSheet.maxPositionCapAmount, "$")} US / ${formatMoney(hkSheet.maxPositionCapAmount, "HK$")} HKEX) so tight stop-losses never breach position concentration limits.`
       : `> **Sizing Rule:** Deployable capital = min(Max Risk / Stop-Loss %, ${usSheet.maxSingleNameCapPct}% Single-Name Cap). All 5% / 8% / 10% stop-width tiers currently fit within your single-name concentration cap.`,
     "",
     "_Generated from MarketPulse Personal Risk Defaults. For educational & personal risk planning only._",
@@ -287,6 +392,7 @@ export function PersonalRiskDefaultsCard() {
   const [hkDraft, setHkDraft] = useState<string | null>(null);
   const [syncedFlash, setSyncedFlash] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
+  const [hideMoney, setHideMoney] = useState(false);
 
   const mountedRef = useRef(true);
   const syncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -321,8 +427,13 @@ export function PersonalRiskDefaultsCard() {
     }, 2500);
   }
 
+  function handleToggleHideMoney() {
+    playDeskSound("tick");
+    setHideMoney((prev) => !prev);
+  }
+
   async function handleCopyRiskRules() {
-    const markdown = buildRiskRulesMarkdown(profile);
+    const markdown = buildRiskRulesMarkdown(profile, { hideMoney });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
     playDeskSound("tick");
@@ -442,6 +553,7 @@ export function PersonalRiskDefaultsCard() {
     riskPct: profile.defaultRiskPct,
     maxSingleNameCapPct: profile.maxSingleNameCapPct,
   });
+  const drawdownSurvival = computeDrawdownSurvival(profile.defaultRiskPct);
   const activePersona = findMatchingPersona(
     profile.defaultRiskPct,
     profile.maxSingleNameCapPct,
@@ -527,6 +639,40 @@ export function PersonalRiskDefaultsCard() {
                 <span>Custom Profile</span>
               </span>
             ) : null}
+
+            <button
+              type="button"
+              data-testid="risk-profile-privacy-btn"
+              data-active={hideMoney ? "true" : "false"}
+              aria-pressed={hideMoney}
+              onClick={handleToggleHideMoney}
+              title={
+                hideMoney
+                  ? "Show dollar balances, sizing amounts, and copied Markdown figures"
+                  : "Hide dollar balances and sizing amounts for screen-sharing and Markdown export"
+              }
+              aria-label={
+                hideMoney ? "Show dollar amounts" : "Hide dollar amounts"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                hideMoney
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+              )}
+            >
+              {hideMoney ? (
+                <>
+                  <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Show $</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Hide $</span>
+                </>
+              )}
+            </button>
 
             <button
               type="button"
@@ -653,10 +799,11 @@ export function PersonalRiskDefaultsCard() {
                 US Account Size ($)
               </label>
               <span
+                data-testid="risk-profile-us-badge"
                 className="font-mono text-[11px] font-semibold tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {fmtCash(profile.usAccountUsd, "$")}
+                {hideMoney ? MASKED_MONEY : fmtCash(profile.usAccountUsd, "$")}
               </span>
             </div>
 
@@ -670,23 +817,30 @@ export function PersonalRiskDefaultsCard() {
               <input
                 id="risk-profile-us-account-input"
                 data-testid="risk-profile-us-account"
-                type="number"
-                inputMode="decimal"
-                min={RISK_PROFILE_BOUNDS.usAccountUsd.min}
-                max={RISK_PROFILE_BOUNDS.usAccountUsd.max}
-                step={1000}
+                type={hideMoney ? "text" : "number"}
+                inputMode={hideMoney ? undefined : "decimal"}
+                min={hideMoney ? undefined : RISK_PROFILE_BOUNDS.usAccountUsd.min}
+                max={hideMoney ? undefined : RISK_PROFILE_BOUNDS.usAccountUsd.max}
+                step={hideMoney ? undefined : 1000}
+                readOnly={hideMoney}
+                disabled={hideMoney}
                 aria-label="US Account Size ($)"
-                value={usDisplayValue}
-                onChange={(e) => handleUsInputChange(e.target.value)}
-                onBlur={handleUsInputBlur}
+                value={hideMoney ? MASKED_MONEY : usDisplayValue}
+                onChange={(e) => {
+                  if (!hideMoney) handleUsInputChange(e.target.value);
+                }}
+                onBlur={() => {
+                  if (!hideMoney) handleUsInputBlur();
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (!hideMoney && e.key === "Enter") {
                     e.currentTarget.blur();
                   }
                 }}
                 className={cn(
                   "h-9 w-full min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white pr-3 pl-7 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                   "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  hideMoney && "cursor-not-allowed opacity-75",
                 )}
               />
             </div>
@@ -725,10 +879,13 @@ export function PersonalRiskDefaultsCard() {
                 HKEX Account Size (HK$)
               </label>
               <span
+                data-testid="risk-profile-hk-badge"
                 className="font-mono text-[11px] font-semibold tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {fmtCash(profile.hkAccountHkd, "HK$")}
+                {hideMoney
+                  ? MASKED_MONEY
+                  : fmtCash(profile.hkAccountHkd, "HK$")}
               </span>
             </div>
 
@@ -742,23 +899,30 @@ export function PersonalRiskDefaultsCard() {
               <input
                 id="risk-profile-hk-account-input"
                 data-testid="risk-profile-hk-account"
-                type="number"
-                inputMode="decimal"
-                min={RISK_PROFILE_BOUNDS.hkAccountHkd.min}
-                max={RISK_PROFILE_BOUNDS.hkAccountHkd.max}
-                step={10000}
+                type={hideMoney ? "text" : "number"}
+                inputMode={hideMoney ? undefined : "decimal"}
+                min={hideMoney ? undefined : RISK_PROFILE_BOUNDS.hkAccountHkd.min}
+                max={hideMoney ? undefined : RISK_PROFILE_BOUNDS.hkAccountHkd.max}
+                step={hideMoney ? undefined : 10000}
+                readOnly={hideMoney}
+                disabled={hideMoney}
                 aria-label="HKEX Account Size (HK$)"
-                value={hkDisplayValue}
-                onChange={(e) => handleHkInputChange(e.target.value)}
-                onBlur={handleHkInputBlur}
+                value={hideMoney ? MASKED_MONEY : hkDisplayValue}
+                onChange={(e) => {
+                  if (!hideMoney) handleHkInputChange(e.target.value);
+                }}
+                onBlur={() => {
+                  if (!hideMoney) handleHkInputBlur();
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (!hideMoney && e.key === "Enter") {
                     e.currentTarget.blur();
                   }
                 }}
                 className={cn(
                   "h-9 w-full min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white pr-3 pl-11 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                   "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  hideMoney && "cursor-not-allowed opacity-75",
                 )}
               />
             </div>
@@ -953,8 +1117,14 @@ export function PersonalRiskDefaultsCard() {
                     {desk.title}
                   </span>
                   <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
-                    Risk {fmtCash(desk.sheet.maxRiskAmount, desk.prefix)} · Cap{" "}
-                    {fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)}
+                    Risk{" "}
+                    {hideMoney
+                      ? MASKED_MONEY
+                      : fmtCash(desk.sheet.maxRiskAmount, desk.prefix)}{" "}
+                    · Cap{" "}
+                    {hideMoney
+                      ? MASKED_MONEY
+                      : fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)}
                   </span>
                 </div>
 
@@ -964,9 +1134,13 @@ export function PersonalRiskDefaultsCard() {
                       key={row.stopPct}
                       data-testid={`risk-matrix-${desk.key}-${row.stopPct}`}
                       title={
-                        row.isCapClamped
-                          ? `Raw risk size ${fmtCash(row.rawPositionSize, desk.prefix)} clamped to ${profile.maxSingleNameCapPct}% single-name cap (${fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)})`
-                          : `${row.stopPct}% stop-loss allows ${fmtCash(row.cappedPositionSize, desk.prefix)} (${fmtAllocPct(row.allocationPct)}% of account)`
+                        hideMoney
+                          ? row.isCapClamped
+                            ? `Position clamped to ${profile.maxSingleNameCapPct}% single-name cap (${MASKED_MONEY})`
+                            : `${row.stopPct}% stop-loss allows ${fmtAllocPct(row.allocationPct)}% of account (${MASKED_MONEY})`
+                          : row.isCapClamped
+                            ? `Raw risk size ${fmtCash(row.rawPositionSize, desk.prefix)} clamped to ${profile.maxSingleNameCapPct}% single-name cap (${fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)})`
+                            : `${row.stopPct}% stop-loss allows ${fmtCash(row.cappedPositionSize, desk.prefix)} (${fmtAllocPct(row.allocationPct)}% of account)`
                       }
                       className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)]/70 bg-slate-50/80 px-2.5 py-1.5 text-xs dark:bg-[#161e2e]"
                     >
@@ -986,7 +1160,9 @@ export function PersonalRiskDefaultsCard() {
 
                       <div className="flex shrink-0 items-baseline gap-1.5 font-mono tabular-nums">
                         <span className="font-bold text-[var(--al-on-surface)]">
-                          {fmtCash(row.cappedPositionSize, desk.prefix)}
+                          {hideMoney
+                            ? MASKED_MONEY
+                            : fmtCash(row.cappedPositionSize, desk.prefix)}
                         </span>
                         <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
                           ({fmtAllocPct(row.allocationPct)}%)
@@ -994,6 +1170,84 @@ export function PersonalRiskDefaultsCard() {
                       </div>
                     </div>
                   ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Consecutive-Loss Drawdown Survival Calculator */}
+        <div
+          data-testid="risk-profile-drawdown-survival"
+          aria-label="Consecutive-loss drawdown survival calculator"
+          className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow flex items-center gap-1.5">
+                <TrendingDown
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Consecutive-Loss Drawdown Survival</span>
+              </div>
+              <p
+                className="mt-0.5 text-[11px] leading-4"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Compounded equity left after 3, 5, and 10 consecutive -1R
+                stop-outs at {fmtRiskPct(drawdownSurvival.riskPct)}% risk/trade.
+              </p>
+            </div>
+            <span
+              data-testid="risk-survival-tier"
+              data-tier={drawdownSurvival.tier}
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap",
+                drawdownSurvival.tier === "resilient"
+                  ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : drawdownSurvival.tier === "balanced"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200",
+              )}
+            >
+              {drawdownSurvival.tierLabel}
+            </span>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {drawdownSurvival.steps.map((step) => (
+              <div
+                key={step.streak}
+                data-testid={`risk-survival-${step.streak}`}
+                className="min-w-0 max-w-full space-y-1.5 rounded-lg border border-[var(--al-outline)] bg-white p-3 dark:bg-[#0f172a]"
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1.5">
+                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
+                    {step.streak} Losses
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold tabular-nums text-rose-700 dark:text-rose-300">
+                    -{fmtAllocPct(step.drawdownPct)}%
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 font-mono tabular-nums">
+                  <span className="text-base font-bold text-[var(--al-on-surface)]">
+                    {fmtAllocPct(step.remainingPct)}%
+                  </span>
+                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                    equity left
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1 border-t border-[var(--al-outline)]/70 pt-1.5 text-[11px]">
+                  <span className="text-[var(--al-on-surface-muted)]">
+                    Rebound needed
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                    +{fmtAllocPct(step.reboundNeededPct)}%
+                  </span>
                 </div>
               </div>
             ))}
@@ -1008,11 +1262,17 @@ export function PersonalRiskDefaultsCard() {
           <span className="min-w-0 break-words text-[var(--al-on-surface-muted)]">
             US Max Loss:{" "}
             <strong className="font-mono font-bold text-[var(--al-on-surface)]">
-              {fmtCash(usSheet.maxRiskAmount, "$")}/trade
+              {hideMoney
+                ? MASKED_MONEY
+                : fmtCash(usSheet.maxRiskAmount, "$")}
+              /trade
             </strong>{" "}
             · HKEX Max Loss:{" "}
             <strong className="font-mono font-bold text-[var(--al-on-surface)]">
-              {fmtCash(hkSheet.maxRiskAmount, "HK$")}/trade
+              {hideMoney
+                ? MASKED_MONEY
+                : fmtCash(hkSheet.maxRiskAmount, "HK$")}
+              /trade
             </strong>
           </span>
           <span className="shrink-0 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">

@@ -5,6 +5,8 @@
  * - Live mounting & interaction inside `PortfolioCopilotPanel.tsx`
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -605,15 +607,15 @@ describe("PortfolioExposureCard component", () => {
       "/tickers?ticker=0700.HK&compare=NVDA",
     );
 
-    // Interactive bucket hover & focus shows exact bucket breakdown
+    // Interactive bucket hover & focus shows masked breakdown while Hide $ (% only) defaults ON
     fireEvent.mouseEnter(screen.getByTestId("exposure-bucket-hkex"));
     expect(screen.getByTestId("exposure-bucket-detail")).toHaveTextContent(
-      "HKEX Equity · $34,200 (34.2%) · 0700.HK",
+      "HKEX Equity · •••• (34.2%) · 0700.HK",
     );
     fireEvent.mouseLeave(screen.getByTestId("exposure-bucket-hkex"));
     fireEvent.focus(screen.getByTestId("exposure-bucket-us"));
     expect(screen.getByTestId("exposure-bucket-detail")).toHaveTextContent(
-      "US Equity · $45,800 (45.8%) · NVDA, MSFT",
+      "US Equity · •••• (45.8%) · NVDA, MSFT",
     );
 
     // Hide $ (% only) toggle defaults to true (aria-pressed="true")
@@ -655,9 +657,19 @@ describe("PortfolioExposureCard component", () => {
     });
     expect(shareBtn).toHaveTextContent("Share Health");
 
-    // Toggle Hide $ (% only) off -> aria-pressed="false" -> Share Health sends maskBalances: false
+    // Toggle Hide $ (% only) off -> aria-pressed="false" -> reveals exact bucket breakdown & Share Health sends maskBalances: false
     fireEvent.click(maskToggle);
     expect(maskToggle).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.mouseEnter(screen.getByTestId("exposure-bucket-hkex"));
+    expect(screen.getByTestId("exposure-bucket-detail")).toHaveTextContent(
+      "HKEX Equity · $34,200 (34.2%) · 0700.HK",
+    );
+    fireEvent.mouseLeave(screen.getByTestId("exposure-bucket-hkex"));
+    fireEvent.focus(screen.getByTestId("exposure-bucket-us"));
+    expect(screen.getByTestId("exposure-bucket-detail")).toHaveTextContent(
+      "US Equity · $45,800 (45.8%) · NVDA, MSFT",
+    );
 
     await act(async () => {
       fireEvent.click(shareBtn);
@@ -903,6 +915,423 @@ describe("PortfolioExposureCard component", () => {
     act(() => {
       vi.advanceTimersByTime(2500);
     });
+  });
+
+  it("masks on-screen dollar values in all 3 bucket cards with •••• when Hide $ (% only) is ON while keeping % splits and holding counts readable, and reveals full $ amounts when toggled OFF", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const maskToggle = screen.getByTestId("portfolio-share-mask-toggle");
+    const hkexBucket = screen.getByTestId("exposure-bucket-hkex");
+    const usBucket = screen.getByTestId("exposure-bucket-us");
+    const cashBucket = screen.getByTestId("exposure-bucket-cash");
+
+    // Default ON: dollar amounts masked to "••••", while % splits and holding counts stay fully visible
+    expect(maskToggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("exposure-value-hkex")).toHaveTextContent("••••");
+    expect(screen.getByTestId("exposure-value-hkex")).toHaveAttribute(
+      "data-masked",
+      "true",
+    );
+    expect(screen.getByTestId("exposure-value-us")).toHaveTextContent("••••");
+    expect(screen.getByTestId("exposure-value-cash")).toHaveTextContent("••••");
+
+    expect(hkexBucket).toHaveTextContent("34.2%");
+    expect(hkexBucket).toHaveTextContent("1 HKEX holding");
+    expect(hkexBucket.textContent).not.toContain("$34,200");
+
+    expect(usBucket).toHaveTextContent("45.8%");
+    expect(usBucket).toHaveTextContent("2 US holdings");
+    expect(usBucket.textContent).not.toContain("$45,800");
+
+    expect(cashBucket).toHaveTextContent("20.0%");
+    expect(cashBucket).toHaveTextContent("Dry powder buffer");
+    expect(cashBucket.textContent).not.toContain("$20,000");
+
+    // Toggle OFF -> reveals full dollar amounts & plays tick
+    fireEvent.click(maskToggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(maskToggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("exposure-value-hkex")).toHaveTextContent(
+      "$34,200",
+    );
+    expect(screen.getByTestId("exposure-value-hkex")).toHaveAttribute(
+      "data-masked",
+      "false",
+    );
+    expect(screen.getByTestId("exposure-value-us")).toHaveTextContent(
+      "$45,800",
+    );
+    expect(screen.getByTestId("exposure-value-cash")).toHaveTextContent(
+      "$20,000",
+    );
+
+    // Toggle back ON -> immediately re-masks all 3 bucket cards
+    fireEvent.click(maskToggle);
+    expect(maskToggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("exposure-value-hkex")).toHaveTextContent("••••");
+    expect(screen.getByTestId("exposure-value-us")).toHaveTextContent("••••");
+    expect(screen.getByTestId("exposure-value-cash")).toHaveTextContent("••••");
+  });
+
+  it("syncs exposure-bucket-detail masking live across HKEX, US, and Idle Cash (both USD and HKD currencies) while keeping percentages and ticker symbols visible", () => {
+    render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={10_000}
+        idleCashHkd={77_800}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={65_741}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const detail = screen.getByTestId("exposure-bucket-detail");
+    const maskToggle = screen.getByTestId("portfolio-share-mask-toggle");
+
+    // Pin Idle Cash bucket via click -> masked breakdown leaks zero HK$ or $ values
+    fireEvent.click(screen.getByTestId("exposure-bucket-cash"));
+    expect(detail).toHaveAttribute("data-masked", "true");
+    expect(detail).toHaveTextContent(
+      "Idle Cash · •••• (20.0%) · HKD •••• + USD ••••",
+    );
+    expect(detail.textContent).not.toContain("$");
+
+    // Hover HKEX while masked -> keeps % and ticker symbol visible
+    fireEvent.mouseEnter(screen.getByTestId("exposure-bucket-hkex"));
+    expect(detail).toHaveTextContent("HKEX Equity · •••• (34.2%) · 0700.HK");
+    expect(detail.textContent).not.toContain("HK$");
+    fireEvent.mouseLeave(screen.getByTestId("exposure-bucket-hkex"));
+
+    // Toggle Hide $ (% only) OFF while Idle Cash remains pinned -> updates pinned detail live with HK$ & $ values
+    fireEvent.click(maskToggle);
+    expect(detail).toHaveAttribute("data-masked", "false");
+    expect(detail).toHaveTextContent(
+      "Idle Cash · HK$155,600 (20.0%) · HKD HK$77,800 + USD $10,000",
+    );
+
+    // Hover HKEX & US while unmasked -> shows full HK$ figures alongside % and ticker symbols
+    fireEvent.mouseEnter(screen.getByTestId("exposure-bucket-hkex"));
+    expect(detail).toHaveTextContent(
+      "HKEX Equity · HK$266,076 (34.2%) · 0700.HK",
+    );
+    fireEvent.mouseLeave(screen.getByTestId("exposure-bucket-hkex"));
+    fireEvent.focus(screen.getByTestId("exposure-bucket-us"));
+    expect(detail).toHaveTextContent(
+      "US Equity · HK$356,324 (45.8%) · NVDA, MSFT",
+    );
+  });
+
+  it("conditionally hides Over Cap Only filter pill when balanced (0 over-cap) and renders live Over Cap Only (N) toggle with brushed-gold Light/Dark tokens when over-cap holdings exist", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    const { rerender } = render(
+      <PortfolioExposureCard
+        rows={balancedRows}
+        idleCashUsd={30_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={4_200}
+        unrealizedPnlPct={6.0}
+      />,
+    );
+
+    // Balanced book (max 25% <= 30% cap) -> filter pill stays hidden
+    expect(
+      screen.queryByTestId("exposure-weights-overcap-filter"),
+    ).not.toBeInTheDocument();
+
+    // Switch to concentrated book (0700.HK 34.2% > 30% cap) -> pill renders right beside cap tuner
+    rerender(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const filterPill = screen.getByTestId("exposure-weights-overcap-filter");
+    expect(filterPill).toHaveTextContent("Over Cap Only (1)");
+    expect(filterPill).toHaveAttribute("aria-pressed", "false");
+    expect(filterPill).toHaveClass("al-print-hide", "print:hidden");
+    expect(filterPill.className).toContain("dark:bg-[#1e293b]");
+    expect(filterPill.className).not.toContain("al-chip-btn");
+
+    // Tighten cap to 20% -> count dynamically updates to Over Cap Only (2)
+    fireEvent.click(screen.getByTestId("exposure-cap-preset-20"));
+    expect(filterPill).toHaveTextContent("Over Cap Only (2)");
+
+    // Activate pill -> exact brushed-gold Light/Dark tokens + playDeskSound("tick")
+    soundSpy.mockClear();
+    fireEvent.click(filterPill);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(filterPill).toHaveAttribute("aria-pressed", "true");
+    expect(filterPill).toHaveAttribute("data-active", "true");
+    expect(filterPill.className).toContain("border-[var(--al-gold)]");
+    expect(filterPill.className).toContain("bg-[#fef9eb]");
+    expect(filterPill.className).toContain("text-[#7c5a00]");
+    expect(filterPill.className).toContain("dark:bg-[#241d0c]");
+    expect(filterPill.className).toContain("dark:text-[#f5d57a]");
+  });
+
+  it("filters exposure-holding-weights to over-cap holdings only and restores all holdings when toggled off", () => {
+    render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    // Default 30% cap: all 3 holdings visible (0700.HK over cap; NVDA & MSFT within cap)
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-MSFT")).toBeInTheDocument();
+
+    // Activate Over Cap Only (1) -> only 0700.HK remains
+    const filterPill = screen.getByTestId("exposure-weights-overcap-filter");
+    fireEvent.click(filterPill);
+    expect(filterPill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("exposure-weight-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("exposure-weight-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Toggle OFF -> all 3 holdings return
+    fireEvent.click(filterPill);
+    expect(filterPill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-MSFT")).toBeInTheDocument();
+  });
+
+  it("auto-falls back to showing all holdings via purely derived state when raising the cap preset (20% -> 30% -> 35%) eliminates over-cap flags", () => {
+    render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    // Lower cap to 20% -> 0700.HK (34.2%) and NVDA (25.8%) are over cap; MSFT (20.0%) is within cap
+    fireEvent.click(screen.getByTestId("exposure-cap-preset-20"));
+    const filterPill = screen.getByTestId("exposure-weights-overcap-filter");
+    expect(filterPill).toHaveTextContent("Over Cap Only (2)");
+
+    // Enable Over Cap Only -> shows 0700.HK + NVDA, hides MSFT
+    fireEvent.click(filterPill);
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-NVDA")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("exposure-weight-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Raise cap to 30% -> only 0700.HK remains over cap, pill stays active with updated count (1)
+    fireEvent.click(screen.getByTestId("exposure-cap-preset-30"));
+    expect(
+      screen.getByTestId("exposure-weights-overcap-filter"),
+    ).toHaveTextContent("Over Cap Only (1)");
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("exposure-weight-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Raise cap to 35% -> 0 over-cap holdings -> pill disappears & ALL 3 holdings automatically reappear
+    fireEvent.click(screen.getByTestId("exposure-cap-preset-35"));
+    expect(
+      screen.queryByTestId("exposure-weights-overcap-filter"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("exposure-weight-MSFT")).toBeInTheDocument();
+  });
+
+  it("renders per-holding Trim → chip buttons only on OVER CAP holdings when onSimulateTrim is provided and omits them when onSimulateTrim is undefined", () => {
+    const onSimulateTrim = vi.fn();
+
+    const { rerender } = render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    // Without onSimulateTrim prop, no per-holding Trim → buttons render
+    expect(
+      screen.queryByTestId("exposure-trim-chip-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    // With onSimulateTrim prop at default 30% cap: only 0700.HK gets Trim →
+    rerender(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+        onSimulateTrim={onSimulateTrim}
+      />,
+    );
+
+    const hkTrimBtn = screen.getByTestId("exposure-trim-chip-0700.HK");
+    expect(hkTrimBtn).toHaveTextContent("Trim →");
+    expect(hkTrimBtn).toHaveAttribute(
+      "aria-label",
+      "Simulate trimming 0700.HK",
+    );
+    expect(hkTrimBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(
+      screen.queryByTestId("exposure-trim-chip-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("exposure-trim-chip-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Lower cap to 20% -> secondary overweight holding NVDA (25.8%) also gets its own Trim → button, MSFT (20.0%) does not
+    fireEvent.click(screen.getByTestId("exposure-cap-preset-20"));
+    const nvdaTrimBtn = screen.getByTestId("exposure-trim-chip-NVDA");
+    expect(nvdaTrimBtn).toHaveTextContent("Trim →");
+    expect(nvdaTrimBtn).toHaveAttribute("aria-label", "Simulate trimming NVDA");
+    expect(nvdaTrimBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(
+      screen.queryByTestId("exposure-trim-chip-MSFT"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("fires onSimulateTrim(ticker), plays tick sound, and smooth-scrolls to #portfolio-rebalance-card for secondary over-cap holdings via exposure-trim-chip-*", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const onSimulateTrim = vi.fn();
+    const scrollIntoViewMock = vi.fn();
+
+    const targetEl = document.createElement("div");
+    targetEl.id = "portfolio-rebalance-card";
+    targetEl.scrollIntoView = scrollIntoViewMock;
+    document.body.appendChild(targetEl);
+
+    try {
+      render(
+        <PortfolioExposureCard
+          rows={concentratedRows}
+          idleCashUsd={20_000}
+          idleCashHkd={0}
+          displayCurrency="USD"
+          fxRate={7.78}
+          unrealizedPnlDisplay={8_450}
+          unrealizedPnlPct={9.2}
+          onSimulateTrim={onSimulateTrim}
+        />,
+      );
+
+      // Tighten cap to 20% so both 0700.HK and NVDA are OVER CAP, and filter to Over Cap Only
+      fireEvent.click(screen.getByTestId("exposure-cap-preset-20"));
+      fireEvent.click(screen.getByTestId("exposure-weights-overcap-filter"));
+      soundSpy.mockClear();
+
+      // Click secondary over-cap holding NVDA's direct Trim → chip
+      fireEvent.click(screen.getByTestId("exposure-trim-chip-NVDA"));
+      expect(onSimulateTrim).toHaveBeenCalledTimes(1);
+      expect(onSimulateTrim).toHaveBeenCalledWith("NVDA");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+
+      // Click primary over-cap holding 0700.HK's direct Trim → chip
+      fireEvent.click(screen.getByTestId("exposure-trim-chip-0700.HK"));
+      expect(onSimulateTrim).toHaveBeenCalledTimes(2);
+      expect(onSimulateTrim).toHaveBeenLastCalledWith("0700.HK");
+      expect(soundSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      targetEl.remove();
+    }
+  });
+
+  it("enforces Cycle 122B craft invariants: zero al-glass / backdrop-blur, zero setState in useEffect, zero duplicate checkmarks, print:hidden controls, and mobile wrap safety", () => {
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/PortfolioExposureCard.tsx",
+    );
+    const source = fs.readFileSync(sourcePath, "utf8");
+
+    // Zero .al-glass / backdrop-blur anywhere in component source
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toContain("backdrop-blur");
+
+    // Zero setState calls inside useEffect (purely derived effectiveOverCapOnly)
+    const effectMatch = source.match(/useEffect\([\s\S]*?\}, \[\]\);/g) ?? [];
+    expect(effectMatch.length).toBeGreaterThan(0);
+    for (const block of effectMatch) {
+      expect(block).not.toMatch(/\bset[A-Z]\w*\(/);
+    }
+
+    // Zero duplicate checkmarks ("✓ ✓" or Check icon paired with literal "✓")
+    expect(source).not.toContain("✓ ✓");
+
+    const { container } = render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+        onSimulateTrim={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-exposure-card");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+
+    const weightsContainer = screen.getByTestId("exposure-holding-weights");
+    expect(weightsContainer.className).toContain("min-w-0");
+    expect(weightsContainer.className).toContain("max-w-full");
+    expect(weightsContainer.className).toContain("flex-wrap");
+
+    const filterPill = screen.getByTestId("exposure-weights-overcap-filter");
+    const trimChip = screen.getByTestId("exposure-trim-chip-0700.HK");
+    expect(filterPill).toHaveClass("al-print-hide", "print:hidden");
+    expect(trimChip).toHaveClass("al-print-hide", "print:hidden");
   });
 });
 

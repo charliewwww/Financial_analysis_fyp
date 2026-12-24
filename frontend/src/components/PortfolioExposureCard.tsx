@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 
 export const SINGLE_STOCK_CAP_PCT = 30;
 export const SINGLE_NAME_CAP_PRESETS = [20, 25, 30, 35] as const;
+const MONEY_MASK = "••••";
 
 export type ExposureBucketKey = "hkex" | "us" | "cash";
 
@@ -475,6 +476,7 @@ export function PortfolioExposureCard({
 
   // Privacy-safe by default: mask exact balances so users never accidentally leak $ amounts.
   const [maskBalances, setMaskBalances] = useState<boolean>(true);
+  const [overCapOnly, setOverCapOnly] = useState<boolean>(false);
   const [hoveredBucket, setHoveredBucket] = useState<ExposureBucketKey | null>(
     null,
   );
@@ -530,9 +532,27 @@ export function PortfolioExposureCard({
   const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
   const activeBucket = hoveredBucket ?? pinnedBucket;
   const primaryOverCap = exposure.overCapHoldings[0] ?? null;
+  // Purely derived so raising the cap preset cleanly falls back to all holdings with zero setState-in-effect.
+  const effectiveOverCapOnly =
+    overCapOnly && exposure.overCapHoldings.length > 0;
+  const visibleHoldings = effectiveOverCapOnly
+    ? exposure.overCapHoldings
+    : exposure.rankedHoldings;
+
+  function formatBucketMoney(
+    value: number,
+    prefix: "$" | "HK$" = displayPrefix,
+  ): string {
+    return maskBalances ? MONEY_MASK : fmtWholeMoney(value, prefix);
+  }
 
   function handleToggleMask() {
     setMaskBalances((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleToggleOverCapOnly() {
+    setOverCapOnly((prev) => !(prev && exposure.overCapHoldings.length > 0));
     playDeskSound("tick");
   }
 
@@ -633,6 +653,7 @@ export function PortfolioExposureCard({
     pct: number;
     ratioPct: number;
     valueDisplay: number;
+    displayValue: string;
     color: string;
     subtext: string;
     detailText: string;
@@ -643,6 +664,7 @@ export function PortfolioExposureCard({
       pct: exposure.hkexPct,
       ratioPct: exposure.hkexRatioPct,
       valueDisplay: exposure.hkexValueDisplay,
+      displayValue: formatBucketMoney(exposure.hkexValueDisplay),
       color: BUCKET_COLORS.hkex,
       subtext:
         exposure.hkexCount === 1
@@ -650,8 +672,8 @@ export function PortfolioExposureCard({
           : `${exposure.hkexCount} HKEX holdings`,
       detailText:
         exposure.hkexCount > 0
-          ? `HKEX Equity · ${fmtWholeMoney(exposure.hkexValueDisplay, displayPrefix)} (${exposure.hkexPct.toFixed(1)}%) · ${exposure.hkexTickers.join(", ")}`
-          : `HKEX Equity · ${fmtWholeMoney(0, displayPrefix)} (0.0%) · No HKEX positions`,
+          ? `HKEX Equity · ${formatBucketMoney(exposure.hkexValueDisplay)} (${exposure.hkexPct.toFixed(1)}%) · ${exposure.hkexTickers.join(", ")}`
+          : `HKEX Equity · ${formatBucketMoney(0)} (0.0%) · No HKEX positions`,
     },
     {
       key: "us",
@@ -659,6 +681,7 @@ export function PortfolioExposureCard({
       pct: exposure.usPct,
       ratioPct: exposure.usRatioPct,
       valueDisplay: exposure.usValueDisplay,
+      displayValue: formatBucketMoney(exposure.usValueDisplay),
       color: BUCKET_COLORS.us,
       subtext:
         exposure.usCount === 1
@@ -666,8 +689,8 @@ export function PortfolioExposureCard({
           : `${exposure.usCount} US holdings`,
       detailText:
         exposure.usCount > 0
-          ? `US Equity · ${fmtWholeMoney(exposure.usValueDisplay, displayPrefix)} (${exposure.usPct.toFixed(1)}%) · ${exposure.usTickers.join(", ")}`
-          : `US Equity · ${fmtWholeMoney(0, displayPrefix)} (0.0%) · No US positions`,
+          ? `US Equity · ${formatBucketMoney(exposure.usValueDisplay)} (${exposure.usPct.toFixed(1)}%) · ${exposure.usTickers.join(", ")}`
+          : `US Equity · ${formatBucketMoney(0)} (0.0%) · No US positions`,
     },
     {
       key: "cash",
@@ -675,9 +698,10 @@ export function PortfolioExposureCard({
       pct: exposure.cashPct,
       ratioPct: exposure.cashRatioPct,
       valueDisplay: exposure.cashValueDisplay,
+      displayValue: formatBucketMoney(exposure.cashValueDisplay),
       color: BUCKET_COLORS.cash,
       subtext: "Dry powder buffer",
-      detailText: `Idle Cash · ${fmtWholeMoney(exposure.cashValueDisplay, displayPrefix)} (${exposure.cashPct.toFixed(1)}%) · HKD ${fmtWholeMoney(idleCashHkd, "HK$")} + USD ${fmtWholeMoney(idleCashUsd, "$")}`,
+      detailText: `Idle Cash · ${formatBucketMoney(exposure.cashValueDisplay)} (${exposure.cashPct.toFixed(1)}%) · HKD ${formatBucketMoney(idleCashHkd, "HK$")} + USD ${formatBucketMoney(idleCashUsd, "$")}`,
     },
   ];
 
@@ -744,7 +768,11 @@ export function PortfolioExposureCard({
             aria-pressed={maskBalances}
             data-active={maskBalances ? "true" : "false"}
             onClick={handleToggleMask}
-            title="Hide exact dollar & HKD balances in the copied brief and shared PNG card (% metrics only)"
+            title={
+              maskBalances
+                ? "Privacy mask ON — hides exact dollar & HKD balances in bucket cards, copied brief, and shared PNG (% metrics only)"
+                : "Privacy mask OFF — shows exact dollar & HKD balances in bucket cards, copied brief, and shared PNG"
+            }
             className={cn(
               "inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               maskBalances
@@ -1001,8 +1029,11 @@ export function PortfolioExposureCard({
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <span>{bucket.subtext}</span>
-                  <span>
-                    {fmtWholeMoney(bucket.valueDisplay, displayPrefix)}
+                  <span
+                    data-testid={`exposure-value-${bucket.key}`}
+                    data-masked={maskBalances ? "true" : "false"}
+                  >
+                    {bucket.displayValue}
                   </span>
                 </div>
               </button>
@@ -1013,6 +1044,7 @@ export function PortfolioExposureCard({
         {/* Interactive Bucket Breakdown Strip */}
         <div
           data-testid="exposure-bucket-detail"
+          data-masked={maskBalances ? "true" : "false"}
           className="rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2 font-mono text-[11px] tabular-nums text-[var(--al-on-surface)]"
         >
           {activeBucketObj ? (
@@ -1067,6 +1099,30 @@ export function PortfolioExposureCard({
                 );
               })}
             </div>
+            {exposure.overCapHoldings.length > 0 && (
+              <button
+                type="button"
+                data-testid="exposure-weights-overcap-filter"
+                aria-pressed={effectiveOverCapOnly}
+                data-active={effectiveOverCapOnly ? "true" : "false"}
+                onClick={handleToggleOverCapOnly}
+                title={
+                  effectiveOverCapOnly
+                    ? "Showing over-cap holdings only — click to show all holdings"
+                    : "Filter single-name weights to over-cap holdings only"
+                }
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  effectiveOverCapOnly
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                )}
+              >
+                <span>
+                  Over Cap Only ({exposure.overCapHoldings.length})
+                </span>
+              </button>
+            )}
           </div>
           <span
             className="font-mono text-[11px]"
@@ -1080,7 +1136,7 @@ export function PortfolioExposureCard({
           data-testid="exposure-holding-weights"
           className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
         >
-          {exposure.rankedHoldings.map((holding) => (
+          {visibleHoldings.map((holding) => (
             <div
               key={holding.ticker}
               data-testid={`exposure-weight-${holding.ticker}`}
@@ -1129,6 +1185,18 @@ export function PortfolioExposureCard({
                 >
                   OVER CAP
                 </span>
+              )}
+              {holding.exceedsCap && onSimulateTrim && (
+                <button
+                  type="button"
+                  data-testid={`exposure-trim-chip-${holding.ticker}`}
+                  aria-label={`Simulate trimming ${holding.ticker}`}
+                  title={`Simulate trimming ${holding.ticker} in Position Rebalance Simulator`}
+                  onClick={() => handleSimulateTrimClick(holding.ticker)}
+                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+                >
+                  Trim →
+                </button>
               )}
             </div>
           ))}

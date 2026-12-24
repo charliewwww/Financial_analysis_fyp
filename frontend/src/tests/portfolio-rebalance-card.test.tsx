@@ -18,6 +18,8 @@
  *   1-click Undo restoring the exact prior portfolio snapshot
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -33,11 +35,13 @@ import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildRebalanceBrokerOrderTicket,
+  buildRebalanceNoteSummary,
   computeAddCashPresetShares,
   computeRebalancePreview,
   computeTrimPresetShares,
   PortfolioRebalanceCard,
   REBALANCE_COPY_FEEDBACK_MS,
+  REBALANCE_SAVE_NOTE_FEEDBACK_MS,
   REBALANCE_UNDO_DURATION_MS,
   resolveEffectiveBoardLot,
   solveRebalanceForTargetWeight,
@@ -57,6 +61,11 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -154,6 +163,7 @@ beforeEach(() => {
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
+  clearTickerNotes();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
     items: [
@@ -290,6 +300,7 @@ afterEach(() => {
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
+  clearTickerNotes();
 });
 
 // ── 1. Pure Rebalance & Board-Lot Math ───────────────────────────────────────
@@ -1433,5 +1444,576 @@ describe("PortfolioRebalanceCard target-weight solver UI & 1-click Copy Broker O
     expect(container.querySelector(".al-glass")).toBeNull();
     expect(card.innerHTML).not.toContain("al-glass");
     expect(card.innerHTML).not.toContain("backdrop-blur");
+  });
+});
+
+// ── 7. Cycle 122 Track 122C: 1-Click Hide $ Privacy Mask & Save Ticket to Note ─
+
+describe("Cycle 122 Track 122C: Hide $ privacy mask & Save Ticket to Note", () => {
+  it("masks Trim dollar cash freed, realized P&L, fee dollars, and footer cash delta with calm •••• while keeping shares/lots, execution price, House Money, fee %, and weight shifts visible", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const houseMoneyNvda: RebalanceHoldingInput = {
+      ...NVDA_HOLDING,
+      spotPrice: 200,
+    };
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[TENCENT_HOLDING, houseMoneyNvda]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("rebalance-privacy-toggle-btn");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn.className).toContain("bg-slate-50");
+    expect(privacyBtn.className).toContain("dark:bg-[#1e293b]");
+
+    // Unmasked baseline for 0700.HK Trim 100 sh (1 lot) @ HK$400
+    expect(screen.getByTestId("rebalance-kpi-cash")).toHaveTextContent(
+      "+HK$40,000",
+    );
+    expect(screen.getByTestId("rebalance-kpi-pnl-or-avg")).toHaveTextContent(
+      "+HK$5,000.00",
+    );
+    expect(screen.getByTestId("rebalance-footer-summary")).toHaveTextContent(
+      "credits HK$40,000 to idle HKD cash.",
+    );
+
+    // Toggle Hide $ ON -> plays tick + active brushed-gold contrast
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Cash freed, realized P&L, fee dollars, stamp duty dollars, net freed, and footer cash delta are masked
+    expect(screen.getByTestId("rebalance-kpi-cash")).toHaveTextContent("••••");
+    expect(screen.getByTestId("rebalance-kpi-cash")).not.toHaveTextContent(
+      "40,000",
+    );
+    expect(screen.getByTestId("rebalance-kpi-pnl-or-avg")).toHaveTextContent(
+      "••••",
+    );
+    expect(
+      screen.getByTestId("rebalance-kpi-pnl-or-avg"),
+    ).not.toHaveTextContent("5,000");
+
+    const feeCaption = screen.getByTestId("rebalance-fee-caption");
+    expect(feeCaption).toHaveTextContent("••••");
+    expect(feeCaption).toHaveTextContent("incl. •••• stamp duty");
+    expect(feeCaption).toHaveTextContent("Net freed: ••••");
+    expect(feeCaption.textContent).toMatch(/\(\d+\.\d{2}%\)/); // fee % remains visible
+    expect(feeCaption).not.toHaveTextContent("HK$");
+
+    const footerSummary = screen.getByTestId("rebalance-footer-summary");
+    expect(footerSummary).toHaveTextContent(
+      "Updates 0700.HK to 100 sh & credits •••• to idle HKD cash.",
+    );
+    expect(footerSummary).not.toHaveTextContent("HK$40,000");
+
+    // Shares/lots, execution price, net break-even price, and weight shift stay fully visible
+    const card = screen.getByTestId("portfolio-rebalance-card");
+    expect(card).toHaveTextContent("Spot HK$400.00");
+    expect(screen.getByTestId("rebalance-kpi-breakeven")).toHaveTextContent(
+      "HK$300.00",
+    );
+    expect(screen.getByTestId("rebalance-kpi-shares-weight")).toHaveTextContent(
+      "100 sh",
+    );
+    expect(card).toHaveTextContent("was 17.8%");
+
+    // Switch to NVDA (House Money on Trim 50% @ $200 vs $100 avg) while privacy mask remains active
+    fireEvent.click(screen.getByTestId("rebalance-holding-NVDA"));
+    fireEvent.click(screen.getByTestId("rebalance-preset-trim-50"));
+    expect(card).toHaveTextContent("House Money");
+    expect(card).toHaveTextContent("Spot $200.00");
+    expect(screen.getByTestId("rebalance-kpi-cash")).toHaveTextContent("••••");
+    expect(screen.getByTestId("rebalance-kpi-pnl-or-avg")).toHaveTextContent(
+      "••••",
+    );
+    // Cross-currency display equivalent under Cash Freed is also masked (no HK$77,800 leak)
+    expect(card).toHaveTextContent("Trim 50 sh · ≈ ••••");
+    expect(card).not.toHaveTextContent("77,800");
+
+    // Toggle Hide $ OFF -> restores full dollar amounts cleanly
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("rebalance-kpi-cash")).toHaveTextContent(
+      "+$10,000",
+    );
+    expect(screen.getByTestId("rebalance-kpi-pnl-or-avg")).toHaveTextContent(
+      "+$5,000.00",
+    );
+  });
+
+  it("masks Add-mode cash deployed, idle-cash exceedance dollars, fee totals, and footer delta with •••• while keeping New Blended Avg Cost and weight shifts visible", () => {
+    render(
+      <PortfolioRebalanceCard
+        holdings={[TENCENT_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={20_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("rebalance-mode-add"));
+    fireEvent.change(screen.getByTestId("rebalance-shares-input"), {
+      target: { value: "200" },
+    });
+
+    // Unmasked Add baseline: 200 sh @ HK$400 = HK$80,000 (exceeds HK$20,000 idle cash by HK$60,000), avg HK$375.00
+    expect(screen.getByTestId("rebalance-kpi-cash")).toHaveTextContent(
+      "HK$80,000",
+    );
+    expect(screen.getByTestId("rebalance-kpi-pnl-or-avg")).toHaveTextContent(
+      "HK$375.00",
+    );
+    const card = screen.getByTestId("portfolio-rebalance-card");
+    expect(card).toHaveTextContent("Exceeds idle cash by HK$60,000");
+
+    // Enable Hide $ privacy mask
+    fireEvent.click(screen.getByTestId("rebalance-privacy-toggle-btn"));
+
+    // Cash deployed, idle cash exceedance, idle cash balance, fee dollars, and footer cash delta are masked
+    expect(screen.getByTestId("rebalance-kpi-cash")).toHaveTextContent("••••");
+    expect(card).toHaveTextContent("Exceeds idle cash by ••••");
+    expect(card).not.toHaveTextContent("HK$80,000");
+    expect(card).not.toHaveTextContent("HK$60,000");
+    expect(card).not.toHaveTextContent("HK$20,000");
+
+    const feeCaption = screen.getByTestId("rebalance-fee-caption");
+    expect(feeCaption).toHaveTextContent("Total incl. fee: ••••");
+    expect(feeCaption).toHaveTextContent("incl. •••• stamp duty");
+    expect(feeCaption.textContent).toMatch(/\(\d+\.\d{2}%\)/);
+
+    const footerSummary = screen.getByTestId("rebalance-footer-summary");
+    expect(footerSummary).toHaveTextContent(
+      "Updates 0700.HK to 400 sh @ HK$375.00 avg & deducts •••• from idle HKD cash.",
+    );
+
+    // New Blended Avg Cost price and weight shift remain fully visible!
+    expect(screen.getByTestId("rebalance-kpi-pnl-or-avg")).toHaveTextContent(
+      "HK$375.00",
+    );
+    expect(screen.getByTestId("rebalance-kpi-shares-weight")).toHaveTextContent(
+      "400 sh",
+    );
+    expect(card).toHaveTextContent("35.6%");
+    expect(card).toHaveTextContent("was 17.8%");
+  });
+
+  it("masks dollar cash/P&L/fee amounts with [Hidden] in buildRebalanceBrokerOrderTicket when hideMoney is true while preserving ticker, mode, shares/lots, execution price, and post-trade weight %", () => {
+    const hkTrimHidden = buildRebalanceBrokerOrderTicket({
+      ticker: "0700.HK",
+      mode: "trim",
+      deltaShares: 100,
+      executionPrice: 352.08,
+      currency: "HKD",
+      boardLotSize: 100,
+      postTradeShares: 100,
+      realizedPnlLocal: 5_000,
+      newWeightPct: 15.0,
+      brokerLabel: "Futu / Moomoo",
+      estimatedFeeLocal: 48.5,
+      stampDutyOneWay: 36,
+      hideMoney: true,
+    });
+
+    expect(hkTrimHidden.split("\n")).toEqual([
+      "SELL (TRIM) 0700.HK · 100 sh (1 lot) @ HK$352.00 (HKEX tick HK$0.20)",
+      "POST-TRADE: 100 sh (1 lot) remaining · Realized P&L [Hidden] · New Weight 15.0%",
+      "BROKER: Futu / Moomoo · Est. Fees [Hidden] (incl. HKEX 0.10% stamp duty [Hidden])",
+    ]);
+    expect(hkTrimHidden).not.toContain("5,000");
+    expect(hkTrimHidden).not.toContain("48.50");
+    expect(hkTrimHidden).not.toContain("HK$36");
+
+    const usTrimHidden = buildRebalanceBrokerOrderTicket({
+      ticker: "NVDA",
+      mode: "trim",
+      deltaShares: 10,
+      executionPrice: 140,
+      currency: "USD",
+      boardLotSize: null,
+      postTradeShares: 10,
+      realizedPnlLocal: 250,
+      newWeightPct: 14.2,
+      brokerLabel: "IBKR",
+      estimatedFeeLocal: 1.99,
+      hideMoney: true,
+    });
+
+    expect(usTrimHidden.split("\n")).toEqual([
+      "SELL (TRIM) NVDA · 10 sh @ $140.00",
+      "POST-TRADE: 10 sh remaining · Realized P&L [Hidden] · New Weight 14.2%",
+      "BROKER: IBKR · Est. Fees [Hidden] · Order Value [Hidden]",
+    ]);
+    expect(usTrimHidden).not.toContain("$250");
+    expect(usTrimHidden).not.toContain("$1.99");
+    expect(usTrimHidden).not.toContain("$1,400");
+
+    const usAddZeroFeeHidden = buildRebalanceBrokerOrderTicket({
+      ticker: "NVDA",
+      mode: "add",
+      deltaShares: 25,
+      executionPrice: 140,
+      currency: "USD",
+      boardLotSize: null,
+      postTradeShares: 75,
+      newAvgCost: 128.5,
+      newWeightPct: 21.0,
+      brokerLabel: "$0 Comm",
+      estimatedFeeLocal: 0,
+      hideMoney: true,
+    });
+
+    expect(usAddZeroFeeHidden.split("\n")).toEqual([
+      "BUY (ADD) NVDA · 25 sh @ $140.00",
+      "POST-TRADE: 75 sh · New Avg Cost $128.50 · New Weight 21.0%",
+      "BROKER: $0 Comm · Order Value [Hidden]",
+    ]);
+    expect(usAddZeroFeeHidden).not.toContain("$3,500");
+  });
+
+  it("wires Hide $ into Copy Broker Order so clipboard tickets emit [Hidden] with zero raw dollar cash/P&L/fee leakage", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[TENCENT_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("rebalance-privacy-toggle-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("rebalance-copy-order-btn"));
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedTicket = writeText.mock.calls[0][0] as string;
+    const lines = copiedTicket.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(
+      "SELL (TRIM) 0700.HK · 100 sh (1 lot) @ HK$400.00 (HKEX tick HK$0.20)",
+    );
+    expect(lines[1]).toBe(
+      "POST-TRADE: 100 sh (1 lot) remaining · Realized P&L [Hidden] · New Weight 8.9%",
+    );
+    expect(lines[2]).toContain("Est. Fees [Hidden]");
+    expect(lines[2]).toContain("incl. HKEX 0.10% stamp duty [Hidden]");
+    expect(copiedTicket).not.toContain("5,000");
+    expect(copiedTicket).not.toContain("40,000");
+  });
+
+  it("builds concise <= 200-char private note summaries via buildRebalanceNoteSummary for US Trim, House Money, HKEX lots, Add mode, and hideMoney privacy mode", () => {
+    const usTrimNote = buildRebalanceNoteSummary({
+      ticker: "NVDA",
+      mode: "trim",
+      actionShares: 50,
+      executionPrice: 150,
+      currency: "USD",
+      boardLotSize: null,
+      currentWeightPct: 30,
+      newWeightPct: 15,
+      cashDeltaLocal: 7_500,
+      realizedPnlLocal: 2_500,
+      effectiveBreakEvenPrice: 50,
+      isHouseMoney: false,
+      remainingShares: 50,
+    });
+    expect(usTrimNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(usTrimNote).toBe(
+      "Trim NVDA 50 sh @ $150.00 (was 30.0% -> 15.0%) · Realized +$2,500 · Cash +$7,500 · Net BE $50.00",
+    );
+
+    const houseMoneyHiddenNote = buildRebalanceNoteSummary({
+      ticker: "NVDA",
+      mode: "trim",
+      actionShares: 50,
+      executionPrice: 200,
+      currency: "USD",
+      boardLotSize: null,
+      currentWeightPct: 40,
+      newWeightPct: 20,
+      cashDeltaLocal: 10_000,
+      realizedPnlLocal: 5_000,
+      effectiveBreakEvenPrice: 0,
+      isHouseMoney: true,
+      remainingShares: 50,
+      hideMoney: true,
+    });
+    expect(houseMoneyHiddenNote.length).toBeLessThanOrEqual(
+      TICKER_NOTE_MAX_LENGTH,
+    );
+    expect(houseMoneyHiddenNote).toBe(
+      "Trim NVDA 50 sh @ $200.00 (was 40.0% -> 20.0%) · House Money",
+    );
+    expect(houseMoneyHiddenNote).not.toContain("5,000");
+    expect(houseMoneyHiddenNote).not.toContain("10,000");
+
+    const hkAddHiddenNote = buildRebalanceNoteSummary({
+      ticker: "0700.HK",
+      mode: "add",
+      actionShares: 200,
+      executionPrice: 400,
+      currency: "HKD",
+      boardLotSize: 100,
+      currentWeightPct: 17.8,
+      newWeightPct: 35.6,
+      cashDeltaLocal: 80_000,
+      newAvgCost: 375,
+      hideMoney: true,
+    });
+    expect(hkAddHiddenNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hkAddHiddenNote).toBe(
+      "Add 0700.HK 200 sh (2 lots) @ HK$400.00 (was 17.8% -> 35.6%) · New avg HK$375.00",
+    );
+    expect(hkAddHiddenNote).not.toContain("80,000");
+
+    // Hard <= 200-char cap guard even with an unusually long synthetic symbol
+    const cappedNote = buildRebalanceNoteSummary({
+      ticker: "VERY-LONG-INSTITUTIONAL-TEST-SYMBOL-".repeat(6),
+      mode: "trim",
+      actionShares: 100,
+      executionPrice: 123.45,
+      currency: "USD",
+      boardLotSize: null,
+      currentWeightPct: 25,
+      newWeightPct: 12.5,
+      cashDeltaLocal: 12_345,
+      realizedPnlLocal: 2_345,
+      effectiveBreakEvenPrice: 80,
+      remainingShares: 100,
+    });
+    expect(cappedNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(cappedNote).not.toContain("\n");
+  });
+
+  it("persists concise <= 200-char notes via Save Ticket to Note in HKEX Trim and US Add modes, fires complete sound, flips to solid emerald <Check /> Saved to Note (zero literal checkmark), and resets after 2s", () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[TENCENT_HOLDING, NVDA_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("rebalance-copy-order-btn");
+    const saveNoteBtn = screen.getByTestId("rebalance-save-note-btn");
+
+    // Placed directly beside Copy Broker Order in the footer CTA row
+    expect(copyBtn.nextElementSibling).toBe(saveNoteBtn);
+    expect(saveNoteBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(saveNoteBtn).toHaveTextContent("Save Ticket to Note");
+    expect(saveNoteBtn).not.toBeDisabled();
+
+    // Save 0700.HK Trim ticket note (100 sh = 1 lot @ HK$400)
+    fireEvent.click(saveNoteBtn);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const savedHkNote = getTickerNote("0700.HK");
+    expect(savedHkNote).not.toBeNull();
+    expect(savedHkNote!.note.length).toBeLessThanOrEqual(
+      TICKER_NOTE_MAX_LENGTH,
+    );
+    expect(savedHkNote!.note).toContain(
+      "Trim 0700.HK 100 sh (1 lot) @ HK$400.00 (was 17.8% -> 8.9%)",
+    );
+    expect(savedHkNote!.note).toContain("Realized +HK$5,000");
+
+    // Solid emerald feedback with single <Check /> icon and ZERO literal "✓"
+    expect(saveNoteBtn).toHaveTextContent("Saved to Note");
+    expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+    expect(saveNoteBtn.textContent).not.toContain("✓");
+    expect(saveNoteBtn.querySelector("svg")).not.toBeNull();
+    expect(saveNoteBtn.className).toContain("bg-emerald-600");
+    expect(saveNoteBtn.className).toContain("text-white");
+    expect(saveNoteBtn.className).toContain("dark:bg-emerald-500");
+    expect(saveNoteBtn.className).toContain("dark:text-slate-950");
+
+    // Still showing Saved to Note just before 2000ms
+    act(() => {
+      vi.advanceTimersByTime(REBALANCE_SAVE_NOTE_FEEDBACK_MS - 100);
+    });
+    expect(saveNoteBtn).toHaveTextContent("Saved to Note");
+
+    // Resets cleanly after 2000ms
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(saveNoteBtn).toHaveTextContent("Save Ticket to Note");
+    expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+
+    // Switch to NVDA Add mode (20 sh @ $150 -> new avg $108.33) and save note
+    fireEvent.click(screen.getByTestId("rebalance-holding-NVDA"));
+    fireEvent.click(screen.getByTestId("rebalance-mode-add"));
+    fireEvent.change(screen.getByTestId("rebalance-shares-input"), {
+      target: { value: "20" },
+    });
+    fireEvent.click(saveNoteBtn);
+
+    const savedUsAddNote = getTickerNote("NVDA");
+    expect(savedUsAddNote).not.toBeNull();
+    expect(savedUsAddNote!.note.length).toBeLessThanOrEqual(
+      TICKER_NOTE_MAX_LENGTH,
+    );
+    expect(savedUsAddNote!.note).toContain("Add NVDA 20 sh @ $150.00");
+    expect(savedUsAddNote!.note).toContain("New avg $108.33");
+    expect(savedUsAddNote!.note).toContain("Cash -$3,000");
+  });
+
+  it("omits raw dollar cash/P&L totals from Save Ticket to Note when Hide $ is active and disables the button when actionShares <= 0", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[NVDA_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={0}
+        totalPortfolioEquityDisplay={50_000}
+        fxRate={7.78}
+        displayCurrency="USD"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("rebalance-preset-trim-50"));
+    fireEvent.click(screen.getByTestId("rebalance-privacy-toggle-btn"));
+
+    const saveNoteBtn = screen.getByTestId("rebalance-save-note-btn");
+    fireEvent.click(saveNoteBtn);
+
+    const savedNote = getTickerNote("NVDA");
+    expect(savedNote).not.toBeNull();
+    expect(savedNote!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(savedNote!.note).toBe(
+      "Trim NVDA 50 sh @ $150.00 (was 30.0% -> 15.0%) · Net BE $50.00",
+    );
+    expect(savedNote!.note).not.toContain("7,500");
+    expect(savedNote!.note).not.toContain("2,500");
+
+    // Setting shares to 0 disables Save Ticket to Note and prevents writes
+    soundSpy.mockClear();
+    fireEvent.change(screen.getByTestId("rebalance-shares-input"), {
+      target: { value: "0" },
+    });
+    expect(saveNoteBtn).toBeDisabled();
+    fireEvent.click(saveNoteBtn);
+    expect(soundSpy).not.toHaveBeenCalled();
+  });
+
+  it("cleans up the Save Ticket to Note feedback timer safely on unmount", () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    const { unmount } = render(
+      <PortfolioRebalanceCard
+        holdings={[NVDA_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={0}
+        totalPortfolioEquityDisplay={50_000}
+        fxRate={7.78}
+        displayCurrency="USD"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("rebalance-save-note-btn"));
+    expect(screen.getByTestId("rebalance-save-note-btn")).toHaveTextContent(
+      "Saved to Note",
+    );
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    // Advancing past feedback timer after unmount throws no errors
+    act(() => {
+      vi.advanceTimersByTime(REBALANCE_SAVE_NOTE_FEEDBACK_MS + 500);
+    });
+  });
+
+  it("enforces zero .al-glass / backdrop-blur, zero duplicate literal checkmarks, print:hidden, and responsive min-w-0 max-w-full flex-wrap invariants across Cycle 122C controls", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { container } = render(
+      <PortfolioRebalanceCard
+        holdings={[TENCENT_HOLDING, NVDA_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("rebalance-privacy-toggle-btn");
+    const copyBtn = screen.getByTestId("rebalance-copy-order-btn");
+    const saveNoteBtn = screen.getByTestId("rebalance-save-note-btn");
+
+    // Exercise all interactive confirmation states simultaneously
+    fireEvent.click(privacyBtn);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+    fireEvent.click(saveNoteBtn);
+
+    const card = screen.getByTestId("portfolio-rebalance-card");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(copyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(saveNoteBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(privacyBtn.parentElement?.className).toContain("min-w-0");
+    expect(privacyBtn.parentElement?.className).toContain("max-w-full");
+    expect(privacyBtn.parentElement?.className).toContain("flex-wrap");
+    expect(saveNoteBtn.parentElement?.className).toContain("min-w-0");
+    expect(saveNoteBtn.parentElement?.className).toContain("max-w-full");
+    expect(saveNoteBtn.parentElement?.className).toContain("flex-wrap");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+    expect(card.textContent).not.toContain("✓");
+
+    // Source-level invariant check on PortfolioRebalanceCard.tsx
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/PortfolioRebalanceCard.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+    expect(source).not.toContain("✓");
   });
 });

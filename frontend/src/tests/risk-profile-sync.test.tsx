@@ -27,6 +27,7 @@ import {
   DESK_RISK_PERSONAS,
   PersonalRiskDefaultsCard,
   buildRiskRulesMarkdown,
+  computeDrawdownSurvival,
   computeSizingCheatSheet,
 } from "@/components/PersonalRiskDefaultsCard";
 import {
@@ -1701,5 +1702,463 @@ describe("Cycle 100 Track 100A — Desk Persona Presets, Position-Sizing Cheat S
     expect(deskGrid).not.toBeNull();
     expect(within(matrix).getByText("US Desk ($)")).toBeInTheDocument();
     expect(within(matrix).getByText("HKEX Desk (HK$)")).toBeInTheDocument();
+  });
+});
+
+// ── Part 6: Cycle 122 Track 122A — Drawdown Survival & Hide $ Privacy Mask ───
+
+describe("Cycle 122 Track 122A — Consecutive-Loss Drawdown Survival & Hide $ Privacy Mask", () => {
+  it("computeDrawdownSurvival computes exact compounded 3 / 5 / 10-loss survival math and tiers at 0.5%, 1.0%, 1.5%, and 2.0%", () => {
+    // 0.5% risk -> resilient (10-loss drawdown = 4.9% <= 10%)
+    const conservative = computeDrawdownSurvival(0.5);
+    expect(conservative).toEqual({
+      riskPct: 0.5,
+      tier: "resilient",
+      tierLabel: "Sleep-Well Resilient",
+      steps: [
+        {
+          streak: 3,
+          remainingPct: 98.5,
+          drawdownPct: 1.5,
+          reboundNeededPct: 1.5,
+        },
+        {
+          streak: 5,
+          remainingPct: 97.5,
+          drawdownPct: 2.5,
+          reboundNeededPct: 2.6,
+        },
+        {
+          streak: 10,
+          remainingPct: 95.1,
+          drawdownPct: 4.9,
+          reboundNeededPct: 5.2,
+        },
+      ],
+    });
+
+    // 1.0% risk -> resilient (10-loss drawdown = 9.6% <= 10%)
+    const standard = computeDrawdownSurvival(1.0);
+    expect(standard).toEqual({
+      riskPct: 1.0,
+      tier: "resilient",
+      tierLabel: "Sleep-Well Resilient",
+      steps: [
+        {
+          streak: 3,
+          remainingPct: 97.0,
+          drawdownPct: 3.0,
+          reboundNeededPct: 3.1,
+        },
+        {
+          streak: 5,
+          remainingPct: 95.1,
+          drawdownPct: 4.9,
+          reboundNeededPct: 5.2,
+        },
+        {
+          streak: 10,
+          remainingPct: 90.4,
+          drawdownPct: 9.6,
+          reboundNeededPct: 10.6,
+        },
+      ],
+    });
+
+    // 1.5% risk -> balanced (10-loss drawdown = 14.0%, > 10% and <= 15%)
+    const moderate = computeDrawdownSurvival(1.5);
+    expect(moderate).toEqual({
+      riskPct: 1.5,
+      tier: "balanced",
+      tierLabel: "Balanced Drawdown",
+      steps: [
+        {
+          streak: 3,
+          remainingPct: 95.6,
+          drawdownPct: 4.4,
+          reboundNeededPct: 4.6,
+        },
+        {
+          streak: 5,
+          remainingPct: 92.7,
+          drawdownPct: 7.3,
+          reboundNeededPct: 7.9,
+        },
+        {
+          streak: 10,
+          remainingPct: 86.0,
+          drawdownPct: 14.0,
+          reboundNeededPct: 16.3,
+        },
+      ],
+    });
+
+    // 2.0% risk -> elevated (10-loss drawdown = 18.3% > 15%)
+    const active = computeDrawdownSurvival(2.0);
+    expect(active).toEqual({
+      riskPct: 2.0,
+      tier: "elevated",
+      tierLabel: "Elevated Swing",
+      steps: [
+        {
+          streak: 3,
+          remainingPct: 94.1,
+          drawdownPct: 5.9,
+          reboundNeededPct: 6.3,
+        },
+        {
+          streak: 5,
+          remainingPct: 90.4,
+          drawdownPct: 9.6,
+          reboundNeededPct: 10.6,
+        },
+        {
+          streak: 10,
+          remainingPct: 81.7,
+          drawdownPct: 18.3,
+          reboundNeededPct: 22.4,
+        },
+      ],
+    });
+  });
+
+  it("computeDrawdownSurvival sanitizes zero, negative, non-finite, and >=100% risk inputs cleanly", () => {
+    for (const invalid of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const result = computeDrawdownSurvival(invalid);
+      expect(result.riskPct).toBe(0);
+      expect(result.tier).toBe("resilient");
+      expect(result.steps.every((s) => s.remainingPct === 100 && s.drawdownPct === 0 && s.reboundNeededPct === 0)).toBe(
+        true,
+      );
+    }
+
+    const totalLoss = computeDrawdownSurvival(120);
+    expect(totalLoss.riskPct).toBe(100);
+    expect(totalLoss.tier).toBe("elevated");
+    expect(totalLoss.steps.every((s) => s.remainingPct === 0 && s.drawdownPct === 100 && s.reboundNeededPct === 0)).toBe(
+      true,
+    );
+  });
+
+  it("renders risk-profile-drawdown-survival directly below sizing matrix and above summary strip, updating live across Desk Personas and Risk % pills", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    const matrix = screen.getByTestId("risk-profile-sizing-matrix");
+    const survival = screen.getByTestId("risk-profile-drawdown-survival");
+    const summary = screen.getByTestId("risk-profile-summary-strip");
+
+    // Exact DOM ordering: sizing matrix -> drawdown survival -> summary strip
+    expect(
+      Boolean(
+        matrix.compareDocumentPosition(survival) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        survival.compareDocumentPosition(summary) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Default 1.0% risk -> Sleep-Well Resilient
+    const tierBadge = screen.getByTestId("risk-survival-tier");
+    expect(tierBadge).toHaveTextContent("Sleep-Well Resilient");
+    expect(tierBadge).toHaveAttribute("data-tier", "resilient");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("3 Losses");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("97.0%");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("-3.0%");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("+3.1%");
+    expect(screen.getByTestId("risk-survival-5")).toHaveTextContent("95.1%");
+    expect(screen.getByTestId("risk-survival-5")).toHaveTextContent("-4.9%");
+    expect(screen.getByTestId("risk-survival-5")).toHaveTextContent("+5.2%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("90.4%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("-9.6%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("+10.6%");
+
+    // Switch Desk Persona: Conservative (0.5%) -> Resilient with 95.1% left after 10 losses
+    fireEvent.click(screen.getByTestId("risk-persona-conservative"));
+    expect(tierBadge).toHaveTextContent("Sleep-Well Resilient");
+    expect(tierBadge).toHaveAttribute("data-tier", "resilient");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("98.5%");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("-1.5%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("95.1%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("-4.9%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("+5.2%");
+
+    // Switch Desk Persona: Active Conviction (1.5%) -> Balanced Drawdown
+    fireEvent.click(screen.getByTestId("risk-persona-active"));
+    expect(tierBadge).toHaveTextContent("Balanced Drawdown");
+    expect(tierBadge).toHaveAttribute("data-tier", "balanced");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("95.6%");
+    expect(screen.getByTestId("risk-survival-5")).toHaveTextContent("92.7%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("86.0%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("-14.0%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("+16.3%");
+
+    // Click Risk % pill: 2.0% Active -> Elevated Swing
+    fireEvent.click(screen.getByTestId("risk-profile-risk-2"));
+    expect(tierBadge).toHaveTextContent("Elevated Swing");
+    expect(tierBadge).toHaveAttribute("data-tier", "elevated");
+    expect(screen.getByTestId("risk-survival-3")).toHaveTextContent("94.1%");
+    expect(screen.getByTestId("risk-survival-5")).toHaveTextContent("90.4%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("81.7%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("-18.3%");
+    expect(screen.getByTestId("risk-survival-10")).toHaveTextContent("+22.4%");
+  });
+
+  it("Hide $ privacy toggle masks account badges, inputs, sizing matrix, and summary strip with •••• while keeping % metrics visible, brushed-gold active contrast, and sound tick", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 500_000,
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+    });
+
+    render(<PersonalRiskDefaultsCard />);
+
+    const privacyBtn = screen.getByTestId("risk-profile-privacy-btn");
+    const usInput = screen.getByTestId(
+      "risk-profile-us-account",
+    ) as HTMLInputElement;
+    const hkInput = screen.getByTestId(
+      "risk-profile-hk-account",
+    ) as HTMLInputElement;
+
+    // Inactive state: Hide $, neutral solid surface, print-hidden
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(screen.getByTestId("risk-profile-us-badge")).toHaveTextContent(
+      "$50,000",
+    );
+    expect(screen.getByTestId("risk-profile-hk-badge")).toHaveTextContent(
+      "HK$500,000",
+    );
+    expect(usInput.type).toBe("number");
+    expect(usInput.value).toBe("50000");
+
+    // Toggle Hide $ ON
+    fireEvent.click(privacyBtn);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+
+    // Account header badges & inputs masked with •••• (inputs disabled & readOnly)
+    expect(screen.getByTestId("risk-profile-us-badge")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("risk-profile-hk-badge")).toHaveTextContent(
+      "••••",
+    );
+    expect(usInput.type).toBe("text");
+    expect(usInput.value).toBe("••••");
+    expect(usInput.disabled).toBe(true);
+    expect(usInput.readOnly).toBe(true);
+    expect(hkInput.type).toBe("text");
+    expect(hkInput.value).toBe("••••");
+    expect(hkInput.disabled).toBe(true);
+    expect(hkInput.readOnly).toBe(true);
+
+    // Sizing matrix headers, dollar cells, and tooltips masked; % allocations & Cap clamped kept readable
+    const usCol = screen.getByTestId("risk-matrix-us-column");
+    const hkCol = screen.getByTestId("risk-matrix-hk-column");
+    expect(usCol).toHaveTextContent("Risk •••• · Cap ••••");
+    expect(hkCol).toHaveTextContent("Risk •••• · Cap ••••");
+
+    const us5 = screen.getByTestId("risk-matrix-us-5");
+    const us8 = screen.getByTestId("risk-matrix-us-8");
+    const us10 = screen.getByTestId("risk-matrix-us-10");
+    expect(us5).toHaveTextContent("••••");
+    expect(us5).toHaveTextContent("(20.0%)");
+    expect(us5).toHaveTextContent("Cap clamped");
+    expect(us5).not.toHaveTextContent("$10,000");
+    expect(us5.getAttribute("title")).not.toMatch(/\$\d/);
+    expect(us8).toHaveTextContent("••••");
+    expect(us8).toHaveTextContent("(18.8%)");
+    expect(us10).toHaveTextContent("••••");
+    expect(us10).toHaveTextContent("(15.0%)");
+
+    const hk5 = screen.getByTestId("risk-matrix-hk-5");
+    expect(hk5).toHaveTextContent("••••");
+    expect(hk5).toHaveTextContent("(20.0%)");
+    expect(hk5).toHaveTextContent("Cap clamped");
+    expect(hk5).not.toHaveTextContent("HK$100,000");
+    expect(hk5.getAttribute("title")).not.toMatch(/\$\d/);
+
+    // Summary strip max-loss dollars masked while cap % & broker remain visible
+    const summary = screen.getByTestId("risk-profile-summary-strip");
+    expect(summary).toHaveTextContent(
+      "US Max Loss: ••••/trade · HKEX Max Loss: ••••/trade",
+    );
+    expect(summary).toHaveTextContent("20% cap · IBKR");
+    expect(summary).not.toHaveTextContent("$750");
+    expect(summary).not.toHaveTextContent("HK$7,500");
+
+    // Drawdown Survival % metrics remain 100% readable in privacy mode
+    const survival = screen.getByTestId("risk-profile-drawdown-survival");
+    expect(survival).toHaveTextContent("Balanced Drawdown");
+    expect(survival).toHaveTextContent("95.6%");
+    expect(survival).toHaveTextContent("86.0%");
+    expect(survival).toHaveTextContent("+16.3%");
+
+    // Toggle Hide $ OFF restores exact editable dollar values & fires tick again
+    fireEvent.click(privacyBtn);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(usInput.type).toBe("number");
+    expect(usInput.value).toBe("50000");
+    expect(usInput.disabled).toBe(false);
+    expect(screen.getByTestId("risk-profile-us-badge")).toHaveTextContent(
+      "$50,000",
+    );
+    expect(summary).toHaveTextContent(
+      "US Max Loss: $750/trade · HKEX Max Loss: HK$7,500/trade",
+    );
+  });
+
+  it("buildRiskRulesMarkdown includes Consecutive-Loss Drawdown Survival table while staying backwards compatible", () => {
+    const md = buildRiskRulesMarkdown({
+      usAccountUsd: 25_000,
+      hkAccountHkd: 250_000,
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 30,
+      preferredBroker: "Futu / Moomoo",
+    });
+
+    expect(md).toContain("## Consecutive-Loss Drawdown Survival");
+    expect(md).toContain("Sleep-Well Resilient (1.0% risk/trade)");
+    expect(md).toContain("| 3 Losses (-1R) | 97.0% | -3.0% | +3.1% |");
+    expect(md).toContain("| 5 Losses (-1R) | 95.1% | -4.9% | +5.2% |");
+    expect(md).toContain("| 10 Losses (-1R) | 90.4% | -9.6% | +10.6% |");
+    expect(md).not.toContain("[Hidden]");
+  });
+
+  it("buildRiskRulesMarkdown({ hideMoney: true }) replaces every dollar figure with [Hidden] with zero raw dollar leaks", () => {
+    const md = buildRiskRulesMarkdown(
+      {
+        usAccountUsd: 50_000,
+        hkAccountHkd: 500_000,
+        defaultRiskPct: 2.0,
+        maxSingleNameCapPct: 20,
+        preferredBroker: "IBKR",
+      },
+      { hideMoney: true },
+    );
+
+    expect(md).toContain("- **Privacy Mask:** Enabled ([Hidden])");
+    expect(md).toContain(
+      "- **US Account ($):** [Hidden] · Max Risk/Trade: [Hidden] · Max Single-Name Cap: [Hidden]",
+    );
+    expect(md).toContain(
+      "- **HKEX Account (HK$):** [Hidden] · Max Risk/Trade: [Hidden] · Max Single-Name Cap: [Hidden]",
+    );
+    expect(md).toContain("| 5% Stop | [Hidden] | 20.0% | Cap clamped |");
+    expect(md).toContain("| 8% Stop | [Hidden] | 20.0% | Cap clamped |");
+    expect(md).toContain("| 10% Stop | [Hidden] | 20.0% | Within cap |");
+    expect(md).toContain("([Hidden] US / [Hidden] HKEX)");
+    expect(md).toContain("## Consecutive-Loss Drawdown Survival");
+    expect(md).toContain("Elevated Swing (2.0% risk/trade)");
+    expect(md).toContain("| 10 Losses (-1R) | 81.7% | -18.3% | +22.4% |");
+
+    // Zero raw dollar amounts anywhere in Markdown
+    expect(md).not.toMatch(/\$\d/);
+    for (const rawBalance of [
+      "50,000",
+      "500,000",
+      "1,000",
+      "10,000",
+      "100,000",
+      "20,000",
+      "200,000",
+      "12,500",
+      "125,000",
+    ]) {
+      expect(md).not.toContain(rawBalance);
+    }
+  });
+
+  it("Copy Risk Rules button wires active Hide $ state into copied Markdown with zero leaked dollars", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 500_000,
+      defaultRiskPct: 2.0,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+    });
+
+    render(<PersonalRiskDefaultsCard />);
+
+    fireEvent.click(screen.getByTestId("risk-profile-privacy-btn"));
+
+    const copyBtn = screen.getByTestId("risk-profile-copy-btn");
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0]?.[0] as string;
+    expect(copiedMarkdown).toContain("- **Privacy Mask:** Enabled ([Hidden])");
+    expect(copiedMarkdown).toContain("## Consecutive-Loss Drawdown Survival");
+    expect(copiedMarkdown).toContain("| 10 Losses (-1R) | 81.7% | -18.3% | +22.4% |");
+    expect(copiedMarkdown).not.toMatch(/\$\d/);
+    expect(copiedMarkdown).not.toContain("50,000");
+    expect(copiedMarkdown).not.toContain("500,000");
+
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(copyBtn).toHaveTextContent("Copied Rules");
+    expect(copyBtn.textContent).not.toContain("✓");
+  });
+
+  it("enforces hard craft invariants: zero al-glass, zero backdrop-blur, zero duplicate checkmarks, print:hidden action controls, and mobile overflow safety", () => {
+    const { container } = render(<PersonalRiskDefaultsCard />);
+
+    // Zero .al-glass or backdrop-blur anywhere in rendered DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    // Solid opaque Drawdown Survival panel with responsive 3-column grid & mobile min-w-0/max-w-full safety
+    const survival = screen.getByTestId("risk-profile-drawdown-survival");
+    expect(survival).toHaveClass(
+      "bg-slate-50",
+      "dark:bg-[#1e293b]",
+      "border",
+      "border-[var(--al-outline)]",
+      "rounded-xl",
+      "min-w-0",
+      "max-w-full",
+    );
+    expect(survival.querySelector(".grid-cols-1.sm\\:grid-cols-3")).not.toBeNull();
+
+    // Header utility buttons hidden on print
+    const privacyBtn = screen.getByTestId("risk-profile-privacy-btn");
+    const copyBtn = screen.getByTestId("risk-profile-copy-btn");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(copyBtn).toHaveClass("al-print-hide", "print:hidden");
+
+    // Trigger Synced state and verify zero literal duplicate checkmark characters
+    fireEvent.click(screen.getByTestId("risk-persona-conservative"));
+    const syncedBadge = screen.getByTestId("risk-profile-synced-indicator");
+    expect(syncedBadge).toHaveTextContent("Synced");
+    expect(syncedBadge.textContent).not.toContain("✓");
+    expect(container.textContent).not.toContain("✓");
   });
 });
