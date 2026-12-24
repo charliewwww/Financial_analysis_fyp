@@ -271,6 +271,55 @@ export function computeWeeklyMarketDayGoal(
   };
 }
 
+export const HEATMAP_WINDOW_PRESETS = [7, 14, 30] as const;
+
+export type DisciplineHeatmapWindowDays =
+  (typeof HEATMAP_WINDOW_PRESETS)[number];
+
+export interface DisciplineHeatmapWindowSlice {
+  windowDays: DisciplineHeatmapWindowDays;
+  cells: DisciplineHeatmapCell[];
+  completedCount: number;
+  totalCount: number;
+  consistencyPct: number;
+}
+
+/**
+ * Pure, non-mutating slicer returning the trailing `7d`, `14d`, or `30d`
+ * heatmap window and its scoped completion metrics. Invalid window values
+ * fall back cleanly to `30`.
+ */
+export function sliceDisciplineHeatmapWindow(
+  cells: readonly DisciplineHeatmapCell[],
+  windowDays: DisciplineHeatmapWindowDays = 30,
+): DisciplineHeatmapWindowSlice {
+  const validWindow: DisciplineHeatmapWindowDays =
+    windowDays === 7 || windowDays === 14 || windowDays === 30
+      ? windowDays
+      : 30;
+  const sliced = cells.slice(-validWindow);
+  const completedCount = sliced.filter((cell) => cell.completed).length;
+  const totalCount = sliced.length;
+  const consistencyPct =
+    totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+  return {
+    windowDays: validWindow,
+    cells: sliced,
+    completedCount,
+    totalCount,
+    consistencyPct,
+  };
+}
+
+const HEATMAP_GRID_COLS_CLASS: Readonly<
+  Record<DisciplineHeatmapWindowDays, string>
+> = {
+  7: "grid-cols-7",
+  14: "grid-cols-7 sm:grid-cols-14",
+  30: "grid-cols-10 sm:grid-cols-15",
+};
+
 const CELL_LEVEL_CLASS: Readonly<Record<0 | 1 | 2 | 3, string>> = {
   0: "bg-[var(--al-surface-elevated)] border border-[var(--al-outline)]",
   1: "bg-[color-mix(in_srgb,var(--al-gold)_22%,var(--al-surface-elevated))] border border-[color-mix(in_srgb,var(--al-gold)_38%,var(--al-outline))]",
@@ -397,6 +446,8 @@ export function DisciplineHeatmapCard({
   const history = useDisciplineHistory();
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
 
+  const [windowDays, setWindowDays] =
+    useState<DisciplineHeatmapWindowDays>(30);
   const [hoveredDateKey, setHoveredDateKey] = useState<string | null>(null);
   const [pinnedDateKey, setPinnedDateKey] = useState<string | null>(null);
   const [savedShareCard, setSavedShareCard] = useState(false);
@@ -489,17 +540,45 @@ export function DisciplineHeatmapCard({
     return Math.max(total, summary.completedLast30Days);
   }, [history, resolvedTodayKey, summary.completedLast30Days]);
 
-  const firstCell = summary.cells[0];
-  const lastCell = summary.cells[summary.cells.length - 1];
+  const windowSlice = useMemo(
+    () => sliceDisciplineHeatmapWindow(summary.cells, windowDays),
+    [summary.cells, windowDays],
+  );
+
+  const firstVisibleCell = windowSlice.cells[0];
+  const lastVisibleCell = windowSlice.cells[windowSlice.cells.length - 1];
+  const fallbackTodayCell = useMemo(
+    () => windowSlice.cells.find((cell) => cell.isToday) ?? lastVisibleCell,
+    [windowSlice.cells, lastVisibleCell],
+  );
 
   const inspectedDateKey =
     hoveredDateKey ?? pinnedDateKey ?? summary.todayKey;
 
   const inspectedCell = useMemo(
     () =>
-      summary.cells.find((cell) => cell.dateKey === inspectedDateKey) ??
-      lastCell,
-    [summary.cells, inspectedDateKey, lastCell],
+      windowSlice.cells.find((cell) => cell.dateKey === inspectedDateKey) ??
+      fallbackTodayCell,
+    [windowSlice.cells, inspectedDateKey, fallbackTodayCell],
+  );
+
+  const handleSelectWindow = useCallback(
+    (nextWindow: DisciplineHeatmapWindowDays) => {
+      if (nextWindow === windowDays) return;
+      setWindowDays(nextWindow);
+      setHoveredDateKey(null);
+      if (pinnedDateKey) {
+        const nextSlice = sliceDisciplineHeatmapWindow(
+          summary.cells,
+          nextWindow,
+        );
+        if (!nextSlice.cells.some((cell) => cell.dateKey === pinnedDateKey)) {
+          setPinnedDateKey(null);
+        }
+      }
+      playDeskSound("tick");
+    },
+    [windowDays, pinnedDateKey, summary.cells],
   );
 
   const handleToggleInspectedDay = useCallback(() => {
@@ -873,10 +952,41 @@ export function DisciplineHeatmapCard({
         {/* Rolling 30-Day Brushed-Gold Heatmap Grid */}
         <div className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
-            <span>
-              {firstCell?.shortLabel ?? "30d ago"} →{" "}
-              {lastCell?.shortLabel ?? "Today"} (HKT)
-            </span>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <span data-testid="heatmap-date-range">
+                {firstVisibleCell?.shortLabel ??
+                  `${windowSlice.windowDays}d ago`}{" "}
+                → {lastVisibleCell?.shortLabel ?? "Today"} (HKT)
+              </span>
+              <div
+                data-testid="heatmap-window-group"
+                role="group"
+                aria-label="Heatmap window zoom"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                {HEATMAP_WINDOW_PRESETS.map((days) => {
+                  const isActive = windowDays === days;
+                  return (
+                    <button
+                      key={days}
+                      type="button"
+                      data-testid={`heatmap-window-${days}`}
+                      aria-pressed={isActive}
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleSelectWindow(days)}
+                      className={cn(
+                        "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60 dark:hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      {days}d
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <span
                 data-testid="discipline-momentum-badge"
@@ -900,19 +1010,28 @@ export function DisciplineHeatmapCard({
                 )}
                 <span>{momentum.label}</span>
               </span>
-              <span className="font-mono text-[11px] font-semibold text-[var(--al-on-surface)]">
-                {summary.completedLast30Days} / 30 complete
+              <span
+                data-testid="heatmap-window-summary"
+                className="font-mono text-[11px] font-semibold text-[var(--al-on-surface)]"
+              >
+                {windowSlice.windowDays === 30
+                  ? `${summary.completedLast30Days} / 30 complete`
+                  : `${windowSlice.completedCount} / ${windowSlice.totalCount} complete (${windowSlice.consistencyPct}%)`}
               </span>
             </div>
           </div>
 
           <div
             role="grid"
-            aria-label="30-day Sleep-Well discipline heatmap"
+            aria-label={`${windowSlice.windowDays}-day Sleep-Well discipline heatmap`}
+            data-window-days={windowSlice.windowDays}
             onMouseLeave={() => setHoveredDateKey(null)}
-            className="grid min-w-0 max-w-full grid-cols-10 gap-1.5 sm:grid-cols-15"
+            className={cn(
+              "grid min-w-0 max-w-full gap-1.5",
+              HEATMAP_GRID_COLS_CLASS[windowSlice.windowDays],
+            )}
           >
-            {summary.cells.map((cell) => {
+            {windowSlice.cells.map((cell) => {
               const tooltip = formatCellTooltip(cell);
               const isInspected = inspectedCell?.dateKey === cell.dateKey;
               return (
@@ -937,7 +1056,10 @@ export function DisciplineHeatmapCard({
                     playDeskSound("tick");
                   }}
                   className={cn(
-                    "aspect-square min-h-[20px] w-full cursor-pointer rounded-md p-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                    windowSlice.windowDays === 7
+                      ? "h-9 min-h-[20px] sm:h-10"
+                      : "aspect-square min-h-[20px]",
+                    "w-full cursor-pointer rounded-md p-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     CELL_LEVEL_CLASS[cell.level],
                     cell.isToday && "ring-2 ring-[var(--al-on-surface)]/40",
                     isInspected &&

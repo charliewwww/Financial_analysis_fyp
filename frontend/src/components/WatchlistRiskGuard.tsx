@@ -390,8 +390,20 @@ function rankByBacking(a: NormalizedRow, b: NormalizedRow): number {
   return a.order - b.order;
 }
 
+export interface WatchlistHeldPositionInput {
+  ticker: string;
+  shares: number;
+}
+
 export function computeWatchlistRiskSummary(
   rows: WatchlistRiskRow[],
+): WatchlistRiskSummary | null {
+  return computeWatchlistRiskSummaryInternal(rows, 2);
+}
+
+function computeWatchlistRiskSummaryInternal(
+  rows: readonly WatchlistRiskRow[],
+  minRows: number,
 ): WatchlistRiskSummary | null {
   const seen = new Set<string>();
   const normalized: NormalizedRow[] = [];
@@ -418,7 +430,7 @@ export function computeWatchlistRiskSummary(
   }
 
   const totalStocks = normalized.length;
-  if (totalStocks < 2) return null;
+  if (totalStocks < minRows) return null;
 
   const sectorCounts = new Map<string, { count: number; isFallback: boolean }>();
   for (const row of normalized) {
@@ -594,6 +606,40 @@ function canonicalizeWatchlistTicker(raw: string): string {
   if (!norm) return "";
   const hkDigits = /^0*(\d{1,4})\.HK$/.exec(norm);
   return hkDigits ? `${hkDigits[1].padStart(4, "0")}.HK` : norm;
+}
+
+/**
+ * Pure, non-mutating filter that returns watchlist rows currently held in
+ * the user's Personal Portfolio (positive finite shares), preserving original
+ * row order and supporting bidirectional HKEX canonical matching (700.HK <-> 0700.HK).
+ */
+export function filterWatchlistRowsToInBook(
+  rows: readonly WatchlistRiskRow[],
+  holdings: readonly WatchlistHeldPositionInput[],
+): WatchlistRiskRow[] {
+  if (rows.length === 0 || holdings.length === 0) return [];
+  const heldKeys = new Set<string>();
+  for (const holding of holdings) {
+    if (
+      typeof holding.shares !== "number" ||
+      !Number.isFinite(holding.shares) ||
+      holding.shares <= 0
+    ) {
+      continue;
+    }
+    const key = canonicalizeWatchlistTicker(holding.ticker);
+    if (key) heldKeys.add(key);
+  }
+  if (heldKeys.size === 0) return [];
+
+  const matched: WatchlistRiskRow[] = [];
+  for (const row of rows) {
+    const key = canonicalizeWatchlistTicker(row.ticker);
+    if (key && heldKeys.has(key)) {
+      matched.push(row);
+    }
+  }
+  return matched;
 }
 
 /**
@@ -841,38 +887,45 @@ export function WatchlistRiskGuard({
   onSelectSector,
   scopeLabel,
 }: WatchlistRiskGuardProps) {
-  const summary = useMemo(() => computeWatchlistRiskSummary(rows), [rows]);
+  const fullSummary = useMemo(() => computeWatchlistRiskSummary(rows), [rows]);
   const portfolioState = usePortfolioState();
+  const inBookRows = useMemo(
+    () => filterWatchlistRowsToInBook(rows, portfolioState.holdings),
+    [rows, portfolioState.holdings],
+  );
   const inBookOverlapTickers = useMemo(() => {
-    if (portfolioState.holdings.length === 0 || rows.length === 0) return [];
-    const heldKeys = new Set<string>();
-    for (const holding of portfolioState.holdings) {
-      if (
-        typeof holding.shares !== "number" ||
-        !Number.isFinite(holding.shares) ||
-        holding.shares <= 0
-      ) {
-        continue;
-      }
-      const key = canonicalizeWatchlistTicker(holding.ticker);
-      if (key) heldKeys.add(key);
-    }
-    if (heldKeys.size === 0) return [];
-
+    if (inBookRows.length === 0) return [];
     const seen = new Set<string>();
     const matched: string[] = [];
-    for (const row of rows) {
+    for (const row of inBookRows) {
       const displayTicker = row.ticker.trim().toUpperCase();
       if (!displayTicker) continue;
       const key = canonicalizeWatchlistTicker(displayTicker);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      if (heldKeys.has(key)) {
-        matched.push(displayTicker);
-      }
+      matched.push(displayTicker);
     }
     return matched;
-  }, [portfolioState.holdings, rows]);
+  }, [inBookRows]);
+  const [inBookScopeOnly, setInBookScopeOnly] = useState(false);
+  const canToggleInBookScope =
+    inBookOverlapTickers.length > 0 &&
+    inBookRows.length > 0 &&
+    inBookOverlapTickers.length < (fullSummary?.totalStocks ?? 0);
+  const effectiveInBookOnly = inBookScopeOnly && canToggleInBookScope;
+  const activeRows = effectiveInBookOnly ? inBookRows : rows;
+  const activeScopeLabel = effectiveInBookOnly
+    ? scopeLabel?.trim()
+      ? `${scopeLabel.trim()} · In Book`
+      : "In Book Only"
+    : scopeLabel;
+  const summary = useMemo(
+    () =>
+      effectiveInBookOnly
+        ? computeWatchlistRiskSummaryInternal(activeRows, 1)
+        : fullSummary,
+    [effectiveInBookOnly, activeRows, fullSummary],
+  );
   const riskPerTradePct = useSyncExternalStore(
     subscribeHeatRiskPct,
     getHeatRiskSnapshot,
@@ -884,8 +937,8 @@ export function WatchlistRiskGuard({
     getServerHeatCeilingSnapshot,
   );
   const heatBudget = useMemo(
-    () => computeOvernightHeatBudget(rows, riskPerTradePct, heatCeilingPct),
-    [rows, riskPerTradePct, heatCeilingPct],
+    () => computeOvernightHeatBudget(activeRows, riskPerTradePct, heatCeilingPct),
+    [activeRows, riskPerTradePct, heatCeilingPct],
   );
   const healthScore = useMemo(
     () =>
@@ -897,10 +950,13 @@ export function WatchlistRiskGuard({
   const saveNoteTicker = useMemo(() => {
     const candidate =
       summary?.comparePair?.primary ??
-      rows.find((row) => row.ticker.trim().length > 0)?.ticker.trim().toUpperCase() ??
+      activeRows
+        .find((row) => row.ticker.trim().length > 0)
+        ?.ticker.trim()
+        .toUpperCase() ??
       "";
     return normalizeNoteTicker(candidate);
-  }, [summary, rows]);
+  }, [summary, activeRows]);
   const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
     () => readFreshGuardRegimeCache(),
   );
@@ -915,6 +971,12 @@ export function WatchlistRiskGuard({
   const saveNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const shouldFetchRegime = Boolean(summary && heatBudget.activeSetups > 0);
+
+  const handleToggleInBookScope = useCallback(() => {
+    if (!canToggleInBookScope) return;
+    setInBookScopeOnly(!effectiveInBookOnly);
+    playDeskSound("tick");
+  }, [canToggleInBookScope, effectiveInBookOnly]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -937,7 +999,7 @@ export function WatchlistRiskGuard({
       summary,
       heatBudget,
       regimeData,
-      scopeLabel,
+      activeScopeLabel,
       inBookOverlapTickers,
     );
     let copied = false;
@@ -959,7 +1021,7 @@ export function WatchlistRiskGuard({
         copyTimerRef.current = null;
       }, 1800);
     }
-  }, [summary, heatBudget, regimeData, scopeLabel, inBookOverlapTickers]);
+  }, [summary, heatBudget, regimeData, activeScopeLabel, inBookOverlapTickers]);
 
   const handleSaveGuardNote = useCallback(() => {
     if (!summary || !healthScore || !saveNoteTicker) return;
@@ -967,7 +1029,7 @@ export function WatchlistRiskGuard({
       summary,
       heatBudget,
       health: healthScore,
-      scopeLabel,
+      scopeLabel: activeScopeLabel,
       regimeLabel: regimeLabel || null,
     });
     const saved = saveTickerNote(saveNoteTicker, noteSummary);
@@ -984,7 +1046,7 @@ export function WatchlistRiskGuard({
         saveNoteTimerRef.current = null;
       }, 2000);
     }
-  }, [summary, healthScore, saveNoteTicker, heatBudget, scopeLabel, regimeLabel]);
+  }, [summary, healthScore, saveNoteTicker, heatBudget, activeScopeLabel, regimeLabel]);
 
   useEffect(() => {
     if (!shouldFetchRegime) return;
@@ -1036,7 +1098,7 @@ export function WatchlistRiskGuard({
     };
   }, [shouldFetchRegime, regimeData]);
 
-  if (!summary || !healthScore) return null;
+  if (!fullSummary || !summary || !healthScore) return null;
 
   const isDefensiveRegime =
     regimeData != null &&
@@ -1104,12 +1166,14 @@ export function WatchlistRiskGuard({
           <span className="al-eyebrow">
             PORTFOLIO GUARD · Concentration &amp; Directional Exposure
           </span>
-          {scopeLabel ? (
+          {activeScopeLabel ? (
             <span
+              data-testid="risk-guard-scope-caption"
               className="text-xs tabular-nums"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              · {summary.totalStocks} names ({scopeLabel})
+              · {summary.totalStocks}{" "}
+              {summary.totalStocks === 1 ? "name" : "names"} ({activeScopeLabel})
             </span>
           ) : null}
         </div>
@@ -1129,16 +1193,41 @@ export function WatchlistRiskGuard({
           </span>
 
           {inBookOverlapTickers.length > 0 ? (
-            <span
+            <button
+              type="button"
               data-testid="risk-guard-in-book-pill"
-              title={`Already held in Personal Portfolio: ${inBookOverlapTickers.join(", ")}`}
-              className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              aria-pressed={effectiveInBookOnly}
+              data-active={effectiveInBookOnly ? "true" : "false"}
+              data-scoped={effectiveInBookOnly ? "in-book" : "all"}
+              disabled={!canToggleInBookScope}
+              onClick={handleToggleInBookScope}
+              title={
+                effectiveInBookOnly
+                  ? `Scoped to Personal Portfolio holdings (${inBookOverlapTickers.join(", ")}) — click to show full watchlist`
+                  : `Already held in Personal Portfolio: ${inBookOverlapTickers.join(", ")}`
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                canToggleInBookScope
+                  ? "cursor-pointer hover:bg-[#fbf1d3] active:scale-[0.98] dark:hover:bg-[#312811]"
+                  : "cursor-default",
+                effectiveInBookOnly && "ring-1 ring-[var(--al-gold)]/70",
+              )}
             >
               <Briefcase className="size-3 shrink-0" aria-hidden="true" />
               <span>
-                In Book {inBookOverlapTickers.length}/{summary.totalStocks}
+                In Book {inBookOverlapTickers.length}/{fullSummary.totalStocks}
               </span>
-            </span>
+              {effectiveInBookOnly ? (
+                <span
+                  aria-hidden="true"
+                  data-testid="risk-guard-in-book-clear"
+                  className="ml-0.5 inline-flex shrink-0 items-center text-[12px] font-bold leading-none text-[var(--al-gold)]"
+                >
+                  ×
+                </span>
+              ) : null}
+            </button>
           ) : null}
 
           {summary.isConcentrated ? (

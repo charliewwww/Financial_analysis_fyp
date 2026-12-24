@@ -67,6 +67,17 @@ export const DESK_RISK_PERSONAS: readonly DeskRiskPersona[] = [
 export const SIZING_STOP_WIDTHS = [5, 8, 10] as const;
 export type SizingStopWidthPct = (typeof SIZING_STOP_WIDTHS)[number];
 
+export const CUSTOM_STOP_QUICK_PRESETS = [4, 6, 12, 15] as const;
+export type CustomStopQuickPreset = (typeof CUSTOM_STOP_QUICK_PRESETS)[number];
+
+export interface SingleStopSizingResult {
+  stopPct: number;
+  rawPositionSize: number;
+  cappedPositionSize: number;
+  isCapClamped: boolean;
+  allocationPct: number;
+}
+
 export const DRAWDOWN_LOSS_STREAKS = [3, 5, 10] as const;
 export type DrawdownLossStreak = (typeof DRAWDOWN_LOSS_STREAKS)[number];
 export type DrawdownSurvivalTier = "resilient" | "balanced" | "elevated";
@@ -260,6 +271,41 @@ function sanitizePositiveNumber(value: number): number {
 }
 
 /**
+ * Pure single-stop position-sizing helper for custom stop-loss widths in [1%, 50%].
+ * Returns `null` for non-finite or out-of-range stop widths.
+ */
+export function computeSingleStopSizingRow({
+  accountSize,
+  riskPct,
+  maxSingleNameCapPct,
+  stopPct,
+}: SizingCheatSheetInput & { stopPct: number }): SingleStopSizingResult | null {
+  if (!Number.isFinite(stopPct) || stopPct < 1 || stopPct > 50) {
+    return null;
+  }
+
+  const safeAccountSize = sanitizePositiveNumber(accountSize);
+  const safeRiskPct = sanitizePositiveNumber(riskPct);
+  const safeCapPct = sanitizePositiveNumber(maxSingleNameCapPct);
+
+  const maxRiskAmount = safeAccountSize * (safeRiskPct / 100);
+  const maxPositionCapAmount = safeAccountSize * (safeCapPct / 100);
+  const rawPositionSize = maxRiskAmount / (stopPct / 100);
+  const isCapClamped = rawPositionSize > maxPositionCapAmount + 1e-9;
+  const cappedPositionSize = Math.min(rawPositionSize, maxPositionCapAmount);
+  const allocationPct =
+    safeAccountSize > 0 ? (cappedPositionSize / safeAccountSize) * 100 : 0;
+
+  return {
+    stopPct,
+    rawPositionSize,
+    cappedPositionSize,
+    isCapClamped,
+    allocationPct,
+  };
+}
+
+/**
  * Pure position-sizing matrix helper for 5%, 8%, and 10% stop-loss widths.
  * Clamps each tier to the user's Max Single-Name Cap when tight stops would
  * otherwise exceed single-position concentration limits.
@@ -325,6 +371,12 @@ function fmtRiskPct(value: number): string {
 function fmtAllocPct(value: number): string {
   if (!Number.isFinite(value)) return "0.0";
   return value.toFixed(1);
+}
+
+function fmtStopPct(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return String(rounded);
 }
 
 function fmtCash(value: number, prefix: "$" | "HK$"): string {
@@ -506,6 +558,7 @@ export function PersonalRiskDefaultsCard() {
   const [syncedFlash, setSyncedFlash] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
+  const [customStopInput, setCustomStopInput] = useState<string>("");
 
   const mountedRef = useRef(true);
   const syncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -666,6 +719,49 @@ export function PersonalRiskDefaultsCard() {
     riskPct: profile.defaultRiskPct,
     maxSingleNameCapPct: profile.maxSingleNameCapPct,
   });
+  const trimmedCustomStop = customStopInput.trim();
+  const parsedCustomStop =
+    trimmedCustomStop.length > 0 ? Number(trimmedCustomStop) : Number.NaN;
+  const customUsRow =
+    trimmedCustomStop.length > 0
+      ? computeSingleStopSizingRow({
+          accountSize: profile.usAccountUsd,
+          riskPct: profile.defaultRiskPct,
+          maxSingleNameCapPct: profile.maxSingleNameCapPct,
+          stopPct: parsedCustomStop,
+        })
+      : null;
+  const customHkRow =
+    trimmedCustomStop.length > 0
+      ? computeSingleStopSizingRow({
+          accountSize: profile.hkAccountHkd,
+          riskPct: profile.defaultRiskPct,
+          maxSingleNameCapPct: profile.maxSingleNameCapPct,
+          stopPct: parsedCustomStop,
+        })
+      : null;
+  const isCustomStopOutOfRange =
+    trimmedCustomStop.length > 0 &&
+    (customUsRow === null || customHkRow === null);
+
+  function handleCustomStopPresetSelect(preset: CustomStopQuickPreset) {
+    const isAlreadyActive =
+      customUsRow !== null && Math.abs(customUsRow.stopPct - preset) < 1e-6;
+    if (isAlreadyActive) {
+      if (customStopInput !== String(preset)) {
+        setCustomStopInput(String(preset));
+      }
+      return;
+    }
+    setCustomStopInput(String(preset));
+    playDeskSound("tick");
+  }
+
+  function handleClearCustomStop() {
+    if (customStopInput.trim().length === 0) return;
+    setCustomStopInput("");
+    playDeskSound("tick");
+  }
   const drawdownSurvival = computeDrawdownSurvival(profile.defaultRiskPct);
   const hkexLotRows = computeHkexLotAffordability({
     hkAccountHkd: profile.hkAccountHkd,
@@ -1291,6 +1387,159 @@ export function PersonalRiskDefaultsCard() {
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Interactive Custom Stop-Loss Width Sizing Preview Strip */}
+          <div
+            data-testid="risk-matrix-custom-stop-strip"
+            className="al-print-hide print:hidden min-w-0 max-w-full space-y-2.5 rounded-lg border border-[var(--al-outline)] bg-white p-3 dark:bg-[#0f172a]"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                <label
+                  htmlFor="risk-matrix-custom-stop-input"
+                  className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]"
+                >
+                  Custom Stop %:
+                </label>
+                <div
+                  role="group"
+                  aria-label="Custom stop-loss quick presets"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {CUSTOM_STOP_QUICK_PRESETS.map((preset) => {
+                    const isActive =
+                      customUsRow !== null &&
+                      Math.abs(customUsRow.stopPct - preset) < 1e-6;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        data-testid={`risk-matrix-custom-stop-preset-${preset}`}
+                        aria-pressed={isActive}
+                        data-active={isActive ? "true" : "false"}
+                        onClick={() => handleCustomStopPresetSelect(preset)}
+                        className={cn(
+                          "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                        )}
+                      >
+                        {`${preset}%`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                <input
+                  id="risk-matrix-custom-stop-input"
+                  data-testid="risk-matrix-custom-stop-input"
+                  type="number"
+                  inputMode="decimal"
+                  min={1}
+                  max={50}
+                  step={0.5}
+                  aria-label="Custom stop-loss width percentage"
+                  placeholder="e.g. 6.5"
+                  value={customStopInput}
+                  onChange={(e) => setCustomStopInput(e.target.value)}
+                  className="h-7 w-24 min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]/70 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#161e2e]"
+                />
+                {trimmedCustomStop.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="risk-matrix-custom-stop-clear"
+                    onClick={handleClearCustomStop}
+                    className="inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {customUsRow && customHkRow ? (
+              <div
+                data-testid="risk-matrix-custom-stop-results"
+                className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2"
+              >
+                {(
+                  [
+                    {
+                      key: "us",
+                      label: "US Desk",
+                      prefix: "$" as const,
+                      row: customUsRow,
+                      maxCapAmount: usSheet.maxPositionCapAmount,
+                    },
+                    {
+                      key: "hk",
+                      label: "HKEX Desk",
+                      prefix: "HK$" as const,
+                      row: customHkRow,
+                      maxCapAmount: hkSheet.maxPositionCapAmount,
+                    },
+                  ] as const
+                ).map((desk) => {
+                  const stopLabel = fmtStopPct(desk.row.stopPct);
+                  return (
+                    <div
+                      key={desk.key}
+                      data-testid={`risk-matrix-custom-${desk.key}`}
+                      title={
+                        hideMoney
+                          ? desk.row.isCapClamped
+                            ? `Position clamped to ${profile.maxSingleNameCapPct}% single-name cap (${MASKED_MONEY})`
+                            : `${stopLabel}% stop-loss allows ${fmtAllocPct(desk.row.allocationPct)}% of account (${MASKED_MONEY})`
+                          : desk.row.isCapClamped
+                            ? `Raw risk size ${fmtCash(desk.row.rawPositionSize, desk.prefix)} clamped to ${profile.maxSingleNameCapPct}% single-name cap (${fmtCash(desk.maxCapAmount, desk.prefix)})`
+                            : `${stopLabel}% stop-loss allows ${fmtCash(desk.row.cappedPositionSize, desk.prefix)} (${fmtAllocPct(desk.row.allocationPct)}% of account)`
+                      }
+                      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)] bg-slate-50 px-2.5 py-2 text-xs dark:bg-[#161e2e]"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-[var(--al-on-surface)]">
+                          {desk.label}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                          {`${stopLabel}% Stop`}
+                        </span>
+                        {desk.row.isCapClamped && (
+                          <span
+                            data-testid={`risk-matrix-custom-${desk.key}-clamped`}
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200"
+                          >
+                            Cap clamped
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-baseline gap-1.5 font-mono tabular-nums">
+                        <span className="font-bold text-[var(--al-on-surface)]">
+                          {hideMoney
+                            ? MASKED_MONEY
+                            : fmtCash(desk.row.cappedPositionSize, desk.prefix)}
+                        </span>
+                        <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                          {`(${fmtAllocPct(desk.row.allocationPct)}%)`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : isCustomStopOutOfRange ? (
+              <p
+                role="status"
+                data-testid="risk-matrix-custom-stop-hint"
+                className="text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+              >
+                Enter a stop width between 1% and 50%
+              </p>
+            ) : null}
           </div>
         </div>
 
