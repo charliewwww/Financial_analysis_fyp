@@ -2,8 +2,16 @@
 
 import Link from "next/link";
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  BookmarkCheck,
   Briefcase,
   Check,
   Copy,
@@ -69,9 +77,30 @@ export interface WeakestPillarAction {
   label: string;
 }
 
+export const WEEKLY_REVIEW_HISTORY_STORAGE_KEY =
+  "marketpulse-weekly-review-snapshots-v1";
+
+export interface WeeklyReviewSnapshotRecord {
+  weekKey: string;
+  dateStamp: string;
+  processScore: number;
+  grade: WeeklyReviewGrade;
+}
+
+export interface WeeklyReviewScoreDelta {
+  previousWeekKey: string;
+  previousScore: number;
+  previousGrade: WeeklyReviewGrade;
+  deltaPoints: number;
+  direction: "up" | "down" | "flat";
+  label: string;
+}
+
 export interface BuildWeeklyReviewMarkdownOptions {
   /** When true, masks US/HKEX account balances, max-loss dollar amounts, and idle cash with `••••`. */
   maskBalances?: boolean;
+  /** Optional Week-over-Week score delta vs the most recent prior ISO week. */
+  scoreDelta?: WeeklyReviewScoreDelta | null;
 }
 
 export const WEEKLY_REVIEW_PILLAR_MAX: Readonly<
@@ -161,7 +190,21 @@ export interface WeeklyReviewPacketCardProps {
 }
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const WEEK_KEY_PATTERN = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/;
+const WEEKLY_REVIEW_HISTORY_EVENT = "mp-weekly-review-history-change";
+const MAX_WEEKLY_REVIEW_SNAPSHOTS = 8;
+const VALID_WEEKLY_REVIEW_GRADES = new Set<WeeklyReviewGrade>([
+  "A",
+  "B",
+  "C",
+  "D",
+]);
+const EMPTY_WEEKLY_REVIEW_HISTORY: WeeklyReviewSnapshotRecord[] = [];
 const MASKED_BALANCE = "••••";
+
+let cachedWeeklyReviewHistoryRaw: string | null | undefined = undefined;
+let cachedWeeklyReviewHistory: WeeklyReviewSnapshotRecord[] =
+  EMPTY_WEEKLY_REVIEW_HISTORY;
 
 const GRADE_LABELS: Readonly<Record<WeeklyReviewGrade, string>> = {
   A: "Institutional Discipline",
@@ -279,6 +322,291 @@ function resolveGrade(score: number): WeeklyReviewGrade {
   if (score >= 65) return "B";
   if (score >= 40) return "C";
   return "D";
+}
+
+function parseUtcDateStamp(
+  dateStamp: string,
+): { year: number; month: number; day: number } | null {
+  if (typeof dateStamp !== "string") return null;
+  const trimmed = dateStamp.trim();
+  if (!DATE_KEY_PATTERN.test(trimmed)) return null;
+  const [yStr, mStr, dStr] = trimmed.split("-");
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+function formatIsoWeekFromUtcParts(
+  year: number,
+  month: number,
+  day: number,
+): string {
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  const dayOfWeek = utcDate.getUTCDay() || 7; // ISO-8601: Monday = 1 .. Sunday = 7
+  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - dayOfWeek);
+  const isoYear = utcDate.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const dayOfIsoYear =
+    Math.floor((utcDate.getTime() - yearStart.getTime()) / 86_400_000) + 1;
+  const weekNo = Math.ceil(dayOfIsoYear / 7);
+  return `${String(isoYear).padStart(4, "0")}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+/**
+ * Deterministic UTC ISO-8601 week key calculator (e.g. `"2026-12-24"` -> `"2026-W52"`).
+ * Gracefully falls back to the current UTC ISO week when `dateStamp` is invalid.
+ */
+export function getIsoWeekKey(dateStamp: string): string {
+  const parsed = parseUtcDateStamp(dateStamp);
+  if (parsed) {
+    return formatIsoWeekFromUtcParts(parsed.year, parsed.month, parsed.day);
+  }
+  const fallback = new Date();
+  return formatIsoWeekFromUtcParts(
+    fallback.getUTCFullYear(),
+    fallback.getUTCMonth() + 1,
+    fallback.getUTCDate(),
+  );
+}
+
+function sanitizeWeeklyReviewSnapshot(
+  value: unknown,
+): WeeklyReviewSnapshotRecord | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const rec = value as Record<string, unknown>;
+  if (
+    typeof rec.processScore !== "number" ||
+    !Number.isFinite(rec.processScore)
+  ) {
+    return null;
+  }
+
+  const rawDateStamp =
+    typeof rec.dateStamp === "string" ? rec.dateStamp.trim() : "";
+  const hasValidDateStamp = parseUtcDateStamp(rawDateStamp) !== null;
+  const rawWeekKey =
+    typeof rec.weekKey === "string" ? rec.weekKey.trim() : "";
+  const hasValidWeekKey = WEEK_KEY_PATTERN.test(rawWeekKey);
+
+  if (!hasValidWeekKey && !hasValidDateStamp) {
+    return null;
+  }
+
+  const dateStamp = hasValidDateStamp
+    ? rawDateStamp
+    : resolveDateStamp(undefined);
+  const weekKey = hasValidWeekKey ? rawWeekKey : getIsoWeekKey(dateStamp);
+  const processScore = Math.max(0, Math.min(100, Math.round(rec.processScore)));
+  const grade: WeeklyReviewGrade =
+    typeof rec.grade === "string" &&
+    VALID_WEEKLY_REVIEW_GRADES.has(rec.grade as WeeklyReviewGrade)
+      ? (rec.grade as WeeklyReviewGrade)
+      : resolveGrade(processScore);
+
+  return {
+    weekKey,
+    dateStamp,
+    processScore,
+    grade,
+  };
+}
+
+function normalizeWeeklyReviewHistoryList(
+  records: readonly unknown[],
+): WeeklyReviewSnapshotRecord[] {
+  const byWeek = new Map<string, WeeklyReviewSnapshotRecord>();
+  for (const item of records) {
+    const sanitized = sanitizeWeeklyReviewSnapshot(item);
+    if (!sanitized) continue;
+    byWeek.set(sanitized.weekKey, sanitized);
+  }
+  if (byWeek.size === 0) return EMPTY_WEEKLY_REVIEW_HISTORY;
+  return Array.from(byWeek.values())
+    .sort((a, b) =>
+      a.weekKey < b.weekKey ? -1 : a.weekKey > b.weekKey ? 1 : 0,
+    )
+    .slice(-MAX_WEEKLY_REVIEW_SNAPSHOTS);
+}
+
+function parseWeeklyReviewHistory(raw: string): WeeklyReviewSnapshotRecord[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return EMPTY_WEEKLY_REVIEW_HISTORY;
+    return normalizeWeeklyReviewHistoryList(parsed);
+  } catch {
+    return EMPTY_WEEKLY_REVIEW_HISTORY;
+  }
+}
+
+function dispatchWeeklyReviewHistoryEvent(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const evt =
+      typeof CustomEvent === "function"
+        ? new CustomEvent(WEEKLY_REVIEW_HISTORY_EVENT)
+        : new Event(WEEKLY_REVIEW_HISTORY_EVENT);
+    window.dispatchEvent(evt);
+  } catch {
+    /* ignore event dispatch errors */
+  }
+}
+
+/**
+ * Reads persisted ISO-week Process Score snapshots from localStorage with
+ * serialized-value caching for referential stability in `useSyncExternalStore`.
+ */
+export function readWeeklyReviewHistory(): WeeklyReviewSnapshotRecord[] {
+  if (typeof window === "undefined") return EMPTY_WEEKLY_REVIEW_HISTORY;
+  try {
+    const raw = window.localStorage.getItem(WEEKLY_REVIEW_HISTORY_STORAGE_KEY);
+    if (raw === cachedWeeklyReviewHistoryRaw) {
+      return cachedWeeklyReviewHistory;
+    }
+    cachedWeeklyReviewHistoryRaw = raw;
+    cachedWeeklyReviewHistory = raw
+      ? parseWeeklyReviewHistory(raw)
+      : EMPTY_WEEKLY_REVIEW_HISTORY;
+    return cachedWeeklyReviewHistory;
+  } catch {
+    return EMPTY_WEEKLY_REVIEW_HISTORY;
+  }
+}
+
+/**
+ * Upserts a Weekly Review snapshot by `weekKey`, sorts chronologically ascending,
+ * caps retention to the latest 8 weeks, persists to `localStorage`, and dispatches
+ * `"mp-weekly-review-history-change"`.
+ */
+export function saveWeeklyReviewSnapshot(
+  record: WeeklyReviewSnapshotRecord,
+): WeeklyReviewSnapshotRecord[] {
+  const existing = readWeeklyReviewHistory();
+  const sanitized = sanitizeWeeklyReviewSnapshot(record);
+  if (!sanitized) return existing;
+
+  const next = normalizeWeeklyReviewHistoryList([...existing, sanitized]);
+
+  if (typeof window === "undefined") {
+    return next;
+  }
+
+  try {
+    const serialized = JSON.stringify(next);
+    window.localStorage.setItem(WEEKLY_REVIEW_HISTORY_STORAGE_KEY, serialized);
+    cachedWeeklyReviewHistoryRaw = serialized;
+    cachedWeeklyReviewHistory = next;
+    dispatchWeeklyReviewHistoryEvent();
+  } catch {
+    /* ignore storage quota / private browsing failures */
+  }
+
+  return next;
+}
+
+/**
+ * Clears all persisted Weekly Review Process Score snapshots from `localStorage`.
+ */
+export function clearWeeklyReviewHistory(): void {
+  cachedWeeklyReviewHistoryRaw = null;
+  cachedWeeklyReviewHistory = EMPTY_WEEKLY_REVIEW_HISTORY;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(WEEKLY_REVIEW_HISTORY_STORAGE_KEY);
+    dispatchWeeklyReviewHistoryEvent();
+  } catch {
+    /* ignore storage quota / private browsing failures */
+  }
+}
+
+function subscribeWeeklyReviewHistory(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === WEEKLY_REVIEW_HISTORY_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(WEEKLY_REVIEW_HISTORY_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(WEEKLY_REVIEW_HISTORY_EVENT, handleCustom);
+  };
+}
+
+function getServerWeeklyReviewHistorySnapshot(): WeeklyReviewSnapshotRecord[] {
+  return EMPTY_WEEKLY_REVIEW_HISTORY;
+}
+
+/**
+ * Computes the Week-over-Week Process Score delta against the most recent
+ * snapshot from a strictly prior ISO week (`weekKey < currentWeekKey`).
+ */
+export function computeWeeklyReviewScoreDelta(
+  currentScore: number,
+  history: readonly WeeklyReviewSnapshotRecord[],
+  currentWeekKey: string,
+): WeeklyReviewScoreDelta | null {
+  if (!WEEK_KEY_PATTERN.test(currentWeekKey) || history.length === 0) {
+    return null;
+  }
+
+  let prev: WeeklyReviewSnapshotRecord | null = null;
+  for (const record of history) {
+    if (!record || !WEEK_KEY_PATTERN.test(record.weekKey)) continue;
+    if (record.weekKey >= currentWeekKey) continue;
+    if (!prev || record.weekKey > prev.weekKey) {
+      prev = record;
+    }
+  }
+
+  if (!prev) return null;
+
+  const safeCurrent = Number.isFinite(currentScore) ? currentScore : 0;
+  const previousScore = Number.isFinite(prev.processScore)
+    ? Math.max(0, Math.min(100, Math.round(prev.processScore)))
+    : 0;
+  const deltaPoints = Math.round(safeCurrent - previousScore);
+  const direction: WeeklyReviewScoreDelta["direction"] =
+    deltaPoints > 0 ? "up" : deltaPoints < 0 ? "down" : "flat";
+  const shortWeek = prev.weekKey.split("-")[1] ?? prev.weekKey;
+  const label =
+    direction === "up"
+      ? `+${deltaPoints} pts vs ${shortWeek}`
+      : direction === "down"
+        ? `-${Math.abs(deltaPoints)} pts vs ${shortWeek}`
+        : `Steady vs ${shortWeek}`;
+
+  return {
+    previousWeekKey: prev.weekKey,
+    previousScore,
+    previousGrade: prev.grade,
+    deltaPoints,
+    direction,
+    label,
+  };
 }
 
 /**
@@ -587,10 +915,17 @@ export function buildWeeklyReviewMarkdown(
       ? `${portfolio.stopProtectedHoldingsCount}/${portfolio.holdingsCount} holdings linked to hard stops`
       : "—";
 
+  const scoreDelta = options?.scoreDelta ?? null;
+
   const lines: string[] = [
     `# MarketPulse — Weekly Execution & Discipline Review (${dateStamp})`,
     "",
     `**Weekly Process Score:** ${summary.processScore}/100 · **Grade ${summary.grade}** (${summary.gradeLabel})`,
+    ...(scoreDelta
+      ? [
+          `- **Week-over-Week Trend:** ${scoreDelta.label} (prev ${scoreDelta.previousScore}/100 · Grade ${scoreDelta.previousGrade})`,
+        ]
+      : []),
     "",
     "## 1. Personal Risk Rules",
     "",
@@ -815,17 +1150,24 @@ export function WeeklyReviewPacketCard({
   const disciplineHistory = useDisciplineHistory();
   const journalEntries = useTradeJournal();
   const portfolioState = usePortfolioState();
+  const reviewHistory = useSyncExternalStore(
+    subscribeWeeklyReviewHistory,
+    readWeeklyReviewHistory,
+    getServerWeeklyReviewHistorySnapshot,
+  );
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   const [hideBalances, setHideBalances] = useState(false);
   const [copiedReview, setCopiedReview] = useState(false);
   const [savedMarkdown, setSavedMarkdown] = useState(false);
   const [savedShareCard, setSavedShareCard] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState(false);
 
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
   const shareCardTimerRef = useRef<number | null>(null);
+  const snapshotTimerRef = useRef<number | null>(null);
   const revokeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -844,6 +1186,10 @@ export function WeeklyReviewPacketCard({
         if (shareCardTimerRef.current !== null) {
           window.clearTimeout(shareCardTimerRef.current);
           shareCardTimerRef.current = null;
+        }
+        if (snapshotTimerRef.current !== null) {
+          window.clearTimeout(snapshotTimerRef.current);
+          snapshotTimerRef.current = null;
         }
         if (revokeTimerRef.current !== null) {
           window.clearTimeout(revokeTimerRef.current);
@@ -877,6 +1223,27 @@ export function WeeklyReviewPacketCard({
   const dateStamp = useMemo(
     () => resolveDateStamp(now, summary.discipline.todayKey),
     [now, summary.discipline.todayKey],
+  );
+
+  const currentWeekKey = useMemo(() => getIsoWeekKey(dateStamp), [dateStamp]);
+  const currentShortWeek = useMemo(
+    () => currentWeekKey.split("-")[1] ?? currentWeekKey,
+    [currentWeekKey],
+  );
+
+  const currentWeekLogged = useMemo(
+    () => reviewHistory.some((rec) => rec.weekKey === currentWeekKey),
+    [reviewHistory, currentWeekKey],
+  );
+
+  const scoreDelta = useMemo(
+    () =>
+      computeWeeklyReviewScoreDelta(
+        summary.processScore,
+        reviewHistory,
+        currentWeekKey,
+      ),
+    [summary.processScore, reviewHistory, currentWeekKey],
   );
 
   const formatScore = useCallback((v: number) => `${Math.round(v)}/100`, []);
@@ -954,6 +1321,7 @@ export function WeeklyReviewPacketCard({
   const handleCopyWeeklyReview = useCallback(async () => {
     const markdown = buildWeeklyReviewMarkdown(summary, now, {
       maskBalances: hideBalances,
+      scoreDelta,
     });
     if (!markdown) return;
 
@@ -977,11 +1345,12 @@ export function WeeklyReviewPacketCard({
         copyTimerRef.current = null;
       }, 2000);
     }
-  }, [summary, now, hideBalances]);
+  }, [summary, now, hideBalances, scoreDelta]);
 
   const handleDownloadMarkdown = useCallback(() => {
     const markdown = buildWeeklyReviewMarkdown(summary, now, {
       maskBalances: hideBalances,
+      scoreDelta,
     });
     if (!markdown) return;
     const filename = weeklyReviewFilename(dateStamp);
@@ -1030,7 +1399,7 @@ export function WeeklyReviewPacketCard({
         downloadTimerRef.current = null;
       }, 2000);
     }
-  }, [summary, now, dateStamp, hideBalances]);
+  }, [summary, now, dateStamp, hideBalances, scoreDelta]);
 
   const handleShareCard = useCallback(async () => {
     playDeskSound("complete");
@@ -1086,6 +1455,30 @@ export function WeeklyReviewPacketCard({
       window.print();
     }
   }, []);
+
+  const handleSaveWeeklySnapshot = useCallback(() => {
+    saveWeeklyReviewSnapshot({
+      weekKey: currentWeekKey,
+      dateStamp,
+      processScore: summary.processScore,
+      grade: summary.grade,
+    });
+    playDeskSound("complete");
+
+    if (!mountedRef.current) return;
+    setSavedSnapshot(true);
+    if (typeof window !== "undefined") {
+      if (snapshotTimerRef.current !== null) {
+        window.clearTimeout(snapshotTimerRef.current);
+      }
+      snapshotTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setSavedSnapshot(false);
+        }
+        snapshotTimerRef.current = null;
+      }, 2000);
+    }
+  }, [currentWeekKey, dateStamp, summary.processScore, summary.grade]);
 
   const { riskRules, discipline, journal, portfolio } = summary;
 
@@ -1146,6 +1539,22 @@ export function WeeklyReviewPacketCard({
               >
                 Grade {summary.grade}
               </span>
+              {scoreDelta ? (
+                <span
+                  data-testid="weekly-review-delta-pill"
+                  data-direction={scoreDelta.direction}
+                  className={cn(
+                    "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
+                    scoreDelta.direction === "up"
+                      ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                      : scoreDelta.direction === "down"
+                        ? "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-rose-950 dark:text-rose-300"
+                        : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300",
+                  )}
+                >
+                  {scoreDelta.label}
+                </span>
+              ) : null}
             </div>
             <div className="flex items-baseline gap-2">
               <AnimatedNumber
@@ -1476,6 +1885,72 @@ export function WeeklyReviewPacketCard({
           </div>
         </div>
 
+        {/* Compact Multi-Week Process Snapshot History Strip (zero-clutter: hidden when empty) */}
+        {reviewHistory.length >= 1 ? (
+          <div
+            data-testid="weekly-review-history-strip"
+            aria-label="Weekly Process Score History"
+            className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 sm:p-4 dark:bg-[#0f172a]"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+              <span className="al-eyebrow">
+                Multi-Week Process Snapshot History
+              </span>
+              <span
+                className="font-mono text-[11px] font-semibold tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {reviewHistory.length}{" "}
+                {reviewHistory.length === 1 ? "week" : "weeks"} logged · max 8
+              </span>
+            </div>
+
+            <div className="flex min-w-0 max-w-full flex-wrap items-end gap-2">
+              {reviewHistory.slice(-MAX_WEEKLY_REVIEW_SNAPSHOTS).map((snap) => {
+                const shortWeek = snap.weekKey.split("-")[1] ?? snap.weekKey;
+                const isCurrentWeek = snap.weekKey === currentWeekKey;
+                const barHeightPct = Math.max(
+                  10,
+                  Math.min(100, Math.round(snap.processScore)),
+                );
+                return (
+                  <div
+                    key={snap.weekKey}
+                    data-testid={`weekly-review-history-item-${snap.weekKey}`}
+                    data-current={isCurrentWeek ? "true" : "false"}
+                    title={`${snap.weekKey} (${snap.dateStamp}) · ${snap.processScore}/100 · Grade ${snap.grade}`}
+                    className={cn(
+                      "flex min-w-0 max-w-full flex-col items-center gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
+                      isCurrentWeek
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    )}
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="flex h-8 w-5 items-end justify-center overflow-hidden rounded bg-[var(--al-bar-track)] p-0.5"
+                    >
+                      <div
+                        data-testid={`weekly-review-history-bar-${snap.weekKey}`}
+                        className="w-full rounded-sm transition-all duration-300"
+                        style={{
+                          height: `${barHeightPct}%`,
+                          backgroundColor: isCurrentWeek
+                            ? "var(--al-gold)"
+                            : scoreBarFillColor(snap.grade),
+                        }}
+                      />
+                    </div>
+                    <span className="whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums leading-tight">
+                      {shortWeek} · {snap.processScore} ({snap.grade})
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {/* Action Controls Bar (hidden in print) */}
         <div
           data-testid="weekly-review-actions"
@@ -1613,6 +2088,60 @@ export function WeeklyReviewPacketCard({
             >
               <Printer className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Print / PDF</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="weekly-review-save-snapshot-btn"
+              aria-pressed={currentWeekLogged}
+              onClick={handleSaveWeeklySnapshot}
+              title={
+                currentWeekLogged
+                  ? `Update logged weekly process snapshot for ${currentWeekKey}`
+                  : `Log weekly process snapshot for ${currentWeekKey}`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                savedSnapshot
+                  ? ""
+                  : currentWeekLogged
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                    : "al-chip-btn",
+              )}
+              style={
+                savedSnapshot
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {savedSnapshot ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Logged {currentShortWeek}</span>
+                </>
+              ) : currentWeekLogged ? (
+                <>
+                  <BookmarkCheck
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Logged {currentShortWeek}</span>
+                </>
+              ) : (
+                <>
+                  <BookmarkCheck
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Log Week</span>
+                </>
+              )}
             </button>
           </div>
 

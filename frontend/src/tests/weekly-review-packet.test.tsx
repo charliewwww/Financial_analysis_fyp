@@ -6,11 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import {
   buildWeeklyReviewMarkdown,
+  clearWeeklyReviewHistory,
+  computeWeeklyReviewScoreDelta,
   computeWeeklyReviewSummary,
+  getIsoWeekKey,
   getLowestProcessPillarTip,
   getWeakestPillarAction,
+  readWeeklyReviewHistory,
+  saveWeeklyReviewSnapshot,
+  WEEKLY_REVIEW_HISTORY_STORAGE_KEY,
   WeeklyReviewPacketCard,
   weeklyReviewFilename,
+  type WeeklyReviewSnapshotRecord,
   type WeeklyReviewSummary,
 } from "@/components/WeeklyReviewPacketCard";
 import * as api from "@/lib/api";
@@ -100,6 +107,7 @@ const EMPTY_PORTFOLIO: PortfolioState = {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearWeeklyReviewHistory();
   resetPersonalRiskProfile();
   clearDisciplineHistory();
   clearTradeJournal();
@@ -117,6 +125,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   window.localStorage.clear();
+  clearWeeklyReviewHistory();
   resetPersonalRiskProfile();
   clearDisciplineHistory();
   clearTradeJournal();
@@ -1985,5 +1994,586 @@ describe("TradeJournalPanel specular craft & tactile desk audio cues", () => {
         Reflect.deleteProperty(navigator, "clipboard");
       }
     }
+  });
+});
+
+// ── 6. ISO-Week Process Snapshot History, Log Week & WoW Delta (Track 143C) ─
+
+describe("ISO-week snapshot store, WoW score delta engine & WeeklyReviewPacketCard history UI", () => {
+  it("getIsoWeekKey computes deterministic UTC ISO-8601 week keys across normal dates and year boundaries", () => {
+    expect(getIsoWeekKey("2026-01-01")).toBe("2026-W01");
+    expect(getIsoWeekKey("2025-12-29")).toBe("2026-W01");
+    expect(getIsoWeekKey("2026-06-15")).toBe("2026-W25");
+    expect(getIsoWeekKey("2026-12-24")).toBe("2026-W52");
+    expect(getIsoWeekKey("2026-12-31")).toBe("2026-W53");
+    expect(getIsoWeekKey("2027-01-01")).toBe("2026-W53");
+    expect(getIsoWeekKey("2027-01-04")).toBe("2027-W01");
+    expect(getIsoWeekKey("2023-01-01")).toBe("2022-W52");
+  });
+
+  it("getIsoWeekKey falls back gracefully on invalid or empty date strings without throwing", () => {
+    const isoWeekPattern = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/;
+    expect(getIsoWeekKey("")).toMatch(isoWeekPattern);
+    expect(getIsoWeekKey("not-a-date")).toMatch(isoWeekPattern);
+    expect(getIsoWeekKey("2026-13-45")).toMatch(isoWeekPattern);
+    expect(getIsoWeekKey("2026-02-30")).toMatch(isoWeekPattern);
+  });
+
+  it("saveWeeklyReviewSnapshot upserts same-week snapshots without duplication and dispatches mp-weekly-review-history-change", () => {
+    const listener = vi.fn();
+    window.addEventListener("mp-weekly-review-history-change", listener);
+
+    try {
+      const first = saveWeeklyReviewSnapshot({
+        weekKey: "2026-W52",
+        dateStamp: "2026-12-22",
+        processScore: 72,
+        grade: "B",
+      });
+      expect(first).toEqual([
+        {
+          weekKey: "2026-W52",
+          dateStamp: "2026-12-22",
+          processScore: 72,
+          grade: "B",
+        },
+      ]);
+
+      const updated = saveWeeklyReviewSnapshot({
+        weekKey: "2026-W52",
+        dateStamp: "2026-12-24",
+        processScore: 88,
+        grade: "A",
+      });
+      expect(updated).toHaveLength(1);
+      expect(updated[0]).toEqual({
+        weekKey: "2026-W52",
+        dateStamp: "2026-12-24",
+        processScore: 88,
+        grade: "A",
+      });
+      expect(readWeeklyReviewHistory()).toEqual(updated);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener("mp-weekly-review-history-change", listener);
+    }
+  });
+
+  it("saveWeeklyReviewSnapshot sorts chronologically ascending and caps retention at the latest 8 weeks", () => {
+    const unsortedWeeks: WeeklyReviewSnapshotRecord[] = [
+      { weekKey: "2026-W50", dateStamp: "2026-12-10", processScore: 70, grade: "B" },
+      { weekKey: "2026-W43", dateStamp: "2026-10-22", processScore: 42, grade: "C" },
+      { weekKey: "2026-W48", dateStamp: "2026-11-26", processScore: 66, grade: "B" },
+      { weekKey: "2026-W44", dateStamp: "2026-10-29", processScore: 48, grade: "C" },
+      { weekKey: "2026-W52", dateStamp: "2026-12-24", processScore: 90, grade: "A" },
+      { weekKey: "2026-W45", dateStamp: "2026-11-05", processScore: 52, grade: "C" },
+      { weekKey: "2026-W49", dateStamp: "2026-12-03", processScore: 72, grade: "B" },
+      { weekKey: "2026-W46", dateStamp: "2026-11-12", processScore: 58, grade: "C" },
+      { weekKey: "2026-W51", dateStamp: "2026-12-17", processScore: 82, grade: "B" },
+      { weekKey: "2026-W47", dateStamp: "2026-11-19", processScore: 61, grade: "C" },
+    ];
+
+    for (const rec of unsortedWeeks) {
+      saveWeeklyReviewSnapshot(rec);
+    }
+
+    const stored = readWeeklyReviewHistory();
+    expect(stored).toHaveLength(8);
+    expect(stored.map((r) => r.weekKey)).toEqual([
+      "2026-W45",
+      "2026-W46",
+      "2026-W47",
+      "2026-W48",
+      "2026-W49",
+      "2026-W50",
+      "2026-W51",
+      "2026-W52",
+    ]);
+  });
+
+  it("persists cleanly under WEEKLY_REVIEW_HISTORY_STORAGE_KEY, handles corrupt JSON, and clears cleanly", () => {
+    expect(WEEKLY_REVIEW_HISTORY_STORAGE_KEY).toBe(
+      "marketpulse-weekly-review-snapshots-v1",
+    );
+
+    window.localStorage.setItem(
+      WEEKLY_REVIEW_HISTORY_STORAGE_KEY,
+      "{corrupt-json",
+    );
+    expect(readWeeklyReviewHistory()).toEqual([]);
+
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W51",
+      dateStamp: "2026-12-17",
+      processScore: 78,
+      grade: "B",
+    });
+    const raw = window.localStorage.getItem(WEEKLY_REVIEW_HISTORY_STORAGE_KEY);
+    expect(raw).not.toBeNull();
+    expect(raw).toContain("2026-W51");
+    expect(raw).not.toContain("$");
+
+    clearWeeklyReviewHistory();
+    expect(
+      window.localStorage.getItem(WEEKLY_REVIEW_HISTORY_STORAGE_KEY),
+    ).toBeNull();
+    expect(readWeeklyReviewHistory()).toEqual([]);
+  });
+
+  it("computeWeeklyReviewScoreDelta computes up, down, and flat deltas against the most recent strictly prior ISO week", () => {
+    const history: WeeklyReviewSnapshotRecord[] = [
+      { weekKey: "2026-W49", dateStamp: "2026-12-03", processScore: 55, grade: "C" },
+      { weekKey: "2026-W51", dateStamp: "2026-12-17", processScore: 74, grade: "B" },
+      { weekKey: "2026-W50", dateStamp: "2026-12-10", processScore: 68, grade: "B" },
+    ];
+
+    expect(computeWeeklyReviewScoreDelta(88, history, "2026-W52")).toEqual({
+      previousWeekKey: "2026-W51",
+      previousScore: 74,
+      previousGrade: "B",
+      deltaPoints: 14,
+      direction: "up",
+      label: "+14 pts vs W51",
+    });
+
+    expect(computeWeeklyReviewScoreDelta(69, history, "2026-W52")).toEqual({
+      previousWeekKey: "2026-W51",
+      previousScore: 74,
+      previousGrade: "B",
+      deltaPoints: -5,
+      direction: "down",
+      label: "-5 pts vs W51",
+    });
+
+    expect(computeWeeklyReviewScoreDelta(74, history, "2026-W52")).toEqual({
+      previousWeekKey: "2026-W51",
+      previousScore: 74,
+      previousGrade: "B",
+      deltaPoints: 0,
+      direction: "flat",
+      label: "Steady vs W51",
+    });
+  });
+
+  it("computeWeeklyReviewScoreDelta ignores same-week and future-week snapshots and returns null when no prior week exists", () => {
+    expect(computeWeeklyReviewScoreDelta(80, [], "2026-W52")).toBeNull();
+
+    const sameAndFuture: WeeklyReviewSnapshotRecord[] = [
+      { weekKey: "2026-W52", dateStamp: "2026-12-24", processScore: 70, grade: "B" },
+      { weekKey: "2026-W53", dateStamp: "2026-12-31", processScore: 92, grade: "A" },
+    ];
+    expect(
+      computeWeeklyReviewScoreDelta(80, sameAndFuture, "2026-W52"),
+    ).toBeNull();
+
+    // Year rollover: 2026-W53 is strictly prior to 2027-W01
+    expect(
+      computeWeeklyReviewScoreDelta(95, sameAndFuture, "2027-W01"),
+    ).toEqual({
+      previousWeekKey: "2026-W53",
+      previousScore: 92,
+      previousGrade: "A",
+      deltaPoints: 3,
+      direction: "up",
+      label: "+3 pts vs W53",
+    });
+  });
+
+  it("buildWeeklyReviewMarkdown appends Week-over-Week Trend bullet when scoreDelta is provided and stays backward-compatible when omitted", () => {
+    const summary = computeWeeklyReviewSummary({
+      riskProfile: DEFAULT_RISK_PROFILE,
+      streakSummary: computeDisciplineStreak({}, "2026-12-24"),
+      journalEntries: [],
+      portfolioState: EMPTY_PORTFOLIO,
+    });
+
+    const mdWithoutDelta = buildWeeklyReviewMarkdown(summary, "2026-12-24");
+    expect(mdWithoutDelta).not.toContain("Week-over-Week Trend");
+
+    const mdWithDelta = buildWeeklyReviewMarkdown(summary, "2026-12-24", {
+      scoreDelta: {
+        previousWeekKey: "2026-W51",
+        previousScore: 60,
+        previousGrade: "C",
+        deltaPoints: 14,
+        direction: "up",
+        label: "+14 pts vs W51",
+      },
+    });
+
+    const lines = mdWithDelta.split("\n");
+    const scoreIdx = lines.findIndex((l) =>
+      l.startsWith("**Weekly Process Score:**"),
+    );
+    expect(scoreIdx).toBeGreaterThan(-1);
+    expect(lines[scoreIdx + 1]).toBe(
+      "- **Week-over-Week Trend:** +14 pts vs W51 (prev 60/100 · Grade C)",
+    );
+  });
+
+  it("hides weekly-review-history-strip and weekly-review-delta-pill completely when snapshot history is empty (zero-clutter rule)", () => {
+    render(
+      <WeeklyReviewPacketCard
+        todayHktKey="2026-12-24"
+        now={new Date("2026-12-24T08:00:00Z")}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("weekly-review-history-strip"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("weekly-review-delta-pill"),
+    ).not.toBeInTheDocument();
+    const saveBtn = screen.getByTestId("weekly-review-save-snapshot-btn");
+    expect(saveBtn).toHaveTextContent("Log Week");
+    expect(saveBtn).toHaveAttribute("aria-pressed", "false");
+    expect(saveBtn.className).toContain("print:hidden");
+  });
+
+  it("clicking weekly-review-save-snapshot-btn saves current week, plays complete, renders single-check Logged W52 (zero duplicate ✓), shows brushed-gold active state, persists across remount, and cleans up timer on unmount", () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const fixedNow = new Date("2026-12-24T08:00:00Z");
+      const { unmount } = render(
+        <WeeklyReviewPacketCard todayHktKey="2026-12-24" now={fixedNow} />,
+      );
+
+      const saveBtn = screen.getByTestId("weekly-review-save-snapshot-btn");
+      expect(saveBtn).toHaveTextContent("Log Week");
+
+      act(() => {
+        fireEvent.click(saveBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn.textContent).toBe("Logged W52");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn).toHaveAttribute("aria-pressed", "true");
+
+      // History strip appears immediately with W52 pill highlighted in brushed gold
+      const strip = screen.getByTestId("weekly-review-history-strip");
+      expect(strip).toBeInTheDocument();
+      const currentItem = screen.getByTestId(
+        "weekly-review-history-item-2026-W52",
+      );
+      expect(currentItem).toHaveTextContent("W52 · 10 (D)");
+      expect(currentItem).toHaveAttribute("data-current", "true");
+      expect(currentItem.className).toContain("border-[var(--al-gold)]");
+      expect(currentItem.className).toContain("bg-[#fef9eb]");
+      expect(currentItem.className).toContain("text-[#7c5a00]");
+      expect(currentItem.className).toContain("dark:bg-[#241d0c]");
+      expect(currentItem.className).toContain("dark:text-[#f5d57a]");
+
+      // After 2s confirmation window, transitions cleanly to brushed-gold Logged W52 state
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(saveBtn.textContent).toBe("Logged W52");
+      expect(saveBtn.className).toContain("border-[var(--al-gold)]");
+      expect(saveBtn.className).toContain("bg-[#fef9eb]");
+      expect(saveBtn.className).toContain("text-[#7c5a00]");
+      expect(saveBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(saveBtn.className).toContain("dark:text-[#f5d57a]");
+
+      // Click again and unmount mid-timer -> zero warnings
+      act(() => {
+        fireEvent.click(saveBtn);
+      });
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Remount preserves logged snapshot and brushed-gold Logged W52 pill
+      render(
+        <WeeklyReviewPacketCard todayHktKey="2026-12-24" now={fixedNow} />,
+      );
+      const remountedBtn = screen.getByTestId("weekly-review-save-snapshot-btn");
+      expect(remountedBtn).toHaveTextContent("Logged W52");
+      expect(remountedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(remountedBtn.className).toContain("bg-[#fef9eb]");
+      expect(
+        screen.getByTestId("weekly-review-history-item-2026-W52"),
+      ).toHaveTextContent("W52 · 10 (D)");
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("renders compact multi-week sparkline strip with proportional 10%–100% mini bars, brushed-gold current week, and zero raw $ currency leaks", () => {
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W49",
+      dateStamp: "2026-12-03",
+      processScore: 0,
+      grade: "D",
+    });
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W50",
+      dateStamp: "2026-12-10",
+      processScore: 72,
+      grade: "B",
+    });
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W52",
+      dateStamp: "2026-12-24",
+      processScore: 88,
+      grade: "A",
+    });
+
+    render(
+      <WeeklyReviewPacketCard
+        todayHktKey="2026-12-24"
+        now={new Date("2026-12-24T08:00:00Z")}
+      />,
+    );
+
+    const strip = screen.getByTestId("weekly-review-history-strip");
+    expect(strip.className).toContain("bg-slate-50");
+    expect(strip.className).toContain("dark:bg-[#0f172a]");
+    expect(strip.textContent).not.toContain("$");
+    expect(strip.textContent).not.toContain("HK$");
+
+    // Chronological labels & proportional bar heights (clamped 10%..100%)
+    expect(
+      screen.getByTestId("weekly-review-history-item-2026-W49"),
+    ).toHaveTextContent("W49 · 0 (D)");
+    expect(
+      screen.getByTestId("weekly-review-history-bar-2026-W49").style.height,
+    ).toBe("10%");
+
+    expect(
+      screen.getByTestId("weekly-review-history-item-2026-W50"),
+    ).toHaveTextContent("W50 · 72 (B)");
+    expect(
+      screen.getByTestId("weekly-review-history-bar-2026-W50").style.height,
+    ).toBe("72%");
+    expect(
+      screen.getByTestId("weekly-review-history-item-2026-W50"),
+    ).toHaveAttribute("data-current", "false");
+
+    const w52Item = screen.getByTestId("weekly-review-history-item-2026-W52");
+    expect(w52Item).toHaveTextContent("W52 · 88 (A)");
+    expect(w52Item).toHaveAttribute("data-current", "true");
+    expect(w52Item.className).toContain("border-[var(--al-gold)]");
+    expect(
+      screen.getByTestId("weekly-review-history-bar-2026-W52").style.height,
+    ).toBe("88%");
+  });
+
+  it("renders weekly-review-delta-pill with emerald (+14 pts vs W51), rose (-5 pts vs W51), and neutral slate (Steady vs W51) styling beside Grade badge", () => {
+    // Configure exact Process Score = 74 (riskRules 20 + discipline 22 + journal 19 + portfolio 13)
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 400_000,
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+    });
+    for (let day = 19; day <= 24; day += 1) {
+      recordDailyDisciplineProgress(
+        `2026-12-${String(day).padStart(2, "0")}`,
+        3,
+      );
+    }
+    addTradeJournalEntry(
+      makeJournalEntry({
+        id: "wow-1",
+        ticker: "NVDA",
+        status: "open",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+    );
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 20,
+      avgCost: 195,
+      currency: "USD",
+    });
+
+    // 1. Upward delta: 74 vs 60 -> +14 pts vs W51 (emerald)
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W51",
+      dateStamp: "2026-12-17",
+      processScore: 60,
+      grade: "C",
+    });
+
+    render(
+      <WeeklyReviewPacketCard
+        todayHktKey="2026-12-24"
+        now={new Date("2026-12-24T08:00:00Z")}
+      />,
+    );
+
+    expect(screen.getByTestId("weekly-review-process-score")).toHaveTextContent(
+      "74/100",
+    );
+
+    const deltaPill = screen.getByTestId("weekly-review-delta-pill");
+    expect(deltaPill).toHaveTextContent("+14 pts vs W51");
+    expect(deltaPill).toHaveAttribute("data-direction", "up");
+    expect(deltaPill.className).toContain("tabular-nums");
+    expect(deltaPill.className).toContain("emerald");
+
+    // Positioned right beside weekly-review-grade-badge in the same parent container
+    const gradeBadge = screen.getByTestId("weekly-review-grade-badge");
+    expect(deltaPill.parentElement).toBe(gradeBadge.parentElement);
+
+    // 2. Downward delta: 74 vs 79 -> -5 pts vs W51 (rose)
+    act(() => {
+      saveWeeklyReviewSnapshot({
+        weekKey: "2026-W51",
+        dateStamp: "2026-12-17",
+        processScore: 79,
+        grade: "B",
+      });
+    });
+    expect(deltaPill).toHaveTextContent("-5 pts vs W51");
+    expect(deltaPill).toHaveAttribute("data-direction", "down");
+    expect(deltaPill.className).toContain("rose");
+
+    // 3. Flat delta: 74 vs 74 -> Steady vs W51 (neutral slate)
+    act(() => {
+      saveWeeklyReviewSnapshot({
+        weekKey: "2026-W51",
+        dateStamp: "2026-12-17",
+        processScore: 74,
+        grade: "B",
+      });
+    });
+    expect(deltaPill).toHaveTextContent("Steady vs W51");
+    expect(deltaPill).toHaveAttribute("data-direction", "flat");
+    expect(deltaPill.className).toContain("slate");
+  });
+
+  it("propagates Week-over-Week Trend into clipboard Copy Weekly Review and Download .md when prior week snapshot exists", async () => {
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 400_000,
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+    });
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W51",
+      dateStamp: "2026-12-17",
+      processScore: 10,
+      grade: "D",
+    });
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const createdBlobs: Blob[] = [];
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj) => {
+        if (obj instanceof Blob) createdBlobs.push(obj);
+        return "blob:mock-wow-md";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      render(
+        <WeeklyReviewPacketCard
+          todayHktKey="2026-12-24"
+          now={new Date("2026-12-24T08:00:00Z")}
+        />,
+      );
+
+      // Copy Weekly Review includes Week-over-Week Trend bullet (20 vs 10 = +10 pts vs W51)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("weekly-review-copy-btn"));
+      });
+      const copiedMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(copiedMd).toContain(
+        "- **Week-over-Week Trend:** +10 pts vs W51 (prev 10/100 · Grade D)",
+      );
+
+      // Download .md also includes Week-over-Week Trend bullet
+      act(() => {
+        fireEvent.click(screen.getByTestId("weekly-review-download-btn"));
+      });
+      expect(createdBlobs).toHaveLength(1);
+      const downloadedMd = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createdBlobs[0]!);
+      });
+      expect(downloadedMd).toContain(
+        "- **Week-over-Week Trend:** +10 pts vs W51 (prev 10/100 · Grade D)",
+      );
+    } finally {
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, mobile-safe wrapping, and print:hidden invariants with history strip and delta pill visible", () => {
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W51",
+      dateStamp: "2026-12-17",
+      processScore: 52,
+      grade: "C",
+    });
+    saveWeeklyReviewSnapshot({
+      weekKey: "2026-W52",
+      dateStamp: "2026-12-24",
+      processScore: 70,
+      grade: "B",
+    });
+
+    render(
+      <WeeklyReviewPacketCard
+        todayHktKey="2026-12-24"
+        now={new Date("2026-12-24T08:00:00Z")}
+      />,
+    );
+
+    const card = screen.getByTestId("weekly-review-packet-card");
+    expect(card.className).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    const strip = screen.getByTestId("weekly-review-history-strip");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(strip.innerHTML).toContain("flex-wrap");
+
+    const deltaPill = screen.getByTestId("weekly-review-delta-pill");
+    expect(deltaPill).toBeInTheDocument();
+
+    const saveBtn = screen.getByTestId("weekly-review-save-snapshot-btn");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("al-print-hide");
   });
 });

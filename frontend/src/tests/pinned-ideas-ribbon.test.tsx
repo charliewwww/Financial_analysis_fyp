@@ -17,6 +17,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as chatEvents from "@/lib/chat-events";
+import {
+  COMMUTE_REVIEWED_CHANGED_EVENT,
+  getCommuteReviewedStorageKey,
+} from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
@@ -1657,6 +1662,713 @@ describe("Cycle 129A: Blitz All (N), conditional Noted quick-filter & market/not
     expect(actionsGroup?.className).toContain("max-w-full");
 
     expect(ribbon.className).not.toContain("al-glass");
+    expect(ribbon.innerHTML).not.toContain("al-glass");
+    expect(ribbon.innerHTML).not.toContain("backdrop-blur");
+    expect(ribbon.innerHTML).not.toContain("al-chip-btn");
+    expect(ribbon.querySelectorAll("a a")).toHaveLength(0);
+    expect(ribbon.querySelectorAll("a button")).toHaveLength(0);
+    expect(ribbon.querySelectorAll("button a")).toHaveLength(0);
+  });
+});
+
+// ── 7. Track 143A: Conditional In Book & Unreviewed Filters, Composed Empty Reset & Ask Chat ─
+
+function setReviewedTickersForToday(tickers: readonly string[]) {
+  const key = getCommuteReviewedStorageKey();
+  if (tickers.length === 0) {
+    window.localStorage.removeItem(key);
+  } else {
+    window.localStorage.setItem(key, JSON.stringify(tickers));
+  }
+  window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+}
+
+describe("Track 143A: Conditional In Book & Unreviewed filters, composed empty-state reset & per-chip Ask Chat", () => {
+  it("hides pinned-filter-in-book when 0% or 100% of pinned tickers are owned and shows it strictly when 1..N-1 are owned", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+
+    render(<PinnedIdeasRibbon />);
+
+    // 0% owned -> hidden (and single-market filter bar stays hidden)
+    expect(
+      screen.queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("pinned-filter-in-book"),
+    ).not.toBeInTheDocument();
+
+    // 1 of 2 owned -> filter bar & In Book (1) appear
+    act(() => {
+      upsertPortfolioHolding({ ticker: "LLY", shares: 10, avgCost: 800 });
+    });
+    const filterBar = screen.getByTestId("pinned-ribbon-market-filter");
+    const inBookBtn = within(filterBar).getByTestId("pinned-filter-in-book");
+    expect(inBookBtn).toHaveTextContent("In Book (1)");
+    expect(inBookBtn.querySelector("svg")).not.toBeNull();
+
+    // 2 of 2 owned (100%) -> In Book toggle hides again
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 25, avgCost: 130 });
+    });
+    expect(
+      screen.queryByTestId("pinned-filter-in-book"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+
+    // Mixed markets with 100% owned -> market pills show, In Book stays hidden
+    act(() => {
+      togglePinnedTicker("9988.HK");
+      upsertPortfolioHolding({ ticker: "9988.HK", shares: 300, avgCost: 90 });
+    });
+    expect(
+      screen.getByTestId("pinned-ribbon-market-filter"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("pinned-filter-all")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("pinned-filter-in-book"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("toggles pinned-filter-in-book with brushed-gold active styling, zero al-chip-btn, tick audio, and exact chip filtering", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("AMD");
+    upsertPortfolioHolding({ ticker: "LLY", shares: 12, avgCost: 790 });
+
+    render(<PinnedIdeasRibbon />);
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    const inBookBtn = within(ribbon).getByTestId("pinned-filter-in-book");
+
+    expect(inBookBtn).toHaveTextContent("In Book (1)");
+    expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+    expect(inBookBtn).toHaveAttribute("data-active", "false");
+    expect(inBookBtn.className).toContain("bg-slate-50");
+    expect(inBookBtn.className).toContain("dark:bg-[#0f172a]");
+    expect(inBookBtn.className).not.toContain("al-chip-btn");
+    expect(inBookBtn.className).not.toContain("al-glass");
+
+    // Toggle ON
+    fireEvent.click(inBookBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(inBookBtn).toHaveAttribute("aria-pressed", "true");
+    expect(inBookBtn).toHaveAttribute("data-active", "true");
+    expect(inBookBtn.className).toContain("border-[var(--al-gold)]");
+    expect(inBookBtn.className).toContain("bg-[#fef9eb]");
+    expect(inBookBtn.className).toContain("text-[#7c5a00]");
+    expect(inBookBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(inBookBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(inBookBtn.className).not.toContain("al-chip-btn");
+
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-AMD"),
+    ).not.toBeInTheDocument();
+
+    // Toggle OFF
+    soundSpy.mockClear();
+    fireEvent.click(inBookBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+    expect(inBookBtn).toHaveAttribute("data-active", "false");
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-AMD"),
+    ).toBeInTheDocument();
+  });
+
+  it("scopes Blitz All (N), Compare A vs B, and Copy List Markdown strictly to owned rows when In Book filter is active", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const onOpenQuickBrief = vi.fn();
+
+    // Newest-first: AMD (unowned), NVDA (owned), LLY (owned)
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("AMD");
+    upsertPortfolioHolding({ ticker: "LLY", shares: 8, avgCost: 780 });
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 30, avgCost: 125 });
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+      ["NVDA", [makeSignalCard("NVDA", 1, "BULLISH")]],
+      ["AMD", [makeSignalCard("AMD", 1, "NEUTRAL")]],
+    ]);
+
+    render(
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={onOpenQuickBrief}
+      />,
+    );
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    expect(
+      within(ribbon).getByTestId("pinned-ribbon-blitz-all-btn"),
+    ).toHaveTextContent("Blitz All (3)");
+
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-in-book"));
+
+    const blitzBtn = within(ribbon).getByTestId("pinned-ribbon-blitz-all-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz All (2)");
+    fireEvent.click(blitzBtn);
+    expect(onOpenQuickBrief).toHaveBeenCalledWith("NVDA", ["NVDA", "LLY"]);
+
+    const compareLink = within(ribbon).getByTestId(
+      "pinned-ribbon-compare-top2",
+    );
+    expect(compareLink).toHaveTextContent("Compare NVDA vs LLY");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=LLY",
+    );
+
+    await act(async () => {
+      fireEvent.click(within(ribbon).getByTestId("pinned-ribbon-copy-btn"));
+      await Promise.resolve();
+    });
+    const copied = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copied).toContain("Pinned Ideas: 2");
+    expect(copied).toContain("| NVDA |");
+    expect(copied).toContain("| LLY |");
+    expect(copied).not.toContain("| AMD |");
+  });
+
+  it("composes In Book (N) with market filters and auto-resets cleanly when portfolio holdings drop to 0% or reach 100%", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("0700.HK");
+    togglePinnedTicker("9988.HK");
+
+    const llyHolding = upsertPortfolioHolding({
+      ticker: "LLY",
+      shares: 10,
+      avgCost: 780,
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 360,
+    });
+
+    render(<PinnedIdeasRibbon />);
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    // On All: In Book (2)
+    expect(
+      within(ribbon).getByTestId("pinned-filter-in-book"),
+    ).toHaveTextContent("In Book (2)");
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-in-book"));
+
+    // Switch to US -> In Book (1) remains active, shows only LLY
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-us"));
+    expect(
+      within(ribbon).getByTestId("pinned-filter-in-book"),
+    ).toHaveTextContent("In Book (1)");
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Externally remove LLY holding -> 0 owned in US -> toggle hides and both US chips appear cleanly
+    act(() => {
+      if (llyHolding) {
+        removePortfolioHolding(llyHolding.id);
+      }
+    });
+    expect(
+      within(ribbon).queryByTestId("pinned-filter-in-book"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+  });
+
+  it("hides pinned-filter-unreviewed when 0% or 100% are unreviewed and shows it strictly when 1..N-1 are unreviewed", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+
+    render(<PinnedIdeasRibbon />);
+
+    // 100% unreviewed (none reviewed today) -> hidden
+    expect(
+      screen.queryByTestId("pinned-filter-unreviewed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+
+    // Mark LLY reviewed -> 1 of 2 unreviewed -> Unreviewed (1) appears
+    act(() => {
+      setReviewedTickersForToday(["LLY"]);
+    });
+    const unreviewedBtn = screen.getByTestId("pinned-filter-unreviewed");
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (1)");
+    expect(unreviewedBtn.querySelector("svg")).not.toBeNull();
+
+    // Mark both LLY and NVDA reviewed -> 0 unreviewed -> hides cleanly
+    act(() => {
+      setReviewedTickersForToday(["LLY", "NVDA"]);
+    });
+    expect(
+      screen.queryByTestId("pinned-filter-unreviewed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("matches canonical HKEX tickers in commute-review-store (700.HK <-> 0700.HK) and updates Unreviewed count live", () => {
+    togglePinnedTicker("0700.HK");
+    togglePinnedTicker("9988.HK");
+
+    render(<PinnedIdeasRibbon />);
+    expect(
+      screen.queryByTestId("pinned-filter-unreviewed"),
+    ).not.toBeInTheDocument();
+
+    // Store non-padded 700.HK in commute-review-store -> matches canonical 0700.HK
+    act(() => {
+      setReviewedTickersForToday(["700.HK"]);
+    });
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    const unreviewedBtn = within(ribbon).getByTestId(
+      "pinned-filter-unreviewed",
+    );
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (1)");
+
+    fireEvent.click(unreviewedBtn);
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-0700.HK"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("filters chips and scopes Blitz All (N) and Copy List strictly to unreviewed covered tickers when Unreviewed is active", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const onOpenQuickBrief = vi.fn();
+
+    // Newest-first: 9988.HK (unreviewed, covered), AMD (unreviewed, uncovered), NVDA (reviewed, covered), LLY (unreviewed, covered)
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("AMD");
+    togglePinnedTicker("9988.HK");
+    setReviewedTickersForToday(["NVDA"]);
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+      ["NVDA", [makeSignalCard("NVDA", 1, "BULLISH")]],
+      ["9988.HK", [makeSignalCard("9988.HK", 1, "BEARISH")]],
+    ]);
+
+    render(
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={onOpenQuickBrief}
+      />,
+    );
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    const unreviewedBtn = within(ribbon).getByTestId(
+      "pinned-filter-unreviewed",
+    );
+    expect(unreviewedBtn).toHaveTextContent("Unreviewed (3)");
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(unreviewedBtn).toHaveAttribute("data-active", "false");
+
+    // Before filter: Blitz All (3) includes NVDA
+    expect(
+      within(ribbon).getByTestId("pinned-ribbon-blitz-all-btn"),
+    ).toHaveTextContent("Blitz All (3)");
+
+    // Activate Unreviewed -> brushed-gold styling + tick sound + NVDA hidden
+    fireEvent.click(unreviewedBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(unreviewedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(unreviewedBtn).toHaveAttribute("data-active", "true");
+    expect(unreviewedBtn.className).toContain("border-[var(--al-gold)]");
+    expect(unreviewedBtn.className).toContain("bg-[#fef9eb]");
+    expect(unreviewedBtn.className).toContain("text-[#7c5a00]");
+    expect(unreviewedBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(unreviewedBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(unreviewedBtn.className).not.toContain("al-chip-btn");
+
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-AMD"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+
+    // Blitz All now scoped strictly to unreviewed COVERED tickers: [9988.HK, LLY]
+    const blitzBtn = within(ribbon).getByTestId("pinned-ribbon-blitz-all-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz All (2)");
+    fireEvent.click(blitzBtn);
+    expect(onOpenQuickBrief).toHaveBeenCalledWith("9988.HK", [
+      "9988.HK",
+      "LLY",
+    ]);
+
+    // Copy List exports only the 3 unreviewed tickers (omits reviewed NVDA)
+    await act(async () => {
+      fireEvent.click(within(ribbon).getByTestId("pinned-ribbon-copy-btn"));
+      await Promise.resolve();
+    });
+    const copied = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(copied).toContain("Pinned Ideas: 3");
+    expect(copied).toContain("| 9988.HK |");
+    expect(copied).toContain("| AMD |");
+    expect(copied).toContain("| LLY |");
+    expect(copied).not.toContain("| NVDA |");
+  });
+
+  it("auto-resets Unreviewed filter cleanly when all remaining ideas are marked reviewed or cleared", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    setReviewedTickersForToday(["LLY"]);
+
+    render(<PinnedIdeasRibbon />);
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-unreviewed"));
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-LLY"),
+    ).not.toBeInTheDocument();
+
+    // Mark NVDA reviewed too -> 0 unreviewed -> toggle hides & all pinned chips reappear cleanly
+    act(() => {
+      setReviewedTickersForToday(["LLY", "NVDA"]);
+    });
+    expect(
+      within(ribbon).queryByTestId("pinned-filter-unreviewed"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-empty-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+  });
+
+  it("composes Noted + In Book + Unreviewed filters together to narrow cleanly to their intersection", () => {
+    // LLY: noted + owned + unreviewed (intersection match)
+    // NVDA: noted + owned + reviewed
+    // AMD: noted + unowned + unreviewed
+    // MSFT: unnoted + owned + unreviewed
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("AMD");
+    togglePinnedTicker("MSFT");
+
+    saveTickerNote("LLY", "Core thesis");
+    saveTickerNote("NVDA", "AI thesis");
+    saveTickerNote("AMD", "Challenger thesis");
+
+    upsertPortfolioHolding({ ticker: "LLY", shares: 5, avgCost: 800 });
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 20, avgCost: 130 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 15, avgCost: 420 });
+
+    setReviewedTickersForToday(["NVDA"]);
+
+    render(<PinnedIdeasRibbon />);
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-noted"));
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-in-book"));
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-unreviewed"));
+
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-empty-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-AMD"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-MSFT"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows pinned-ribbon-empty-filter with 1-click Reset filters when composed filters yield 0 rows and restores all chips on reset", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Disjoint attributes: LLY is Noted only; NVDA is In Book only; 0700.HK is neither
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("0700.HK");
+    saveTickerNote("LLY", "Watch for entry");
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 20, avgCost: 135 });
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+      ["NVDA", [makeSignalCard("NVDA", 1, "BULLISH")]],
+      ["0700.HK", [makeSignalCard("0700.HK", 1, "BULLISH")]],
+    ]);
+
+    render(
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={vi.fn()}
+      />,
+    );
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    // Narrow to US, then activate both disjoint Noted and In Book filters
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-us"));
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-noted"));
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-in-book"));
+
+    const emptyStrip = within(ribbon).getByTestId("pinned-ribbon-empty-filter");
+    expect(emptyStrip).toHaveAttribute("role", "status");
+    expect(emptyStrip.className).not.toContain("al-glass");
+    expect(emptyStrip.className).not.toContain("backdrop-blur");
+    expect(emptyStrip.className).toContain("min-w-0");
+    expect(emptyStrip.className).toContain("max-w-full");
+    expect(emptyStrip.className).toContain("flex-wrap");
+
+    // Compare & Blitz All hide cleanly when 0 rows match
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-compare-top2"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-blitz-all-btn"),
+    ).not.toBeInTheDocument();
+
+    // 1-click Reset filters plays tick audio and restores all market + attribute filters
+    soundSpy.mockClear();
+    const resetBtn = within(emptyStrip).getByTestId(
+      "pinned-ribbon-reset-filters-btn",
+    );
+    expect(resetBtn).toHaveTextContent("Reset filters");
+    fireEvent.click(resetBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-empty-filter"),
+    ).not.toBeInTheDocument();
+    expect(within(ribbon).getByTestId("pinned-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(ribbon).getByTestId("pinned-filter-noted")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(ribbon).getByTestId("pinned-filter-in-book")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-0700.HK"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders home-pinned-chat-<TICKER> on covered chips (even without onOpenQuickBrief) and hides it on uncovered chips", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("9988.HK");
+    togglePinnedTicker("AMD");
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+      ["9988.HK", [makeSignalCard("9988.HK", 1, "BEARISH")]],
+    ]);
+
+    // Case 1: onOpenQuickBrief omitted -> Ask Chat still renders on covered chips
+    const { rerender } = render(
+      <PinnedIdeasRibbon cardsByTicker={cardsByTicker} />,
+    );
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    expect(
+      within(ribbon).queryByTestId("home-pinned-30s-LLY"),
+    ).not.toBeInTheDocument();
+    const llyChatBtn = within(ribbon).getByTestId("home-pinned-chat-LLY");
+    expect(llyChatBtn).toHaveAttribute(
+      "aria-label",
+      "Ask Evidence Chat about LLY",
+    );
+    expect(llyChatBtn).toHaveAttribute("title", "Ask Evidence Chat about LLY");
+    expect(llyChatBtn.className).toContain("print:hidden");
+    expect(llyChatBtn.querySelector("svg")).not.toBeNull();
+    expect(llyChatBtn.closest("a")).toBeNull();
+
+    expect(
+      within(ribbon).getByTestId("home-pinned-chat-9988.HK"),
+    ).toBeInTheDocument();
+    // Uncovered chip has NO Ask Chat button
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chat-AMD"),
+    ).not.toBeInTheDocument();
+
+    // Case 2: onOpenQuickBrief provided -> Ask Chat renders right beside 30s button
+    rerender(
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={vi.fn()}
+      />,
+    );
+    const lly30s = within(ribbon).getByTestId("home-pinned-30s-LLY");
+    const llyChatWith30s = within(ribbon).getByTestId("home-pinned-chat-LLY");
+    expect(lly30s.parentElement).toBe(llyChatWith30s.parentElement);
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chat-AMD"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("dispatches openEvidenceChat with exact ticker payload and plays tick audio when clicking home-pinned-chat-<TICKER>", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const openChatSpy = vi.spyOn(chatEvents, "openEvidenceChat");
+    const receivedDetails: chatEvents.OpenEvidenceChatDetail[] = [];
+
+    const handleChatEvent = (event: Event) => {
+      const custom = event as CustomEvent<chatEvents.OpenEvidenceChatDetail>;
+      receivedDetails.push(custom.detail);
+    };
+    window.addEventListener(
+      chatEvents.OPEN_EVIDENCE_CHAT_EVENT,
+      handleChatEvent,
+    );
+
+    try {
+      togglePinnedTicker("LLY");
+      togglePinnedTicker("9988.HK");
+
+      const cardsByTicker = new Map<string, SignalCard[]>([
+        ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+        ["9988.HK", [makeSignalCard("9988.HK", 1, "BEARISH")]],
+      ]);
+
+      render(
+        <PinnedIdeasRibbon
+          cardsByTicker={cardsByTicker}
+          onOpenQuickBrief={vi.fn()}
+        />,
+      );
+
+      const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+      fireEvent.click(within(ribbon).getByTestId("home-pinned-chat-LLY"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(openChatSpy).toHaveBeenCalledWith({ ticker: "LLY" });
+      expect(receivedDetails).toEqual([{ ticker: "LLY" }]);
+
+      soundSpy.mockClear();
+      openChatSpy.mockClear();
+
+      fireEvent.click(within(ribbon).getByTestId("home-pinned-chat-9988.HK"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(openChatSpy).toHaveBeenCalledWith({ ticker: "9988.HK" });
+      expect(receivedDetails).toEqual([
+        { ticker: "LLY" },
+        { ticker: "9988.HK" },
+      ]);
+    } finally {
+      window.removeEventListener(
+        chatEvents.OPEN_EVIDENCE_CHAT_EVENT,
+        handleChatEvent,
+      );
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero .al-chip-btn, zero nested controls, and mobile-safe flex-wrap across all Track 143A controls", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("9988.HK");
+    togglePinnedTicker("0700.HK");
+    saveTickerNote("LLY", "Core thesis");
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 10, avgCost: 130 });
+    setReviewedTickersForToday(["9988.HK"]);
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+      ["NVDA", [makeSignalCard("NVDA", 1, "BULLISH")]],
+      ["9988.HK", [makeSignalCard("9988.HK", 1, "BEARISH")]],
+      ["0700.HK", [makeSignalCard("0700.HK", 1, "NEUTRAL")]],
+    ]);
+
+    render(
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={vi.fn()}
+      />,
+    );
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    const filterBar = within(ribbon).getByTestId("pinned-ribbon-market-filter");
+
+    // Verify all 3 attribute toggles + market pills + chat buttons are live simultaneously
+    expect(within(filterBar).getByTestId("pinned-filter-all")).toBeInTheDocument();
+    expect(within(filterBar).getByTestId("pinned-filter-noted")).toBeInTheDocument();
+    expect(within(filterBar).getByTestId("pinned-filter-in-book")).toBeInTheDocument();
+    expect(within(filterBar).getByTestId("pinned-filter-unreviewed")).toBeInTheDocument();
+    expect(within(ribbon).getByTestId("home-pinned-chat-LLY")).toBeInTheDocument();
+
+    // Activate disjoint filters to inspect empty state DOM hygiene too
+    fireEvent.click(within(filterBar).getByTestId("pinned-filter-noted"));
+    fireEvent.click(within(filterBar).getByTestId("pinned-filter-in-book"));
+    expect(
+      within(ribbon).getByTestId("pinned-ribbon-empty-filter"),
+    ).toBeInTheDocument();
+
+    expect(ribbon.className).not.toContain("al-glass");
+    expect(ribbon.className).not.toContain("backdrop-blur");
+    expect(ribbon.innerHTML).not.toContain("al-glass");
+    expect(ribbon.innerHTML).not.toContain("backdrop-blur");
+    expect(ribbon.innerHTML).not.toContain("al-chip-btn");
+    expect(ribbon.querySelectorAll("a a")).toHaveLength(0);
+    expect(ribbon.querySelectorAll("a button")).toHaveLength(0);
+    expect(ribbon.querySelectorAll("button a")).toHaveLength(0);
+
+    // Reset and re-verify non-empty state DOM hygiene with Ask Chat chips rendered
+    fireEvent.click(within(ribbon).getByTestId("pinned-ribbon-reset-filters-btn"));
     expect(ribbon.innerHTML).not.toContain("al-glass");
     expect(ribbon.innerHTML).not.toContain("backdrop-blur");
     expect(ribbon.innerHTML).not.toContain("al-chip-btn");

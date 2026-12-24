@@ -51,6 +51,11 @@ import {
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
+  TICKER_NOTE_MAX_LENGTH,
+  clearTickerNotes,
+  getTickerNote,
+} from "@/lib/ticker-notes-store";
+import {
   TRADE_JOURNAL_STORAGE_KEY,
   clearTradeJournal,
   type TradeJournalEntry,
@@ -65,11 +70,15 @@ import {
   OVERNIGHT_HEAT_RISK_STORAGE_KEY,
   WatchlistRiskGuard,
   buildWatchlistRiskGuardBriefMarkdown,
+  buildWatchlistRiskGuardNoteSummary,
   clearGuardRegimeCache,
   computeOvernightHeatBudget,
+  computeWatchlistDiversificationScore,
   computeWatchlistRiskSummary,
   readOvernightHeatCeilingPct,
   writeOvernightHeatCeilingPct,
+  type WatchlistHealthGrade,
+  type WatchlistHealthScore,
   type WatchlistRiskRow,
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
@@ -145,6 +154,7 @@ beforeEach(() => {
   clearTradeJournal();
   clearPortfolioState();
   clearPinnedTickers();
+  clearTickerNotes();
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
@@ -159,6 +169,7 @@ afterEach(() => {
   clearTradeJournal();
   clearPortfolioState();
   clearPinnedTickers();
+  clearTickerNotes();
   clearGuardRegimeCache();
   clearListCatalystCache();
   vi.useRealTimers();
@@ -9185,5 +9196,544 @@ describe("Cycle 129 Track 129B: Live Portfolio Overlap Badge, Brief Enrichment &
       "max-w-full",
       "flex-wrap",
     );
+  });
+});
+
+describe("Cycle 143 Track 143B: Watchlist Health Score & Grade + Privacy-Safe 1-Click Save Guard Note", () => {
+  const balancedGradeARows: WatchlistRiskRow[] = [
+    { ticker: "NVDA", sector: "Technology", signal: "BULLISH", evidencePct: 90 },
+    { ticker: "AMD", sector: "Technology", signal: "BULLISH", evidencePct: 86 },
+    { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 88 },
+    { ticker: "JPM", sector: "Financials", signal: "BULLISH", evidencePct: 84 },
+    { ticker: "COST", sector: "Consumer", signal: "NEUTRAL", evidencePct: 82 },
+  ];
+
+  const moderateGradeBRows: WatchlistRiskRow[] = [
+    { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 78 },
+    { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 74 },
+    { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 72 },
+    { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 76 },
+  ];
+
+  const watchGradeCRows: WatchlistRiskRow[] = [
+    { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 76 },
+    { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 74 },
+    { ticker: "AVGO", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 72 },
+    { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 70 },
+  ];
+
+  const extremeGradeDRows: WatchlistRiskRow[] = [
+    { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 58 },
+    { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 54 },
+    { ticker: "AVGO", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 56 },
+    { ticker: "TSM", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 52 },
+    { ticker: "LLY", sector: "Healthcare", signal: "BULLISH", evidencePct: 55 },
+  ];
+
+  beforeEach(() => {
+    clearTickerNotes();
+    clearGuardRegimeCache();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearTickerNotes();
+    clearGuardRegimeCache();
+  });
+
+  it("computes Grade A (Well Balanced) for diversified, non-crowded, within-ceiling, high-evidence watchlists and exact 85 boundary", () => {
+    const balancedSummary = computeWatchlistRiskSummary(balancedGradeARows)!;
+    const safeHeat = computeOvernightHeatBudget(balancedGradeARows, 1, 5);
+    const perfect = computeWatchlistDiversificationScore(balancedSummary, safeHeat);
+
+    expect(perfect).toEqual<WatchlistHealthScore>({
+      score: 100,
+      grade: "A",
+      label: "Well Balanced",
+    });
+
+    // Moderate sector concentration (50%, -15) with no crowding, safe heat, high evidence (>=80) -> 85 (Grade A boundary)
+    const boundaryARows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 88 },
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "NEUTRAL", evidencePct: 84 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 86 },
+    ];
+    const boundarySummary = computeWatchlistRiskSummary(boundaryARows)!;
+    const boundaryHeat = computeOvernightHeatBudget(boundaryARows, 1, 5);
+    expect(computeWatchlistDiversificationScore(boundarySummary, boundaryHeat)).toEqual({
+      score: 85,
+      grade: "A",
+      label: "Well Balanced",
+    });
+  });
+
+  it("computes Grade B (Sound Guard) for moderate concentration + mid evidence (77) and exact 70 boundary", () => {
+    // 50% top sector (-15), no crowding (0), safe heat (0), avgEvidence 75 (-8) -> 77
+    const summaryB = computeWatchlistRiskSummary(moderateGradeBRows)!;
+    const heatSafe = computeOvernightHeatBudget(moderateGradeBRows, 1, 5);
+    expect(computeWatchlistDiversificationScore(summaryB, heatSafe)).toEqual({
+      score: 77,
+      grade: "B",
+      label: "Sound Guard",
+    });
+
+    // 50% top sector (-15), no crowding (0), moderate elevated heat 4% vs 3% ceiling (-15), avgEvidence 86 (0) -> 70 boundary
+    const highEvidConcentratedRows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 90 },
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 86 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "BEARISH", evidencePct: 84 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 84 },
+    ];
+    const summary70 = computeWatchlistRiskSummary(highEvidConcentratedRows)!;
+    const heatModElevated = computeOvernightHeatBudget(highEvidConcentratedRows, 1, 3);
+    expect(computeWatchlistDiversificationScore(summary70, heatModElevated)).toEqual({
+      score: 70,
+      grade: "B",
+      label: "Sound Guard",
+    });
+  });
+
+  it("computes Grade C (Watch Concentration) for severe concentration + crowding and also penalizes bearish crowding", () => {
+    // 75% top sector (-25), 75% bullish crowding (-15), safe heat (0), avgEvidence 73 (-8) -> 52 (Grade C)
+    const summaryC = computeWatchlistRiskSummary(watchGradeCRows)!;
+    const safeHeat = computeOvernightHeatBudget(watchGradeCRows, 1, 5);
+    expect(computeWatchlistDiversificationScore(summaryC, safeHeat)).toEqual({
+      score: 52,
+      grade: "C",
+      label: "Watch Concentration",
+    });
+
+    // Bearish crowding (>= 75% bearish) applies the same -15 directional crowding deduction
+    const bearishCrowdedRows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BEARISH", evidencePct: 78 },
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "BEARISH", evidencePct: 76 },
+      { ticker: "AVGO", sector: "AI & Semiconductors", signal: "BEARISH", evidencePct: 74 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BULLISH", evidencePct: 72 },
+    ];
+    const bearSummary = computeWatchlistRiskSummary(bearishCrowdedRows)!;
+    const bearHeat = computeOvernightHeatBudget(bearishCrowdedRows, 1, 5);
+    expect(bearSummary.isBearishCrowded).toBe(true);
+    expect(computeWatchlistDiversificationScore(bearSummary, bearHeat)).toEqual({
+      score: 52,
+      grade: "C",
+      label: "Watch Concentration",
+    });
+  });
+
+  it("computes Grade D (High Risk Bias) for extreme concentration + crowding + severe elevated heat + low evidence, clamped 0..100", () => {
+    // 80% top sector (-25), 100% bullish crowding (-15), 5×2%=10% > 5*1.5=7.5% (-25), avgEvidence 55 < 65 (-20) -> 15
+    const summaryD = computeWatchlistRiskSummary(extremeGradeDRows)!;
+    const severeHeat = computeOvernightHeatBudget(extremeGradeDRows, 2, 5);
+    const result = computeWatchlistDiversificationScore(summaryD, severeHeat);
+
+    expect(result).toEqual({
+      score: 15,
+      grade: "D",
+      label: "High Risk Bias",
+    });
+    expect(result.score).toBeGreaterThanOrEqual(0);
+    expect(result.score).toBeLessThanOrEqual(100);
+  });
+
+  it("applies -10 for null avgEvidence and distinguishes elevated heat <= 1.5x ceiling (-15) vs > 1.5x ceiling (-25)", () => {
+    const nullEvidenceRows: WatchlistRiskRow[] = [
+      { ticker: "AAPL", sector: "Technology", signal: null, evidencePct: null },
+      { ticker: "LLY", sector: "Healthcare", signal: null, evidencePct: null },
+      { ticker: "JPM", sector: "Financials", signal: null, evidencePct: null },
+    ];
+    const nullSummary = computeWatchlistRiskSummary(nullEvidenceRows)!;
+    const idleHeat = computeOvernightHeatBudget(nullEvidenceRows, 1, 5);
+    expect(nullSummary.avgEvidence).toBeNull();
+    expect(computeWatchlistDiversificationScore(nullSummary, idleHeat)).toEqual({
+      score: 90,
+      grade: "A",
+      label: "Well Balanced",
+    });
+
+    // Exact 1.5x ceiling boundary: 4.5% heat on 3% ceiling (9 setups × 0.5%) -> NOT > 4.5 -> -15 (100 - 15 = 85)
+    const balancedSummary = computeWatchlistRiskSummary(balancedGradeARows)!;
+    const atBoundaryHeat = {
+      activeSetups: 9,
+      riskPerTradePct: 0.5 as const,
+      totalHeatPct: 4.5,
+      ceilingPct: 3,
+      status: "elevated" as const,
+      maxSafePositions: 6,
+      utilizationPct: 100,
+    };
+    expect(computeWatchlistDiversificationScore(balancedSummary, atBoundaryHeat)).toEqual({
+      score: 85,
+      grade: "A",
+      label: "Well Balanced",
+    });
+
+    // Just over 1.5x ceiling: 5.0% heat on 3% ceiling (> 4.5) -> -25 (100 - 25 = 75)
+    const overBoundaryHeat = {
+      ...atBoundaryHeat,
+      activeSetups: 10,
+      totalHeatPct: 5.0,
+    };
+    expect(computeWatchlistDiversificationScore(balancedSummary, overBoundaryHeat)).toEqual({
+      score: 75,
+      grade: "B",
+      label: "Sound Guard",
+    });
+  });
+
+  it("formats buildWatchlistRiskGuardNoteSummary concisely with optional scope & regime labels and handles uncovered rows cleanly", () => {
+    const summary = computeWatchlistRiskSummary(balancedGradeARows)!;
+    const heat = computeOvernightHeatBudget(balancedGradeARows, 1, 5);
+    const health = computeWatchlistDiversificationScore(summary, heat);
+
+    const baseNote = buildWatchlistRiskGuardNoteSummary({
+      summary,
+      heatBudget: heat,
+      health,
+    });
+    expect(baseNote).toBe(
+      "Guard Health 100/100 (A) · Top sector Technology 40% · 60% Bull / 20% Bear · Heat 4.0%/5% · Avg Evid 86%",
+    );
+    expect(baseNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    const withRegimeAndScope = buildWatchlistRiskGuardNoteSummary({
+      summary,
+      heatBudget: heat,
+      health,
+      scopeLabel: "US Universe",
+      regimeLabel: "Risk-On",
+    });
+    expect(withRegimeAndScope).toBe(
+      "Guard Health 100/100 (A) · US Universe · Top sector Technology 40% · 60% Bull / 20% Bear · Heat 4.0%/5% · Avg Evid 86% · Regime: Risk-On",
+    );
+    expect(withRegimeAndScope.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // Uncovered rows: 0 directional calls & Avg Evid N/A
+    const uncoveredRows: WatchlistRiskRow[] = [
+      { ticker: "AAPL", sector: "Consumer Tech", signal: null, evidencePct: null },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: null, evidencePct: null },
+    ];
+    const uncoveredSummary = computeWatchlistRiskSummary(uncoveredRows)!;
+    const idleHeat = computeOvernightHeatBudget(uncoveredRows, 1, 5);
+    const uncoveredHealth = computeWatchlistDiversificationScore(uncoveredSummary, idleHeat);
+    const uncoveredNote = buildWatchlistRiskGuardNoteSummary({
+      summary: uncoveredSummary,
+      heatBudget: idleHeat,
+      health: uncoveredHealth,
+    });
+    expect(uncoveredNote).toContain("0 directional calls");
+    expect(uncoveredNote).toContain("Heat 0.0%/5%");
+    expect(uncoveredNote).toContain("Avg Evid N/A");
+  });
+
+  it("caps buildWatchlistRiskGuardNoteSummary at <= TICKER_NOTE_MAX_LENGTH (single-line) and strips any $ / HK$ currency leaks", () => {
+    const longSectorRows: WatchlistRiskRow[] = [
+      {
+        ticker: "0700.HK",
+        sector: "Ultra-Long Hong Kong HK$500B Enterprise Cloud & AI Platform Infrastructure Ecosystem $999",
+        signal: "BULLISH",
+        evidencePct: 88,
+      },
+      {
+        ticker: "9988.HK",
+        sector: "Ultra-Long Hong Kong HK$500B Enterprise Cloud & AI Platform Infrastructure Ecosystem $999",
+        signal: "BULLISH",
+        evidencePct: 84,
+      },
+      {
+        ticker: "1299.HK",
+        sector: "HK Financials",
+        signal: "BEARISH",
+        evidencePct: 80,
+      },
+    ];
+    const summary = computeWatchlistRiskSummary(longSectorRows)!;
+    const heat = computeOvernightHeatBudget(longSectorRows, 1, 5);
+    const health = computeWatchlistDiversificationScore(summary, heat);
+
+    const note = buildWatchlistRiskGuardNoteSummary({
+      summary,
+      heatBudget: heat,
+      health,
+      scopeLabel: "HK$250k Core Book\nWatchlist Priority Tier One Two Three",
+      regimeLabel: "Risk-Off ($VIX elevated — protect US$100k account)",
+    });
+
+    expect(note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(note).toMatch(/…$/);
+    expect(note).not.toMatch(/[\r\n]/);
+    expect(note).not.toContain("$");
+    expect(note).not.toMatch(/HK\$/i);
+    expect(note).not.toMatch(/US\$/i);
+  });
+
+  it("renders risk-guard-score-pill in header with exact emerald (A), brushed-gold (B), amber (C), and rose (D) solid styling", () => {
+    const cases: Array<{
+      rows: WatchlistRiskRow[];
+      riskPct?: string;
+      expectedGrade: WatchlistHealthGrade;
+      expectedText: string;
+      requiredClasses: string[];
+    }> = [
+      {
+        rows: balancedGradeARows,
+        expectedGrade: "A",
+        expectedText: "Health 100/100 · Grade A",
+        requiredClasses: ["bg-emerald-50", "text-emerald-700", "dark:text-emerald-300", "tabular-nums"],
+      },
+      {
+        rows: moderateGradeBRows,
+        expectedGrade: "B",
+        expectedText: "Health 77/100 · Grade B",
+        requiredClasses: [
+          "border-[var(--al-gold)]",
+          "bg-[#fef9eb]",
+          "text-[#7c5a00]",
+          "dark:bg-[#241d0c]",
+          "dark:text-[#f5d57a]",
+          "tabular-nums",
+        ],
+      },
+      {
+        rows: watchGradeCRows,
+        expectedGrade: "C",
+        expectedText: "Health 52/100 · Grade C",
+        requiredClasses: ["bg-amber-50", "text-amber-800", "dark:text-amber-300", "tabular-nums"],
+      },
+      {
+        rows: extremeGradeDRows,
+        riskPct: "2",
+        expectedGrade: "D",
+        expectedText: "Health 15/100 · Grade D",
+        requiredClasses: ["bg-rose-50", "text-rose-700", "dark:text-rose-300", "tabular-nums"],
+      },
+    ];
+
+    for (const tc of cases) {
+      cleanup();
+      window.localStorage.clear();
+      if (tc.riskPct) {
+        window.localStorage.setItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY, tc.riskPct);
+      }
+      render(<WatchlistRiskGuard rows={tc.rows} />);
+      const pill = screen.getByTestId("risk-guard-score-pill");
+      expect(pill).toHaveAttribute("data-health-grade", tc.expectedGrade);
+      expect(pill).toHaveTextContent(tc.expectedText);
+      for (const cls of tc.requiredClasses) {
+        expect(pill.className).toContain(cls);
+      }
+    }
+  });
+
+  it("updates risk-guard-score-pill live when heat risk/trade and ceiling toggles flip status between safe and elevated", () => {
+    render(<WatchlistRiskGuard rows={balancedGradeARows} />);
+
+    // Default: 4 active setups × 1% = 4% <= 5% ceiling -> safe -> 100/100 Grade A
+    const pill = screen.getByTestId("risk-guard-score-pill");
+    expect(pill).toHaveTextContent("Health 100/100 · Grade A");
+    expect(pill).toHaveAttribute("data-health-grade", "A");
+
+    // Flip ceiling to 3%: 4% > 3% (<= 4.5% = 1.5x) -> elevated (-15) -> 85/100 Grade A
+    fireEvent.click(screen.getByTestId("heat-ceiling-pct-3"));
+    expect(pill).toHaveTextContent("Health 85/100 · Grade A");
+    expect(pill).toHaveAttribute("data-health-score", "85");
+
+    // Raise risk/trade to 2%: 8% > 4.5% (1.5x of 3% ceiling) -> severe elevated (-25) -> 75/100 Grade B (brushed-gold)
+    fireEvent.click(screen.getByTestId("heat-risk-pct-2"));
+    expect(pill).toHaveTextContent("Health 75/100 · Grade B");
+    expect(pill).toHaveAttribute("data-health-grade", "B");
+    expect(pill.className).toContain("bg-[#fef9eb]");
+
+    // Cut risk/trade to 0.5%: 2% <= 3% ceiling -> back to safe -> 100/100 Grade A (emerald)
+    fireEvent.click(screen.getByTestId("heat-risk-pct-0.5"));
+    expect(pill).toHaveTextContent("Health 100/100 · Grade A");
+    expect(pill).toHaveAttribute("data-health-grade", "A");
+    expect(pill.className).toContain("bg-emerald-50");
+  });
+
+  it("saves privacy-safe Guard Note under comparePair.primary via risk-guard-save-note-btn, includes live regime, plays complete sound, flips to emerald Saved Note (zero duplicate ✓) for 2000ms, and reverts", async () => {
+    const api = await import("@/lib/api");
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    vi.mocked(api.fetchMarketRegime).mockResolvedValueOnce({
+      as_of: "2026-12-24T03:00:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      vix_level: 14.2,
+      regime_note: "Constructive breadth",
+      indices: [],
+    });
+
+    try {
+      render(
+        <WatchlistRiskGuard rows={balancedGradeARows} scopeLabel="US Universe" />,
+      );
+
+      // Wait for live regime pill so regimeLabel is hydrated before switching to fake timers
+      await screen.findByTestId("risk-guard-regime-pill");
+
+      vi.useFakeTimers();
+
+      const saveBtn = screen.getByTestId("risk-guard-save-note-btn");
+      expect(saveBtn).toHaveTextContent("Save Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveAttribute("data-target-ticker", "NVDA");
+
+      fireEvent.click(saveBtn);
+
+      // Persisted cleanly to ticker-notes-store under comparePair.primary ("NVDA")
+      const stored = getTickerNote("NVDA");
+      expect(stored).not.toBeNull();
+      expect(stored!.ticker).toBe("NVDA");
+      expect(stored!.note).toContain("Guard Health 100/100 (A)");
+      expect(stored!.note).toContain("US Universe");
+      expect(stored!.note).toContain("Top sector Technology 40%");
+      expect(stored!.note).toContain("60% Bull / 20% Bear");
+      expect(stored!.note).toContain("Heat 4.0%/5%");
+      expect(stored!.note).toContain("Avg Evid 86%");
+      expect(stored!.note).toContain("Regime: Risk-On");
+      expect(stored!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+      expect(stored!.note).not.toContain("$");
+      expect(stored!.note).not.toMatch(/HK\$/i);
+
+      // Plays complete audio & flips to emerald single-check Saved Note (zero duplicate "✓")
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn).toHaveTextContent("Saved Note");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.className).toContain("bg-emerald-50");
+      expect(saveBtn.className).toContain("text-emerald-700");
+      expect(saveBtn.className).toContain("dark:text-emerald-300");
+
+      // Stays saved through 1999ms and reverts cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(saveBtn).toHaveTextContent("Saved Note");
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(saveBtn).toHaveTextContent("Save Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("falls back to rows[0] ticker when comparePair is null (normalizing HKEX 700.HK -> 0700.HK) and skips Save Note button if no valid ticker exists", () => {
+    const uncoveredHkRows: WatchlistRiskRow[] = [
+      { ticker: "700.HK", sector: "HK Tech", signal: null, evidencePct: null },
+      { ticker: "1299.HK", sector: "HK Financials", signal: null, evidencePct: null },
+    ];
+
+    const { unmount } = render(<WatchlistRiskGuard rows={uncoveredHkRows} />);
+    expect(screen.queryByTestId("risk-guard-compare-link")).not.toBeInTheDocument();
+
+    const saveBtn = screen.getByTestId("risk-guard-save-note-btn");
+    expect(saveBtn).toHaveAttribute("data-target-ticker", "0700.HK");
+    fireEvent.click(saveBtn);
+
+    const saved = getTickerNote("0700.HK");
+    expect(saved).not.toBeNull();
+    expect(saved!.note).toContain("Guard Health 90/100 (A)");
+    expect(saved!.note).toContain("0 directional calls");
+    expect(saved!.note).toContain("Avg Evid N/A");
+
+    // Rows whose primary/first tickers normalize to empty (invalid HK numeric 0.HK / 00.HK) skip rendering Save Note button
+    unmount();
+    const invalidTickerRows: WatchlistRiskRow[] = [
+      { ticker: "0.HK", sector: "Unclassified", signal: null, evidencePct: null },
+      { ticker: "00.HK", sector: "Unclassified", signal: null, evidencePct: null },
+    ];
+    render(<WatchlistRiskGuard rows={invalidTickerRows} />);
+    expect(screen.getByTestId("watchlist-risk-guard")).toBeInTheDocument();
+    expect(screen.queryByTestId("risk-guard-save-note-btn")).not.toBeInTheDocument();
+  });
+
+  it("cleans up the pending 2000ms Save Guard Note timer on unmount via window.clearTimeout", () => {
+    vi.useFakeTimers();
+    try {
+      const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      try {
+        const { unmount } = render(<WatchlistRiskGuard rows={balancedGradeARows} />);
+
+        const saveBtn = screen.getByTestId("risk-guard-save-note-btn");
+        setTimeoutSpy.mockClear();
+        fireEvent.click(saveBtn);
+        expect(saveBtn).toHaveTextContent("Saved Note");
+
+        const saveTimerIdx = setTimeoutSpy.mock.calls.findIndex(
+          (call) => call[1] === 2000,
+        );
+        expect(saveTimerIdx).toBeGreaterThanOrEqual(0);
+        const saveTimerId = setTimeoutSpy.mock.results[saveTimerIdx]?.value;
+        expect(saveTimerId).toBeDefined();
+
+        clearTimeoutSpy.mockClear();
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(saveTimerId);
+      } finally {
+        clearTimeoutSpy.mockRestore();
+        setTimeoutSpy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("includes Health Score & Grade cleanly in buildWatchlistRiskGuardBriefMarkdown and Copy Risk Brief clipboard output", async () => {
+    const summary = computeWatchlistRiskSummary(moderateGradeBRows)!;
+    const heat = computeOvernightHeatBudget(moderateGradeBRows, 1, 5);
+
+    const mdWithHeat = buildWatchlistRiskGuardBriefMarkdown(summary, heat, null, "US Core");
+    expect(mdWithHeat).toContain("- **Health Score:** 77/100 · Grade B (Sound Guard)");
+
+    // Backward-compatible fallback when heatBudget is omitted
+    const mdWithoutHeat = buildWatchlistRiskGuardBriefMarkdown(summary);
+    expect(mdWithoutHeat).toContain("- **Health Score:** 77/100 · Grade B (Sound Guard)");
+
+    // Clicking Copy Risk Brief writes Health Score & Grade to clipboard
+    const copySpy = vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    try {
+      render(<WatchlistRiskGuard rows={moderateGradeBRows} scopeLabel="US Core" />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("risk-guard-copy-brief-btn"));
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copied = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copied).toContain("- **Health Score:** 77/100 · Grade B (Sound Guard)");
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, print:hidden on Save Note, footer placement beside Copy Risk Brief, and mobile-safe wrapping", () => {
+    const { container } = render(
+      <WatchlistRiskGuard rows={moderateGradeBRows} scopeLabel="US Core" />,
+    );
+
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+    expect(container.innerHTML).not.toMatch(/\bbackdrop-blur\b/);
+
+    const scorePill = screen.getByTestId("risk-guard-score-pill");
+    expect(scorePill).toHaveClass("shrink-0", "whitespace-nowrap", "max-w-full");
+    expect(scorePill.parentElement).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
+
+    const copyBtn = screen.getByTestId("risk-guard-copy-brief-btn");
+    const saveBtn = screen.getByTestId("risk-guard-save-note-btn");
+    expect(copyBtn.nextElementSibling).toBe(saveBtn);
+    expect(saveBtn).toHaveClass(
+      "print:hidden",
+      "shrink-0",
+      "whitespace-nowrap",
+      "max-w-full",
+    );
+    expect(saveBtn.parentElement).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
   });
 });

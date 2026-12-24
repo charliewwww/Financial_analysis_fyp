@@ -15,6 +15,7 @@ import {
   Check,
   Copy,
   Network,
+  NotebookPen,
   Scale,
   ShieldAlert,
   ShieldCheck,
@@ -28,6 +29,11 @@ import {
   usePortfolioState,
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  normalizeNoteTicker,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export type RiskGuardSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" | null;
@@ -155,6 +161,29 @@ export type OvernightHeatCeilingPct = (typeof OVERNIGHT_HEAT_CEILING_PRESETS)[nu
 const DEFAULT_OVERNIGHT_HEAT_CEILING_PCT: OvernightHeatCeilingPct = 5;
 
 export type OvernightHeatStatus = "idle" | "safe" | "elevated";
+
+export type WatchlistHealthGrade = "A" | "B" | "C" | "D";
+
+export interface WatchlistHealthScore {
+  score: number;
+  grade: WatchlistHealthGrade;
+  label: string;
+}
+
+export interface WatchlistRiskGuardNoteSummaryInput {
+  summary: WatchlistRiskSummary;
+  heatBudget: OvernightHeatBudget;
+  health: WatchlistHealthScore;
+  scopeLabel?: string;
+  regimeLabel?: string | null;
+}
+
+const HEALTH_GRADE_PILL_CLASSES: Record<WatchlistHealthGrade, string> = {
+  A: "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300",
+  B: "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+  C: "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#2a1f0b] dark:text-amber-300",
+  D: "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-[#261116] dark:text-rose-300",
+};
 
 export interface OvernightHeatBudget {
   activeSetups: number;
@@ -568,6 +597,118 @@ function canonicalizeWatchlistTicker(raw: string): string {
 }
 
 /**
+ * Pure, deterministic 0–100 watchlist diversification & risk-hygiene scorer.
+ * Starts at 100 and applies transparent deductions for sector concentration,
+ * one-sided directional crowding, elevated overnight heat, and shallow evidence depth.
+ */
+export function computeWatchlistDiversificationScore(
+  summary: WatchlistRiskSummary,
+  heatBudget: OvernightHeatBudget,
+): WatchlistHealthScore {
+  let rawScore = 100;
+
+  if (summary.isConcentrated) {
+    rawScore -= summary.topSector.pct >= 65 ? 25 : 15;
+  }
+
+  if (summary.isBullishCrowded || summary.isBearishCrowded) {
+    rawScore -= 15;
+  }
+
+  if (heatBudget.status === "elevated") {
+    rawScore -=
+      heatBudget.totalHeatPct > heatBudget.ceilingPct * 1.5 ? 25 : 15;
+  }
+
+  if (summary.avgEvidence == null) {
+    rawScore -= 10;
+  } else if (summary.avgEvidence < 65) {
+    rawScore -= 20;
+  } else if (summary.avgEvidence < 80) {
+    rawScore -= 8;
+  }
+
+  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  if (score >= 85) {
+    return { score, grade: "A", label: "Well Balanced" };
+  }
+  if (score >= 70) {
+    return { score, grade: "B", label: "Sound Guard" };
+  }
+  if (score >= 50) {
+    return { score, grade: "C", label: "Watch Concentration" };
+  }
+  return { score, grade: "D", label: "High Risk Bias" };
+}
+
+function sanitizePrivacySafeNoteFragment(raw: string | null | undefined): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(/(?:HK|US|SG|AU|CA|NT)?\$/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Pure, 100% privacy-safe (zero `$` / `HK$` / account balances) single-line
+ * Portfolio Guard audit summary capped at `TICKER_NOTE_MAX_LENGTH`.
+ */
+export function buildWatchlistRiskGuardNoteSummary(
+  input: WatchlistRiskGuardNoteSummaryInput,
+): string {
+  const { summary, heatBudget, health, scopeLabel, regimeLabel } = input;
+  const cleanScope = sanitizePrivacySafeNoteFragment(scopeLabel);
+  const cleanSector =
+    sanitizePrivacySafeNoteFragment(summary.topSector.sector) || FALLBACK_SECTOR;
+  const cleanRegime = sanitizePrivacySafeNoteFragment(regimeLabel);
+
+  const parts: string[] = [
+    `Guard Health ${health.score}/100 (${health.grade})`,
+  ];
+  if (cleanScope) {
+    parts.push(cleanScope);
+  }
+  parts.push(`Top sector ${cleanSector} ${summary.topSector.pct}%`);
+
+  if (summary.signalCoveredCount > 0) {
+    parts.push(`${summary.bullPct}% Bull / ${summary.bearPct}% Bear`);
+  } else {
+    parts.push("0 directional calls");
+  }
+
+  parts.push(
+    `Heat ${heatBudget.totalHeatPct.toFixed(1)}%/${heatBudget.ceilingPct}%`,
+  );
+
+  parts.push(
+    summary.avgEvidence != null
+      ? `Avg Evid ${summary.avgEvidence}%`
+      : "Avg Evid N/A",
+  );
+
+  if (cleanRegime) {
+    parts.push(`Regime: ${cleanRegime}`);
+  }
+
+  const joined = parts
+    .join(" · ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/(?:HK|US|SG|AU|CA|NT)?\$/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (joined.length <= TICKER_NOTE_MAX_LENGTH) {
+    return joined;
+  }
+
+  const truncated = joined
+    .slice(0, TICKER_NOTE_MAX_LENGTH - 1)
+    .replace(/[·\s]+$/u, "");
+  return `${truncated}…`;
+}
+
+/**
  * Pure, deterministic Markdown brief builder for Watchlist Portfolio Guard
  * concentration, directional crowding, evidence depth, Sleep-Well overnight
  * heat budget, personal portfolio overlap, live macro regime, and suggested
@@ -587,6 +728,23 @@ export function buildWatchlistRiskGuardBriefMarkdown(
       : "# Watchlist Portfolio Guard Brief",
     "",
   ];
+
+  const effectiveHeatBudget: OvernightHeatBudget = heatBudget ?? {
+    activeSetups: 0,
+    riskPerTradePct: 1,
+    totalHeatPct: 0,
+    ceilingPct: DEFAULT_OVERNIGHT_HEAT_CEILING_PCT,
+    status: "idle",
+    maxSafePositions: 5,
+    utilizationPct: 0,
+  };
+  const health = computeWatchlistDiversificationScore(
+    summary,
+    effectiveHeatBudget,
+  );
+  lines.push(
+    `- **Health Score:** ${health.score}/100 · Grade ${health.grade} (${health.label})`,
+  );
 
   const spreadLead = summary.isConcentrated
     ? "Concentrated"
@@ -729,11 +887,32 @@ export function WatchlistRiskGuard({
     () => computeOvernightHeatBudget(rows, riskPerTradePct, heatCeilingPct),
     [rows, riskPerTradePct, heatCeilingPct],
   );
+  const healthScore = useMemo(
+    () =>
+      summary
+        ? computeWatchlistDiversificationScore(summary, heatBudget)
+        : null,
+    [summary, heatBudget],
+  );
+  const saveNoteTicker = useMemo(() => {
+    const candidate =
+      summary?.comparePair?.primary ??
+      rows.find((row) => row.ticker.trim().length > 0)?.ticker.trim().toUpperCase() ??
+      "";
+    return normalizeNoteTicker(candidate);
+  }, [summary, rows]);
   const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
     () => readFreshGuardRegimeCache(),
   );
+  const regimeLabel = regimeData
+    ? regimeData.regime_label?.trim() ||
+      REGIME_FALLBACK_LABELS[regimeData.regime] ||
+      regimeData.regime
+    : "";
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [savedGuardNote, setSavedGuardNote] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const shouldFetchRegime = Boolean(summary && heatBudget.activeSetups > 0);
 
@@ -744,6 +923,10 @@ export function WatchlistRiskGuard({
       if (copyTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -777,6 +960,31 @@ export function WatchlistRiskGuard({
       }, 1800);
     }
   }, [summary, heatBudget, regimeData, scopeLabel, inBookOverlapTickers]);
+
+  const handleSaveGuardNote = useCallback(() => {
+    if (!summary || !healthScore || !saveNoteTicker) return;
+    const noteSummary = buildWatchlistRiskGuardNoteSummary({
+      summary,
+      heatBudget,
+      health: healthScore,
+      scopeLabel,
+      regimeLabel: regimeLabel || null,
+    });
+    const saved = saveTickerNote(saveNoteTicker, noteSummary);
+    if (!saved || !mountedRef.current) return;
+    playDeskSound("complete");
+    setSavedGuardNote(true);
+    if (typeof window !== "undefined") {
+      if (saveNoteTimerRef.current !== null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+      }
+      saveNoteTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setSavedGuardNote(false);
+        saveNoteTimerRef.current = null;
+      }, 2000);
+    }
+  }, [summary, healthScore, saveNoteTicker, heatBudget, scopeLabel, regimeLabel]);
 
   useEffect(() => {
     if (!shouldFetchRegime) return;
@@ -828,16 +1036,11 @@ export function WatchlistRiskGuard({
     };
   }, [shouldFetchRegime, regimeData]);
 
-  if (!summary) return null;
+  if (!summary || !healthScore) return null;
 
   const isDefensiveRegime =
     regimeData != null &&
     (regimeData.regime === "risk_off" || regimeData.regime === "cautious");
-  const regimeLabel = regimeData
-    ? regimeData.regime_label?.trim() ||
-      REGIME_FALLBACK_LABELS[regimeData.regime] ||
-      regimeData.regime
-    : "";
   const vixText =
     regimeData &&
     typeof regimeData.vix_level === "number" &&
@@ -912,6 +1115,19 @@ export function WatchlistRiskGuard({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          <span
+            data-testid="risk-guard-score-pill"
+            data-health-grade={healthScore.grade}
+            data-health-score={healthScore.score}
+            title={`Watchlist Health: ${healthScore.score}/100 · Grade ${healthScore.grade} (${healthScore.label})`}
+            className={cn(
+              "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
+              HEALTH_GRADE_PILL_CLASSES[healthScore.grade],
+            )}
+          >
+            Health {healthScore.score}/100 · Grade {healthScore.grade}
+          </span>
+
           {inBookOverlapTickers.length > 0 ? (
             <span
               data-testid="risk-guard-in-book-pill"
@@ -1432,7 +1648,7 @@ export function WatchlistRiskGuard({
 
       {/* Actionable 1-Click Footer Links */}
       <div
-        className="flex flex-wrap items-center gap-2 border-t pt-2.5"
+        className="flex min-w-0 max-w-full flex-wrap items-center gap-2 border-t pt-2.5"
         style={{
           borderColor: "color-mix(in srgb, var(--al-outline) 75%, transparent)",
         }}
@@ -1514,6 +1730,40 @@ export function WatchlistRiskGuard({
             </>
           )}
         </button>
+
+        {saveNoteTicker ? (
+          <button
+            type="button"
+            data-testid="risk-guard-save-note-btn"
+            data-saved={savedGuardNote ? "true" : "false"}
+            data-target-ticker={saveNoteTicker}
+            onClick={handleSaveGuardNote}
+            title={`Save privacy-safe Portfolio Guard audit note to ${saveNoteTicker} notebook`}
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
+              "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              savedGuardNote
+                ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+            )}
+          >
+            {savedGuardNote ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Saved Note</span>
+              </>
+            ) : (
+              <>
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                  aria-hidden="true"
+                />
+                <span>Save Note</span>
+              </>
+            )}
+          </button>
+        ) : null}
       </div>
     </section>
   );

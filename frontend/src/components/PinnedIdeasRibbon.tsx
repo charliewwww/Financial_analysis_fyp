@@ -5,14 +5,20 @@ import Link from "next/link";
 import {
   ArrowLeftRight,
   BellRing,
+  Briefcase,
   Check,
+  Clock,
   Copy,
+  MessageSquareText,
   NotebookPen,
+  RotateCcw,
   Star,
   X,
   Zap,
 } from "lucide-react";
 
+import { openEvidenceChat } from "@/lib/chat-events";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
@@ -273,6 +279,30 @@ function deriveTickerSnapshot(cards: readonly SignalCard[]): {
 
 type PinnedMarketFilter = "all" | MarketId;
 
+function buildCanonicalReviewedSet(
+  reviewedTickers: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const raw of reviewedTickers) {
+    const pinnedNorm = normalizePinnedTicker(raw);
+    if (pinnedNorm) out.add(pinnedNorm);
+    const canonicalNorm = normalizeNoteTicker(raw);
+    if (canonicalNorm) out.add(canonicalNorm);
+  }
+  return out;
+}
+
+function isTickerReviewedToday(
+  ticker: string,
+  reviewedSet: ReadonlySet<string>,
+): boolean {
+  if (reviewedSet.size === 0) return false;
+  const pinnedNorm = normalizePinnedTicker(ticker);
+  if (pinnedNorm && reviewedSet.has(pinnedNorm)) return true;
+  const canonicalNorm = normalizeNoteTicker(ticker);
+  return Boolean(canonicalNorm && reviewedSet.has(canonicalNorm));
+}
+
 export function PinnedIdeasRibbon({
   cardsByTicker,
   onOpenQuickBrief,
@@ -283,9 +313,12 @@ export function PinnedIdeasRibbon({
   const tickerNotes = useTickerNotes();
   const portfolioState = usePortfolioState();
   const levelAlerts = useLevelAlerts();
+  const { reviewedTickers } = useCommuteReviewed();
   const [marketFilter, setMarketFilter] =
     React.useState<PinnedMarketFilter>("all");
   const [notedOnly, setNotedOnly] = React.useState(false);
+  const [inBookOnly, setInBookOnly] = React.useState(false);
+  const [unreviewedOnly, setUnreviewedOnly] = React.useState(false);
   const [copiedList, setCopiedList] = React.useState(false);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -327,6 +360,11 @@ export function PinnedIdeasRibbon({
     return map;
   }, [levelAlerts]);
 
+  const reviewedSet = React.useMemo(
+    () => buildCanonicalReviewedSet(reviewedTickers),
+    [reviewedTickers],
+  );
+
   const resolvedRows = React.useMemo(
     () =>
       pinnedTickers.map((ticker) => {
@@ -338,6 +376,7 @@ export function PinnedIdeasRibbon({
           null;
         const ownedShares = holdingSharesByTicker.get(ticker) ?? null;
         const armedAlertCount = alertCountByTicker.get(ticker) ?? 0;
+        const isReviewed = isTickerReviewedToday(ticker, reviewedSet);
         const market = marketForTicker(ticker);
         return {
           ticker,
@@ -349,6 +388,7 @@ export function PinnedIdeasRibbon({
           noteEntry,
           ownedShares,
           armedAlertCount,
+          isReviewed,
         };
       }),
     [
@@ -357,6 +397,7 @@ export function PinnedIdeasRibbon({
       tickerNotes,
       holdingSharesByTicker,
       alertCountByTicker,
+      reviewedSet,
     ],
   );
 
@@ -393,17 +434,60 @@ export function PinnedIdeasRibbon({
     [marketScopedRows],
   );
 
+  const inBookInMarketCount = React.useMemo(
+    () =>
+      marketScopedRows.filter(
+        (row) => row.ownedShares != null && row.ownedShares > 0,
+      ).length,
+    [marketScopedRows],
+  );
+
+  const unreviewedInMarketCount = React.useMemo(
+    () => marketScopedRows.filter((row) => !row.isReviewed).length,
+    [marketScopedRows],
+  );
+
   const showNotedToggle =
     notedInMarketCount > 0 && notedInMarketCount < marketScopedRows.length;
+  const showInBookToggle =
+    inBookInMarketCount > 0 && inBookInMarketCount < marketScopedRows.length;
+  const showUnreviewedToggle =
+    unreviewedInMarketCount > 0 &&
+    unreviewedInMarketCount < marketScopedRows.length;
 
   const effectiveNotedOnly = notedOnly && showNotedToggle;
+  const effectiveInBookOnly = inBookOnly && showInBookToggle;
+  const effectiveUnreviewedOnly = unreviewedOnly && showUnreviewedToggle;
 
-  const showFilterBar = hasBothMarkets || showNotedToggle;
+  const hasAttributeToggles =
+    showNotedToggle || showInBookToggle || showUnreviewedToggle;
+  const showFilterBar = hasBothMarkets || hasAttributeToggles;
 
   const visibleRows = React.useMemo(() => {
-    if (!effectiveNotedOnly) return marketScopedRows;
-    return marketScopedRows.filter((row) => Boolean(row.noteEntry));
-  }, [marketScopedRows, effectiveNotedOnly]);
+    if (
+      !effectiveNotedOnly &&
+      !effectiveInBookOnly &&
+      !effectiveUnreviewedOnly
+    ) {
+      return marketScopedRows;
+    }
+    return marketScopedRows.filter((row) => {
+      if (effectiveNotedOnly && !row.noteEntry) return false;
+      if (
+        effectiveInBookOnly &&
+        !(row.ownedShares != null && row.ownedShares > 0)
+      ) {
+        return false;
+      }
+      if (effectiveUnreviewedOnly && row.isReviewed) return false;
+      return true;
+    });
+  }, [
+    marketScopedRows,
+    effectiveNotedOnly,
+    effectiveInBookOnly,
+    effectiveUnreviewedOnly,
+  ]);
 
   const coveredPinnedTickers = React.useMemo(
     () => visibleRows.filter((row) => row.hasCoverage).map((row) => row.ticker),
@@ -434,6 +518,16 @@ export function PinnedIdeasRibbon({
     if (nextNoted === 0 || nextNoted === nextRows.length) {
       setNotedOnly(false);
     }
+    const nextInBook = nextRows.filter(
+      (row) => row.ownedShares != null && row.ownedShares > 0,
+    ).length;
+    if (nextInBook === 0 || nextInBook === nextRows.length) {
+      setInBookOnly(false);
+    }
+    const nextUnreviewed = nextRows.filter((row) => !row.isReviewed).length;
+    if (nextUnreviewed === 0 || nextUnreviewed === nextRows.length) {
+      setUnreviewedOnly(false);
+    }
     playDeskSound("tick");
   }
 
@@ -441,6 +535,31 @@ export function PinnedIdeasRibbon({
     if (!showNotedToggle) return;
     setNotedOnly(!effectiveNotedOnly);
     playDeskSound("tick");
+  }
+
+  function handleToggleInBookOnly() {
+    if (!showInBookToggle) return;
+    setInBookOnly(!effectiveInBookOnly);
+    playDeskSound("tick");
+  }
+
+  function handleToggleUnreviewedOnly() {
+    if (!showUnreviewedToggle) return;
+    setUnreviewedOnly(!effectiveUnreviewedOnly);
+    playDeskSound("tick");
+  }
+
+  function handleResetFilters() {
+    setMarketFilter("all");
+    setNotedOnly(false);
+    setInBookOnly(false);
+    setUnreviewedOnly(false);
+    playDeskSound("tick");
+  }
+
+  function handleAskChat(ticker: string) {
+    playDeskSound("tick");
+    openEvidenceChat({ ticker });
   }
 
   function handleBlitzAll() {
@@ -487,6 +606,8 @@ export function PinnedIdeasRibbon({
     setCopiedList(false);
     setMarketFilter("all");
     setNotedOnly(false);
+    setInBookOnly(false);
+    setUnreviewedOnly(false);
     clearPinnedTickers();
     playDeskSound("tick");
   }
@@ -510,6 +631,21 @@ export function PinnedIdeasRibbon({
     ).length;
     if (nextNotedCount === 0 || nextNotedCount === nextMarketRows.length) {
       setNotedOnly(false);
+    }
+    const nextInBookCount = nextMarketRows.filter(
+      (row) => row.ownedShares != null && row.ownedShares > 0,
+    ).length;
+    if (nextInBookCount === 0 || nextInBookCount === nextMarketRows.length) {
+      setInBookOnly(false);
+    }
+    const nextUnreviewedCount = nextMarketRows.filter(
+      (row) => !row.isReviewed,
+    ).length;
+    if (
+      nextUnreviewedCount === 0 ||
+      nextUnreviewedCount === nextMarketRows.length
+    ) {
+      setUnreviewedOnly(false);
     }
     removePinnedTicker(ticker);
     playDeskSound("tick");
@@ -636,11 +772,11 @@ export function PinnedIdeasRibbon({
           data-testid="pinned-ribbon-market-filter"
           role="group"
           aria-label={
-            hasBothMarkets && showNotedToggle
-              ? "Filter pinned ideas by market and notes"
+            hasBothMarkets && hasAttributeToggles
+              ? "Filter pinned ideas by market and status"
               : hasBothMarkets
                 ? "Filter pinned ideas by market"
-                : "Filter pinned ideas by notes"
+                : "Filter pinned ideas by status"
           }
           className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
         >
@@ -671,6 +807,7 @@ export function PinnedIdeasRibbon({
                     type="button"
                     data-testid={pill.testId}
                     aria-pressed={isActive}
+                    data-active={isActive ? "true" : "false"}
                     onClick={() => handleSelectMarketFilter(pill.id)}
                     className={cn(
                       "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
@@ -685,7 +822,7 @@ export function PinnedIdeasRibbon({
               })
             : null}
 
-          {hasBothMarkets && showNotedToggle ? (
+          {hasBothMarkets && hasAttributeToggles ? (
             <span
               aria-hidden="true"
               className="hidden h-3.5 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
@@ -710,142 +847,220 @@ export function PinnedIdeasRibbon({
               <span>Noted ({notedInMarketCount})</span>
             </button>
           ) : null}
+
+          {showInBookToggle ? (
+            <button
+              type="button"
+              data-testid="pinned-filter-in-book"
+              aria-pressed={effectiveInBookOnly}
+              data-active={effectiveInBookOnly ? "true" : "false"}
+              onClick={handleToggleInBookOnly}
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                effectiveInBookOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+              )}
+            >
+              <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+              <span>In Book ({inBookInMarketCount})</span>
+            </button>
+          ) : null}
+
+          {showUnreviewedToggle ? (
+            <button
+              type="button"
+              data-testid="pinned-filter-unreviewed"
+              aria-pressed={effectiveUnreviewedOnly}
+              data-active={effectiveUnreviewedOnly ? "true" : "false"}
+              onClick={handleToggleUnreviewedOnly}
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                effectiveUnreviewedOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+              )}
+            >
+              <Clock className="size-3 shrink-0" aria-hidden="true" />
+              <span>Unreviewed ({unreviewedInMarketCount})</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
 
-      <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        {visibleRows.map(
-          ({
-            ticker,
-            hasCoverage,
-            consensusSignal,
-            noteEntry,
-            ownedShares,
-            armedAlertCount,
-          }) => {
-            const hasOwned = ownedShares != null && ownedShares > 0;
-            const hasAlerts = armedAlertCount > 0;
-            const hasMetaBadges = hasOwned || hasAlerts;
+      {visibleRows.length === 0 ? (
+        <div
+          data-testid="pinned-ribbon-empty-filter"
+          role="status"
+          className="al-print-hide print:hidden mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-xs text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+        >
+          <span className="min-w-0">
+            No pinned ideas match the active filters.
+          </span>
+          <button
+            type="button"
+            data-testid="pinned-ribbon-reset-filters-btn"
+            onClick={handleResetFilters}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+          >
+            <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+            <span>Reset filters</span>
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {visibleRows.map(
+            ({
+              ticker,
+              hasCoverage,
+              consensusSignal,
+              noteEntry,
+              ownedShares,
+              armedAlertCount,
+            }) => {
+              const hasOwned = ownedShares != null && ownedShares > 0;
+              const hasAlerts = armedAlertCount > 0;
+              const hasMetaBadges = hasOwned || hasAlerts;
 
-            return (
-              <div
-                key={ticker}
-                data-testid={`home-pinned-chip-${ticker}`}
-                className={cn(
-                  "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]",
-                  noteEntry
-                    ? "flex-col items-start gap-1 rounded-xl px-2.5 py-1.5 sm:max-w-[22rem]"
-                    : hasMetaBadges
-                      ? "items-center gap-1 rounded-2xl py-1 pl-2.5 pr-1.5"
-                      : "items-center gap-1 rounded-full py-1 pl-2.5 pr-1.5",
-                )}
-              >
-                <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-                    <Link
-                      href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
-                      onClick={() => onSelectTicker?.(ticker)}
-                      className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    >
-                      {consensusSignal ? (
+              return (
+                <div
+                  key={ticker}
+                  data-testid={`home-pinned-chip-${ticker}`}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]",
+                    noteEntry
+                      ? "flex-col items-start gap-1 rounded-xl px-2.5 py-1.5 sm:max-w-[22rem]"
+                      : hasMetaBadges
+                        ? "items-center gap-1 rounded-2xl py-1 pl-2.5 pr-1.5"
+                        : "items-center gap-1 rounded-full py-1 pl-2.5 pr-1.5",
+                  )}
+                >
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+                      <Link
+                        href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+                        onClick={() => onSelectTicker?.(ticker)}
+                        className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      >
+                        {consensusSignal ? (
+                          <span
+                            data-testid={`home-pinned-signal-dot-${ticker}`}
+                            data-signal={consensusSignal}
+                            title={`${ticker} consensus: ${consensusSignal}`}
+                            aria-hidden="true"
+                            className="size-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor:
+                                SIGNAL_DOT_COLOR[consensusSignal],
+                            }}
+                          />
+                        ) : null}
+                        <span className="truncate">{ticker}</span>
+                        {consensusSignal ? (
+                          <span className="sr-only"> ({consensusSignal})</span>
+                        ) : null}
+                      </Link>
+
+                      {hasOwned ? (
                         <span
-                          data-testid={`home-pinned-signal-dot-${ticker}`}
-                          data-signal={consensusSignal}
-                          title={`${ticker} consensus: ${consensusSignal}`}
-                          aria-hidden="true"
-                          className="size-2 shrink-0 rounded-full"
-                          style={{
-                            backgroundColor: SIGNAL_DOT_COLOR[consensusSignal],
-                          }}
-                        />
+                          data-testid={`pinned-in-book-${ticker}`}
+                          title={`${ticker} held in Personal Portfolio (${ownedShares.toLocaleString("en-US")} shares)`}
+                          className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                        >
+                          {`In Book · ${ownedShares.toLocaleString("en-US")} sh`}
+                        </span>
                       ) : null}
-                      <span className="truncate">{ticker}</span>
-                      {consensusSignal ? (
-                        <span className="sr-only"> ({consensusSignal})</span>
+
+                      {hasAlerts ? (
+                        <span
+                          data-testid={`pinned-alerts-badge-${ticker}`}
+                          title={`${armedAlertCount} price ${armedAlertCount === 1 ? "alert" : "alerts"} armed for ${ticker}`}
+                          aria-label={`${armedAlertCount} price ${armedAlertCount === 1 ? "alert" : "alerts"} armed for ${ticker}`}
+                          className="inline-flex max-w-full shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        >
+                          <BellRing
+                            className="size-2.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{armedAlertCount}</span>
+                        </span>
                       ) : null}
-                    </Link>
+                    </div>
 
-                    {hasOwned ? (
-                      <span
-                        data-testid={`pinned-in-book-${ticker}`}
-                        title={`${ticker} held in Personal Portfolio (${ownedShares.toLocaleString("en-US")} shares)`}
-                        className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-300"
-                      >
-                        {`In Book · ${ownedShares.toLocaleString("en-US")} sh`}
-                      </span>
-                    ) : null}
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onOpenQuickBrief && hasCoverage ? (
+                        <button
+                          type="button"
+                          data-testid={`home-pinned-30s-${ticker}`}
+                          onClick={() =>
+                            onOpenQuickBrief(ticker, coveredPinnedTickers)
+                          }
+                          aria-label={`Open 30s brief for ${ticker}`}
+                          title={`Open 30-second instant brief for ${ticker}`}
+                          className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        >
+                          <Zap
+                            className="size-2.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                          <span>30s</span>
+                        </button>
+                      ) : null}
 
-                    {hasAlerts ? (
-                      <span
-                        data-testid={`pinned-alerts-badge-${ticker}`}
-                        title={`${armedAlertCount} price ${armedAlertCount === 1 ? "alert" : "alerts"} armed for ${ticker}`}
-                        aria-label={`${armedAlertCount} price ${armedAlertCount === 1 ? "alert" : "alerts"} armed for ${ticker}`}
-                        className="inline-flex max-w-full shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      >
-                        <BellRing
-                          className="size-2.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>{armedAlertCount}</span>
-                      </span>
-                    ) : null}
-                  </div>
+                      {hasCoverage ? (
+                        <button
+                          type="button"
+                          data-testid={`home-pinned-chat-${ticker}`}
+                          onClick={() => handleAskChat(ticker)}
+                          aria-label={`Ask Evidence Chat about ${ticker}`}
+                          title={`Ask Evidence Chat about ${ticker}`}
+                          className="al-print-hide print:hidden inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                        >
+                          <MessageSquareText
+                            className="size-2.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                          <span>Ask</span>
+                        </button>
+                      ) : null}
 
-                  <div className="flex shrink-0 items-center gap-1">
-                    {onOpenQuickBrief && hasCoverage ? (
                       <button
                         type="button"
-                        data-testid={`home-pinned-30s-${ticker}`}
-                        onClick={() =>
-                          onOpenQuickBrief(ticker, coveredPinnedTickers)
-                        }
-                        aria-label={`Open 30s brief for ${ticker}`}
-                        title={`Open 30-second instant brief for ${ticker}`}
-                        className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        data-testid={`home-pinned-unpin-${ticker}`}
+                        aria-label={`Unpin ${ticker}`}
+                        title={`Unpin ${ticker}`}
+                        onClick={() => handleUnpin(ticker)}
+                        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
                       >
-                        <Zap
-                          className="size-2.5 shrink-0"
-                          style={{ color: "var(--al-gold)" }}
-                          aria-hidden="true"
-                        />
-                        <span>30s</span>
+                        <X className="size-3 shrink-0" aria-hidden="true" />
                       </button>
-                    ) : null}
+                    </div>
+                  </div>
 
-                    <button
-                      type="button"
-                      data-testid={`home-pinned-unpin-${ticker}`}
-                      aria-label={`Unpin ${ticker}`}
-                      title={`Unpin ${ticker}`}
-                      onClick={() => handleUnpin(ticker)}
-                      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
+                  {noteEntry ? (
+                    <div
+                      data-testid={`pinned-idea-note-${ticker}`}
+                      title={noteEntry.note}
+                      className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
                     >
-                      <X className="size-3 shrink-0" aria-hidden="true" />
-                    </button>
-                  </div>
+                      <NotebookPen
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 line-clamp-1 break-words">
+                        {noteEntry.note}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
-
-                {noteEntry ? (
-                  <div
-                    data-testid={`pinned-idea-note-${ticker}`}
-                    title={noteEntry.note}
-                    className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
-                  >
-                    <NotebookPen
-                      className="size-3 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 line-clamp-1 break-words">
-                      {noteEntry.note}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-            );
-          },
-        )}
-      </div>
+              );
+            },
+          )}
+        </div>
+      )}
     </section>
   );
 }
