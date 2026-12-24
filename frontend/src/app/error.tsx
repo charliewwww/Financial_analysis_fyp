@@ -1,16 +1,65 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Home, RotateCw } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { AlertTriangle, Check, Copy, Home, RotateCw } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
+
+const ROUTE_ERROR_TITLE = "This view ran into a problem";
+const MAX_SANITIZED_MESSAGE_LENGTH = 240;
+
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    out += code < 0x20 || code === 0x7f ? " " : input[i];
+  }
+  return out;
+}
+
+function sanitizeRouteErrorMessage(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const collapsed = stripControlChars(raw).replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  if (collapsed.length <= MAX_SANITIZED_MESSAGE_LENGTH) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, MAX_SANITIZED_MESSAGE_LENGTH - 1).trimEnd()}…`;
+}
+
+function sanitizeRouteErrorDigest(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return stripControlChars(raw).replace(/\s+/g, " ").trim();
+}
+
+function buildRouteErrorDiagnosticsMarkdown(
+  message: string,
+  digest: string,
+): string {
+  const lines = [
+    "# MarketPulse Route Error Diagnostics",
+    "",
+    `- **Issue:** ${ROUTE_ERROR_TITLE}`,
+  ];
+  if (message.length > 0) {
+    lines.push(`- **Message:** ${message}`);
+  }
+  if (digest.length > 0) {
+    lines.push(`- **Reference:** ${digest}`);
+  }
+  return lines.join("\n");
+}
 
 /**
  * Route-segment error boundary.
  *
  * Catches render/runtime errors inside any page so a single broken component
  * never white-screens the whole app. The header, nav and footer from the root
- * layout stay in place — the user can recover with one click.
+ * layout stay in place — the user can recover with one click or copy compact
+ * Markdown diagnostics.
  */
 export default function RouteError({
   error,
@@ -19,37 +68,148 @@ export default function RouteError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
   useEffect(() => {
     // Surface to the console for debugging; wire to a real reporter (Sentry, etc.) later.
     console.error("Route error boundary caught:", error);
   }, [error]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const sanitizedMessage = sanitizeRouteErrorMessage(error?.message);
+  const trimmedDigest = sanitizeRouteErrorDigest(error?.digest);
+
+  const handleRetry = () => {
+    playDeskSound("tick");
+    reset();
+  };
+
+  const handleCopyDiagnostics = async () => {
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(
+        buildRouteErrorDiagnosticsMarkdown(sanitizedMessage, trimmedDigest),
+      );
+    } catch {
+      ok = false;
+    }
+    if (!ok || !mountedRef.current) return;
+
+    playDeskSound("tick");
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (mountedRef.current) {
+        setCopied(false);
+      }
+    }, 2000);
+  };
+
   return (
-    <div className="flex min-h-[60vh] items-center justify-center">
-      <div className="flex max-w-md flex-col items-center gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]">
-        <AlertTriangle className="size-7 text-destructive" aria-hidden />
-        <div className="space-y-1.5">
-          <h1 className="text-lg font-semibold">This view ran into a problem</h1>
-          <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+    <div className="flex min-h-[60vh] items-center justify-center px-4 py-8">
+      <div
+        role="alert"
+        data-testid="route-error-card"
+        className="flex w-full max-w-md min-w-0 flex-col items-center gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-8 text-center shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+      >
+        <span
+          data-testid="route-error-medallion"
+          aria-hidden="true"
+          className="inline-flex size-12 items-center justify-center rounded-full border border-rose-500/30 bg-rose-50 text-rose-600 dark:bg-[#2a1219] dark:text-rose-300"
+        >
+          <AlertTriangle className="size-6" aria-hidden />
+        </span>
+
+        <div className="min-w-0 max-w-full space-y-1.5">
+          <h1 className="text-lg font-semibold text-[var(--al-on-surface)]">
+            {ROUTE_ERROR_TITLE}
+          </h1>
+          <p
+            className="text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
             The rest of the app is still fine. You can retry this screen, or head back to the
             dashboard.
           </p>
         </div>
+
+        {sanitizedMessage ? (
+          <p
+            data-testid="route-error-message"
+            className="w-full min-w-0 break-words rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 font-mono text-xs leading-5 text-rose-700 dark:bg-[#0f172a] dark:text-rose-300"
+          >
+            {sanitizedMessage}
+          </p>
+        ) : null}
+
         <div className="flex flex-wrap items-center justify-center gap-2">
-          <Button className="al-gold-gradient rounded-full px-5" onClick={() => reset()}>
+          <Button
+            type="button"
+            data-testid="route-error-retry-btn"
+            className="al-gold-gradient cursor-pointer rounded-full px-5"
+            onClick={handleRetry}
+          >
             <RotateCw data-icon="inline-start" className="size-4" aria-hidden />
             Try again
           </Button>
-          <Link href="/">
-            <Button variant="outline" className="rounded-full px-5">
-              <Home data-icon="inline-start" className="size-4" aria-hidden />
-              Go to dashboard
-            </Button>
+
+          <Link
+            href="/"
+            data-testid="route-error-home-link"
+            className={cn(buttonVariants({ variant: "outline" }), "rounded-full px-5")}
+          >
+            <Home className="size-4" aria-hidden />
+            Go to dashboard
           </Link>
+
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="route-error-copy-btn"
+            className={cn(
+              "print:hidden cursor-pointer rounded-full px-4 transition-colors",
+              copied
+                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-600/50 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-600/50 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
+                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+            )}
+            onClick={handleCopyDiagnostics}
+          >
+            {copied ? (
+              <>
+                <Check data-icon="inline-start" className="size-4" aria-hidden />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy data-icon="inline-start" className="size-4" aria-hidden />
+                Copy Diagnostics
+              </>
+            )}
+          </Button>
         </div>
-        {error.digest ? (
-          <p className="text-[0.65rem] tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-            Reference: {error.digest}
+
+        {trimmedDigest ? (
+          <p
+            data-testid="route-error-digest"
+            className="text-[0.65rem] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Reference: {trimmedDigest}
           </p>
         ) : null}
       </div>
