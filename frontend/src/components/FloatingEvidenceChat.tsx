@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowLeftRight,
+  BellRing,
   Briefcase,
   Maximize2,
   MessageSquareText,
@@ -12,6 +14,7 @@ import {
   Minus,
   NotebookPen,
   Search,
+  ShieldCheck,
   Star,
   X,
 } from "lucide-react";
@@ -29,15 +32,21 @@ import {
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
+import { useLevelAlerts } from "@/lib/level-alerts-store";
 import {
   togglePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
+import { extractPriceLevels } from "@/lib/price-levels";
 import {
   normalizeNoteTicker,
   useTickerNotes,
 } from "@/lib/ticker-notes-store";
+import {
+  BuyRealityCheckModal,
+  type BuyCheckConsensusSignal,
+} from "@/components/BuyRealityCheckModal";
 import { SignalEvidenceChat } from "@/components/SignalEvidenceChat";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
@@ -73,6 +82,51 @@ function normalizeTicker(value: string): string {
 
 function canonicalTickerKey(value: string): string {
   return normalizeNoteTicker(value) || normalizeTicker(value);
+}
+
+/**
+ * Pure helper selecting the first distinct personal ticker (Book -> Pin -> Note)
+ * whose canonical symbol differs from `activeTicker`, or `null` when none exists.
+ */
+export function selectFloatingChatComparePeer(
+  activeTicker: string,
+  quickTickers: ReadonlyArray<{ ticker: string }>,
+): string | null {
+  const activeKey = canonicalTickerKey(activeTicker);
+  if (!activeKey || !Array.isArray(quickTickers) || quickTickers.length === 0) {
+    return null;
+  }
+
+  for (const item of quickTickers) {
+    if (!item || typeof item.ticker !== "string") continue;
+    const normalized = normalizeTicker(item.ticker);
+    if (!normalized) continue;
+    const candidateKey = canonicalTickerKey(normalized);
+    if (!candidateKey || candidateKey === activeKey) continue;
+    return normalized;
+  }
+
+  return null;
+}
+
+function normalizeEvidencePct(
+  confidence: number | null | undefined,
+): number | null {
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) {
+    return null;
+  }
+  if (confidence <= 1) return Math.round(Math.max(0, confidence) * 100);
+  if (confidence <= 10) return Math.round(Math.max(0, confidence) * 10);
+  return Math.round(Math.max(0, Math.min(100, confidence)));
+}
+
+function resolveBuyCheckConsensusSignal(
+  signal: Signal | null | undefined,
+): BuyCheckConsensusSignal {
+  if (signal === "BULLISH" || signal === "BEARISH" || signal === "NEUTRAL") {
+    return signal;
+  }
+  return "NEUTRAL";
 }
 
 function readTickerFromLocation(): string | null {
@@ -201,6 +255,7 @@ export function FloatingEvidenceChat() {
   const [open, setOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [buyCheckOpen, setBuyCheckOpen] = useState(false);
   const [draftTicker, setDraftTicker] = useState("NVDA");
   const [ticker, setTicker] = useState("NVDA");
   const [routeOverridePathname, setRouteOverridePathname] = useState<string | null>(
@@ -208,6 +263,7 @@ export function FloatingEvidenceChat() {
   );
 
   const portfolioState = usePortfolioState();
+  const levelAlerts = useLevelAlerts();
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
 
@@ -254,6 +310,7 @@ export function FloatingEvidenceChat() {
         lastSyncedUrlTickerRef.current = urlTicker;
         setTicker(urlTicker);
         setDraftTicker(urlTicker);
+        setBuyCheckOpen(false);
         setSelectedCardState({ scope: `ticker:${urlTicker}`, cardId: null });
       }
     };
@@ -280,6 +337,7 @@ export function FloatingEvidenceChat() {
       }
       setTicker(normalized);
       setDraftTicker(normalized);
+      setBuyCheckOpen(false);
       const nextScope =
         routeCardId != null ? `route:${routeCardId}` : `ticker:${normalized}`;
       setSelectedCardState({
@@ -299,15 +357,18 @@ export function FloatingEvidenceChat() {
     };
   }, [routeCardId]);
 
-  // Escape closes the panel.
+  // Escape closes the panel, pausing whenever BuyRealityCheckModal is layered on top.
   useEffect(() => {
-    if (!open) return;
+    if (!open || buyCheckOpen) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        setBuyCheckOpen(false);
+        setOpen(false);
+      }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open]);
+  }, [open, buyCheckOpen]);
 
   const detailCard = useQuery({
     queryKey: ["signal", "floating-chat", effectiveRouteCardId],
@@ -423,6 +484,59 @@ export function FloatingEvidenceChat() {
 
   const effectiveTicker = activeTicker;
 
+  const isBuyCheckOpen = Boolean(open && buyCheckOpen && effectiveTicker);
+
+  const matchingActiveCard = useMemo(() => {
+    if (!activeCard || !activeTickerKey) return null;
+    return canonicalTickerKey(activeCard.ticker) === activeTickerKey
+      ? activeCard
+      : null;
+  }, [activeCard, activeTickerKey]);
+
+  const buyCheckLevels = useMemo(() => {
+    const primary = extractPriceLevels(matchingActiveCard);
+    if (primary.spotPrice != null) return primary;
+    if (
+      baseCard &&
+      baseCard !== matchingActiveCard &&
+      activeTickerKey &&
+      canonicalTickerKey(baseCard.ticker) === activeTickerKey
+    ) {
+      const fallback = extractPriceLevels(baseCard);
+      if (fallback.spotPrice != null) return fallback;
+    }
+    return primary;
+  }, [matchingActiveCard, baseCard, activeTickerKey]);
+
+  const activeOwnedShares = useMemo(() => {
+    if (!activeTickerKey) return 0;
+    let total = 0;
+    for (const holding of portfolioState.holdings) {
+      if (
+        typeof holding.shares === "number" &&
+        Number.isFinite(holding.shares) &&
+        holding.shares > 0 &&
+        canonicalTickerKey(holding.ticker) === activeTickerKey
+      ) {
+        total += holding.shares;
+      }
+    }
+    return total;
+  }, [portfolioState.holdings, activeTickerKey]);
+
+  const activeAlertsCount = useMemo(() => {
+    if (!activeTickerKey) return 0;
+    let count = 0;
+    for (const rule of levelAlerts) {
+      if (canonicalTickerKey(rule.ticker) === activeTickerKey) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [levelAlerts, activeTickerKey]);
+
+  const hasPersonalContext = activeOwnedShares > 0 || activeAlertsCount > 0;
+
   const matchedPinnedSymbol = useMemo(() => {
     if (!activeTickerKey) return null;
     return (
@@ -479,6 +593,11 @@ export function FloatingEvidenceChat() {
     [quickTickers],
   );
 
+  const comparePeer = useMemo(
+    () => selectFloatingChatComparePeer(effectiveTicker, quickTickers),
+    [effectiveTicker, quickTickers],
+  );
+
   const activeSavedNote = useMemo(() => {
     const noteKey = normalizeNoteTicker(activeTicker);
     if (!noteKey) return null;
@@ -513,14 +632,21 @@ export function FloatingEvidenceChat() {
         setSelectedCardState({ scope: `ticker:${urlTicker}`, cardId: null });
       }
     }
+    setBuyCheckOpen(false);
     setOpen(true);
     setMinimized(false);
+  }
+
+  function closePanel() {
+    setBuyCheckOpen(false);
+    setOpen(false);
   }
 
   function submitTicker(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const next = normalizeTicker(draftTicker);
     if (!next) return;
+    setBuyCheckOpen(false);
     setTicker(next);
     setDraftTicker(next);
     setSelectedCardState({ scope: `ticker:${next}`, cardId: null });
@@ -530,6 +656,7 @@ export function FloatingEvidenceChat() {
     const normalized = normalizeTicker(nextTicker);
     if (!normalized) return;
     playDeskSound("tick");
+    setBuyCheckOpen(false);
     if (routeCardId != null) {
       setRouteOverridePathname(pathname);
     } else {
@@ -544,6 +671,12 @@ export function FloatingEvidenceChat() {
     if (!effectiveTicker) return;
     togglePinnedTicker(matchedPinnedSymbol ?? effectiveTicker);
     playDeskSound("tick");
+  }
+
+  function handleOpenBuyCheck() {
+    if (!effectiveTicker) return;
+    playDeskSound("tick");
+    setBuyCheckOpen(true);
   }
 
   if (!open) {
@@ -571,20 +704,21 @@ export function FloatingEvidenceChat() {
   }
 
   return (
-    <aside
-      ref={panelRef}
-      role="dialog"
-      data-testid="floating-chat-dialog"
-      aria-label="MarketPulse evidence chat"
-      tabIndex={-1}
-      className={`al-print-hide print:hidden fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
-        expanded ? "sm:w-[640px]" : "sm:w-[392px]"
-      }`}
-      style={{
-        opacity: 1,
-        isolation: "isolate",
-      }}
-    >
+    <>
+      <aside
+        ref={panelRef}
+        role="dialog"
+        data-testid="floating-chat-dialog"
+        aria-label="MarketPulse evidence chat"
+        tabIndex={-1}
+        className={`al-print-hide print:hidden fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
+          expanded ? "sm:w-[640px]" : "sm:w-[392px]"
+        }`}
+        style={{
+          opacity: 1,
+          isolation: "isolate",
+        }}
+      >
       {/* Signature 2px warm-gold top hairline */}
       <div
         aria-hidden
@@ -638,7 +772,7 @@ export function FloatingEvidenceChat() {
           </button>
           <button
             type="button"
-            onClick={() => setOpen(false)}
+            onClick={closePanel}
             className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
             aria-label="Close evidence chat"
           >
@@ -698,6 +832,34 @@ export function FloatingEvidenceChat() {
             </Pill>
           </div>
 
+          {effectiveTicker && hasPersonalContext ? (
+            <div
+              data-testid="floating-chat-personal-strip"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {activeOwnedShares > 0 ? (
+                <span
+                  data-testid="floating-chat-in-book"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                >
+                  <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+                  <span>{`In Book · ${activeOwnedShares.toLocaleString("en-US")} sh`}</span>
+                </span>
+              ) : null}
+              {activeAlertsCount > 0 ? (
+                <span
+                  data-testid="floating-chat-alerts"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  <BellRing className="size-2.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {`${activeAlertsCount} ${activeAlertsCount === 1 ? "Alert" : "Alerts"}`}
+                  </span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
           {effectiveTicker ? (
             <div
               data-testid="floating-chat-header-actions"
@@ -732,10 +894,50 @@ export function FloatingEvidenceChat() {
                 <span>{isActivePinned ? "Pinned" : "Pin"}</span>
               </button>
 
+              <button
+                type="button"
+                data-testid="floating-chat-buy-check-btn"
+                onClick={handleOpenBuyCheck}
+                title={`Run Anti-FOMO Buy Check for ${effectiveTicker}`}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d4]",
+                  "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
+                <span>Buy Check</span>
+              </button>
+
+              {comparePeer ? (
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(effectiveTicker)}&compare=${encodeURIComponent(comparePeer)}`}
+                  data-testid="floating-chat-compare-link"
+                  onClick={() => {
+                    playDeskSound("tick");
+                    closePanel();
+                  }}
+                  title={`Compare ${effectiveTicker} head-to-head against ${comparePeer}`}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97]",
+                    "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                >
+                  <ArrowLeftRight
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{`Compare vs ${comparePeer}`}</span>
+                </Link>
+              ) : null}
+
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(effectiveTicker)}`}
                 data-testid="floating-chat-open-desk-link"
-                onClick={() => setOpen(false)}
+                onClick={closePanel}
                 title={`Open ${effectiveTicker} Decision Desk & Trade Plan`}
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97]",
@@ -957,5 +1159,23 @@ export function FloatingEvidenceChat() {
         />
       </div>
     </aside>
+    {effectiveTicker ? (
+      <BuyRealityCheckModal
+        open={isBuyCheckOpen}
+        onClose={() => setBuyCheckOpen(false)}
+        ticker={effectiveTicker}
+        spot={buyCheckLevels.spotPrice}
+        sma20={buyCheckLevels.sma20}
+        sma50={buyCheckLevels.sma50}
+        stop={buyCheckLevels.supportPrice ?? buyCheckLevels.invalidationPrice}
+        target={buyCheckLevels.resistancePrice}
+        consensusSignal={resolveBuyCheckConsensusSignal(
+          matchingActiveCard?.signal,
+        )}
+        evidencePct={normalizeEvidencePct(matchingActiveCard?.confidence)}
+        daysToEarnings={null}
+      />
+    ) : null}
+    </>
   );
 }

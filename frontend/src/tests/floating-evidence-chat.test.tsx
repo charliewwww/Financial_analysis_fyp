@@ -24,6 +24,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openEvidenceChat } from "@/lib/chat-events";
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  armTickerPlanAlerts,
+  clearAllLevelAlerts,
+  upsertSingleLevelAlert,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
   clearPinnedTickers,
@@ -106,6 +111,7 @@ function makeCard(overrides: Partial<SignalCard> = {}): SignalCard {
 beforeEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
+  clearAllLevelAlerts();
   clearPinnedTickers();
   clearTickerNotes();
   document.documentElement.classList.remove("dark");
@@ -116,6 +122,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearPortfolioState();
+  clearAllLevelAlerts();
   clearPinnedTickers();
   clearTickerNotes();
   vi.restoreAllMocks();
@@ -570,6 +577,802 @@ describe("FloatingEvidenceChat (Cycle 116C quick-noted tickers, header Pin & Ope
       expect(btn.className).toContain("max-w-full");
       expect(btn.className).toContain("shrink-0");
       expect(btn.textContent).not.toContain("✓");
+    }
+  });
+});
+
+describe("selectFloatingChatComparePeer (Track 142A pure helper)", () => {
+  it("selects the first distinct personal peer honoring Book -> Pin -> Note order while skipping the active ticker", async () => {
+    const { selectFloatingChatComparePeer } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+
+    expect(
+      selectFloatingChatComparePeer("NVDA", [
+        { ticker: "NVDA" },
+        { ticker: "0700.HK" },
+        { ticker: "AAPL" },
+      ]),
+    ).toBe("0700.HK");
+
+    expect(
+      selectFloatingChatComparePeer("  nvda ", [
+        { ticker: "nvda" },
+        { ticker: "  msft  " },
+        { ticker: "LLY" },
+      ]),
+    ).toBe("MSFT");
+
+    expect(
+      selectFloatingChatComparePeer("AAPL", [
+        { ticker: "0700.HK" },
+        { ticker: "NVDA" },
+      ]),
+    ).toBe("0700.HK");
+  });
+
+  it("treats canonical HKEX variants (700.HK === 0700.HK === 700) as self and skips them to select the next distinct peer", async () => {
+    const { selectFloatingChatComparePeer } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+
+    expect(
+      selectFloatingChatComparePeer("0700.HK", [
+        { ticker: "700.HK" },
+        { ticker: "700" },
+        { ticker: "9988.HK" },
+      ]),
+    ).toBe("9988.HK");
+
+    expect(
+      selectFloatingChatComparePeer("700.HK", [{ ticker: "0700.HK" }]),
+    ).toBeNull();
+
+    expect(
+      selectFloatingChatComparePeer("0700.HK", [{ ticker: "700.HK" }]),
+    ).toBeNull();
+  });
+
+  it("returns null when quickTickers is empty, contains only self, or activeTicker is blank", async () => {
+    const { selectFloatingChatComparePeer } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+
+    expect(selectFloatingChatComparePeer("NVDA", [])).toBeNull();
+    expect(
+      selectFloatingChatComparePeer("NVDA", [
+        { ticker: "NVDA" },
+        { ticker: "nvda" },
+      ]),
+    ).toBeNull();
+    expect(
+      selectFloatingChatComparePeer("   ", [{ ticker: "NVDA" }]),
+    ).toBeNull();
+    expect(
+      selectFloatingChatComparePeer("NVDA", [{ ticker: "   " }]),
+    ).toBeNull();
+  });
+});
+
+describe("FloatingEvidenceChat (Track 142A Buy Check, Compare vs Peer & Personal Context Strip)", () => {
+  it("renders floating-chat-buy-check-btn with ShieldCheck icon, plays tick, and opens BuyRealityCheckModal pre-filled from activeCard snapshots", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({
+      id: 801,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.85,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 188.0,
+          sma_50: 176.5,
+          support_level: 182.0,
+          resistance_level: 224.0,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+    await within(dialog).findByText("Supply Chain · NVDA · BULLISH 4/5");
+
+    const buyCheckBtn = within(dialog).getByTestId(
+      "floating-chat-buy-check-btn",
+    );
+    expect(buyCheckBtn).toHaveTextContent("Buy Check");
+    expect(buyCheckBtn.querySelector("svg")).not.toBeNull();
+    expect(buyCheckBtn.className).toContain("border-[var(--al-gold)]");
+    expect(buyCheckBtn.className).toContain("bg-[#fef9eb]");
+    expect(buyCheckBtn.className).toContain("text-[#7c5a00]");
+    expect(buyCheckBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(buyCheckBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(buyCheckBtn.className).not.toContain("al-chip-btn");
+
+    soundSpy.mockClear();
+    fireEvent.click(buyCheckBtn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(modal).toHaveTextContent("NVDA");
+    expect(modal).toHaveTextContent("Spot $196.40");
+    expect(modal).toHaveTextContent("Stop $182.00 · Target $224.00");
+    expect(modal).toHaveTextContent("BULLISH · 85% ev");
+  });
+
+  it("opens BuyRealityCheckModal for HKEX 0700.HK with HK$ board-lot data and gracefully handles cards without price_snapshot", async () => {
+    const api = await import("@/lib/api");
+    const hkCard = makeCard({
+      id: 802,
+      ticker: "0700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      confidence: 0.82,
+      price_snapshot: [{ ticker: "0700.HK", price: 418.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          sma_20: 405.0,
+          resistance_level: 460.0,
+        },
+      ],
+      key_risk: "Thesis invalidated on a close below HK$392.00.",
+    });
+    const amdCardNoSnap = makeCard({
+      id: 803,
+      ticker: "AMD",
+      agent_id: 1,
+      signal: "NEUTRAL",
+      confidence: 0.65,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockImplementation(async (sym) =>
+      sym === "AMD" ? amdCardNoSnap : hkCard,
+    );
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      const card = params?.ticker === "AMD" ? amdCardNoSnap : hkCard;
+      return { items: [card], total: 1, page: 1, page_size: 12 };
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    act(() => {
+      openEvidenceChat({ ticker: "0700.HK" });
+    });
+
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+    await within(dialog).findByText("Supply Chain · 0700.HK · BULLISH 4/5");
+
+    fireEvent.click(
+      within(dialog).getByTestId("floating-chat-buy-check-btn"),
+    );
+
+    const hkModal = await screen.findByTestId("buy-reality-check-modal");
+    expect(hkModal).toHaveTextContent("0700.HK");
+    expect(hkModal).toHaveTextContent("HKEX · HKD");
+    expect(hkModal).toHaveTextContent("Spot HK$418.00");
+    expect(hkModal).toHaveTextContent("1 lot = 100 sh");
+    expect(hkModal).toHaveTextContent("Stop HK$392.00 · Target HK$460.00");
+    expect(hkModal).toHaveTextContent("BULLISH · 82% ev");
+
+    // Switching via openEvidenceChat auto-closes modal and binds cleanly even without spot snapshot
+    act(() => {
+      openEvidenceChat({ ticker: "AMD" });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+    await within(dialog).findByText("Latest AMD card");
+
+    fireEvent.click(
+      within(dialog).getByTestId("floating-chat-buy-check-btn"),
+    );
+    const amdModal = await screen.findByTestId("buy-reality-check-modal");
+    expect(amdModal).toHaveTextContent("AMD");
+    expect(amdModal).toHaveTextContent("No spot");
+  });
+
+  it("enforces layered Escape isolation: first Escape closes ONLY BuyRealityCheckModal while keeping chat open, second Escape closes chat", async () => {
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({
+      id: 804,
+      ticker: "NVDA",
+      agent_id: 1,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 188.0,
+          support_level: 182.0,
+          resistance_level: 224.0,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    fireEvent.click(
+      within(dialog).getByTestId("floating-chat-buy-check-btn"),
+    );
+    expect(
+      await screen.findByTestId("buy-reality-check-modal"),
+    ).toBeInTheDocument();
+
+    // First Escape closes ONLY BuyRealityCheckModal; FloatingEvidenceChat remains open
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("floating-chat-dialog")).toBeInTheDocument();
+
+    // Second Escape closes FloatingEvidenceChat cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("floating-chat-dialog"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("floating-chat-launcher")).toBeInTheDocument();
+  });
+
+  it("resets buyCheckOpen when FloatingEvidenceChat closes so reopening chat keeps BuyRealityCheckModal closed", async () => {
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({
+      id: 805,
+      ticker: "NVDA",
+      agent_id: 1,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    fireEvent.click(
+      within(dialog).getByTestId("floating-chat-buy-check-btn"),
+    );
+    expect(
+      await screen.findByTestId("buy-reality-check-modal"),
+    ).toBeInTheDocument();
+
+    // Close the floating chat directly via close button
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Close evidence chat" }),
+    );
+    expect(screen.queryByTestId("floating-chat-dialog")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+
+    // Reopening chat starts cleanly without reopening BuyRealityCheckModal
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    await screen.findByTestId("floating-chat-dialog");
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders contextual floating-chat-compare-link with exact /tickers?ticker=...&compare=... URL, plays tick, and closes chat on click", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    togglePinnedTicker("MSFT");
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 806, ticker: "NVDA", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    const compareLink = within(dialog).getByTestId("floating-chat-compare-link");
+    expect(compareLink).toHaveTextContent("Compare vs 0700.HK");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+    expect(compareLink.querySelector("svg")).not.toBeNull();
+
+    soundSpy.mockClear();
+    fireEvent.click(compareLink);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByTestId("floating-chat-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("floating-chat-launcher")).toBeInTheDocument();
+  });
+
+  it("omits floating-chat-compare-link when no distinct peer exists (empty personal stores or only self / HK canonical self)", async () => {
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 807, ticker: "NVDA", agent_id: 1 });
+    const hkCard = makeCard({ id: 808, ticker: "0700.HK", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockImplementation(async (sym) =>
+      sym === "0700.HK" ? hkCard : nvdaCard,
+    );
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      const card = params?.ticker === "0700.HK" ? hkCard : nvdaCard;
+      return { items: [card], total: 1, page: 1, page_size: 12 };
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    // No personal tickers at all -> hidden
+    expect(
+      within(dialog).queryByTestId("floating-chat-compare-link"),
+    ).not.toBeInTheDocument();
+
+    // Only NVDA in book while viewing NVDA -> still hidden
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 10,
+        avgCost: 130,
+        currency: "USD",
+      });
+    });
+    expect(
+      within(dialog).queryByTestId("floating-chat-compare-link"),
+    ).not.toBeInTheDocument();
+
+    // Switch to 0700.HK with only unpadded 700.HK pinned -> canonical self -> hidden
+    act(() => {
+      clearPortfolioState();
+      togglePinnedTicker("700.HK");
+      openEvidenceChat({ ticker: "0700.HK" });
+    });
+    await within(dialog).findByText("Latest 0700.HK card");
+    expect(
+      within(dialog).queryByTestId("floating-chat-compare-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("updates floating-chat-compare-link dynamically when switching active ticker via quick-jump pills", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 132,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 809, ticker: "NVDA", agent_id: 1 });
+    const hkCard = makeCard({ id: 810, ticker: "0700.HK", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockImplementation(async (sym) =>
+      sym === "0700.HK" ? hkCard : nvdaCard,
+    );
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      const card = params?.ticker === "0700.HK" ? hkCard : nvdaCard;
+      return { items: [card], total: 1, page: 1, page_size: 12 };
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    expect(
+      within(dialog).getByTestId("floating-chat-compare-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=0700.HK");
+
+    fireEvent.click(within(dialog).getByTestId("chat-quick-ticker-0700.HK"));
+    await within(dialog).findByText("Latest 0700.HK card");
+
+    const updatedCompareLink = within(dialog).getByTestId(
+      "floating-chat-compare-link",
+    );
+    expect(updatedCompareLink).toHaveTextContent("Compare vs NVDA");
+    expect(updatedCompareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK&compare=NVDA",
+    );
+  });
+
+  it("renders zero-API-call floating-chat-personal-strip with In Book · N sh (zero $ leak) and N Alerts brushed-gold pill", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 25,
+      avgCost: 132.5,
+      currency: "USD",
+    });
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 185,
+      stopPrice: 175,
+      targetPrice: 225,
+    });
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 811, ticker: "NVDA", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    const strip = within(dialog).getByTestId("floating-chat-personal-strip");
+    const inBookPill = within(strip).getByTestId("floating-chat-in-book");
+    const alertsPill = within(strip).getByTestId("floating-chat-alerts");
+
+    expect(inBookPill).toHaveTextContent("In Book · 25 sh");
+    expect(inBookPill.textContent).not.toContain("$");
+    expect(inBookPill.className).toContain("bg-emerald-50");
+    expect(inBookPill.className).toContain("dark:bg-[#0f2922]");
+
+    expect(alertsPill).toHaveTextContent("3 Alerts");
+    expect(alertsPill.className).toContain("border-[var(--al-gold)]");
+    expect(alertsPill.className).toContain("bg-[#fef9eb]");
+    expect(alertsPill.className).toContain("text-[#7c5a00]");
+    expect(alertsPill.className).toContain("dark:bg-[#241d0c]");
+    expect(alertsPill.className).toContain("dark:text-[#f5d57a]");
+    expect(alertsPill.className).not.toContain("al-chip-btn");
+  });
+
+  it("hides floating-chat-personal-strip when ticker is neither owned nor alerted and shows singular 1 Alert or owned-only states", async () => {
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 812, ticker: "NVDA", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    // Neither owned nor alerted -> hidden
+    expect(
+      within(dialog).queryByTestId("floating-chat-personal-strip"),
+    ).not.toBeInTheDocument();
+
+    // Arm a single alert -> strip appears with singular "1 Alert" and no In Book badge
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "NVDA:entry",
+        ticker: "NVDA",
+        kind: "entry",
+        label: "Limit Entry",
+        price: 185,
+        direction: "below",
+        currencyPrefix: "$",
+      });
+    });
+    const stripAlertOnly = within(dialog).getByTestId(
+      "floating-chat-personal-strip",
+    );
+    expect(
+      within(stripAlertOnly).getByTestId("floating-chat-alerts"),
+    ).toHaveTextContent("1 Alert");
+    expect(
+      within(stripAlertOnly).queryByTestId("floating-chat-in-book"),
+    ).not.toBeInTheDocument();
+
+    // Clear alerts and add book holding -> strip shows only In Book badge
+    act(() => {
+      clearAllLevelAlerts();
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 12,
+        avgCost: 140,
+        currency: "USD",
+      });
+    });
+    const stripBookOnly = within(dialog).getByTestId(
+      "floating-chat-personal-strip",
+    );
+    expect(
+      within(stripBookOnly).getByTestId("floating-chat-in-book"),
+    ).toHaveTextContent("In Book · 12 sh");
+    expect(
+      within(stripBookOnly).queryByTestId("floating-chat-alerts"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("live-syncs floating-chat-personal-strip on ticker switch including HKEX canonical matching (700.HK alert + 0700.HK book)", async () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    upsertSingleLevelAlert({
+      id: "700.HK:entry",
+      ticker: "700.HK",
+      kind: "entry",
+      label: "Limit Entry",
+      price: 390,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 813, ticker: "NVDA", agent_id: 1 });
+    const hkCard = makeCard({ id: 814, ticker: "0700.HK", agent_id: 1 });
+    const amdCard = makeCard({ id: 815, ticker: "AMD", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockImplementation(async (sym) => {
+      if (sym === "0700.HK") return hkCard;
+      if (sym === "AMD") return amdCard;
+      return nvdaCard;
+    });
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      const card =
+        params?.ticker === "0700.HK"
+          ? hkCard
+          : params?.ticker === "AMD"
+            ? amdCard
+            : nvdaCard;
+      return { items: [card], total: 1, page: 1, page_size: 12 };
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    // Starts on NVDA (unowned, unalerted) -> strip hidden
+    expect(
+      within(dialog).queryByTestId("floating-chat-personal-strip"),
+    ).not.toBeInTheDocument();
+
+    // Switch to 0700.HK via quick-jump pill -> strip immediately syncs with zero $/HK$ leak
+    fireEvent.click(within(dialog).getByTestId("chat-quick-ticker-0700.HK"));
+    await within(dialog).findByText("Latest 0700.HK card");
+
+    const hkStrip = within(dialog).getByTestId("floating-chat-personal-strip");
+    const hkInBook = within(hkStrip).getByTestId("floating-chat-in-book");
+    const hkAlerts = within(hkStrip).getByTestId("floating-chat-alerts");
+    expect(hkInBook).toHaveTextContent("In Book · 200 sh");
+    expect(hkInBook.textContent).not.toContain("$");
+    expect(hkAlerts).toHaveTextContent("1 Alert");
+
+    // Submit unowned ticker AMD via input form -> personal strip disappears
+    const input = within(dialog).getByLabelText("Chat ticker");
+    fireEvent.change(input, { target: { value: "AMD" } });
+    fireEvent.submit(input.closest("form")!);
+    await within(dialog).findByText("Latest AMD card");
+
+    expect(
+      within(dialog).queryByTestId("floating-chat-personal-strip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero .al-chip-btn on brushed-gold pills, zero duplicate checkmarks, and mobile-safe wrapping with Track 142A controls + open BuyRealityCheckModal", async () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 18,
+      avgCost: 135,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 185,
+      stopPrice: 175,
+      targetPrice: 225,
+    });
+    togglePinnedTicker("NVDA");
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({
+      id: 816,
+      ticker: "NVDA",
+      agent_id: 1,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 188.0,
+          support_level: 182.0,
+          resistance_level: 224.0,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    const personalStrip = within(dialog).getByTestId(
+      "floating-chat-personal-strip",
+    );
+    const headerActions = within(dialog).getByTestId(
+      "floating-chat-header-actions",
+    );
+    const buyCheckBtn = within(headerActions).getByTestId(
+      "floating-chat-buy-check-btn",
+    );
+    const compareLink = within(headerActions).getByTestId(
+      "floating-chat-compare-link",
+    );
+    const alertsPill = within(personalStrip).getByTestId("floating-chat-alerts");
+    const inBookPill = within(personalStrip).getByTestId(
+      "floating-chat-in-book",
+    );
+
+    // Open BuyRealityCheckModal so all Track 142A surfaces are verified simultaneously
+    fireEvent.click(buyCheckBtn);
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+
+    for (const root of [dialog, modal]) {
+      expect(root.querySelector(".al-glass")).toBeNull();
+      const nodes = [root, ...Array.from(root.querySelectorAll("*"))];
+      for (const el of nodes) {
+        const cls =
+          typeof el.className === "string"
+            ? el.className
+            : el.getAttribute("class") ?? "";
+        expect(cls).not.toContain("al-glass");
+        expect(cls).not.toContain("backdrop-blur");
+      }
+    }
+
+    // Mobile-safe wrapping + never combine brushed-gold pills with .al-chip-btn + zero ✓ duplication
+    expect(personalStrip.className).toContain("min-w-0");
+    expect(personalStrip.className).toContain("max-w-full");
+    expect(personalStrip.className).toContain("flex-wrap");
+    expect(headerActions.className).toContain("min-w-0");
+    expect(headerActions.className).toContain("max-w-full");
+    expect(headerActions.className).toContain("flex-wrap");
+
+    for (const el of [buyCheckBtn, compareLink, alertsPill, inBookPill]) {
+      expect(el.className).toContain("min-w-0");
+      expect(el.className).toContain("max-w-full");
+      expect(el.className).not.toContain("al-chip-btn");
+      expect(el.textContent).not.toContain("✓");
     }
   });
 });

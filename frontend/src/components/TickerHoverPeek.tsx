@@ -5,7 +5,10 @@ import { createPortal } from "react-dom";
 import { BellRing, NotebookPen } from "lucide-react";
 
 import { stripInlineMarkupAndSourceTags } from "@/lib/citations";
-import { useLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  type LevelAlertRule,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
 import { marketForTicker } from "@/lib/market-context";
 import {
   normalizePinnedTicker,
@@ -24,6 +27,8 @@ const PEEK_ESTIMATED_HEIGHT = 180;
 const PEEK_VIEWPORT_MARGIN = 12;
 const PEEK_ANCHOR_GAP = 8;
 const GAP_THRESHOLD_PCT = 3.0;
+const ALERT_PROXIMITY_THRESHOLD = 0.02;
+const FLOAT_EPSILON = 1e-9;
 
 const KNOWN_COMPANY_NAMES: Record<string, string> = {
   NVDA: "NVIDIA",
@@ -211,6 +216,179 @@ function formatSpotPrice(
   return `${prefix}${formatted}`;
 }
 
+export type HoverPeekBookPnlTone = "gain" | "loss" | "flat";
+
+export interface HoverPeekBookPnl {
+  pct: number;
+  text: string;
+  tone: HoverPeekBookPnlTone;
+}
+
+/**
+ * Pure helper computing strictly percentage-only unrealized book P&L
+ * (zero dollar amounts for office-screen privacy).
+ */
+export function computeHoverPeekBookPnl(
+  avgCost: number | null | undefined,
+  spotPrice: number | null | undefined,
+): HoverPeekBookPnl | null {
+  if (
+    typeof avgCost !== "number" ||
+    !Number.isFinite(avgCost) ||
+    avgCost <= 0 ||
+    typeof spotPrice !== "number" ||
+    !Number.isFinite(spotPrice) ||
+    spotPrice <= 0
+  ) {
+    return null;
+  }
+  const rawPct = ((spotPrice - avgCost) / avgCost) * 100;
+  const rounded = roundToOneDecimal(rawPct);
+  const pct = rounded === 0 ? 0 : rounded;
+  if (pct > 0) {
+    return {
+      pct,
+      text: `+${pct.toFixed(1)}%`,
+      tone: "gain",
+    };
+  }
+  if (pct < 0) {
+    return {
+      pct,
+      text: `-${Math.abs(pct).toFixed(1)}%`,
+      tone: "loss",
+    };
+  }
+  return {
+    pct: 0,
+    text: "0.0%",
+    tone: "flat",
+  };
+}
+
+export type HoverPeekAlertStatus =
+  | "stop_hit"
+  | "target_hit"
+  | "near_stop"
+  | "near_target";
+
+export interface HoverPeekAlertsSummary {
+  count: number;
+  stopPrice: number | null;
+  targetPrice: number | null;
+  levelsText: string | null;
+  status: HoverPeekAlertStatus | null;
+  statusLabel: string | null;
+}
+
+const ALERT_STATUS_LABEL: Readonly<Record<HoverPeekAlertStatus, string>> = {
+  stop_hit: "Stop Hit",
+  target_hit: "Target Hit",
+  near_stop: "Near Stop",
+  near_target: "Near Target",
+};
+
+const ALERT_STATUS_PILL_CLASS: Readonly<Record<HoverPeekAlertStatus, string>> = {
+  stop_hit:
+    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-400/45 dark:bg-[#2c1218] dark:text-rose-200",
+  target_hit:
+    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200",
+  near_stop:
+    "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/45 dark:bg-[#291d0b] dark:text-amber-200",
+  near_target:
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+};
+
+/**
+ * Pure helper summarizing armed Stop/Target levels and live proximity/trigger
+ * status for a canonical ticker using local level alerts (zero API calls).
+ */
+export function summarizeHoverPeekAlerts(
+  alerts: readonly LevelAlertRule[],
+  canonicalTicker: string,
+  isHk: boolean,
+  spotPrice?: number | null,
+): HoverPeekAlertsSummary | null {
+  const targetCanonical = canonicalizePersonalTicker(canonicalTicker);
+  if (!targetCanonical || alerts.length === 0) return null;
+
+  let count = 0;
+  let stopPrice: number | null = null;
+  let targetPrice: number | null = null;
+
+  for (const alert of alerts) {
+    if (canonicalizePersonalTicker(alert.ticker) !== targetCanonical) {
+      continue;
+    }
+    count += 1;
+
+    const price = alert.price;
+    if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
+      continue;
+    }
+
+    if (alert.kind === "stop") {
+      if (stopPrice === null || price > stopPrice) {
+        stopPrice = price;
+      }
+    } else if (alert.kind === "target") {
+      if (targetPrice === null || price < targetPrice) {
+        targetPrice = price;
+      }
+    }
+  }
+
+  if (count === 0) return null;
+
+  const parts: string[] = [];
+  if (stopPrice !== null) {
+    const formattedStop = formatSpotPrice(stopPrice, isHk);
+    if (formattedStop) parts.push(`Stop ${formattedStop}`);
+  }
+  if (targetPrice !== null) {
+    const formattedTarget = formatSpotPrice(targetPrice, isHk);
+    if (formattedTarget) parts.push(`Target ${formattedTarget}`);
+  }
+  const levelsText = parts.length > 0 ? parts.join(" · ") : null;
+
+  let status: HoverPeekAlertStatus | null = null;
+  const hasValidSpot =
+    typeof spotPrice === "number" &&
+    Number.isFinite(spotPrice) &&
+    spotPrice > 0;
+
+  if (hasValidSpot) {
+    if (stopPrice !== null && spotPrice <= stopPrice) {
+      status = "stop_hit";
+    } else if (targetPrice !== null && spotPrice >= targetPrice) {
+      status = "target_hit";
+    } else if (
+      stopPrice !== null &&
+      stopPrice < spotPrice &&
+      (spotPrice - stopPrice) / spotPrice <=
+        ALERT_PROXIMITY_THRESHOLD + FLOAT_EPSILON
+    ) {
+      status = "near_stop";
+    } else if (
+      targetPrice !== null &&
+      spotPrice < targetPrice &&
+      (targetPrice - spotPrice) / spotPrice <=
+        ALERT_PROXIMITY_THRESHOLD + FLOAT_EPSILON
+    ) {
+      status = "near_target";
+    }
+  }
+
+  return {
+    count,
+    stopPrice,
+    targetPrice,
+    levelsText,
+    status,
+    statusLabel: status ? ALERT_STATUS_LABEL[status] : null,
+  };
+}
+
 export function computeHoverPeekPosition(
   rect: Pick<DOMRect, "top" | "bottom" | "left" | "width">,
   viewportWidth: number,
@@ -352,6 +530,7 @@ export function TickerHoverPeek({
 
   const normalizedTicker = ticker.trim().toUpperCase();
   const canonicalTicker = canonicalizePersonalTicker(normalizedTicker);
+  const isHk = resolveIsHkMarket(normalizedTicker, market);
   const savedNote = useTickerNote(normalizedTicker);
   const portfolioState = usePortfolioState();
   const levelAlerts = useLevelAlerts();
@@ -375,16 +554,21 @@ export function TickerHoverPeek({
     );
   }, [portfolioState.holdings, normalizedTicker, canonicalTicker]);
 
-  const tickerAlertsCount = React.useMemo(() => {
-    if (!canonicalTicker || levelAlerts.length === 0) return 0;
-    let count = 0;
-    for (const alert of levelAlerts) {
-      if (canonicalizePersonalTicker(alert.ticker) === canonicalTicker) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [levelAlerts, canonicalTicker]);
+  const bookPnl = React.useMemo(
+    () =>
+      ownedHolding
+        ? computeHoverPeekBookPnl(ownedHolding.avgCost, spotPrice)
+        : null,
+    [ownedHolding, spotPrice],
+  );
+
+  const alertsSummary = React.useMemo(
+    () =>
+      summarizeHoverPeekAlerts(levelAlerts, canonicalTicker, isHk, spotPrice),
+    [levelAlerts, canonicalTicker, isHk, spotPrice],
+  );
+
+  const tickerAlertsCount = alertsSummary?.count ?? 0;
 
   const isPinned = React.useMemo(() => {
     if (!canonicalTicker || pinnedTickers.length === 0) return false;
@@ -493,13 +677,19 @@ export function TickerHoverPeek({
     cardEl.style.top = `${refined.top}px`;
     cardEl.style.left = `${refined.left}px`;
     cardEl.dataset.placement = refined.placement;
-  }, [isVisible, savedNote?.note, hasPersonalContext]);
+  }, [
+    isVisible,
+    savedNote?.note,
+    hasPersonalContext,
+    alertsSummary?.levelsText,
+    alertsSummary?.status,
+    bookPnl?.text,
+  ]);
 
   if (!shouldRenderPeek) {
     return <>{children}</>;
   }
 
-  const isHk = resolveIsHkMarket(normalizedTicker, market);
   const marketBadge = isHk ? "HKEX" : "US";
   const resolvedDisplayName =
     (typeof displayName === "string" ? displayName.trim() : "") ||
@@ -645,6 +835,25 @@ export function TickerHoverPeek({
                     className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200"
                   >
                     {`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}
+                    {bookPnl ? (
+                      <>
+                        {" "}
+                        <span
+                          data-testid="hover-peek-in-book-pnl"
+                          data-tone={bookPnl.tone}
+                          className={cn(
+                            "font-mono font-bold tabular-nums",
+                            bookPnl.tone === "gain"
+                              ? "text-emerald-700 dark:text-emerald-300"
+                              : bookPnl.tone === "loss"
+                                ? "text-rose-700 dark:text-rose-300"
+                                : "text-slate-600 dark:text-slate-300",
+                          )}
+                        >
+                          {`· ${bookPnl.text}`}
+                        </span>
+                      </>
+                    ) : null}
                   </span>
                 ) : null}
                 {tickerAlertsCount > 0 ? (
@@ -658,12 +867,32 @@ export function TickerHoverPeek({
                     </span>
                   </span>
                 ) : null}
+                {alertsSummary?.status && alertsSummary.statusLabel ? (
+                  <span
+                    data-testid="hover-peek-alert-status"
+                    data-status={alertsSummary.status}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none",
+                      ALERT_STATUS_PILL_CLASS[alertsSummary.status],
+                    )}
+                  >
+                    {alertsSummary.statusLabel}
+                  </span>
+                ) : null}
                 {isPinned ? (
                   <span
                     data-testid="hover-peek-pinned"
                     className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
                     ★ Pinned
+                  </span>
+                ) : null}
+                {alertsSummary?.levelsText ? (
+                  <span
+                    data-testid="hover-peek-alerts-levels"
+                    className="basis-full truncate font-mono text-[10px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface-muted)]"
+                  >
+                    {alertsSummary.levelsText}
                   </span>
                 ) : null}
               </div>

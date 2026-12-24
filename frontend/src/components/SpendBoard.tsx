@@ -16,6 +16,8 @@ import {
   Coins,
   Copy,
   Cpu,
+  Eye,
+  EyeOff,
   KeyRound,
   Layers,
   Printer,
@@ -245,6 +247,82 @@ export type SavingsMonthlyPace = (typeof SAVINGS_MONTHLY_PACE_PRESETS)[number];
 const ANALYSTS_PER_TICKER = 4;
 const DEFAULT_SAVINGS_PACE_TICKERS: SavingsMonthlyPace = 30;
 const DEFAULT_USD_HKD_FX = 7.8;
+const MASKED_DOLLARS = "••••";
+
+export interface CloudSubscriptionTier {
+  readonly id: "pro-20" | "ultra-200";
+  readonly label: string;
+  readonly monthlyUsd: number;
+}
+
+export type CloudSubscriptionTierId = CloudSubscriptionTier["id"];
+
+export const CLOUD_SUBSCRIPTION_TIERS: readonly CloudSubscriptionTier[] = [
+  { id: "pro-20", label: "Pro AI Plan", monthlyUsd: 20 },
+  { id: "ultra-200", label: "Ultra AI Plan", monthlyUsd: 200 },
+] as const;
+
+export interface CloudSubscriptionPaybackItem {
+  id: CloudSubscriptionTierId;
+  label: string;
+  monthlyUsd: number;
+  monthlyHkd: number;
+  coveragePct: number;
+  isFullyCovered: boolean;
+  paybackDays: number | null;
+  monthlyMultiple: number;
+  summaryText: string;
+}
+
+/**
+ * Pure break-even calculator translating projected monthly local Ollama savings
+ * into cloud AI subscription coverage percentage, payback days, and multiples.
+ */
+export function computeCloudSubscriptionPayback(
+  projectedMonthlyDeskUsd: number,
+  usdHkdFx = DEFAULT_USD_HKD_FX,
+): CloudSubscriptionPaybackItem[] {
+  const safeFx =
+    Number.isFinite(usdHkdFx) && usdHkdFx > 0 ? usdHkdFx : DEFAULT_USD_HKD_FX;
+  const safeProjected =
+    Number.isFinite(projectedMonthlyDeskUsd) && projectedMonthlyDeskUsd > 0
+      ? projectedMonthlyDeskUsd
+      : 0;
+
+  return CLOUD_SUBSCRIPTION_TIERS.map((tier) => {
+    const monthlyHkd = tier.monthlyUsd * safeFx;
+    const coveragePct =
+      safeProjected > 0 ? Math.max(0, (safeProjected / tier.monthlyUsd) * 100) : 0;
+    const isFullyCovered = safeProjected >= tier.monthlyUsd;
+    const paybackDays =
+      safeProjected > 0 ? (tier.monthlyUsd / safeProjected) * 30 : null;
+    const monthlyMultiple = safeProjected > 0 ? safeProjected / tier.monthlyUsd : 0;
+    const formatTierUsd = `$${tier.monthlyUsd.toLocaleString("en-US")}`;
+
+    let summaryText: string;
+    if (safeProjected <= 0 || paybackDays === null) {
+      summaryText = "Run local boards to measure";
+    } else if (isFullyCovered) {
+      const daysText =
+        paybackDays < 1 ? "<1 day" : `${paybackDays.toFixed(1)} days`;
+      summaryText = `Covers ${formatTierUsd}/mo in ${daysText} (${monthlyMultiple.toFixed(1)}×/mo)`;
+    } else {
+      summaryText = `Covers ${Math.round(coveragePct)}% of ${formatTierUsd}/mo`;
+    }
+
+    return {
+      id: tier.id,
+      label: tier.label,
+      monthlyUsd: tier.monthlyUsd,
+      monthlyHkd,
+      coveragePct,
+      isFullyCovered,
+      paybackDays,
+      monthlyMultiple,
+      summaryText,
+    };
+  });
+}
 
 export interface LocalOllamaSavings {
   benchmarkId: CloudBenchmarkId;
@@ -352,6 +430,11 @@ export function computeLocalOllamaSavings(
   };
 }
 
+export interface OllamaSavingsBriefMarkdownOptions {
+  /** When true, masks personal saved USD & HKD amounts with `••••` while preserving token counts and published benchmark list rates. */
+  redactDollars?: boolean;
+}
+
 /**
  * Build a shareable Markdown cost-savings proof brief comparing $0.00 local
  * Ollama runs against published cloud API list rates.
@@ -359,7 +442,9 @@ export function computeLocalOllamaSavings(
 export function buildOllamaSavingsBriefMarkdown(
   savings: LocalOllamaSavings,
   benchmarkLabel?: string,
+  options?: OllamaSavingsBriefMarkdownOptions,
 ): string {
+  const redactDollars = Boolean(options?.redactDollars);
   const resolvedLabel = (benchmarkLabel ?? savings.benchmarkLabel).trim() || savings.benchmarkLabel;
   const runNoun = savings.localRuns === 1 ? "local run" : "local runs";
   const rateText = `$${savings.inputPer1M.toFixed(2)}/1M in · $${savings.outputPer1M.toFixed(2)}/1M out`;
@@ -368,18 +453,34 @@ export function buildOllamaSavingsBriefMarkdown(
       ? savings.tickersPerMonth
       : DEFAULT_SAVINGS_PACE_TICKERS;
 
+  const estimatedSavedCell = redactDollars
+    ? `${MASKED_DOLLARS} (~${MASKED_DOLLARS} at ${savings.usdHkdFx.toFixed(2)} USD/HKD)`
+    : `${formatSavingsUsd(savings.savedUsd)} (~${formatSavingsHkd(savings.savedHkd)} at ${savings.usdHkdFx.toFixed(2)} USD/HKD)`;
+  const avgSavedCell = redactDollars
+    ? `${MASKED_DOLLARS} / run`
+    : `${formatSavingsUsd(savings.avgSavedPerRunUsd)} / run`;
+  const projectedMonthlyCell = redactDollars
+    ? `${MASKED_DOLLARS} / mo (~${MASKED_DOLLARS} / mo)`
+    : `${formatSavingsUsd(savings.projectedMonthlyDeskUsd)} / mo (~${formatSavingsHkd(savings.projectedMonthlyDeskHkd)} / mo)`;
+
   const lines: string[] = [
     "# MarketPulse Local Ollama Cloud-API Savings Proof",
     "",
     `- **Cloud Benchmark:** ${escapeMarkdownCell(resolvedLabel)} (${rateText} published list rates)`,
     "- **Local Marginal API Spend:** $0.00 paid locally (Zero-Key Local Ollama)",
+    ...(redactDollars
+      ? [
+          "",
+          `> Privacy mask active — personal dollar savings redacted (${MASKED_DOLLARS}).`,
+        ]
+      : []),
     "",
     "| Metric | Value |",
     "| --- | --- |",
-    `| Estimated Saved vs ${escapeMarkdownCell(resolvedLabel)} | ${formatSavingsUsd(savings.savedUsd)} (~${formatSavingsHkd(savings.savedHkd)} at ${savings.usdHkdFx.toFixed(2)} USD/HKD) |`,
+    `| Estimated Saved vs ${escapeMarkdownCell(resolvedLabel)} | ${estimatedSavedCell} |`,
     `| Local Tokens Processed | ${savings.localRuns.toLocaleString("en-US")} ${runNoun} · ${formatTokens(savings.localPromptTokens)} in / ${formatTokens(savings.localCompletionTokens)} out (${formatTokens(savings.localTotalTokens)} total) |`,
-    `| Avg Saved per Local Run | ${formatSavingsUsd(savings.avgSavedPerRunUsd)} / run |`,
-    `| Est. 30-day desk pace (${paceTickers} tickers × 4 analysts) | ${formatSavingsUsd(savings.projectedMonthlyDeskUsd)} / mo (~${formatSavingsHkd(savings.projectedMonthlyDeskHkd)} / mo) |`,
+    `| Avg Saved per Local Run | ${avgSavedCell} |`,
+    `| Est. 30-day desk pace (${paceTickers} tickers × 4 analysts) | ${projectedMonthlyCell} |`,
     "",
     "> Generated by MarketPulse · Zero-Key Local Inference Advantage (published cloud list-rate estimate).",
   ];
@@ -393,6 +494,8 @@ export interface OllamaSavingsRoiMarkdownParams {
   tickersPerMonth: number;
   usdPer1MIn: number;
   usdPer1MOut: number;
+  /** When true, masks personal saved USD & HKD amounts with `••••` while preserving token counts, desk pace, and published benchmark list rates. */
+  redactDollars?: boolean;
 }
 
 /**
@@ -403,6 +506,7 @@ export function buildOllamaSavingsRoiMarkdown(
   params: OllamaSavingsRoiMarkdownParams,
 ): string {
   const { savings } = params;
+  const redactDollars = Boolean(params.redactDollars);
   const resolvedLabel = params.benchmarkLabel.trim() || savings.benchmarkLabel;
   const safeFx =
     Number.isFinite(savings.usdHkdFx) && savings.usdHkdFx > 0
@@ -435,20 +539,36 @@ export function buildOllamaSavingsRoiMarkdown(
   const projectedAnnualHkd = projectedMonthlyHkd * 12;
   const monthlyRuns = safeTickersPerMonth * ANALYSTS_PER_TICKER;
 
+  const avoidedCell = redactDollars
+    ? `${MASKED_DOLLARS} (~${MASKED_DOLLARS}, $0.00 paid locally)`
+    : `${formatSavingsUsd(savings.savedUsd)} (~${formatSavingsHkd(savings.savedHkd)}, $0.00 paid locally)`;
+  const monthlyCell = redactDollars
+    ? `${MASKED_DOLLARS}/mo (~${MASKED_DOLLARS}/mo)`
+    : `${formatSavingsUsd(projectedMonthlyUsd)}/mo (~${formatSavingsHkd(projectedMonthlyHkd)}/mo)`;
+  const annualCell = redactDollars
+    ? `${MASKED_DOLLARS}/yr (~${MASKED_DOLLARS}/yr)`
+    : `${formatSavingsUsd(projectedAnnualUsd)}/yr (~${formatSavingsHkd(projectedAnnualHkd)}/yr)`;
+
   const lines: string[] = [
     `# Local Ollama $0.00 Cloud-API Savings ROI (vs ${escapeMarkdownCell(resolvedLabel)})`,
     "",
     `- **Cloud Benchmark:** ${escapeMarkdownCell(resolvedLabel)} ($${safeIn.toFixed(2)}/1M in · $${safeOut.toFixed(2)}/1M out)`,
     "- **Local Execution Cost:** $0.00 paid locally",
+    ...(redactDollars
+      ? [
+          "",
+          `> Privacy mask active — personal dollar savings redacted (${MASKED_DOLLARS}).`,
+        ]
+      : []),
     "",
     "| Metric | Value |",
     "| --- | --- |",
     `| Actual Local Runs | ${savings.localRuns.toLocaleString("en-US")} |`,
     `| Local Tokens Processed | ${formatTokens(savings.localTotalTokens)} (${formatTokens(savings.localPromptTokens)} in / ${formatTokens(savings.localCompletionTokens)} out) |`,
-    `| Actual Cloud Cost Avoided | ${formatSavingsUsd(savings.savedUsd)} (~${formatSavingsHkd(savings.savedHkd)}, $0.00 paid locally) |`,
+    `| Actual Cloud Cost Avoided | ${avoidedCell} |`,
     `| Monthly Desk Pace | ${safeTickersPerMonth.toLocaleString("en-US")} tickers × ${ANALYSTS_PER_TICKER} analysts (${monthlyRuns.toLocaleString("en-US")} specialist runs/mo) |`,
-    `| 30-Day Projected Savings | ${formatSavingsUsd(projectedMonthlyUsd)}/mo (~${formatSavingsHkd(projectedMonthlyHkd)}/mo) |`,
-    `| 12-Month Annualized Savings | ${formatSavingsUsd(projectedAnnualUsd)}/yr (~${formatSavingsHkd(projectedAnnualHkd)}/yr) |`,
+    `| 30-Day Projected Savings | ${monthlyCell} |`,
+    `| 12-Month Annualized Savings | ${annualCell} |`,
     "",
     `> Generated by MarketPulse · Counterfactual cloud-API ROI at ${safeFx.toFixed(2)} USD/HKD.`,
   ];
@@ -527,6 +647,8 @@ export interface SpendSummaryMarkdownOptions {
   breakdown?: readonly ModelBreakdownItem[];
   /** ISO YYYY-MM-DD date stamp override for deterministic output. */
   dateStamp?: string;
+  /** When true, masks personal spend dollar figures with `••••` while preserving token counts and percentages. */
+  redactDollars?: boolean;
 }
 
 /**
@@ -537,6 +659,7 @@ export function buildSpendSummaryMarkdown(
   summary: SpendSummary,
   options?: SpendSummaryMarkdownOptions,
 ): string {
+  const redactDollars = Boolean(options?.redactDollars);
   const dateStamp = options?.dateStamp ?? new Date().toISOString().slice(0, 10);
   const recordedLines = summary.lines.filter((line) => line.recorded);
   const zeroCostRuns = recordedLines.filter((line) => line.estimatedCostUsd === 0).length;
@@ -555,15 +678,21 @@ export function buildSpendSummaryMarkdown(
     localZeroCostTokens,
   );
 
-  let spendValue = formatCostUsd(summary.estimatedCostUsd);
+  let spendValue = redactDollars ? MASKED_DOLLARS : formatCostUsd(summary.estimatedCostUsd);
   if (summary.recordedRuns > 0) {
     if (summary.hasUnknownPrice) {
-      spendValue = `${formatCostUsd(summary.estimatedCostUsd)} (unpriced models excluded)`;
+      spendValue = redactDollars
+        ? `${MASKED_DOLLARS} (unpriced models excluded)`
+        : `${formatCostUsd(summary.estimatedCostUsd)} (unpriced models excluded)`;
     } else if (summary.estimatedCostUsd === 0) {
-      spendValue = "$0.00 (100% local zero-cost)";
+      spendValue = redactDollars
+        ? `${MASKED_DOLLARS} (100% local zero-cost)`
+        : "$0.00 (100% local zero-cost)";
     } else {
       const avgPerRun = summary.estimatedCostUsd / summary.recordedRuns;
-      spendValue = `${formatCostUsd(summary.estimatedCostUsd)} (avg ${formatCostUsd(avgPerRun)} / run)`;
+      spendValue = redactDollars
+        ? `${MASKED_DOLLARS} (avg ${MASKED_DOLLARS} / run)`
+        : `${formatCostUsd(summary.estimatedCostUsd)} (avg ${formatCostUsd(avgPerRun)} / run)`;
     }
   }
 
@@ -582,6 +711,12 @@ export function buildSpendSummaryMarkdown(
   const lines: string[] = [
     `# MarketPulse Token Spend & Cost Accounting (${dateStamp})`,
     "",
+    ...(redactDollars
+      ? [
+          `> Privacy mask active — personal spend dollar amounts redacted (${MASKED_DOLLARS}).`,
+          "",
+        ]
+      : []),
     "| Metric | Value |",
     "| --- | --- |",
     `| Total Estimated Spend | ${escapeMarkdownCell(spendValue)} |`,
@@ -607,9 +742,13 @@ export function buildSpendSummaryMarkdown(
       const costText =
         item.estimatedCostUsd == null
           ? "n/a"
-          : item.isZeroCost && isLocalZeroCostModel(item.model)
-            ? "$0.00 (local)"
-            : formatCostUsd(item.estimatedCostUsd);
+          : redactDollars
+            ? item.isZeroCost && isLocalZeroCostModel(item.model)
+              ? `${MASKED_DOLLARS} (local)`
+              : MASKED_DOLLARS
+            : item.isZeroCost && isLocalZeroCostModel(item.model)
+              ? "$0.00 (local)"
+              : formatCostUsd(item.estimatedCostUsd);
       const tokensText = `${formatTokens(item.totalTokens)} (${item.exactSharePct.toFixed(1)}%)`;
       lines.push(
         `| ${escapeMarkdownCell(item.model)} | ${item.runs.toLocaleString("en-US")} | ${tokensText} | ${costText} |`,
@@ -735,7 +874,15 @@ function buildModelBreakdown(
   }));
 }
 
-function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) {
+function RunRow({
+  line,
+  isByoModel,
+  hideDollars = false,
+}: {
+  line: SpendLine;
+  isByoModel: boolean;
+  hideDollars?: boolean;
+}) {
   const isZeroCost = line.recorded && line.estimatedCostUsd === 0;
   const isLocal = isZeroCost && isLocalZeroCostModel(line.model);
   const isUnpriced = line.recorded && line.estimatedCostUsd == null;
@@ -790,6 +937,12 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
         <div className="flex shrink-0 items-center gap-2.5 text-right">
           <div>
             <div
+              data-testid={`spend-run-cost-${line.id}`}
+              data-masked={
+                hideDollars && line.recorded && line.estimatedCostUsd != null
+                  ? "true"
+                  : "false"
+              }
               className="font-mono text-sm font-bold tabular-nums"
               style={{
                 color: line.recorded
@@ -797,7 +950,13 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
                   : "var(--al-on-surface-muted)",
               }}
             >
-              {line.recorded ? formatCostUsd(line.estimatedCostUsd) : "—"}
+              {!line.recorded
+                ? "—"
+                : line.estimatedCostUsd == null
+                  ? "n/a"
+                  : hideDollars
+                    ? MASKED_DOLLARS
+                    : formatCostUsd(line.estimatedCostUsd)}
             </div>
             {line.recorded ? (
               <div className="font-mono text-[11px] tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -820,6 +979,7 @@ export function SpendBoard() {
   const [timeRange, setTimeRange] = useState<SpendTimeRange>("all");
   const [rangeCutoffMs, setRangeCutoffMs] = useState<number | null>(null);
   const [tierFilter, setTierFilter] = useState<SpendTierFilter>("all");
+  const [hideDollars, setHideDollars] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const [savingsBenchmark, setSavingsBenchmark] = useState<CloudBenchmarkId>("gpt-4o");
@@ -903,6 +1063,14 @@ export function SpendBoard() {
       ),
     [summary, savingsBenchmark, monthlyPace],
   );
+  const subscriptionPayback = useMemo(
+    () =>
+      computeCloudSubscriptionPayback(
+        localSavings.projectedMonthlyDeskUsd,
+        localSavings.usdHkdFx,
+      ),
+    [localSavings.projectedMonthlyDeskUsd, localSavings.usdHkdFx],
+  );
   const activeBenchmarkRate = CLOUD_BENCHMARK_RATES[savingsBenchmark];
 
   const activeRangeOpt =
@@ -927,6 +1095,7 @@ export function SpendBoard() {
     playDeskSound("tick");
     const markdown = buildSpendSummaryMarkdown(summary, {
       breakdown,
+      redactDollars: hideDollars,
     });
     if (!markdown) return;
 
@@ -962,6 +1131,7 @@ export function SpendBoard() {
       tickersPerMonth: monthlyPace,
       usdPer1MIn: activeBenchmarkRate.inputPer1M,
       usdPer1MOut: activeBenchmarkRate.outputPer1M,
+      redactDollars: hideDollars,
     });
     if (!markdown) return;
 
@@ -994,6 +1164,7 @@ export function SpendBoard() {
     const markdown = buildOllamaSavingsBriefMarkdown(
       localSavings,
       activeBenchmarkRate.label,
+      { redactDollars: hideDollars },
     );
     if (!markdown) return;
 
@@ -1128,7 +1299,13 @@ export function SpendBoard() {
             <strong className="font-semibold text-[var(--al-on-surface)]">
               Total Spend:
             </strong>{" "}
-            {summary ? formatCostUsd(summary.estimatedCostUsd) : "—"}
+            <span data-testid="spend-print-total-cost">
+              {summary
+                ? hideDollars
+                  ? MASKED_DOLLARS
+                  : formatCostUsd(summary.estimatedCostUsd)
+                : "—"}
+            </span>
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -1187,6 +1364,39 @@ export function SpendBoard() {
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            data-testid="spend-privacy-toggle-btn"
+            data-active={hideDollars ? "true" : "false"}
+            aria-pressed={hideDollars}
+            onClick={() => {
+              playDeskSound("tick");
+              setHideDollars((prev) => !prev);
+            }}
+            title={
+              hideDollars
+                ? "Show personal dollar spend, savings, and copied Markdown amounts"
+                : "Mask personal dollar spend, savings, and copied Markdown amounts for screen-sharing"
+            }
+            aria-label={hideDollars ? "Show dollar amounts" : "Hide dollar amounts"}
+            className={
+              hideDollars
+                ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-[var(--al-gold)]/60 dark:hover:text-white"
+            }
+          >
+            {hideDollars ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
           <button
             type="button"
             data-testid="spend-copy-brief-btn"
@@ -1333,11 +1543,17 @@ export function SpendBoard() {
               testId="spend-kpi-card-total"
               label={hasActiveFilter ? activeScopeLabel : "All recorded runs"}
               value={
-                <AnimatedNumber
-                  value={summary.estimatedCostUsd}
-                  format={formatCostUsdNonNegative}
-                  testId="spend-kpi-total-cost"
-                />
+                hideDollars ? (
+                  <span data-testid="spend-kpi-total-cost" data-masked="true">
+                    {MASKED_DOLLARS}
+                  </span>
+                ) : (
+                  <AnimatedNumber
+                    value={summary.estimatedCostUsd}
+                    format={formatCostUsdNonNegative}
+                    testId="spend-kpi-total-cost"
+                  />
+                )
               }
               sub={
                 <span className="tabular-nums">
@@ -1358,11 +1574,17 @@ export function SpendBoard() {
               testId="spend-kpi-card-today"
               label="Today"
               value={
-                <AnimatedNumber
-                  value={todayCost}
-                  format={formatCostUsdNonNegative}
-                  testId="spend-kpi-today-cost"
-                />
+                hideDollars ? (
+                  <span data-testid="spend-kpi-today-cost" data-masked="true">
+                    {MASKED_DOLLARS}
+                  </span>
+                ) : (
+                  <AnimatedNumber
+                    value={todayCost}
+                    format={formatCostUsdNonNegative}
+                    testId="spend-kpi-today-cost"
+                  />
+                )
               }
               sub={
                 <span className="tabular-nums">
@@ -1404,6 +1626,10 @@ export function SpendBoard() {
               value={
                 avgCostPerRun == null ? (
                   "—"
+                ) : hideDollars ? (
+                  <span data-testid="spend-kpi-avg-cost" data-masked="true">
+                    {MASKED_DOLLARS}
+                  </span>
                 ) : (
                   <AnimatedNumber
                     value={avgCostPerRun}
@@ -1583,17 +1809,27 @@ export function SpendBoard() {
                     Estimated Saved
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    <AnimatedNumber
-                      value={localSavings.savedUsd}
-                      format={formatSavingsUsd}
-                      testId="spend-savings-usd-odometer"
-                    />
+                    {hideDollars ? (
+                      <span data-testid="spend-savings-usd-odometer" data-masked="true">
+                        {MASKED_DOLLARS}
+                      </span>
+                    ) : (
+                      <AnimatedNumber
+                        value={localSavings.savedUsd}
+                        format={formatSavingsUsd}
+                        testId="spend-savings-usd-odometer"
+                      />
+                    )}
                   </div>
                   <div
                     className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    <span>~{formatSavingsHkd(localSavings.savedHkd)}</span>
+                    <span>
+                      {hideDollars
+                        ? MASKED_DOLLARS
+                        : `~${formatSavingsHkd(localSavings.savedHkd)}`}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-semibold text-emerald-700 dark:text-emerald-300">
                       $0.00 paid locally
@@ -1640,11 +1876,20 @@ export function SpendBoard() {
                     30-Day Desk Projection
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    <AnimatedNumber
-                      value={localSavings.projectedMonthlyDeskUsd}
-                      format={formatSavingsUsd}
-                      testId="spend-savings-monthly-odometer"
-                    />
+                    {hideDollars ? (
+                      <span
+                        data-testid="spend-savings-monthly-odometer"
+                        data-masked="true"
+                      >
+                        {MASKED_DOLLARS}
+                      </span>
+                    ) : (
+                      <AnimatedNumber
+                        value={localSavings.projectedMonthlyDeskUsd}
+                        format={formatSavingsUsd}
+                        testId="spend-savings-monthly-odometer"
+                      />
+                    )}
                     <span
                       className="text-xs font-medium"
                       style={{ color: "var(--al-on-surface-muted)" }}
@@ -1657,16 +1902,104 @@ export function SpendBoard() {
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     <span className="font-mono">
-                      ~{formatSavingsHkd(localSavings.projectedMonthlyDeskHkd)}/mo
+                      {hideDollars
+                        ? `${MASKED_DOLLARS}/mo`
+                        : `~${formatSavingsHkd(localSavings.projectedMonthlyDeskHkd)}/mo`}
                     </span>{" "}
                     · Est. 30-day desk pace ({monthlyPace} tickers × 4 analysts)
                   </div>
                   <div
                     data-testid="spend-savings-annual"
+                    data-masked={hideDollars ? "true" : "false"}
                     className="mt-1.5 max-w-full break-words font-mono text-xs font-semibold tabular-nums text-[#7c5a00] dark:text-[#f5d57a]"
                   >
-                    {`~${formatSavingsUsd(localSavings.projectedAnnualDeskUsd)}/yr (~${formatSavingsHkd(localSavings.projectedAnnualDeskHkd)}/yr)`}
+                    {hideDollars
+                      ? `${MASKED_DOLLARS}/yr`
+                      : `~${formatSavingsUsd(localSavings.projectedAnnualDeskUsd)}/yr (~${formatSavingsHkd(localSavings.projectedAnnualDeskHkd)}/yr)`}
                   </div>
+                </div>
+              </div>
+
+              <div
+                data-testid="spend-subscription-payback-strip"
+                className="min-w-0 max-w-full space-y-2 border-t border-[var(--al-outline)] pt-3.5"
+              >
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="font-mono text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Cloud Subscription Break-Even Payback
+                  </span>
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    vs {activeBenchmarkRate.label} · {monthlyPace}/mo pace
+                  </span>
+                </div>
+
+                <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {subscriptionPayback.map((tier) => {
+                    const barWidthPct = Math.min(100, Math.max(0, tier.coveragePct));
+                    const tierTitle = hideDollars
+                      ? tier.label
+                      : `${tier.label} · $${tier.monthlyUsd.toLocaleString("en-US")}/mo`;
+                    const tierSummary = hideDollars
+                      ? tier.paybackDays == null
+                        ? "Run local boards to measure"
+                        : tier.isFullyCovered
+                          ? `Covered in ${
+                              tier.paybackDays < 1
+                                ? "<1 day"
+                                : `${tier.paybackDays.toFixed(1)} days`
+                            } (${tier.monthlyMultiple.toFixed(1)}×/mo)`
+                          : `Covers ${Math.round(tier.coveragePct)}% of plan`
+                      : tier.summaryText;
+
+                    return (
+                      <div
+                        key={tier.id}
+                        data-testid={`spend-payback-${tier.id}`}
+                        data-covered={tier.isFullyCovered ? "true" : "false"}
+                        className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3 dark:bg-[#0f172a]"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-[var(--al-on-surface)]">
+                            {tierTitle}
+                          </span>
+                          <span
+                            data-testid={`spend-payback-summary-${tier.id}`}
+                            className={
+                              tier.isFullyCovered
+                                ? "inline-flex max-w-full items-center rounded-full border border-emerald-600/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                : "inline-flex max-w-full items-center rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:border-[var(--al-gold)]/40 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            }
+                          >
+                            {tierSummary}
+                          </span>
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-label={`${tier.label} monthly payback coverage`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(barWidthPct)}
+                          className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+                        >
+                          <div
+                            data-testid={`spend-payback-bar-${tier.id}`}
+                            className={
+                              tier.isFullyCovered
+                                ? "h-full rounded-full bg-emerald-600 transition-all duration-300 dark:bg-emerald-400"
+                                : "h-full rounded-full bg-[var(--al-gold)] transition-all duration-300"
+                            }
+                            style={{ width: `${barWidthPct.toFixed(1)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </section>
@@ -1714,7 +2047,9 @@ export function SpendBoard() {
                       ? "n/a"
                       : avgPricedRunCost === 0
                         ? "$0.00 local"
-                        : formatCostUsd(avgPricedRunCost)}
+                        : hideDollars
+                          ? MASKED_DOLLARS
+                          : formatCostUsd(avgPricedRunCost)}
                   </div>
                   <p
                     className="mt-1 text-xs leading-5 tabular-nums"
@@ -1747,7 +2082,9 @@ export function SpendBoard() {
                       ? "n/a"
                       : estFullBoardCost === 0
                         ? "~$0.00"
-                        : `~${formatCostUsd(estFullBoardCost)} / board`}
+                        : hideDollars
+                          ? MASKED_DOLLARS
+                          : `~${formatCostUsd(estFullBoardCost)} / board`}
                   </div>
                   <p
                     className="mt-1 text-xs leading-5 tabular-nums"
@@ -1828,7 +2165,7 @@ export function SpendBoard() {
                   ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
                     <Pill variant="gold" className="normal-case tabular-nums">
                       <Coins className="size-3 shrink-0" aria-hidden />
-                      Avg {formatEfficiencyCost(avgCostPerRun)} / run
+                      Avg {hideDollars ? MASKED_DOLLARS : formatEfficiencyCost(avgCostPerRun)} / run
                     </Pill>
                   ) : null}
                   {hasMixedLocalAndCloud ? (
@@ -1878,7 +2215,9 @@ export function SpendBoard() {
                           ·{" "}
                           {inspectedModel.estimatedCostUsd == null
                             ? "n/a"
-                            : formatCostUsd(inspectedModel.estimatedCostUsd)}
+                            : hideDollars
+                              ? MASKED_DOLLARS
+                              : formatCostUsd(inspectedModel.estimatedCostUsd)}
                         </span>
                         {inspectedQuality ? (
                           <span className="font-medium text-[var(--al-on-surface)]">
@@ -1908,7 +2247,9 @@ export function SpendBoard() {
                     const costLabel =
                       item.estimatedCostUsd == null
                         ? "unpriced"
-                        : formatCostUsd(item.estimatedCostUsd);
+                        : hideDollars
+                          ? MASKED_DOLLARS
+                          : formatCostUsd(item.estimatedCostUsd);
                     const qualityLabel = formatQualitySummary(item);
                     return (
                       <button
@@ -1941,7 +2282,9 @@ export function SpendBoard() {
                     const costLabel =
                       item.estimatedCostUsd == null
                         ? "unpriced"
-                        : formatCostUsd(item.estimatedCostUsd);
+                        : hideDollars
+                          ? MASKED_DOLLARS
+                          : formatCostUsd(item.estimatedCostUsd);
                     return (
                       <button
                         key={item.model}
@@ -2064,10 +2407,19 @@ export function SpendBoard() {
                             {formatTokens(item.totalTokens)} ({item.exactSharePct.toFixed(1)}%)
                           </span>
                           <span
+                            data-masked={
+                              hideDollars && item.estimatedCostUsd != null
+                                ? "true"
+                                : "false"
+                            }
                             className="min-w-[4.5rem] text-right font-bold"
                             style={{ color: "var(--al-on-surface)" }}
                           >
-                            {item.estimatedCostUsd == null ? "n/a" : formatCostUsd(item.estimatedCostUsd)}
+                            {item.estimatedCostUsd == null
+                              ? "n/a"
+                              : hideDollars
+                                ? MASKED_DOLLARS
+                                : formatCostUsd(item.estimatedCostUsd)}
                           </span>
                         </div>
                       </div>
@@ -2176,6 +2528,7 @@ export function SpendBoard() {
                   <RunRow
                     key={line.id}
                     line={line}
+                    hideDollars={hideDollars}
                     isByoModel={Boolean(
                       hasByoKey &&
                         creds.model &&

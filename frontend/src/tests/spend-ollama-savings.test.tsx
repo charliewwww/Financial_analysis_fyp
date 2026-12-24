@@ -13,13 +13,16 @@
 
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildOllamaSavingsBriefMarkdown,
   buildOllamaSavingsRoiMarkdown,
+  buildSpendSummaryMarkdown,
   CLOUD_BENCHMARK_RATES,
+  CLOUD_SUBSCRIPTION_TIERS,
+  computeCloudSubscriptionPayback,
   computeLocalOllamaSavings,
   SAVINGS_MONTHLY_PACE_PRESETS,
   SpendBoard,
@@ -28,7 +31,7 @@ import {
 } from "@/components/SpendBoard";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
-import type { SpendLine } from "@/lib/token-cost";
+import { summarizeSpend, type SpendLine } from "@/lib/token-cost";
 import type { SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -946,5 +949,634 @@ describe("Cycle 117 Track 117B: Monthly Desk Pace Presets, Annualized Run-Rate &
     expect(paceGroup.className).toContain("max-w-full");
     expect(annualReadout.className).toContain("max-w-full");
     expect(copyRoiBtn.className).toContain("max-w-full");
+  });
+});
+
+// ── 4. Cycle 142 Track 142B: Cloud Subscription Break-Even Payback Strip & Hide $ Privacy Mask ──
+
+describe("Cycle 142 Track 142B: computeCloudSubscriptionPayback & CLOUD_SUBSCRIPTION_TIERS", () => {
+  it("exports CLOUD_SUBSCRIPTION_TIERS with Pro AI Plan ($20/mo) and Ultra AI Plan ($200/mo)", () => {
+    expect(CLOUD_SUBSCRIPTION_TIERS).toEqual([
+      { id: "pro-20", label: "Pro AI Plan", monthlyUsd: 20 },
+      { id: "ultra-200", label: "Ultra AI Plan", monthlyUsd: 200 },
+    ]);
+  });
+
+  it("computes partial subscription coverage accurately when projected monthly savings are below tier price", () => {
+    const items = computeCloudSubscriptionPayback(6);
+    expect(items).toHaveLength(2);
+
+    const [pro, ultra] = items;
+    expect(pro.id).toBe("pro-20");
+    expect(pro.label).toBe("Pro AI Plan");
+    expect(pro.monthlyUsd).toBe(20);
+    expect(pro.monthlyHkd).toBeCloseTo(156, 6);
+    expect(pro.coveragePct).toBeCloseTo(30, 6);
+    expect(pro.isFullyCovered).toBe(false);
+    expect(pro.paybackDays).toBeCloseTo(100, 6);
+    expect(pro.monthlyMultiple).toBeCloseTo(0.3, 6);
+    expect(pro.summaryText).toBe("Covers 30% of $20/mo");
+
+    expect(ultra.id).toBe("ultra-200");
+    expect(ultra.monthlyUsd).toBe(200);
+    expect(ultra.monthlyHkd).toBeCloseTo(1560, 6);
+    expect(ultra.coveragePct).toBeCloseTo(3, 6);
+    expect(ultra.isFullyCovered).toBe(false);
+    expect(ultra.paybackDays).toBeCloseTo(1000, 6);
+    expect(ultra.monthlyMultiple).toBeCloseTo(0.03, 6);
+    expect(ultra.summaryText).toBe("Covers 3% of $200/mo");
+  });
+
+  it("computes exact 100% break-even as 30.0 days (1.0×/mo) at exact tier thresholds", () => {
+    const atProBreakEven = computeCloudSubscriptionPayback(20);
+    expect(atProBreakEven[0]).toMatchObject({
+      id: "pro-20",
+      coveragePct: 100,
+      isFullyCovered: true,
+      paybackDays: 30,
+      monthlyMultiple: 1,
+      summaryText: "Covers $20/mo in 30.0 days (1.0×/mo)",
+    });
+    expect(atProBreakEven[1]).toMatchObject({
+      id: "ultra-200",
+      coveragePct: 10,
+      isFullyCovered: false,
+      paybackDays: 300,
+      summaryText: "Covers 10% of $200/mo",
+    });
+
+    const atUltraBreakEven = computeCloudSubscriptionPayback(200);
+    expect(atUltraBreakEven[1]).toMatchObject({
+      id: "ultra-200",
+      coveragePct: 100,
+      isFullyCovered: true,
+      paybackDays: 30,
+      monthlyMultiple: 1,
+      summaryText: "Covers $200/mo in 30.0 days (1.0×/mo)",
+    });
+  });
+
+  it("computes multi-x coverage at $270/mo (2.2 days for Pro, 22.2 days for Ultra) and respects custom USD/HKD FX", () => {
+    const items = computeCloudSubscriptionPayback(270, 7.75);
+    const [pro, ultra] = items;
+
+    expect(pro.monthlyHkd).toBeCloseTo(20 * 7.75, 6);
+    expect(pro.coveragePct).toBeCloseTo(1350, 6);
+    expect(pro.isFullyCovered).toBe(true);
+    expect(pro.paybackDays).toBeCloseTo((20 / 270) * 30, 6);
+    expect(pro.monthlyMultiple).toBeCloseTo(13.5, 6);
+    expect(pro.summaryText).toBe("Covers $20/mo in 2.2 days (13.5×/mo)");
+
+    expect(ultra.monthlyHkd).toBeCloseTo(200 * 7.75, 6);
+    expect(ultra.coveragePct).toBeCloseTo(135, 6);
+    expect(ultra.isFullyCovered).toBe(true);
+    expect(ultra.paybackDays).toBeCloseTo((200 / 270) * 30, 6);
+    expect(ultra.monthlyMultiple).toBeCloseTo(1.35, 6);
+    expect(ultra.summaryText).toBe("Covers $200/mo in 22.2 days (1.4×/mo)");
+  });
+
+  it("formats sub-day (<1 day) payback cleanly when projected monthly savings exceed $600/mo", () => {
+    const items = computeCloudSubscriptionPayback(900);
+    const [pro, ultra] = items;
+
+    expect(pro.isFullyCovered).toBe(true);
+    expect(pro.paybackDays).toBeLessThan(1);
+    expect(pro.monthlyMultiple).toBeCloseTo(45, 6);
+    expect(pro.summaryText).toBe("Covers $20/mo in <1 day (45.0×/mo)");
+
+    expect(ultra.isFullyCovered).toBe(true);
+    expect(ultra.paybackDays).toBeCloseTo((200 / 900) * 30, 6);
+    expect(ultra.summaryText).toBe("Covers $200/mo in 6.7 days (4.5×/mo)");
+  });
+
+  it("handles zero, negative, NaN, and Infinity inputs plus invalid FX safely", () => {
+    for (const invalidSpend of [0, -50, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const items = computeCloudSubscriptionPayback(invalidSpend, Number.NaN);
+      expect(items).toHaveLength(2);
+      for (const item of items) {
+        expect(item.coveragePct).toBe(0);
+        expect(item.isFullyCovered).toBe(false);
+        expect(item.paybackDays).toBeNull();
+        expect(item.monthlyMultiple).toBe(0);
+        expect(item.summaryText).toBe("Run local boards to measure");
+      }
+      expect(items[0].monthlyHkd).toBeCloseTo(156, 6);
+      expect(items[1].monthlyHkd).toBeCloseTo(1560, 6);
+    }
+  });
+});
+
+describe("Cycle 142 Track 142B: Privacy Redaction in Spend & Savings Markdown Exports", () => {
+  const sampleCards: SignalCard[] = [
+    makeSignalCard({
+      id: 801,
+      ticker: "NVDA",
+      llm_model: "qwen3.5:9b",
+      llm_prompt_tokens: 400_000,
+      llm_completion_tokens: 100_000,
+    }),
+    makeSignalCard({
+      id: 802,
+      ticker: "AAPL",
+      llm_model: "gpt-4o",
+      llm_prompt_tokens: 400_000,
+      llm_completion_tokens: 100_000,
+    }),
+  ];
+
+  it("redacts personal spend dollars in buildSpendSummaryMarkdown when redactDollars is true while preserving tokens and shares", () => {
+    const summary = summarizeSpend(sampleCards);
+    const fullMd = buildSpendSummaryMarkdown(summary, { dateStamp: "2026-12-24" });
+    const redactedMd = buildSpendSummaryMarkdown(summary, {
+      dateStamp: "2026-12-24",
+      redactDollars: true,
+    });
+
+    expect(fullMd).toContain("$2.00 (avg $1.00 / run)");
+    expect(fullMd).toContain("| gpt-4o | 1 | 500,000 (50.0%) | $2.00 |");
+
+    expect(redactedMd).toContain("Privacy mask active");
+    expect(redactedMd).toContain("| Total Estimated Spend | •••• (avg •••• / run) |");
+    expect(redactedMd).toContain("| Total Tokens | 1.00M (800,000 in · 200,000 out) |");
+    expect(redactedMd).toContain("| gpt-4o | 1 | 500,000 (50.0%) | •••• |");
+    expect(redactedMd).toContain("| qwen3.5:9b | 1 | 500,000 (50.0%) | •••• (local) |");
+    expect(redactedMd).not.toContain("$2.00");
+    expect(redactedMd).not.toContain("$1.00");
+  });
+
+  it("redacts personal USD and HKD savings in buildOllamaSavingsBriefMarkdown and buildOllamaSavingsRoiMarkdown when redactDollars is true while keeping tokens and benchmark rates", () => {
+    const summary = summarizeSpend(sampleCards);
+    const savings = computeLocalOllamaSavings(summary.lines, "gpt-4o");
+
+    const redactedProof = buildOllamaSavingsBriefMarkdown(savings, "GPT-4o", {
+      redactDollars: true,
+    });
+    expect(redactedProof).toContain("GPT-4o ($2.50/1M in · $10.00/1M out published list rates)");
+    expect(redactedProof).toContain("$0.00 paid locally");
+    expect(redactedProof).toContain("| Estimated Saved vs GPT-4o | •••• (~•••• at 7.80 USD/HKD) |");
+    expect(redactedProof).toContain("| Avg Saved per Local Run | •••• / run |");
+    expect(redactedProof).toContain("| Est. 30-day desk pace (30 tickers × 4 analysts) | •••• / mo (~•••• / mo) |");
+    expect(redactedProof).toContain("1 local run · 400,000 in / 100,000 out (500,000 total)");
+    expect(redactedProof).not.toContain("$2.00");
+    expect(redactedProof).not.toContain("HK$15.60");
+    expect(redactedProof).not.toContain("$240.00");
+
+    const redactedRoi = buildOllamaSavingsRoiMarkdown({
+      savings,
+      benchmarkLabel: "GPT-4o",
+      tickersPerMonth: 30,
+      usdPer1MIn: 2.5,
+      usdPer1MOut: 10.0,
+      redactDollars: true,
+    });
+    expect(redactedRoi).toContain("GPT-4o ($2.50/1M in · $10.00/1M out)");
+    expect(redactedRoi).toContain("| Actual Local Runs | 1 |");
+    expect(redactedRoi).toContain("| Local Tokens Processed | 500,000 (400,000 in / 100,000 out) |");
+    expect(redactedRoi).toContain("| Actual Cloud Cost Avoided | •••• (~••••, $0.00 paid locally) |");
+    expect(redactedRoi).toContain("| 30-Day Projected Savings | ••••/mo (~••••/mo) |");
+    expect(redactedRoi).toContain("| 12-Month Annualized Savings | ••••/yr (~••••/yr) |");
+    expect(redactedRoi).not.toContain("$240.00");
+    expect(redactedRoi).not.toContain("$2,880.00");
+    expect(redactedRoi).not.toContain("HK$");
+  });
+});
+
+describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI", () => {
+  it("mounts spend-subscription-payback-strip below the 3 savings tiles and dynamically updates across benchmark and pace toggles", async () => {
+    // 4 local runs × (10,000 in, 2,500 out)
+    // GPT-4o:        avg $0.05/run -> 30/mo = $6.00/mo  (30% Pro, 3% Ultra)
+    //                                 100/mo = $20.00/mo (100% Pro -> 30.0 days, 10% Ultra)
+    // Claude Sonnet: avg $0.0675/run -> 100/mo = $27.00/mo (Covers $20/mo in 22.2 days (1.4×/mo), 14% Ultra)
+    // Gemini Pro:    avg $0.0375/run -> 10/mo  = $1.50/mo  (8% Pro, 1% Ultra)
+    const cards: SignalCard[] = [
+      makeSignalCard({ id: 901, ticker: "NVDA", llm_model: "qwen3.5:9b" }),
+      makeSignalCard({ id: 902, ticker: "MSFT", llm_model: "qwen3.5:9b" }),
+      makeSignalCard({ id: 903, ticker: "0700.HK", llm_model: "ollama/qwen3.5:9b" }),
+      makeSignalCard({ id: 904, ticker: "9988.HK", llm_model: "ollama/llama3.2:8b" }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    renderSpendBoard();
+    const savingsCard = await screen.findByTestId("spend-ollama-savings-card");
+    const monthlyTile = screen.getByTestId("spend-savings-monthly");
+    const paybackStrip = screen.getByTestId("spend-subscription-payback-strip");
+
+    // Mounted inside savings card right after the 3 KPI tiles
+    expect(savingsCard).toContainElement(paybackStrip);
+    expect(
+      Boolean(
+        monthlyTile.compareDocumentPosition(paybackStrip) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    const proCard = screen.getByTestId("spend-payback-pro-20");
+    const ultraCard = screen.getByTestId("spend-payback-ultra-200");
+    const proBar = screen.getByTestId("spend-payback-bar-pro-20");
+    const ultraBar = screen.getByTestId("spend-payback-bar-ultra-200");
+
+    // Initial GPT-4o at 30/mo ($6.00/mo): both partial -> brushed-gold bars
+    expect(proCard).toHaveTextContent("Pro AI Plan · $20/mo");
+    expect(proCard).toHaveTextContent("Covers 30% of $20/mo");
+    expect(proCard).toHaveAttribute("data-covered", "false");
+    expect(proBar.className).toContain("bg-[var(--al-gold)]");
+    expect(proBar.style.width).toBe("30%");
+
+    expect(ultraCard).toHaveTextContent("Ultra AI Plan · $200/mo");
+    expect(ultraCard).toHaveTextContent("Covers 3% of $200/mo");
+    expect(ultraBar.className).toContain("bg-[var(--al-gold)]");
+    expect(ultraBar.style.width).toBe("3%");
+
+    // Switch pace to 100/mo ($20.00/mo): Pro hits exact 100% break-even -> emerald bar!
+    fireEvent.click(screen.getByTestId("spend-pace-preset-100"));
+    expect(proCard).toHaveTextContent("Covers $20/mo in 30.0 days (1.0×/mo)");
+    expect(proCard).toHaveAttribute("data-covered", "true");
+    expect(proBar.className).toContain("bg-emerald-600");
+    expect(proBar.style.width).toBe("100%");
+    expect(ultraCard).toHaveTextContent("Covers 10% of $200/mo");
+    expect(ultraBar.className).toContain("bg-[var(--al-gold)]");
+
+    // Switch benchmark to Claude Sonnet at 100/mo ($27.00/mo) -> Pro 22.2 days (1.4×/mo), Ultra 14%
+    fireEvent.click(screen.getByTestId("spend-savings-benchmark-claude-sonnet"));
+    expect(proCard).toHaveTextContent("Covers $20/mo in 22.2 days (1.4×/mo)");
+    expect(proBar.className).toContain("bg-emerald-600");
+    expect(ultraCard).toHaveTextContent("Covers 14% of $200/mo");
+
+    // Switch to Gemini Pro + 10/mo ($1.50/mo) -> drops back to brushed-gold partial coverage
+    fireEvent.click(screen.getByTestId("spend-savings-benchmark-gemini-pro"));
+    fireEvent.click(screen.getByTestId("spend-pace-preset-10"));
+    expect(proCard).toHaveTextContent("Covers 8% of $20/mo");
+    expect(proCard).toHaveAttribute("data-covered", "false");
+    expect(proBar.className).toContain("bg-[var(--al-gold)]");
+    expect(ultraCard).toHaveTextContent("Covers 1% of $200/mo");
+  });
+
+  it("switches both Pro and Ultra bars to emerald when high local token volume exceeds $200/mo", async () => {
+    // 2 local runs with 400k/100k + 600k/100k -> GPT-4o avg $2.25/run -> 30/mo = $270.00/mo
+    const cards: SignalCard[] = [
+      makeSignalCard({
+        id: 911,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+      }),
+      makeSignalCard({
+        id: 912,
+        ticker: "0700.HK",
+        llm_model: "ollama/llama3.2:8b",
+        llm_prompt_tokens: 600_000,
+        llm_completion_tokens: 100_000,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    renderSpendBoard();
+    await screen.findByTestId("spend-subscription-payback-strip");
+
+    const proCard = screen.getByTestId("spend-payback-pro-20");
+    const ultraCard = screen.getByTestId("spend-payback-ultra-200");
+    const proBar = screen.getByTestId("spend-payback-bar-pro-20");
+    const ultraBar = screen.getByTestId("spend-payback-bar-ultra-200");
+
+    expect(proCard).toHaveTextContent("Covers $20/mo in 2.2 days (13.5×/mo)");
+    expect(proBar.className).toContain("bg-emerald-600");
+    expect(proBar.style.width).toBe("100%");
+
+    expect(ultraCard).toHaveTextContent("Covers $200/mo in 22.2 days (1.4×/mo)");
+    expect(ultraBar.className).toContain("bg-emerald-600");
+    expect(ultraBar.style.width).toBe("100%");
+  });
+
+  it("renders spend-privacy-toggle-btn in header actions with brushed-gold active pill, tick sound, aria-pressed, and masks dollar figures across the board while preserving tokens, shares, and payback metrics", async () => {
+    const nowIso = new Date().toISOString();
+    const cards: SignalCard[] = [
+      makeSignalCard({
+        id: 921,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+        created_at: nowIso,
+      }),
+      makeSignalCard({
+        id: 922,
+        ticker: "0700.HK",
+        llm_model: "ollama/llama3.2:8b",
+        llm_prompt_tokens: 600_000,
+        llm_completion_tokens: 100_000,
+        created_at: nowIso,
+      }),
+      makeSignalCard({
+        id: 923,
+        ticker: "AAPL",
+        llm_model: "gpt-4o",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+        created_at: nowIso,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    renderSpendBoard();
+    await screen.findByTestId("spend-ollama-savings-card");
+
+    const privacyBtn = screen.getByTestId("spend-privacy-toggle-btn");
+    expect(privacyBtn).toHaveClass("print:hidden");
+    expect(privacyBtn.className).not.toContain("al-chip-btn");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+
+    // Before masking: dollar amounts are visible
+    expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("$2.00");
+    expect(screen.getByTestId("spend-kpi-today-cost")).toHaveTextContent("$2.00");
+    expect(screen.getByTestId("spend-kpi-total-tokens")).toHaveTextContent("1.70M");
+    expect(screen.getByTestId("spend-kpi-avg-cost")).toHaveTextContent("$0.67");
+    expect(screen.getByTestId("spend-print-total-cost")).toHaveTextContent("$2.00");
+    expect(screen.getByTestId("spend-savings-usd")).toHaveTextContent("$4.50");
+    expect(screen.getByTestId("spend-savings-usd")).toHaveTextContent("~HK$35.10");
+    expect(screen.getByTestId("spend-savings-monthly")).toHaveTextContent("$270.00");
+    expect(screen.getByTestId("spend-savings-annual")).toHaveTextContent("~$3,240.00/yr");
+    expect(screen.getByTestId("spend-run-cost-923")).toHaveTextContent("$2.00");
+
+    // Toggle Hide $ ON
+    soundSpy.mockClear();
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Header print masthead & dollar KPIs masked; Tokens KPI remains unmasked
+    expect(screen.getByTestId("spend-print-total-cost")).toHaveTextContent("••••");
+    expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("••••");
+    expect(screen.getByTestId("spend-kpi-today-cost")).toHaveTextContent("••••");
+    expect(screen.getByTestId("spend-kpi-avg-cost")).toHaveTextContent("••••");
+    expect(screen.getByTestId("spend-kpi-total-tokens")).toHaveTextContent("1.70M");
+
+    // Savings card masks USD/HKD/annual while keeping $0.00 paid locally, Local Tokens, and payback days
+    const savingsUsd = screen.getByTestId("spend-savings-usd");
+    const savingsTokens = screen.getByTestId("spend-savings-tokens");
+    const savingsMonthly = screen.getByTestId("spend-savings-monthly");
+    const savingsAnnual = screen.getByTestId("spend-savings-annual");
+    const paybackStrip = screen.getByTestId("spend-subscription-payback-strip");
+
+    expect(savingsUsd).toHaveTextContent("••••");
+    expect(savingsUsd).toHaveTextContent("$0.00 paid locally");
+    expect(savingsUsd.textContent).not.toContain("$4.50");
+    expect(savingsUsd.textContent).not.toContain("HK$35.10");
+
+    expect(savingsTokens).toHaveTextContent("1.20M");
+    expect(savingsTokens).toHaveTextContent("2 local runs");
+
+    expect(savingsMonthly).toHaveTextContent("••••");
+    expect(savingsMonthly.textContent).not.toContain("$270.00");
+    expect(savingsMonthly.textContent).not.toContain("HK$2,106.00");
+    expect(savingsAnnual).toHaveTextContent("••••/yr");
+    expect(savingsAnnual.textContent).not.toContain("$3,240.00");
+
+    // Payback strip keeps payback days, multiples, and progress bars while hiding raw $20/$200
+    expect(paybackStrip).toHaveTextContent("Pro AI Plan");
+    expect(paybackStrip).toHaveTextContent("Ultra AI Plan");
+    expect(paybackStrip).toHaveTextContent("Covered in 2.2 days (13.5×/mo)");
+    expect(paybackStrip).toHaveTextContent("Covered in 22.2 days (1.4×/mo)");
+    expect(paybackStrip.textContent).not.toContain("$");
+
+    // Full Board Unit Economics masks paid avg & full board while preserving Local Zero-Cost Routing %
+    const unitEconomics = screen.getByTestId("spend-unit-economics");
+    expect(unitEconomics).toHaveTextContent("••••");
+    expect(unitEconomics.textContent).not.toContain("$0.67");
+    expect(unitEconomics).toHaveTextContent("70.6%");
+
+    // Recent Runs cost column masked while preserving token counts and Local badges
+    expect(screen.getByTestId("spend-run-cost-923")).toHaveTextContent("••••");
+    expect(screen.getByTestId("spend-run-cost-921")).toHaveTextContent("••••");
+    expect(screen.getAllByText("Local").length).toBeGreaterThanOrEqual(2);
+
+    // Toggle back OFF -> restores all dollar figures cleanly
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("$2.00");
+    expect(screen.getByTestId("spend-savings-usd")).toHaveTextContent("$4.50");
+    expect(paybackStrip).toHaveTextContent("Pro AI Plan · $20/mo");
+    expect(paybackStrip).toHaveTextContent("Covers $20/mo in 2.2 days (13.5×/mo)");
+  });
+
+  it("keeps $0.00 local unit economics unmasked on 100% local boards even when Hide $ privacy mode is active", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({
+        id: 931,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    renderSpendBoard();
+    await screen.findByTestId("spend-unit-economics");
+
+    fireEvent.click(screen.getByTestId("spend-privacy-toggle-btn"));
+
+    const unitEconomics = screen.getByTestId("spend-unit-economics");
+    expect(unitEconomics).toHaveTextContent("$0.00 local");
+    expect(unitEconomics).toHaveTextContent("~$0.00");
+    expect(unitEconomics).toHaveTextContent("100%");
+
+    // Payback strip shows percentage without leaking $20/$200
+    const paybackStrip = screen.getByTestId("spend-subscription-payback-strip");
+    expect(paybackStrip).toHaveTextContent("Covers 30% of plan");
+    expect(paybackStrip).toHaveTextContent("Covers 3% of plan");
+    expect(paybackStrip.textContent).not.toContain("$");
+  });
+
+  it("masks personal spend and savings dollars in Copy Spend Brief, Copy ROI, and Copy Savings Proof when Hide $ is active", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({
+        id: 941,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+      }),
+      makeSignalCard({
+        id: 942,
+        ticker: "AAPL",
+        llm_model: "gpt-4o",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      renderSpendBoard();
+      await screen.findByTestId("spend-ollama-savings-card");
+
+      // Activate Hide $ privacy mode
+      fireEvent.click(screen.getByTestId("spend-privacy-toggle-btn"));
+
+      // 1. Copy Spend Brief
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("spend-copy-brief-btn"));
+      });
+      const briefMd = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("| Total Estimated Spend | •••• (avg •••• / run) |");
+      expect(briefMd).toContain("| gpt-4o | 1 | 500,000 (50.0%) | •••• |");
+      expect(briefMd).not.toContain("$2.00");
+      expect(briefMd).not.toContain("$1.00");
+
+      // 2. Copy ROI
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("spend-copy-savings-btn"));
+      });
+      const roiMd = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(roiMd).toContain("GPT-4o ($2.50/1M in · $10.00/1M out)");
+      expect(roiMd).toContain("| Actual Cloud Cost Avoided | •••• (~••••, $0.00 paid locally) |");
+      expect(roiMd).toContain("| 30-Day Projected Savings | ••••/mo (~••••/mo) |");
+      expect(roiMd).toContain("| 12-Month Annualized Savings | ••••/yr (~••••/yr) |");
+      expect(roiMd).not.toContain("$240.00");
+      expect(roiMd).not.toContain("$2,880.00");
+
+      // 3. Copy Savings Proof
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("spend-savings-copy-btn"));
+      });
+      const proofMd = String(writeText.mock.calls[2]?.[0] ?? "");
+      expect(proofMd).toContain("| Estimated Saved vs GPT-4o | •••• (~•••• at 7.80 USD/HKD) |");
+      expect(proofMd).toContain("500,000 total");
+      expect(proofMd).not.toContain("$2.00");
+      expect(proofMd).not.toContain("$240.00");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, mobile-safe wrapping, and accessible progressbars on payback strip and privacy toggle", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({ id: 951, ticker: "NVDA", llm_model: "qwen3.5:9b" }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const { container } = renderSpendBoard();
+    const paybackStrip = await screen.findByTestId("spend-subscription-payback-strip");
+    const privacyBtn = screen.getByTestId("spend-privacy-toggle-btn");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    expect(paybackStrip.className).toContain("min-w-0");
+    expect(paybackStrip.className).toContain("max-w-full");
+    expect(privacyBtn.className).toContain("max-w-full");
+    expect(privacyBtn.className).not.toContain("al-chip-btn");
+
+    const bars = within(paybackStrip).getAllByRole("progressbar");
+    expect(bars).toHaveLength(2);
+    for (const bar of bars) {
+      expect(bar).toHaveAttribute("aria-valuemin", "0");
+      expect(bar).toHaveAttribute("aria-valuemax", "100");
+    }
+  });
+
+  it("masks model breakdown cost columns, avg efficiency pill, and stacked-bar inspected tooltips under Hide $ while keeping token share % intact", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({
+        id: 961,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+      }),
+      makeSignalCard({
+        id: 962,
+        ticker: "AAPL",
+        llm_model: "gpt-4o",
+        llm_prompt_tokens: 400_000,
+        llm_completion_tokens: 100_000,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    renderSpendBoard();
+    await screen.findByTestId("spend-ollama-savings-card");
+
+    // Toggle Hide $ ON
+    fireEvent.click(screen.getByTestId("spend-privacy-toggle-btn"));
+
+    // Avg pill masks dollar cost
+    expect(screen.getByText("Avg •••• / run")).toBeInTheDocument();
+
+    // Hovering a stacked-bar segment masks cost while preserving token count & share %
+    const gptSegment = screen.getByRole("button", { name: /gpt-4o: 50\.0% token share/i });
+    expect(gptSegment.getAttribute("title")).toContain("••••");
+    expect(gptSegment.getAttribute("title")).not.toContain("$2.00");
+    fireEvent.mouseEnter(gptSegment);
+    expect(screen.getByText(/500,000 tok \(50\.0%\)/)).toBeInTheDocument();
+
+    // All breakdown cost cells show masked state with zero raw "$2.00"
+    const maskedBreakdownCells = document.querySelectorAll('[data-masked="true"]');
+    expect(maskedBreakdownCells.length).toBeGreaterThanOrEqual(4);
+    expect(document.body.textContent).not.toContain("$2.00");
   });
 });
