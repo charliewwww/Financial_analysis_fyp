@@ -30,6 +30,7 @@ import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildPassiveIncomeBriefMarkdown,
+  buildPortfolioIncomeNoteSummary,
   CASH_YIELD_PRESETS,
   computeIdleCashRunway,
   computeIncomeMilestoneProgress,
@@ -54,6 +55,12 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  sanitizeTickerNoteText,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -117,6 +124,7 @@ beforeEach(() => {
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
+  clearTickerNotes();
   resetPersonalRiskProfile();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
@@ -237,6 +245,7 @@ afterEach(() => {
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
+  clearTickerNotes();
   resetPersonalRiskProfile();
 });
 
@@ -1308,19 +1317,19 @@ describe("Cycle 102B: Per-Holding Dividend & Tax Jurisdiction Ledger + Copy Inco
     expect(tbillBtn.className).toContain("bg-[#fef9eb]");
     expect(tbillBtn.className).toContain("dark:bg-[#241d0c]");
     expect(tbillBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(tbillBtn.className).not.toContain("al-chip-btn");
     expect(mmfBtn).toHaveAttribute("data-active", "false");
     expect(mmfBtn.className).not.toContain("bg-[#fef9eb]");
     expect(bankBtn.className).not.toContain("al-chip-btn");
 
-    // Expand ledger and confirm zero .al-glass & zero .al-chip-btn anywhere inside PortfolioIncomeCard
+    // Expand ledger and confirm zero .al-glass & zero .al-chip-btn[data-active] clash inside PortfolioIncomeCard
     fireEvent.click(screen.getByTestId("income-holding-breakdown-toggle"));
     const list = screen.getByTestId("income-holding-breakdown-list");
     expect(list.className).toContain("min-w-0");
     expect(list.className).toContain("max-w-full");
     expect(container.querySelector(".al-glass")).toBeNull();
-    expect(container.querySelector(".al-chip-btn")).toBeNull();
+    expect(container.querySelector(".al-chip-btn[data-active]")).toBeNull();
     expect(card.innerHTML).not.toContain("al-glass");
-    expect(card.innerHTML).not.toContain("al-chip-btn");
     expect(card.innerHTML).not.toContain("backdrop-blur");
   });
 
@@ -2004,10 +2013,11 @@ describe("Cycle 119C: Monthly Passive-Income Milestone Tracker & Hide $ Privacy 
     expect(privacyBtn.querySelectorAll("svg")).toHaveLength(1);
 
     expect(container.querySelector(".al-glass")).toBeNull();
-    expect(container.querySelector(".al-chip-btn")).toBeNull();
+    expect(strip.querySelector(".al-chip-btn")).toBeNull();
+    expect(privacyBtn.className).not.toContain("al-chip-btn");
+    expect(container.querySelector(".al-chip-btn[data-active]")).toBeNull();
     expect(card.innerHTML).not.toContain("al-glass");
     expect(card.innerHTML).not.toContain("backdrop-blur");
-    expect(card.innerHTML).not.toContain("al-chip-btn");
     expect(card.textContent).not.toContain("✓");
   });
 
@@ -2047,5 +2057,517 @@ describe("Cycle 119C: Monthly Passive-Income Milestone Tracker & Hide $ Privacy 
     expect(screen.getByTestId("income-milestone-tier-rent")).toHaveTextContent(
       "••••/mo · Rent Cushion",
     );
+  });
+});
+
+// ── 7. Cycle 137A: buildPortfolioIncomeNoteSummary & 1-Click Save Note ───────
+
+describe("Cycle 137A: buildPortfolioIncomeNoteSummary & 1-Click Save Income Note", () => {
+  const mixedHkUsHoldings = [
+    { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" as const },
+    { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" as const },
+    { ticker: "JPM", valueDisplay: 100_000, currency: "USD" as const },
+  ];
+
+  it("buildPortfolioIncomeNoteSummary formats HK Local 0%, H-Share 10%, and US W-8BEN 30% summaries with prefix, yield, jurisdiction, annual dividend, cash APY, and setup runway", () => {
+    const hkdRunway = computeIdleCashRunway({
+      idleCashUsd: 12_000,
+      idleCashHkd: 120_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      annualYieldPct: 3.8,
+      totalPortfolioEquityDisplay: 513_600,
+      defaultRiskPct: 1.0,
+    });
+    const hkdSummary = computePortfolioDividendReality(
+      mixedHkUsHoldings,
+      hkdRunway.annualYieldDisplay,
+      true,
+    );
+    const hkdBreakdown = computePerHoldingDividendBreakdown(
+      mixedHkUsHoldings,
+      true,
+    );
+
+    // 1. HK Local (0%) -> 0005.HK
+    const hkLocalNote = buildPortfolioIncomeNoteSummary({
+      topDividendItem: hkdBreakdown[0],
+      runway: hkdRunway,
+      dividendSummary: hkdSummary,
+      applyHkResidentTax: true,
+    });
+    expect(hkLocalNote).toContain("[Passive Income]");
+    expect(hkLocalNote).toContain("0005.HK");
+    expect(hkLocalNote).toContain("est. 5.8%");
+    expect(hkLocalNote).toContain("0% HK Local");
+    expect(hkLocalNote).toContain("HK$5,800/yr");
+    expect(hkLocalNote).toContain("Cash 3.8% APY");
+    expect(hkLocalNote).toContain("3 setups runway");
+    expect(hkLocalNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hkLocalNote).not.toMatch(/[\r\n]/);
+
+    // 2. H-Share (10%) -> 0941.HK
+    const hshareNote = buildPortfolioIncomeNoteSummary({
+      topDividendItem: hkdBreakdown[1],
+      runway: hkdRunway,
+      dividendSummary: hkdSummary,
+      applyHkResidentTax: true,
+    });
+    expect(hshareNote).toContain("[Passive Income]");
+    expect(hshareNote).toContain("0941.HK");
+    expect(hshareNote).toContain("est. 6.4%");
+    expect(hshareNote).toContain("10% H-Share");
+    expect(hshareNote).toContain("HK$5,760/yr");
+    expect(hshareNote).toContain("Cash 3.8% APY · 3 setups runway");
+
+    // 3. US W-8BEN (30%) -> JPM in USD mode with singular 1 setup runway
+    const usdRunway = computeIdleCashRunway({
+      idleCashUsd: 15_000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      fxRate: 7.8,
+      annualYieldPct: 4.5,
+      totalPortfolioEquityDisplay: 100_000,
+      defaultRiskPct: 1.0,
+    });
+    const usdHoldings = [
+      { ticker: "JPM", valueDisplay: 85_000, currency: "USD" as const },
+    ];
+    const usdSummary = computePortfolioDividendReality(
+      usdHoldings,
+      usdRunway.annualYieldDisplay,
+      true,
+    );
+    const usdBreakdown = computePerHoldingDividendBreakdown(usdHoldings, true);
+
+    const usNote = buildPortfolioIncomeNoteSummary({
+      topDividendItem: usdBreakdown[0],
+      runway: usdRunway,
+      dividendSummary: usdSummary,
+      applyHkResidentTax: true,
+    });
+    expect(usNote).toContain("[Passive Income]");
+    expect(usNote).toContain("JPM");
+    expect(usNote).toContain("est. 2.2%");
+    expect(usNote).toContain("30% US W-8BEN");
+    expect(usNote).toContain("US$1,309/yr");
+    expect(usNote).toContain("Cash 4.5% APY · 1 setup runway");
+    expect(usNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+  });
+
+  it("buildPortfolioIncomeNoteSummary reflects Tax off mode with gross pre-tax dividends", () => {
+    const runway = computeIdleCashRunway({
+      idleCashUsd: 20_000,
+      idleCashHkd: 0,
+      displayCurrency: "USD",
+      fxRate: 7.8,
+      annualYieldPct: 4.5,
+      totalPortfolioEquityDisplay: 120_000,
+      defaultRiskPct: 1.0,
+    });
+    const holdings = [
+      { ticker: "JPM", valueDisplay: 100_000, currency: "USD" as const },
+    ];
+    const summary = computePortfolioDividendReality(
+      holdings,
+      runway.annualYieldDisplay,
+      false,
+    );
+    const breakdown = computePerHoldingDividendBreakdown(holdings, false);
+
+    const taxOffNote = buildPortfolioIncomeNoteSummary({
+      topDividendItem: breakdown[0],
+      runway,
+      dividendSummary: summary,
+      applyHkResidentTax: false,
+    });
+
+    expect(taxOffNote).toContain("[Passive Income]");
+    expect(taxOffNote).toContain("JPM");
+    expect(taxOffNote).toContain("est. 2.2%");
+    expect(taxOffNote).toContain("Tax off");
+    expect(taxOffNote).not.toContain("30% US W-8BEN");
+    expect(taxOffNote).toContain("US$2,200/yr");
+    expect(taxOffNote).toContain("Cash 4.5% APY · 1 setup runway");
+  });
+
+  it("buildPortfolioIncomeNoteSummary strips ALL raw $/HK$/US$ figures when hideMoney is true and strictly caps at 200 chars with clean … truncation", () => {
+    const runway = computeIdleCashRunway({
+      idleCashUsd: 12_000,
+      idleCashHkd: 120_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      annualYieldPct: 3.8,
+      totalPortfolioEquityDisplay: 513_600,
+      defaultRiskPct: 1.0,
+    });
+    const summary = computePortfolioDividendReality(
+      mixedHkUsHoldings,
+      runway.annualYieldDisplay,
+      true,
+    );
+    const breakdown = computePerHoldingDividendBreakdown(
+      mixedHkUsHoldings,
+      true,
+    );
+
+    const maskedNote = buildPortfolioIncomeNoteSummary({
+      topDividendItem: breakdown[0],
+      runway,
+      dividendSummary: summary,
+      applyHkResidentTax: true,
+      hideMoney: true,
+    });
+
+    expect(maskedNote).toContain("[Passive Income]");
+    expect(maskedNote).toContain("0005.HK");
+    expect(maskedNote).toContain("est. 5.8%");
+    expect(maskedNote).toContain("0% HK Local");
+    expect(maskedNote).toContain("[Hidden]");
+    expect(maskedNote).toContain("Cash 3.8% APY · 3 setups runway");
+    expect(maskedNote).not.toContain("$");
+    expect(maskedNote).not.toContain("HK$");
+    expect(maskedNote).not.toContain("US$");
+    for (const secretFigure of [
+      "5,800",
+      "5,760",
+      "1,768",
+      "21,217",
+      "213,600",
+      "8,117",
+    ]) {
+      expect(maskedNote).not.toContain(secretFigure);
+    }
+
+    // Strict 200-char cap with clean `…` truncation via sanitizeTickerNoteText
+    const longTickerItem = {
+      ...breakdown[0],
+      ticker: `${"LONGDIVIDENDTICKER".repeat(12)}\nEXTRA`,
+    };
+    const truncated = buildPortfolioIncomeNoteSummary({
+      topDividendItem: longTickerItem,
+      runway,
+      dividendSummary: summary,
+      applyHkResidentTax: true,
+    });
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated).toBe(sanitizeTickerNoteText(truncated));
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).not.toMatch(/[\r\n]/);
+  });
+
+  it("hides income-save-note-btn when 0 holdings are present and renders it right beside income-copy-brief-btn once holdings exist", () => {
+    const { rerender } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={10_000}
+        idleCashHkd={80_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={158_000}
+      />,
+    );
+
+    expect(screen.getByTestId("income-copy-brief-btn")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("income-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    // Explicit empty array also hides Save Note
+    rerender(
+      <PortfolioIncomeCard
+        idleCashUsd={10_000}
+        idleCashHkd={80_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={158_000}
+        holdings={[]}
+      />,
+    );
+    expect(
+      screen.queryByTestId("income-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    // Passing holdings mounts income-save-note-btn directly beside income-copy-brief-btn
+    rerender(
+      <PortfolioIncomeCard
+        idleCashUsd={10_000}
+        idleCashHkd={80_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={358_000}
+        holdings={mixedHkUsHoldings}
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("income-copy-brief-btn");
+    const saveBtn = screen.getByTestId("income-save-note-btn");
+    expect(saveBtn).toBeInTheDocument();
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save Note");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(copyBtn.nextElementSibling).toBe(saveBtn);
+  });
+
+  it("saves top HKEX .HK dividend payer note via 1-click income-save-note-btn, plays complete sound, flips to single-SVG emerald Saved (no literal ✓), and reverts after 2000ms", () => {
+    vi.useFakeTimers();
+    try {
+      const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+      render(
+        <PortfolioIncomeCard
+          idleCashUsd={12_000}
+          idleCashHkd={120_000}
+          displayCurrency="HKD"
+          fxRate={7.8}
+          totalPortfolioEquityDisplay={513_600}
+          holdings={mixedHkUsHoldings}
+        />,
+      );
+
+      const saveBtn = screen.getByTestId("income-save-note-btn");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      fireEvent.click(saveBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.textContent).toBe("Saved");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.textContent).not.toContain("✔");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+      const entry = getTickerNote("0005.HK");
+      expect(entry).not.toBeNull();
+      expect(entry!.note).toContain("[Passive Income]");
+      expect(entry!.note).toContain("0005.HK");
+      expect(entry!.note).toContain("est. 5.8%");
+      expect(entry!.note).toContain("0% HK Local");
+      expect(entry!.note).toContain("HK$5,800/yr");
+      expect(entry!.note).toContain("Cash 3.8% APY");
+      expect(entry!.note).toContain("3 setups runway");
+      expect(entry!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+      // Still Saved right before 2000ms
+      act(() => {
+        vi.advanceTimersByTime(INCOME_BRIEF_COPY_FEEDBACK_MS - 100);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.textContent).toBe("Saved");
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn.textContent).toBe("Save Note");
+      expect(saveBtn.style.backgroundColor).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves under top US dividend holding ticker in USD mode and switches target ticker when Tax OFF reorders top HKEX payer", () => {
+    const { rerender } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={25_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={125_000}
+        holdings={[
+          { ticker: "MSFT", valueDisplay: 30_000, currency: "USD" },
+          { ticker: "JPM", valueDisplay: 70_000, currency: "USD" },
+          { ticker: "TSLA", valueDisplay: 10_000, currency: "USD" },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("income-save-note-btn"));
+    const usEntry = getTickerNote("JPM");
+    expect(usEntry).not.toBeNull();
+    expect(usEntry!.note).toContain("[Passive Income] JPM");
+    expect(usEntry!.note).toContain("est. 2.2%");
+    expect(usEntry!.note).toContain("30% US W-8BEN");
+    expect(usEntry!.note).toContain("US$1,078/yr");
+    expect(getTickerNote("MSFT")).toBeNull();
+
+    // Switch to mixed HKEX portfolio where Tax OFF lifts 0941.HK (6,400 gross) above 0005.HK (5,800 gross)
+    rerender(
+      <PortfolioIncomeCard
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={513_600}
+        holdings={mixedHkUsHoldings}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("income-tax-mode-toggle"));
+    fireEvent.click(screen.getByTestId("income-save-note-btn"));
+    const hshareEntry = getTickerNote("0941.HK");
+    expect(hshareEntry).not.toBeNull();
+    expect(hshareEntry!.note).toContain("[Passive Income] 0941.HK");
+    expect(hshareEntry!.note).toContain("est. 6.4%");
+    expect(hshareEntry!.note).toContain("Tax off");
+    expect(hshareEntry!.note).toContain("HK$6,400/yr");
+  });
+
+  it("respects Hide $ privacy toggle when saving note (zero $/HK$/US$ leaks) and auto-resets Saved state on privacy toggle", () => {
+    render(
+      <PortfolioIncomeCard
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={513_600}
+        holdings={mixedHkUsHoldings}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("income-privacy-toggle-btn");
+    const saveBtn = screen.getByTestId("income-save-note-btn");
+
+    // Enable Hide $ mask before saving
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    const maskedEntry = getTickerNote("0005.HK");
+    expect(maskedEntry).not.toBeNull();
+    expect(maskedEntry!.note).toContain("[Passive Income] 0005.HK");
+    expect(maskedEntry!.note).toContain("est. 5.8%");
+    expect(maskedEntry!.note).toContain("0% HK Local");
+    expect(maskedEntry!.note).toContain("[Hidden]");
+    expect(maskedEntry!.note).toContain("Cash 3.8% APY · 3 setups runway");
+    expect(maskedEntry!.note).not.toContain("$");
+    expect(maskedEntry!.note).not.toContain("HK$");
+    expect(maskedEntry!.note).not.toContain("US$");
+    expect(maskedEntry!.note).not.toContain("5,800");
+    expect(maskedEntry!.note).not.toContain("1,768");
+
+    // Disabling Hide $ immediately auto-resets Saved confirmation via scoped key
+    fireEvent.click(privacyBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+
+    // Re-saving unmasked writes full HK$ figures
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    const openEntry = getTickerNote("0005.HK");
+    expect(openEntry!.note).toContain("HK$5,800/yr");
+    expect(openEntry!.note).not.toContain("[Hidden]");
+  });
+
+  it("auto-resets Saved confirmation on tax toggle or APY change and cleans up pending 2000ms timer on unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      const consoleErrorSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+
+      const { unmount } = render(
+        <PortfolioIncomeCard
+          idleCashUsd={12_000}
+          idleCashHkd={120_000}
+          displayCurrency="HKD"
+          fxRate={7.8}
+          totalPortfolioEquityDisplay={513_600}
+          holdings={mixedHkUsHoldings}
+        />,
+      );
+
+      const saveBtn = screen.getByTestId("income-save-note-btn");
+
+      // 1. Save -> toggle HK Resident Tax -> immediate reset
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      fireEvent.click(screen.getByTestId("income-tax-mode-toggle"));
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn.textContent).toBe("Save Note");
+
+      // 2. Save -> switch APY preset -> immediate reset
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      fireEvent.click(screen.getByTestId("portfolio-cash-yield-preset-tbill"));
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn.textContent).toBe("Save Note");
+
+      // 3. Save -> drag APY slider -> immediate reset
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      fireEvent.change(screen.getByTestId("portfolio-cash-yield-slider"), {
+        target: { value: "5.2" },
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // 4. Save -> unmount while timer pending -> clearTimeout cleans up timer cleanly
+      clearTimeoutSpy.mockClear();
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(INCOME_BRIEF_COPY_FEEDBACK_MS + 1000);
+      });
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces solid non-glass .al-chip-btn styling, zero .al-glass, zero backdrop-blur, print:hidden, mobile wrap safety, and zero duplicate checkmarks on income-save-note-btn", () => {
+    const { container } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        totalPortfolioEquityDisplay={513_600}
+        holdings={mixedHkUsHoldings}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-income-card");
+    const saveBtn = screen.getByTestId("income-save-note-btn");
+
+    expect(saveBtn.className).toContain("al-chip-btn");
+    expect(saveBtn.className).toContain("al-print-hide");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("max-w-full");
+    expect(saveBtn.className).toContain("shrink-0");
+    expect(saveBtn.className).toContain("whitespace-nowrap");
+    expect(saveBtn.className).not.toContain("al-glass");
+    expect(saveBtn.className).not.toContain("backdrop-blur");
+
+    // Header action bar maintains mobile wrap safety
+    const actionBar = saveBtn.parentElement!;
+    expect(actionBar.className).toContain("min-w-0");
+    expect(actionBar.className).toContain("max-w-full");
+    expect(actionBar.className).toContain("flex-wrap");
+
+    // Idle & Saved states keep zero .al-glass, zero backdrop-blur, single SVG, zero literal ✓/✔
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.textContent).not.toContain("✔");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
   });
 });

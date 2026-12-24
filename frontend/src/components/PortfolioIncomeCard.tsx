@@ -10,6 +10,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  NotebookPen,
   Scale,
 } from "lucide-react";
 
@@ -22,6 +23,11 @@ import {
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  sanitizeTickerNoteText,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_CASH_YIELD_PCT = 3.8;
@@ -195,6 +201,14 @@ export interface PassiveIncomeBriefMarkdownInput {
   perHoldingBreakdown: readonly PerHoldingDividendBreakdownItem[];
   applyTaxReality: boolean;
   displayCurrency: PortfolioCurrency;
+  hideMoney?: boolean;
+}
+
+export interface BuildPortfolioIncomeNoteSummaryInput {
+  topDividendItem: PerHoldingDividendBreakdownItem;
+  runway: IdleCashRunwayResult;
+  dividendSummary: PortfolioDividendSummary;
+  applyHkResidentTax: boolean;
   hideMoney?: boolean;
 }
 
@@ -718,6 +732,115 @@ export function buildPassiveIncomeBriefMarkdown({
 }
 
 /**
+ * Generates a concise, privacy-safe single-line passive income summary for
+ * `topDividendItem.ticker` strictly capped at `TICKER_NOTE_MAX_LENGTH` (200 chars)
+ * with clean `…` truncation via `sanitizeTickerNoteText`.
+ * When `hideMoney` is true, strips all raw `$` / `HK$` / `US$` dollar amounts.
+ */
+export function buildPortfolioIncomeNoteSummary({
+  topDividendItem,
+  runway,
+  dividendSummary,
+  applyHkResidentTax,
+  hideMoney = false,
+}: BuildPortfolioIncomeNoteSummaryInput): string {
+  const ticker =
+    typeof topDividendItem.ticker === "string"
+      ? topDividendItem.ticker
+          .replace(/[\r\n]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toUpperCase()
+      : "";
+  if (!ticker) return "";
+
+  const prefix: "HK$" | "US$" =
+    runway.displayPrefix === "HK$" || runway.displayPrefix === "US$"
+      ? runway.displayPrefix
+      : runway.displayCurrency === "HKD"
+        ? "HK$"
+        : "US$";
+
+  const estYieldText = fmtYieldPct(topDividendItem.estYieldPct);
+  const taxJurisdictionText = applyHkResidentTax
+    ? (JURISDICTION_PILL_LABEL_BY_KEY[topDividendItem.jurisdiction] ??
+      topDividendItem.jurisdictionLabel ??
+      "0% HK Local")
+    : "Tax off";
+
+  const annualDividendValue = applyHkResidentTax
+    ? topDividendItem.netAnnualDisplay
+    : topDividendItem.grossAnnualDisplay > 0 ||
+        topDividendItem.netAnnualDisplay <= 0
+      ? topDividendItem.grossAnnualDisplay
+      : topDividendItem.netAnnualDisplay;
+
+  const annualDividendSegment = hideMoney
+    ? `Div ${BRIEF_HIDDEN_MONEY}`
+    : `Div ${fmtCompactCurrency(annualDividendValue, prefix)}/yr`;
+
+  const hasCombinedMonthly =
+    typeof dividendSummary.combinedNetMonthlyIncomeDisplay === "number" &&
+    Number.isFinite(dividendSummary.combinedNetMonthlyIncomeDisplay) &&
+    dividendSummary.combinedNetMonthlyIncomeDisplay > 0;
+  const effectiveWhtPct =
+    typeof dividendSummary.effectiveTaxRatePct === "number" &&
+    Number.isFinite(dividendSummary.effectiveTaxRatePct) &&
+    dividendSummary.effectiveTaxRatePct > 0
+      ? round1(dividendSummary.effectiveTaxRatePct)
+      : 0;
+
+  const portfolioIncomeSegment = hideMoney
+    ? applyHkResidentTax && effectiveWhtPct > 0
+      ? `Eff. WHT ${effectiveWhtPct.toFixed(1)}%`
+      : null
+    : hasCombinedMonthly
+      ? `Total ${fmtCompactCurrency(dividendSummary.combinedNetMonthlyIncomeDisplay, prefix)}/mo`
+      : null;
+
+  const safeApyPct =
+    typeof runway.annualYieldPct === "number" &&
+    Number.isFinite(runway.annualYieldPct) &&
+    runway.annualYieldPct > 0
+      ? round1(runway.annualYieldPct)
+      : 0;
+  const safeSetups =
+    typeof runway.runwaySetups === "number" &&
+    Number.isFinite(runway.runwaySetups)
+      ? Math.max(0, Math.round(runway.runwaySetups))
+      : 0;
+  const setupsLabel = safeSetups === 1 ? "1 setup" : `${safeSetups} setups`;
+
+  const segments: string[] = [
+    `[Passive Income] ${ticker} est. ${estYieldText} (${taxJurisdictionText})`,
+    annualDividendSegment,
+  ];
+  if (portfolioIncomeSegment) {
+    segments.push(portfolioIncomeSegment);
+  }
+  segments.push(`Cash ${safeApyPct.toFixed(1)}% APY`, `${setupsLabel} runway`);
+
+  let raw = segments
+    .join(" · ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (hideMoney) {
+    raw = raw
+      .replace(/(?:HK\$|US\$|\$)\s?[\d,]+(?:\.\d+)?/g, BRIEF_HIDDEN_MONEY)
+      .replace(/\$/g, "");
+  }
+
+  if (raw.length <= TICKER_NOTE_MAX_LENGTH) {
+    return sanitizeTickerNoteText(raw);
+  }
+  return sanitizeTickerNoteText(
+    `${raw.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`,
+  );
+}
+
+/**
  * Pure idle-cash yield & disciplined dry-powder runway calculator.
  *
  * - Converts USD + HKD idle cash cleanly into `displayCurrency` (`idleCashDisplay`).
@@ -920,11 +1043,15 @@ export function PortfolioIncomeCard({
   const [applyHkResidentTax, setApplyHkResidentTax] = useState<boolean>(true);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
   const [copiedBrief, setCopiedBrief] = useState<boolean>(false);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
+    null,
+  );
   const [selectedMilestoneTier, setSelectedMilestoneTier] =
     useState<IncomeMilestoneTierId>("coffee");
   const [hideMoney, setHideMoney] = useState<boolean>(false);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -934,6 +1061,10 @@ export function PortfolioIncomeCard({
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -1044,6 +1175,13 @@ export function PortfolioIncomeCard({
     Boolean(holdings && holdings.length > 0) &&
     dividendSummary.grossAnnualDividendsDisplay > 0;
 
+  const topDividendItem = perHoldingBreakdown[0] ?? null;
+  const noteScopeKey = topDividendItem
+    ? `${topDividendItem.ticker}:${applyHkResidentTax ? "tax" : "gross"}:${runway.annualYieldPct}:${displayCurrency}:${hideMoney ? "masked" : "open"}`
+    : null;
+  const isNoteSaved =
+    noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
+
   const milestoneTiers = INCOME_MILESTONE_TIERS[displayCurrency];
   const activeMilestoneTier =
     milestoneTiers.find((tier) => tier.id === selectedMilestoneTier) ??
@@ -1123,6 +1261,36 @@ export function PortfolioIncomeCard({
         setCopiedBrief(false);
       }
       copyTimerRef.current = null;
+    }, INCOME_BRIEF_COPY_FEEDBACK_MS);
+  }
+
+  function handleSaveIncomeNote() {
+    if (!topDividendItem || !noteScopeKey) return;
+    const summary = buildPortfolioIncomeNoteSummary({
+      topDividendItem,
+      runway,
+      dividendSummary,
+      applyHkResidentTax,
+      hideMoney,
+    });
+    if (!summary) return;
+
+    const saved = saveTickerNote(topDividendItem.ticker, summary);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    const capturedScopeKey = noteScopeKey;
+    setSavedNoteScopeKey(capturedScopeKey);
+    if (saveNoteTimerRef.current !== null) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((prev) =>
+          prev === capturedScopeKey ? null : prev,
+        );
+      }
+      saveNoteTimerRef.current = null;
     }, INCOME_BRIEF_COPY_FEEDBACK_MS);
   }
 
@@ -1314,6 +1482,52 @@ export function PortfolioIncomeCard({
               </>
             )}
           </button>
+
+          {topDividendItem && (
+            <button
+              type="button"
+              data-testid="income-save-note-btn"
+              data-saved={isNoteSaved ? "true" : "false"}
+              onClick={handleSaveIncomeNote}
+              title={
+                isNoteSaved
+                  ? `Saved ${topDividendItem.ticker} passive income summary to private ticker note`
+                  : `Save ${topDividendItem.ticker} passive income summary to private ticker note`
+              }
+              aria-label={
+                isNoteSaved
+                  ? `Saved ${topDividendItem.ticker} passive income summary to private ticker note`
+                  : `Save ${topDividendItem.ticker} passive income summary to private ticker note`
+              }
+              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                isNoteSaved
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {isNoteSaved ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save Note</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 

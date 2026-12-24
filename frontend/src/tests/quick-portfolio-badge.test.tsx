@@ -7,6 +7,7 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,6 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  computeQuickAddWeightPreview,
   getQuickSharePresets,
   QuickPortfolioBadge,
 } from "@/components/QuickPortfolioBadge";
@@ -25,8 +27,14 @@ import { MarketProvider } from "@/lib/market-context";
 import {
   clearPortfolioState,
   getPortfolioState,
+  setPortfolioIdleCash,
   upsertPortfolioHolding,
+  type PortfolioState,
 } from "@/lib/portfolio-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -217,6 +225,7 @@ async function setupTickerBoardMocks(
 beforeEach(async () => {
   window.localStorage.clear();
   clearPortfolioState();
+  resetPersonalRiskProfile();
   const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
     await import("@/components/TickerBoard");
   clearTickerHeroCatalystCache();
@@ -229,6 +238,7 @@ afterEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
   clearPortfolioState();
+  resetPersonalRiskProfile();
 });
 
 // ── 1. Unit Tests: QuickPortfolioBadge ────────────────────────────────────────
@@ -867,5 +877,365 @@ describe("QuickPortfolioBadge HKEX board-lot defaults & 1-tap share presets", ()
     expect(presetGroup.className).toContain("max-w-full");
     expect(lotHint.className).toContain("min-w-0");
     expect(lotHint.className).toContain("max-w-full");
+  });
+});
+
+// ── 4. Cycle 137 Track 137B: HKEX Rule 501 Tick-Snap & Post-Add Weight Cap ───
+
+describe("QuickPortfolioBadge HKEX Rule 501 tick-snap & post-add weight cap preview", () => {
+  it("computeQuickAddWeightPreview returns 100% post-add weight and exceedsCap=true for an empty portfolio", () => {
+    const emptyPortfolio: PortfolioState = {
+      holdings: [],
+      idleCashUsd: 0,
+      idleCashHkd: 0,
+    };
+
+    const result = computeQuickAddWeightPreview({
+      portfolio: emptyPortfolio,
+      newTicker: "NVDA",
+      newBasisLocal: 1500,
+      maxSingleNameCapPct: 30,
+    });
+
+    expect(result).toEqual({
+      postAddWeightPct: 100,
+      maxSingleNameCapPct: 30,
+      exceedsCap: true,
+      existingBookValueDisplay: 0,
+    });
+  });
+
+  it("computeQuickAddWeightPreview converts multi-currency HKEX+US holdings and idle cash accurately across FX rates", () => {
+    const mixedPortfolio: PortfolioState = {
+      holdings: [
+        {
+          id: "h-msft",
+          ticker: "MSFT",
+          shares: 20,
+          avgCost: 400,
+          currency: "USD",
+          addedAt: "2026-06-01T00:00:00Z",
+        },
+        {
+          id: "h-0700",
+          ticker: "0700.HK",
+          shares: 100,
+          avgCost: 389,
+          currency: "HKD",
+          addedAt: "2026-06-01T00:00:00Z",
+        },
+      ],
+      idleCashUsd: 2000,
+      idleCashHkd: 38900,
+    };
+
+    // At default 7.78 USD/HKD:
+    // MSFT = $8,000, 0700.HK = HK$38,900 ($5,000), idleUsd = $2,000, idleHkd = HK$38,900 ($5,000)
+    // Total existing book = $20,000 USD (HK$155,600 HKD)
+    const usAdd = computeQuickAddWeightPreview({
+      portfolio: mixedPortfolio,
+      newTicker: "NVDA",
+      newBasisLocal: 5000,
+      maxSingleNameCapPct: 30,
+    });
+    expect(usAdd).toEqual({
+      postAddWeightPct: 20,
+      maxSingleNameCapPct: 30,
+      exceedsCap: false,
+      existingBookValueDisplay: 20000,
+    });
+
+    const hkAdd = computeQuickAddWeightPreview({
+      portfolio: mixedPortfolio,
+      newTicker: "9988.HK",
+      newBasisLocal: 38900,
+      maxSingleNameCapPct: 15,
+    });
+    expect(hkAdd).toEqual({
+      postAddWeightPct: 20,
+      maxSingleNameCapPct: 15,
+      exceedsCap: true,
+      existingBookValueDisplay: 155600,
+    });
+
+    // Custom FX rate override (7.80): $8,000 + $2,000 = $10,000 USD -> HK$78,000 + HK$77,800 = HK$155,800
+    const customFxAdd = computeQuickAddWeightPreview({
+      portfolio: mixedPortfolio,
+      newTicker: "9988.HK",
+      newBasisLocal: 38950,
+      maxSingleNameCapPct: 25,
+      fxRate: 7.8,
+    });
+    expect(customFxAdd).toEqual({
+      postAddWeightPct: 20,
+      maxSingleNameCapPct: 25,
+      exceedsCap: false,
+      existingBookValueDisplay: 155800,
+    });
+  });
+
+  it("computeQuickAddWeightPreview distinguishes exact cap boundary vs breach and returns null on invalid inputs", () => {
+    const basePortfolio: PortfolioState = {
+      holdings: [],
+      idleCashUsd: 10000,
+      idleCashHkd: 0,
+    };
+
+    const atExactCap = computeQuickAddWeightPreview({
+      portfolio: basePortfolio,
+      newTicker: "AAPL",
+      newBasisLocal: 2500,
+      maxSingleNameCapPct: 20,
+    });
+    expect(atExactCap).toMatchObject({
+      postAddWeightPct: 20,
+      exceedsCap: false,
+    });
+
+    const overCap = computeQuickAddWeightPreview({
+      portfolio: basePortfolio,
+      newTicker: "AAPL",
+      newBasisLocal: 2600,
+      maxSingleNameCapPct: 20,
+    });
+    expect(overCap).toMatchObject({
+      postAddWeightPct: 20.6,
+      exceedsCap: true,
+    });
+
+    expect(
+      computeQuickAddWeightPreview({
+        portfolio: basePortfolio,
+        newTicker: "AAPL",
+        newBasisLocal: 0,
+        maxSingleNameCapPct: 20,
+      }),
+    ).toBeNull();
+    expect(
+      computeQuickAddWeightPreview({
+        portfolio: basePortfolio,
+        newTicker: "AAPL",
+        newBasisLocal: -250,
+        maxSingleNameCapPct: 20,
+      }),
+    ).toBeNull();
+    expect(
+      computeQuickAddWeightPreview({
+        portfolio: basePortfolio,
+        newTicker: "AAPL",
+        newBasisLocal: Number.NaN,
+        maxSingleNameCapPct: 20,
+      }),
+    ).toBeNull();
+    expect(
+      computeQuickAddWeightPreview({
+        portfolio: basePortfolio,
+        newTicker: "AAPL",
+        newBasisLocal: Number.POSITIVE_INFINITY,
+        maxSingleNameCapPct: 20,
+      }),
+    ).toBeNull();
+    expect(
+      computeQuickAddWeightPreview({
+        portfolio: basePortfolio,
+        newTicker: "   ",
+        newBasisLocal: 1000,
+        maxSingleNameCapPct: 20,
+      }),
+    ).toBeNull();
+  });
+
+  it("hides quick-portfolio-hkex-tick-hint and quick-portfolio-snap-tick-btn completely for US tickers (NVDA)", () => {
+    render(
+      <QuickPortfolioBadge
+        ticker="NVDA"
+        spotPrice={150.13}
+        displayName="NVIDIA"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    expect(
+      screen.queryByTestId("quick-portfolio-hkex-tick-hint"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("quick-portfolio-snap-tick-btn"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("quick-portfolio-avg-cost-input"), {
+      target: { value: "150.17" },
+    });
+    expect(
+      screen.queryByTestId("quick-portfolio-hkex-tick-hint"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("quick-portfolio-snap-tick-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders calm Rule 501 valid pill when 0700.HK avg cost sits on official tick (418.00, tick HK$0.20)", () => {
+    render(
+      <QuickPortfolioBadge
+        ticker="0700.HK"
+        spotPrice={418.0}
+        displayName="Tencent"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const tickHint = screen.getByTestId("quick-portfolio-hkex-tick-hint");
+    expect(tickHint).toHaveTextContent("Rule 501 valid · tick HK$0.20");
+    expect(
+      screen.queryByTestId("quick-portfolio-snap-tick-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders clickable brushed-gold snap button for off-tick 0700.HK (418.13), snaps to 418.20 on click, plays tick sound, and updates cost basis", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="0700.HK"
+        spotPrice={418.0}
+        displayName="Tencent"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const avgCostInput = screen.getByTestId(
+      "quick-portfolio-avg-cost-input",
+    ) as HTMLInputElement;
+    fireEvent.change(avgCostInput, { target: { value: "418.13" } });
+
+    const snapBtn = screen.getByTestId("quick-portfolio-snap-tick-btn");
+    expect(snapBtn).toHaveTextContent("Snap to HK$418.20 (tick HK$0.20)");
+    expect(snapBtn.className).toContain("border-[var(--al-gold)]");
+
+    fireEvent.click(snapBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(avgCostInput.value).toBe("418.20");
+    expect(screen.getByTestId("quick-portfolio-cost-basis")).toHaveTextContent(
+      "HK$41,820.00",
+    );
+    expect(
+      screen.queryByTestId("quick-portfolio-snap-tick-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("quick-portfolio-hkex-tick-hint"),
+    ).toHaveTextContent("Rule 501 valid · tick HK$0.20");
+  });
+
+  it("handles HKEX Rule 501 sub-band boundary for 9988.HK (85.03 -> snaps to 85.05 at tick HK$0.05)", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="9988.HK"
+        spotPrice={85.03}
+        displayName="Alibaba"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const avgCostInput = screen.getByTestId(
+      "quick-portfolio-avg-cost-input",
+    ) as HTMLInputElement;
+    expect(avgCostInput.value).toBe("85.03");
+
+    const snapBtn = screen.getByTestId("quick-portfolio-snap-tick-btn");
+    expect(snapBtn).toHaveTextContent("Snap to HK$85.05 (tick HK$0.05)");
+
+    fireEvent.click(snapBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(avgCostInput.value).toBe("85.05");
+    expect(
+      screen.getByTestId("quick-portfolio-hkex-tick-hint"),
+    ).toHaveTextContent("Rule 501 valid · tick HK$0.05");
+  });
+
+  it("renders quick-portfolio-weight-preview calm within-cap readout and flips live to amber data-over-cap warning across share presets and saved maxSingleNameCapPct", () => {
+    upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 25,
+      avgCost: 400,
+      currency: "USD",
+    });
+    setPortfolioIdleCash({ idleCashUsd: 10000 });
+
+    render(
+      <QuickPortfolioBadge
+        ticker="NVDA"
+        spotPrice={150}
+        displayName="NVIDIA"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    // Existing book = $20,000; default 10 sh @ $150 = $1,500 -> 1500 / 21500 = 7.0% (within 30% cap)
+    const preview = screen.getByTestId("quick-portfolio-weight-preview");
+    expect(preview).toHaveAttribute("data-over-cap", "false");
+    expect(preview).toHaveTextContent("Est. weight 7.0% (within 30% cap)");
+
+    // Tap 50 sh preset -> $7,500 -> 7500 / 27500 = 27.3% (still within 30% cap)
+    fireEvent.click(screen.getByTestId("quick-share-preset-50"));
+    expect(preview).toHaveAttribute("data-over-cap", "false");
+    expect(preview).toHaveTextContent("Est. weight 27.3% (within 30% cap)");
+
+    // Lower user's personal risk profile single-name cap to 20% -> flips live to amber warning
+    act(() => {
+      savePersonalRiskProfile({ maxSingleNameCapPct: 20 });
+    });
+
+    expect(preview).toHaveAttribute("data-over-cap", "true");
+    expect(preview).toHaveTextContent(
+      "Est. weight 27.3% (> 20% cap — consider trimming size)",
+    );
+    expect(preview.style.backgroundColor).toBe("var(--al-amber-bg)");
+    expect(preview.style.color).toBe("var(--al-amber-fg)");
+
+    // Step size back down via 10 sh preset -> 7.0% <= 20% cap -> returns to calm within-cap state
+    fireEvent.click(screen.getByTestId("quick-share-preset-10"));
+    expect(preview).toHaveAttribute("data-over-cap", "false");
+    expect(preview).toHaveTextContent("Est. weight 7.0% (within 20% cap)");
+  });
+
+  it("enforces zero al-glass, zero backdrop-blur, zero duplicate checkmarks, and mobile-safe min-w-0 max-w-full across tick-snap control and over-cap weight preview", () => {
+    render(
+      <QuickPortfolioBadge
+        ticker="0700.HK"
+        spotPrice={418.13}
+        displayName="Tencent"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const popover = screen.getByTestId("quick-portfolio-popover");
+    const tickHint = screen.getByTestId("quick-portfolio-hkex-tick-hint");
+    const snapBtn = screen.getByTestId("quick-portfolio-snap-tick-btn");
+    const weightPreview = screen.getByTestId("quick-portfolio-weight-preview");
+
+    expect(weightPreview).toHaveAttribute("data-over-cap", "true");
+    expect(weightPreview).toHaveTextContent(
+      "Est. weight 100.0% (> 30% cap — consider trimming size)",
+    );
+
+    expect(popover.className).not.toContain("al-glass");
+    expect(popover.innerHTML).not.toContain("al-glass");
+    expect(popover.className).not.toContain("backdrop-blur");
+    expect(popover.innerHTML).not.toContain("backdrop-blur");
+    expect(popover.textContent).not.toContain("✓");
+
+    for (const el of [tickHint, snapBtn, weightPreview]) {
+      expect(el.className).toContain("min-w-0");
+      expect(el.className).toContain("max-w-full");
+    }
   });
 });

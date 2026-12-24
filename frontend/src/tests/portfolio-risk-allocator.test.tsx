@@ -33,9 +33,11 @@ import {
   allocatorBasketCsvFilename,
   buildAllocatorBasketCsv,
   buildPortfolioOrderTicketText,
+  buildRiskAllocatorNoteSummary,
   clearPortfolioAllocatorCache,
   computeBasketFeeSummary,
   computePortfolioAllocation,
+  type AllocatedPositionRow,
   type AllocatorWatchlistRow,
 } from "@/components/PortfolioRiskAllocator";
 import * as api from "@/lib/api";
@@ -53,6 +55,11 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  clearTickerNotes,
+  getTickerNote,
+} from "@/lib/ticker-notes-store";
 import {
   TRADE_JOURNAL_STORAGE_KEY,
   clearTradeJournal,
@@ -187,6 +194,7 @@ beforeEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearPortfolioState();
+  clearTickerNotes();
   clearPortfolioAllocatorCache();
   vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
     as_of: "2026-12-20T09:00:00Z",
@@ -200,6 +208,7 @@ afterEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearPortfolioState();
+  clearTickerNotes();
   clearPortfolioAllocatorCache();
   vi.clearAllMocks();
 });
@@ -2389,5 +2398,512 @@ describe("PortfolioRiskAllocator 1-Click Hide $ Privacy Mask (Track 126B)", () =
     const nvdaMobileRow = screen.getByTestId("allocator-mobile-row-NVDA");
     expect(nvdaMobileRow.querySelectorAll(".truncate")).toHaveLength(0);
     expect(container.querySelector(".al-glass")).toBeNull();
+  });
+});
+
+function makeAllocatedPositionRow(
+  overrides: Partial<AllocatedPositionRow> = {},
+): AllocatedPositionRow {
+  return {
+    ticker: "NVDA",
+    name: "NVIDIA",
+    signal: "BULLISH",
+    side: "LONG",
+    conviction: 4,
+    confidencePct: 84,
+    spot: 196.4,
+    stop: 186.34,
+    target: 222.91,
+    plannedRr: 2.63,
+    stopBasis: "Support",
+    stopDistancePct: 5.12,
+    riskPerShare: 10.06,
+    boardLotSize: null,
+    lots: null,
+    shares: 25,
+    notional: 4910,
+    weightPct: 19.64,
+    maxRisk: 251.5,
+    riskPctOfAccount: 1.01,
+    oneLotCost: null,
+    oneLotRisk: null,
+    isCapitalCapped: false,
+    earningsHaircutApplied: false,
+    status: "sized",
+    ...overrides,
+  };
+}
+
+function makeHkRowWithTarget(): AllocatorWatchlistRow {
+  const card = makeCard({
+    id: 611,
+    ticker: "0700.HK",
+    signal: "BULLISH",
+    price_snapshot: [{ ticker: "0700.HK", price: 520, currency: "HKD" }],
+    technical_snapshot: [
+      { ticker: "0700.HK", support: 495, resistance: 595, sma50: 490 },
+    ],
+  });
+  return {
+    ticker: "0700.HK",
+    name: "Tencent 騰訊",
+    signal: "BULLISH",
+    conviction: 4,
+    confidencePct: 82,
+    leadCardId: card.id,
+    cards: [card],
+  };
+}
+
+describe("PortfolioRiskAllocator 1-Click Save Top Pick Note (Track 137C)", () => {
+  it("builds concise single-line US LONG and SHORT notes with Entry/Stop/Target, R:R, notional, and max loss", () => {
+    const usLongNote = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow(),
+      market: "us",
+      riskPct: 1,
+    });
+    expect(usLongNote).toBe(
+      "[Risk Allocator] LONG NVDA 25 sh · Entry $196.40 · Stop $186.34 · Tgt $222.91 (2.6:1 R:R) · Risk 1% (-$251.50) · Size $4,910",
+    );
+    expect(usLongNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(usLongNote).not.toMatch(/[\r\n]/);
+
+    const usShortNote = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow({
+        ticker: "LLY",
+        name: "Eli Lilly",
+        signal: "BEARISH",
+        side: "SHORT",
+        spot: 780,
+        stop: 830,
+        target: 680,
+        plannedRr: null,
+        riskPerShare: 50,
+        shares: 16,
+        notional: 12480,
+        maxRisk: 800,
+        riskPctOfAccount: 1.6,
+      }),
+      market: "us",
+      riskPct: 1.67,
+    });
+    expect(usShortNote).toBe(
+      "[Risk Allocator] SHORT LLY 16 sh · Entry $780.00 · Stop $830.00 · Tgt $680.00 (2.0:1 R:R) · Risk 1.67% (-$800) · Size $12,480",
+    );
+  });
+
+  it("formats HKEX board lots (singular & plural) and HK$ currency levels in buildRiskAllocatorNoteSummary", () => {
+    const tencentNote = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow({
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        spot: 520,
+        stop: 495,
+        target: 595,
+        plannedRr: 3,
+        riskPerShare: 25,
+        boardLotSize: 100,
+        lots: 1,
+        shares: 100,
+        notional: 52000,
+        maxRisk: 2500,
+        riskPctOfAccount: 1,
+      }),
+      market: "hk",
+      riskPct: 1,
+    });
+    expect(tencentNote).toBe(
+      "[Risk Allocator] LONG 0700.HK 100 sh (1 lot) · Entry HK$520.00 · Stop HK$495.00 · Tgt HK$595.00 (3.0:1 R:R) · Risk 1% (-HK$2,500) · Size HK$52,000",
+    );
+
+    const babaNote = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow({
+        ticker: "9988.HK",
+        name: "Alibaba 阿里巴巴",
+        spot: 100,
+        stop: 92,
+        target: null,
+        plannedRr: null,
+        riskPerShare: 8,
+        boardLotSize: 100,
+        lots: 3,
+        shares: 300,
+        notional: 30000,
+        maxRisk: 2400,
+        riskPctOfAccount: 0.96,
+      }),
+      market: "hk",
+      riskPct: 1,
+    });
+    expect(babaNote).toBe(
+      "[Risk Allocator] LONG 9988.HK 300 sh (3 lots) · Entry HK$100.00 · Stop HK$92.00 · Risk 1% (-HK$2,400) · Size HK$30,000",
+    );
+  });
+
+  it("strips raw notional & max-loss dollar totals when hideMoney is true while keeping unit prices & risk %, and enforces <= 200 char … cap", () => {
+    const maskedUs = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow(),
+      market: "us",
+      riskPct: 1,
+      hideMoney: true,
+    });
+    expect(maskedUs).toBe(
+      "[Risk Allocator] LONG NVDA 25 sh · Entry $196.40 · Stop $186.34 · Tgt $222.91 (2.6:1 R:R) · Risk 1% · Size [Hidden]",
+    );
+    expect(maskedUs).not.toContain("$4,910");
+    expect(maskedUs).not.toContain("$251.50");
+
+    const maskedHk = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow({
+        ticker: "0700.HK",
+        spot: 520,
+        stop: 495,
+        target: 595,
+        plannedRr: 3,
+        boardLotSize: 100,
+        lots: 1,
+        shares: 100,
+        notional: 52000,
+        maxRisk: 2500,
+      }),
+      market: "hk",
+      riskPct: 0.5,
+      hideMoney: true,
+    });
+    expect(maskedHk).toBe(
+      "[Risk Allocator] LONG 0700.HK 100 sh (1 lot) · Entry HK$520.00 · Stop HK$495.00 · Tgt HK$595.00 (3.0:1 R:R) · Risk 0.5% · Size [Hidden]",
+    );
+    expect(maskedHk).not.toContain("HK$52,000");
+    expect(maskedHk).not.toContain("HK$2,500");
+
+    // Extreme-length input caps cleanly to <= 200 chars with trailing ellipsis and zero newlines
+    const overlong = buildRiskAllocatorNoteSummary({
+      topRow: makeAllocatedPositionRow({
+        ticker: `LONG\nTICKER_${"X".repeat(210)}`,
+      }),
+      market: "us",
+      riskPct: 1,
+    });
+    expect(overlong.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(overlong.endsWith("…")).toBe(true);
+    expect(overlong).not.toMatch(/[\r\n]/);
+    expect(overlong.startsWith("[Risk Allocator] LONG ")).toBe(true);
+  });
+
+  it("hides allocator-save-note-btn cleanly when zero sized rows exist (missing levels, below 1 lot, or all unchecked)", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    // 1. Missing levels -> 0 sized rows -> hidden
+    const missingRow: AllocatorWatchlistRow = {
+      ticker: "MSFT",
+      name: "Microsoft",
+      signal: "BULLISH",
+      conviction: 3,
+      confidencePct: 70,
+      leadCardId: null,
+      cards: [],
+    };
+    const view1 = render(
+      <PortfolioRiskAllocator rows={[missingRow]} market="us" />,
+    );
+    expect(
+      screen.queryByTestId("allocator-save-note-btn"),
+    ).not.toBeInTheDocument();
+    view1.unmount();
+
+    // 2. HKEX below-1-lot setup only -> 0 sized rows -> hidden
+    const view2 = render(
+      <PortfolioRiskAllocator rows={[makeHkBelowOneLotRow()]} market="hk" />,
+    );
+    expect(
+      screen.queryByTestId("allocator-save-note-btn"),
+    ).not.toBeInTheDocument();
+    view2.unmount();
+
+    // 3. Sized US row -> unchecking hides button; re-checking restores it
+    render(<PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />);
+    await screen.findByTestId("allocator-fx-equiv");
+    expect(screen.getByTestId("allocator-save-note-btn")).toHaveTextContent(
+      "Save NVDA Note",
+    );
+
+    fireEvent.click(screen.getByTestId("allocator-toggle-NVDA"));
+    expect(
+      screen.queryByTestId("allocator-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("allocator-toggle-NVDA"));
+    expect(screen.getByTestId("allocator-save-note-btn")).toHaveTextContent(
+      "Save NVDA Note",
+    );
+  });
+
+  it("saves top US pick note under topSizedRow.ticker, plays playDeskSound('complete'), flips to single-SVG emerald Saved NVDA (zero literal ✓), and reverts after 2000ms", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockImplementation(() => false);
+
+    try {
+      render(
+        <PortfolioRiskAllocator
+          rows={[makeUsRow(), makeMsftRow()]}
+          market="us"
+        />,
+      );
+      await screen.findByTestId("allocator-fx-equiv");
+
+      const saveBtn = screen.getByTestId("allocator-save-note-btn");
+      expect(saveBtn).toHaveTextContent("Save NVDA Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.textContent).not.toContain("✓");
+
+      vi.useFakeTimers();
+      fireEvent.click(saveBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn).toHaveTextContent("Saved NVDA");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+      const savedEntry = getTickerNote("NVDA");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry!.ticker).toBe("NVDA");
+      expect(savedEntry!.note).toBe(
+        "[Risk Allocator] LONG NVDA 25 sh · Entry $200.00 · Stop $190.00 · Risk 1% (-$250) · Size $5,000",
+      );
+      expect(getTickerNote("MSFT")).toBeNull();
+
+      // Still saved just before 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn).toHaveTextContent("Saved NVDA");
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save NVDA Note");
+      expect(saveBtn.style.backgroundColor).toBe("");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("updates target ticker dynamically when Skip In-Book (N) filters out held names and saves HKEX .HK notes with board lots & HK$ levels", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+
+    const view1 = render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    // Before Skip In-Book -> top pick is NVDA
+    const saveBtn = screen.getByTestId("allocator-save-note-btn");
+    expect(saveBtn).toHaveTextContent("Save NVDA Note");
+
+    // Toggle Skip In-Book (1) ON -> NVDA excluded, top fresh sized pick becomes MSFT
+    fireEvent.click(screen.getByTestId("allocator-skip-inbook-btn"));
+    expect(saveBtn).toHaveTextContent("Save MSFT Note");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveTextContent("Saved MSFT");
+    expect(getTickerNote("NVDA")).toBeNull();
+    const msftNote = getTickerNote("MSFT");
+    expect(msftNote).not.toBeNull();
+    expect(msftNote!.note).toBe(
+      "[Risk Allocator] LONG MSFT 10 sh · Entry $450.00 · Stop $425.00 · Risk 1% (-$250) · Size $4,500",
+    );
+    view1.unmount();
+
+    // HKEX portfolio with target & R:R -> persists under 0700.HK with board lots & HK$ levels
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeHkRowWithTarget(), makeHkBabaRow()]}
+        market="hk"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    const hkSaveBtn = screen.getByTestId("allocator-save-note-btn");
+    expect(hkSaveBtn).toHaveTextContent("Save 0700.HK Note");
+    fireEvent.click(hkSaveBtn);
+    expect(hkSaveBtn).toHaveTextContent("Saved 0700.HK");
+    expect(hkSaveBtn.textContent).not.toContain("✓");
+    expect(hkSaveBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    const hkNote = getTickerNote("0700.HK");
+    expect(hkNote).not.toBeNull();
+    expect(hkNote!.note).toBe(
+      "[Risk Allocator] LONG 0700.HK 100 sh (1 lot) · Entry HK$520.00 · Stop HK$495.00 · Tgt HK$595.00 (3.0:1 R:R) · Risk 1% (-HK$2,500) · Size HK$52,000",
+    );
+  });
+
+  it("respects active Hide $ privacy toggle when saving top pick note and restores raw dollars once Show $ is toggled off", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    render(<PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />);
+    await screen.findByTestId("allocator-fx-equiv");
+
+    // Enable Hide $ privacy mode -> save note omits notional & max-loss dollar totals
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("allocator-save-note-btn"));
+
+    const maskedEntry = getTickerNote("NVDA");
+    expect(maskedEntry).not.toBeNull();
+    expect(maskedEntry!.note).toBe(
+      "[Risk Allocator] LONG NVDA 25 sh · Entry $200.00 · Stop $190.00 · Risk 1% · Size [Hidden]",
+    );
+    expect(maskedEntry!.note).not.toContain("$5,000");
+    expect(maskedEntry!.note).not.toContain("$250");
+
+    // Disable Hide $ (Show $) -> saving again restores full notional & max-loss dollar figures
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("allocator-save-note-btn"));
+
+    const openEntry = getTickerNote("NVDA");
+    expect(openEntry).not.toBeNull();
+    expect(openEntry!.note).toBe(
+      "[Risk Allocator] LONG NVDA 25 sh · Entry $200.00 · Stop $190.00 · Risk 1% (-$250) · Size $5,000",
+    );
+    expect(openEntry!.note).not.toContain("[Hidden]");
+  });
+
+  it("auto-resets Saved confirmation immediately when risk %, Hide $ privacy, or Skip In-Book filter changes", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 190,
+      currency: "USD",
+    });
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    const saveBtn = screen.getByTestId("allocator-save-note-btn");
+
+    // 1. Risk preset change auto-resets via scoped key (zero useEffect setState)
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn).toHaveTextContent("Saved NVDA");
+
+    fireEvent.click(screen.getByTestId("allocator-risk-pct-2"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save NVDA Note");
+
+    // 2. Privacy toggle auto-resets immediately
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save NVDA Note");
+
+    // 3. Skip In-Book filter auto-resets immediately and targets MSFT
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    fireEvent.click(screen.getByTestId("allocator-skip-inbook-btn"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save MSFT Note");
+  });
+
+  it("cleans up the 2000ms confirmation timeout on unmount and enforces zero .al-glass, zero backdrop-blur, print:hidden, mobile-safe layout, and adjacency to Copy Order Ticket", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    const componentPath = path.resolve(
+      __dirname,
+      "../components/PortfolioRiskAllocator.tsx",
+    );
+    const source = fs.readFileSync(componentPath, "utf8");
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+
+    let setTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
+    let clearTimeoutSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+    try {
+      const { unmount, container } = render(
+        <PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />,
+      );
+      await screen.findByTestId("allocator-fx-equiv");
+
+      const copyBtn = screen.getByTestId("allocator-copy-ticket-btn");
+      const saveBtn = screen.getByTestId("allocator-save-note-btn");
+
+      // Placed right beside Copy Order Ticket inside a mobile-safe flex-wrap container
+      expect(saveBtn.parentElement).toBe(copyBtn.parentElement);
+      expect(copyBtn.nextElementSibling).toBe(saveBtn);
+      expect(saveBtn.parentElement?.className).toContain("flex-wrap");
+      expect(saveBtn.parentElement?.className).toContain("min-w-0");
+      expect(saveBtn.parentElement?.className).toContain("max-w-full");
+
+      expect(saveBtn.className).toContain("al-chip-btn");
+      expect(saveBtn.className).toContain("al-print-hide");
+      expect(saveBtn.className).toContain("print:hidden");
+      expect(saveBtn.className).toContain("min-w-0");
+      expect(saveBtn.className).toContain("max-w-full");
+      expect(saveBtn.className).toContain("shrink-0");
+      expect(saveBtn.className).toContain("whitespace-nowrap");
+      expect(saveBtn.className).not.toContain("al-glass");
+      expect(saveBtn.className).not.toContain("backdrop-blur");
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      vi.useFakeTimers();
+      const activeSetTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      const activeClearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      setTimeoutSpy = activeSetTimeoutSpy;
+      clearTimeoutSpy = activeClearTimeoutSpy;
+
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.textContent).not.toContain("✓");
+
+      const noteTimerCallIndex = activeSetTimeoutSpy.mock.calls.findIndex(
+        (call) => call[1] === 2000,
+      );
+      expect(noteTimerCallIndex).toBeGreaterThanOrEqual(0);
+      const noteTimerId =
+        activeSetTimeoutSpy.mock.results[noteTimerCallIndex]?.value;
+      expect(noteTimerId).toBeDefined();
+
+      // Unmount before 2000ms -> exact 2000ms confirmation timeout is cleared cleanly
+      unmount();
+      expect(activeClearTimeoutSpy).toHaveBeenCalledWith(noteTimerId);
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+    } finally {
+      setTimeoutSpy?.mockRestore();
+      clearTimeoutSpy?.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

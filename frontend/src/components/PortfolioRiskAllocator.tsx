@@ -23,6 +23,7 @@ import {
   Eye,
   EyeOff,
   LoaderCircle,
+  NotebookPen,
   Receipt,
   ShieldCheck,
   X,
@@ -62,6 +63,11 @@ import {
 import { extractPriceLevels } from "@/lib/price-levels";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  sanitizeTickerNoteText,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   useTradeJournal,
@@ -2157,6 +2163,147 @@ export function buildAllocatorBasketCsv(
   return lines.join("\r\n");
 }
 
+export interface BuildRiskAllocatorNoteSummaryInput {
+  topRow: AllocatedPositionRow;
+  market: "us" | "hk";
+  riskPct: number;
+  hideMoney?: boolean;
+}
+
+/**
+ * Pure 1-line note builder for saving the top sized risk-allocator setup into
+ * the private per-ticker notebook (`ticker-notes-store`). Strictly capped at
+ * `TICKER_NOTE_MAX_LENGTH` (200 chars) with clean `…` truncation, and omits
+ * raw notional & max-loss dollar totals when `hideMoney` is active while
+ * keeping Entry/Stop/Target unit prices and risk % readable.
+ */
+export function buildRiskAllocatorNoteSummary({
+  topRow,
+  market,
+  riskPct,
+  hideMoney = false,
+}: BuildRiskAllocatorNoteSummaryInput): string {
+  const ticker =
+    typeof topRow.ticker === "string"
+      ? topRow.ticker
+          .replace(/[\r\n]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toUpperCase()
+      : "";
+  const isHk =
+    market === "hk" || ticker.endsWith(".HK") || topRow.boardLotSize != null;
+  const prefix: "$" | "HK$" = isHk ? "HK$" : "$";
+  const side: AllocatorSide = topRow.side === "SHORT" ? "SHORT" : "LONG";
+
+  const shares =
+    typeof topRow.shares === "number" &&
+    Number.isFinite(topRow.shares) &&
+    topRow.shares > 0
+      ? Math.round(topRow.shares)
+      : 0;
+  const lots =
+    typeof topRow.lots === "number" &&
+    Number.isFinite(topRow.lots) &&
+    topRow.lots > 0
+      ? Math.floor(topRow.lots)
+      : typeof topRow.boardLotSize === "number" &&
+          Number.isFinite(topRow.boardLotSize) &&
+          topRow.boardLotSize > 0 &&
+          shares > 0
+        ? Math.floor(shares / topRow.boardLotSize)
+        : null;
+  const sizeText =
+    lots != null && lots > 0
+      ? `${shares.toLocaleString("en-US")} sh (${formatLotsLabel(lots)})`
+      : `${shares.toLocaleString("en-US")} sh`;
+
+  const leadSegment = [side, ticker, sizeText].filter(Boolean).join(" ");
+  const segments: string[] = [`[Risk Allocator] ${leadSegment}`];
+
+  if (isPositiveFinite(topRow.spot)) {
+    segments.push(`Entry ${fmtPrice(topRow.spot, prefix)}`);
+  }
+  if (isPositiveFinite(topRow.stop)) {
+    segments.push(`Stop ${fmtPrice(topRow.stop, prefix)}`);
+  }
+
+  const validTarget =
+    isPositiveFinite(topRow.target) &&
+    (topRow.spot == null ||
+      (side === "SHORT"
+        ? topRow.target < topRow.spot
+        : topRow.target > topRow.spot))
+      ? round2(topRow.target)
+      : null;
+  const riskPerShare = isPositiveFinite(topRow.riskPerShare)
+    ? topRow.riskPerShare
+    : isPositiveFinite(topRow.spot) && isPositiveFinite(topRow.stop)
+      ? round2(Math.abs(topRow.spot - topRow.stop))
+      : null;
+  const resolvedRr = isPositiveFinite(topRow.plannedRr)
+    ? round2(topRow.plannedRr)
+    : validTarget != null &&
+        isPositiveFinite(topRow.spot) &&
+        isPositiveFinite(riskPerShare)
+      ? round2(Math.abs(validTarget - topRow.spot) / riskPerShare)
+      : null;
+
+  if (validTarget != null) {
+    const rrSuffix =
+      resolvedRr != null ? ` (${resolvedRr.toFixed(1)}:1 R:R)` : "";
+    segments.push(`Tgt ${fmtPrice(validTarget, prefix)}${rrSuffix}`);
+  } else if (resolvedRr != null) {
+    segments.push(`R:R ${resolvedRr.toFixed(1)}:1`);
+  }
+
+  const safeRiskPct =
+    typeof riskPct === "number" && Number.isFinite(riskPct) && riskPct > 0
+      ? round2(riskPct)
+      : isPositiveFinite(topRow.riskPctOfAccount)
+        ? round2(topRow.riskPctOfAccount)
+        : DEFAULT_RISK_PCT;
+  const riskPctText = `${Number(safeRiskPct.toFixed(2))}%`;
+
+  if (hideMoney) {
+    segments.push(`Risk ${riskPctText}`);
+    segments.push(`Size ${REPORT_HIDDEN_MONEY}`);
+  } else {
+    const notionalVal = isPositiveFinite(topRow.notional)
+      ? topRow.notional
+      : isPositiveFinite(topRow.spot) && shares > 0
+        ? round2(topRow.spot * shares)
+        : null;
+    const maxRiskVal = isPositiveFinite(topRow.maxRisk)
+      ? topRow.maxRisk
+      : isPositiveFinite(riskPerShare) && shares > 0
+        ? round2(riskPerShare * shares)
+        : null;
+
+    segments.push(
+      maxRiskVal != null
+        ? `Risk ${riskPctText} (-${fmtCash(maxRiskVal, prefix)})`
+        : `Risk ${riskPctText}`,
+    );
+    if (notionalVal != null) {
+      segments.push(`Size ${fmtCash(notionalVal, prefix)}`);
+    }
+  }
+
+  const raw = segments
+    .join(" · ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (raw.length <= TICKER_NOTE_MAX_LENGTH) {
+    return sanitizeTickerNoteText(raw);
+  }
+  return sanitizeTickerNoteText(
+    `${raw.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`,
+  );
+}
+
 function signalPillVariant(signal: AllocatorSignal): PillVariant {
   if (signal === "BULLISH") return "green";
   if (signal === "BEARISH") return "red";
@@ -2409,6 +2556,11 @@ export function PortfolioRiskAllocator({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savedCsv, setSavedCsv] = useState(false);
   const saveCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
+    null,
+  );
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const [armStopsStatus, setArmStopsStatus] = useState<string | null>(null);
   const armStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loggedPlansCount, setLoggedPlansCount] = useState<number | null>(null);
@@ -2418,9 +2570,15 @@ export function PortfolioRiskAllocator({
   const portfolioState = usePortfolioState();
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (saveCsvTimerRef.current) clearTimeout(saveCsvTimerRef.current);
+      if (saveNoteTimerRef.current) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
       if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
       if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
     };
@@ -2889,6 +3047,20 @@ export function PortfolioRiskAllocator({
     [allocation.rows, effectiveExcludedTickers],
   );
 
+  const topSizedRow = useMemo(
+    () =>
+      displayRows.find(
+        ({ row, isExcluded }) =>
+          !isExcluded && row.status === "sized" && row.shares > 0,
+      )?.row ?? null,
+    [displayRows],
+  );
+  const noteScopeKey = topSizedRow
+    ? `${topSizedRow.ticker}:${topSizedRow.shares}:${riskPerTradePct}:${hideMoney ? "masked" : "open"}`
+    : null;
+  const isNoteSaved =
+    noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
+
   const basketFeeSummary = useMemo(
     () =>
       computeBasketFeeSummary(
@@ -3007,10 +3179,15 @@ export function PortfolioRiskAllocator({
   function clearBasketActionFeedback() {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     if (saveCsvTimerRef.current) clearTimeout(saveCsvTimerRef.current);
+    if (saveNoteTimerRef.current) {
+      clearTimeout(saveNoteTimerRef.current);
+      saveNoteTimerRef.current = null;
+    }
     if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
     if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
     setCopiedTicket(false);
     setSavedCsv(false);
+    setSavedNoteScopeKey(null);
     setArmStopsStatus(null);
     setLoggedPlansCount(null);
   }
@@ -3100,6 +3277,35 @@ export function PortfolioRiskAllocator({
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {
       setCopiedTicket(false);
+    }, 2000);
+  }
+
+  function handleSaveTopPickNote() {
+    if (!topSizedRow || !noteScopeKey) return;
+    const summary = buildRiskAllocatorNoteSummary({
+      topRow: topSizedRow,
+      market,
+      riskPct: allocation.effectiveRiskPerTradePct,
+      hideMoney,
+    });
+    if (!summary) return;
+
+    const saved = saveTickerNote(topSizedRow.ticker, summary);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    const capturedScopeKey = noteScopeKey;
+    setSavedNoteScopeKey(capturedScopeKey);
+    if (saveNoteTimerRef.current !== null) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((prev) =>
+          prev === capturedScopeKey ? null : prev,
+        );
+      }
+      saveNoteTimerRef.current = null;
     }, 2000);
   }
 
@@ -4927,6 +5133,52 @@ export function PortfolioRiskAllocator({
               </>
             )}
           </button>
+
+          {topSizedRow != null ? (
+            <button
+              type="button"
+              data-testid="allocator-save-note-btn"
+              data-saved={isNoteSaved ? "true" : "false"}
+              onClick={handleSaveTopPickNote}
+              title={
+                isNoteSaved
+                  ? `Saved ${topSizedRow.ticker} risk allocation note to private ticker notes`
+                  : `Save ${topSizedRow.ticker} risk allocation note to private ticker notes`
+              }
+              aria-label={
+                isNoteSaved
+                  ? `Saved ${topSizedRow.ticker} risk allocation note`
+                  : `Save ${topSizedRow.ticker} risk allocation note`
+              }
+              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                isNoteSaved
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                    }
+                  : undefined
+              }
+            >
+              {isNoteSaved ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{`Saved ${topSizedRow.ticker}`}</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>{`Save ${topSizedRow.ticker} Note`}</span>
+                </>
+              )}
+            </button>
+          ) : null}
         </div>
       </div>
     </section>

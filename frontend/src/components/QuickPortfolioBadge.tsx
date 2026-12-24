@@ -9,13 +9,25 @@ import { ArrowUpRight, Briefcase, Check, X } from "lucide-react";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
+  formatHkexTickSize,
+  getHkexTickSize,
+  roundToHkexTick,
+} from "@/lib/hkex-ticks";
+import {
+  DEFAULT_USD_HKD_FX,
   HOLDING_THESIS_TAGS,
   inferPortfolioCurrency,
   normalizePortfolioTicker,
   upsertPortfolioHolding,
   usePortfolioState,
   type HoldingThesisTag,
+  type PortfolioCurrency,
+  type PortfolioState,
 } from "@/lib/portfolio-store";
+import {
+  DEFAULT_RISK_PROFILE,
+  usePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import { cn } from "@/lib/utils";
 
 export interface QuickPortfolioBadgeProps {
@@ -163,6 +175,151 @@ function formatUnrealizedPct(
   return { label: "0.0%", polarity: "flat" };
 }
 
+export interface QuickAddWeightPreviewInput {
+  portfolio: PortfolioState;
+  newTicker: string;
+  newBasisLocal: number;
+  maxSingleNameCapPct: number;
+  fxRate?: number;
+}
+
+export interface QuickAddWeightPreview {
+  postAddWeightPct: number;
+  maxSingleNameCapPct: number;
+  exceedsCap: boolean;
+  existingBookValueDisplay: number;
+}
+
+function round1(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function convertPortfolioAmount(
+  amount: number,
+  from: PortfolioCurrency,
+  to: PortfolioCurrency,
+  fxRate: number,
+): number {
+  if (from === to) return amount;
+  return from === "HKD" ? amount / fxRate : amount * fxRate;
+}
+
+/**
+ * Pure post-add single-name weight & concentration-cap preview helper.
+ *
+ * Values existing holdings at cost basis (`shares * avgCost`) plus idle cash
+ * (`idleCashUsd` / `idleCashHkd`) converted into the new holding's display
+ * currency via `fxRate` (falling back to `DEFAULT_USD_HKD_FX`) and returns the
+ * projected post-add weight percentage against `maxSingleNameCapPct`.
+ */
+export function computeQuickAddWeightPreview(
+  input: QuickAddWeightPreviewInput,
+): QuickAddWeightPreview | null {
+  const { portfolio, newTicker, newBasisLocal, maxSingleNameCapPct, fxRate } =
+    input;
+  if (
+    typeof newBasisLocal !== "number" ||
+    !Number.isFinite(newBasisLocal) ||
+    newBasisLocal <= 0
+  ) {
+    return null;
+  }
+
+  const normalizedTicker = normalizePortfolioTicker(newTicker);
+  if (!normalizedTicker) return null;
+
+  const resolvedFx =
+    typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
+      ? fxRate
+      : DEFAULT_USD_HKD_FX;
+
+  const resolvedCapPct =
+    typeof maxSingleNameCapPct === "number" &&
+    Number.isFinite(maxSingleNameCapPct) &&
+    maxSingleNameCapPct > 0
+      ? maxSingleNameCapPct
+      : DEFAULT_RISK_PROFILE.maxSingleNameCapPct;
+
+  const targetCurrency = inferPortfolioCurrency(normalizedTicker);
+
+  let existingBookDisplay = 0;
+  const holdings = Array.isArray(portfolio?.holdings) ? portfolio.holdings : [];
+  for (const item of holdings) {
+    if (
+      !item ||
+      typeof item.shares !== "number" ||
+      !Number.isFinite(item.shares) ||
+      item.shares <= 0 ||
+      typeof item.avgCost !== "number" ||
+      !Number.isFinite(item.avgCost) ||
+      item.avgCost <= 0
+    ) {
+      continue;
+    }
+    const itemCurrency = inferPortfolioCurrency(item.ticker, item.currency);
+    const itemBasisLocal = item.shares * item.avgCost;
+    existingBookDisplay += convertPortfolioAmount(
+      itemBasisLocal,
+      itemCurrency,
+      targetCurrency,
+      resolvedFx,
+    );
+  }
+
+  const safeIdleUsd =
+    typeof portfolio?.idleCashUsd === "number" &&
+    Number.isFinite(portfolio.idleCashUsd) &&
+    portfolio.idleCashUsd > 0
+      ? portfolio.idleCashUsd
+      : 0;
+  const safeIdleHkd =
+    typeof portfolio?.idleCashHkd === "number" &&
+    Number.isFinite(portfolio.idleCashHkd) &&
+    portfolio.idleCashHkd > 0
+      ? portfolio.idleCashHkd
+      : 0;
+
+  existingBookDisplay += convertPortfolioAmount(
+    safeIdleUsd,
+    "USD",
+    targetCurrency,
+    resolvedFx,
+  );
+  existingBookDisplay += convertPortfolioAmount(
+    safeIdleHkd,
+    "HKD",
+    targetCurrency,
+    resolvedFx,
+  );
+
+  const totalPostAddDisplay = existingBookDisplay + newBasisLocal;
+  if (!Number.isFinite(totalPostAddDisplay) || totalPostAddDisplay <= 0) {
+    return null;
+  }
+
+  const postAddWeightPct = round1((newBasisLocal / totalPostAddDisplay) * 100);
+
+  return {
+    postAddWeightPct,
+    maxSingleNameCapPct: resolvedCapPct,
+    exceedsCap: postAddWeightPct > resolvedCapPct,
+    existingBookValueDisplay: round2(existingBookDisplay),
+  };
+}
+
+function getHkexTickDecimals(tickSize: number): number {
+  const scaled = Math.round(tickSize * 1000);
+  return scaled % 10 !== 0 ? 3 : 2;
+}
+
 function parsePositiveNumber(raw: string): number | null {
   const cleaned = raw.replace(/,/g, "").trim();
   if (!cleaned) return null;
@@ -177,6 +334,7 @@ export function QuickPortfolioBadge({
 }: QuickPortfolioBadgeProps) {
   const normalizedTicker = normalizePortfolioTicker(ticker);
   const portfolio = usePortfolioState();
+  const riskProfile = usePersonalRiskProfile();
 
   const holding = useMemo(() => {
     if (!normalizedTicker) return null;
@@ -235,6 +393,36 @@ export function QuickPortfolioBadge({
     parsedSharesPreview != null && parsedAvgCostPreview != null
       ? parsedSharesPreview * parsedAvgCostPreview
       : null;
+
+  const hkexTickInfo = useMemo(() => {
+    if (!isHk || parsedAvgCostPreview == null) return null;
+    const tickSize = getHkexTickSize(parsedAvgCostPreview);
+    const snapped = roundToHkexTick(parsedAvgCostPreview);
+    const decimals = getHkexTickDecimals(tickSize);
+    const isOffTick = Math.abs(parsedAvgCostPreview - snapped) > 1e-6;
+    return {
+      tickSize,
+      tickLabel: formatHkexTickSize(tickSize),
+      snapped,
+      snappedFormatted: snapped.toFixed(decimals),
+      isOffTick,
+    };
+  }, [isHk, parsedAvgCostPreview]);
+
+  const weightPreview = useMemo(() => {
+    if (estimatedBasis == null) return null;
+    return computeQuickAddWeightPreview({
+      portfolio,
+      newTicker: normalizedTicker,
+      newBasisLocal: estimatedBasis,
+      maxSingleNameCapPct: riskProfile.maxSingleNameCapPct,
+    });
+  }, [
+    estimatedBasis,
+    portfolio,
+    normalizedTicker,
+    riskProfile.maxSingleNameCapPct,
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -532,6 +720,35 @@ export function QuickPortfolioBadge({
                 </div>
               </div>
 
+              {isHk && hkexTickInfo != null ? (
+                <div
+                  data-testid="quick-portfolio-hkex-tick-hint"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {hkexTickInfo.isOffTick ? (
+                    <button
+                      type="button"
+                      data-testid="quick-portfolio-snap-tick-btn"
+                      onClick={() => {
+                        setAvgCostOverride(hkexTickInfo.snappedFormatted);
+                        if (formError) setFormError(null);
+                        playDeskSound("tick");
+                      }}
+                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
+                    >
+                      <span className="break-words">
+                        Snap to HK${hkexTickInfo.snappedFormatted} (tick{" "}
+                        {hkexTickInfo.tickLabel})
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex min-w-0 max-w-full items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-slate-600 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-400">
+                      Rule 501 valid · tick {hkexTickInfo.tickLabel}
+                    </span>
+                  )}
+                </div>
+              ) : null}
+
               <div className="min-w-0 max-w-full space-y-1.5">
                 <div
                   role="group"
@@ -591,20 +808,49 @@ export function QuickPortfolioBadge({
               </div>
 
               {estimatedBasis != null ? (
-                <div
-                  data-testid="quick-portfolio-cost-basis"
-                  className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-[#0f172a]"
-                >
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Est. cost basis
-                  </span>
-                  <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                    {currencyPrefix}
-                    {estimatedBasis.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </span>
+                <div className="min-w-0 max-w-full space-y-1.5">
+                  <div
+                    data-testid="quick-portfolio-cost-basis"
+                    className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-[#0f172a]"
+                  >
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Est. cost basis
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                      {currencyPrefix}
+                      {estimatedBasis.toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                  </div>
+
+                  {weightPreview != null ? (
+                    <div
+                      data-testid="quick-portfolio-weight-preview"
+                      data-over-cap={weightPreview.exceedsCap ? "true" : "false"}
+                      className="min-w-0 max-w-full break-words rounded-lg border px-2.5 py-1.5 text-[11px] font-medium leading-snug tabular-nums"
+                      style={
+                        weightPreview.exceedsCap
+                          ? {
+                              backgroundColor: "var(--al-amber-bg)",
+                              color: "var(--al-amber-fg)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-amber-bold) 35%, transparent)",
+                            }
+                          : {
+                              backgroundColor: "var(--al-green-bg)",
+                              color: "var(--al-green-fg)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-green-bold) 28%, transparent)",
+                            }
+                      }
+                    >
+                      {weightPreview.exceedsCap
+                        ? `Est. weight ${weightPreview.postAddWeightPct.toFixed(1)}% (> ${weightPreview.maxSingleNameCapPct}% cap — consider trimming size)`
+                        : `Est. weight ${weightPreview.postAddWeightPct.toFixed(1)}% (within ${weightPreview.maxSingleNameCapPct}% cap)`}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
