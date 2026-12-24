@@ -1,6 +1,12 @@
 "use client";
 
-import type { CSSProperties } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { SignalCard, SupplyChainImpact } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { Pill } from "@/components/primitives";
@@ -17,18 +23,28 @@ import Link from "next/link";
 import {
   ArrowUpRight,
   BookOpen,
+  Check,
+  Copy,
   Eye,
   MessageSquareText,
   Minus,
   ShieldCheck,
+  Star,
   TrendingDown,
   TrendingUp,
   Zap,
 } from "lucide-react";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import {
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import { usePortfolioState } from "@/lib/portfolio-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 
 const SIGNAL_COLORS: Record<string, string> = {
   BULLISH:
@@ -148,6 +164,97 @@ function evidenceBarColor(pct: number): string {
   if (pct >= 75) return "var(--al-gold)";
   if (pct >= 50) return "var(--al-on-surface-muted)";
   return "color-mix(in srgb, var(--al-on-surface-muted) 65%, var(--al-outline))";
+}
+
+function canonicalSignalTicker(raw: string | null | undefined): string {
+  const norm = (raw ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!norm) return "";
+  const hkMatch = norm.match(/^0*(\d{1,5})\.HK$/);
+  if (hkMatch) {
+    const num = Number.parseInt(hkMatch[1], 10);
+    if (Number.isFinite(num) && num > 0) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return norm;
+}
+
+function computeEvidencePct(confidence: number | null | undefined): number | null {
+  if (confidence == null || !Number.isFinite(confidence)) return null;
+  return Math.round(
+    Math.max(
+      0,
+      Math.min(
+        100,
+        confidence <= 1
+          ? confidence * 100
+          : confidence <= 10
+            ? confidence * 10
+            : confidence,
+      ),
+    ),
+  );
+}
+
+/**
+ * Pure helper formatting a crisp, citation-stripped institutional Markdown digest
+ * for a single SignalCard. Performs no network I/O or side effects.
+ */
+export function buildSignalCardBriefMarkdown(
+  card: SignalCard,
+  deskLabel?: string | null,
+): string {
+  const ticker = (card.ticker ?? "").trim().toUpperCase() || "SIGNAL";
+  const signal =
+    (card.signal ?? "NEUTRAL").toString().trim().toUpperCase() || "NEUTRAL";
+  const cleanedDesk = stripInlineMarkupAndSourceTags(deskLabel);
+  const hasConviction =
+    card.conviction_stated !== false &&
+    typeof card.conviction === "number" &&
+    Number.isFinite(card.conviction);
+  const evidencePct = computeEvidencePct(card.confidence);
+
+  const lines: string[] = [`# ${ticker} · ${signal} Signal (#${card.id})`];
+
+  const metaParts: string[] = [];
+  if (cleanedDesk) {
+    metaParts.push(`Desk: ${cleanedDesk}`);
+  }
+  if (hasConviction) {
+    metaParts.push(`Conviction: ${Math.round(card.conviction as number)}/5`);
+  }
+  if (evidencePct != null) {
+    metaParts.push(`Evidence: ${evidencePct}%`);
+  }
+  if (metaParts.length > 0) {
+    lines.push(metaParts.join(" · "));
+  }
+
+  const thesis = stripInlineMarkupAndSourceTags(card.one_line);
+  if (thesis) {
+    lines.push("", thesis);
+  }
+
+  const catalyst = stripInlineMarkupAndSourceTags(card.key_catalyst);
+  const risk = stripInlineMarkupAndSourceTags(card.key_risk);
+  const bullets: string[] = [];
+  if (catalyst) {
+    bullets.push(`- Catalyst: ${catalyst}`);
+  }
+  if (risk) {
+    bullets.push(`- Risk: ${risk}`);
+  }
+  if (bullets.length > 0) {
+    lines.push("", ...bullets);
+  }
+
+  const verifiedSourceCount = (card.sources ?? []).filter(
+    (source) => source.verified !== false,
+  ).length;
+  lines.push("", `Verified sources: ${verifiedSourceCount}`);
+
+  return lines.join("\n");
 }
 
 export interface DeskSplit {
@@ -359,23 +466,76 @@ export function SignalCardItem({
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
   const cleanedDeskLabel = deskLabel?.trim() || "";
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
+  const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
+  const [copiedCardId, setCopiedCardId] = useState<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
-  const evidencePct =
-    card.confidence != null && Number.isFinite(card.confidence)
-      ? Math.round(
-          Math.max(
-            0,
-            Math.min(
-              100,
-              card.confidence <= 1
-                ? card.confidence * 100
-                : card.confidence <= 10
-                  ? card.confidence * 10
-                  : card.confidence,
-            ),
-          ),
-        )
-      : null;
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const canonicalTicker = useMemo(
+    () => canonicalSignalTicker(card.ticker),
+    [card.ticker],
+  );
+
+  const isInBook = useMemo(() => {
+    if (!canonicalTicker) return false;
+    return portfolioState.holdings.some(
+      (holding) =>
+        holding.shares > 0 &&
+        canonicalSignalTicker(holding.ticker) === canonicalTicker,
+    );
+  }, [portfolioState.holdings, canonicalTicker]);
+
+  const matchedPinnedSymbol = useMemo(() => {
+    if (!canonicalTicker) return null;
+    return (
+      pinnedTickers.find(
+        (symbol) => canonicalSignalTicker(symbol) === canonicalTicker,
+      ) ?? null
+    );
+  }, [pinnedTickers, canonicalTicker]);
+
+  const isPinned = matchedPinnedSymbol !== null;
+  const isCopied = copiedCardId === card.id;
+
+  const handleTogglePin = () => {
+    const target = matchedPinnedSymbol ?? canonicalTicker;
+    if (!target) return;
+    togglePinnedTicker(target);
+    playDeskSound("tick");
+  };
+
+  const handleCopyBrief = async () => {
+    const targetId = card.id;
+    const markdown = buildSignalCardBriefMarkdown(
+      card,
+      cleanedDeskLabel || null,
+    );
+    const copiedOk = await copyTextToClipboard(markdown);
+    if (!copiedOk || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedCardId(targetId);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedCardId((prev) => (prev === targetId ? null : prev));
+    }, 2000);
+  };
+
+  const evidencePct = computeEvidencePct(card.confidence);
 
   const sources = card.sources ?? [];
   const verifiedSourceCount = sources.filter((s) => s.verified !== false).length;
@@ -418,6 +578,19 @@ export function SignalCardItem({
               <CardTitle className="font-mono text-lg font-extrabold tracking-tight">
                 {card.ticker}
               </CardTitle>
+              {isInBook ? (
+                <span
+                  data-testid={`signal-card-in-book-${card.id}`}
+                  title="Held in personal portfolio"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-600/35 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-200"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-1.5 shrink-0 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                  />
+                  <span>In Book</span>
+                </span>
+              ) : null}
               {reviewedToday ? (
                 <span
                   data-testid="signal-card-reviewed-badge"
@@ -657,6 +830,68 @@ export function SignalCardItem({
           </span>
         ) : null}
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          <button
+            type="button"
+            data-testid={`signal-card-pin-${card.id}`}
+            aria-pressed={isPinned}
+            onClick={handleTogglePin}
+            aria-label={
+              isPinned
+                ? `Unpin ${card.ticker} from pinned ideas`
+                : `Pin ${card.ticker} to pinned ideas`
+            }
+            title={
+              isPinned
+                ? `Unpin ${card.ticker}`
+                : `Pin ${card.ticker} to pinned ideas`
+            }
+            className={`al-print-hide print:hidden inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+              isPinned
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+            }`}
+          >
+            <Star
+              className={
+                isPinned
+                  ? "size-3 shrink-0 fill-current"
+                  : "size-3 shrink-0 text-[var(--al-on-surface-muted)]"
+              }
+              aria-hidden="true"
+            />
+            <span>{isPinned ? "Pinned" : "Pin"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`signal-card-copy-${card.id}`}
+            data-copied={isCopied ? "true" : "false"}
+            onClick={() => void handleCopyBrief()}
+            aria-label={
+              isCopied
+                ? `Copied ${card.ticker} signal #${card.id} brief`
+                : `Copy ${card.ticker} signal #${card.id} brief as Markdown`
+            }
+            title={
+              isCopied
+                ? "Copied Markdown brief"
+                : `Copy ${card.ticker} signal #${card.id} Markdown brief`
+            }
+            className={`al-print-hide print:hidden inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+              isCopied
+                ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+            }`}
+          >
+            {isCopied ? (
+              <Check className="size-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <Copy
+                className="size-3 shrink-0 text-[var(--al-on-surface-muted)]"
+                aria-hidden="true"
+              />
+            )}
+            <span>{isCopied ? "Copied" : "Copy Brief"}</span>
+          </button>
           <button
             type="button"
             data-testid={`signal-card-ask-${card.id}`}

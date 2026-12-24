@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { Moon, Sun } from "lucide-react";
 
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   getServerThemeSnapshot,
   getThemeSnapshot,
@@ -23,12 +24,15 @@ export function ThemeToggle() {
   return (
     <button
       type="button"
+      data-testid="theme-toggle-btn"
       aria-label="Toggle theme"
+      aria-pressed={theme === "dark"}
       title={`Switch to ${nextTheme} mode`}
       onClick={() => {
+        playDeskSound("tick");
         toggleTheme();
       }}
-      className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/40"
+      className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-white text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/40 dark:bg-[#161e2e]"
       suppressHydrationWarning
     >
       {theme === "dark" ? (
