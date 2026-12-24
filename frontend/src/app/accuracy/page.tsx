@@ -7,6 +7,7 @@ import { ArrowRight, BarChart3, Briefcase, Check, CheckCircle2, Clock, Copy, Eye
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
 import type { AccuracyStats, ChiefVerdictAccuracy, ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
+import { sortAccuracyBySignalType } from "@/components/AccuracyStats";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
@@ -719,39 +720,213 @@ function AblationStudy({
   );
 }
 
+type SignalTypePageSortMode = "accuracy" | "total" | "alpha";
+
+const SIGNAL_TYPE_PAGE_SORT_OPTIONS: ReadonlyArray<{
+  id: SignalTypePageSortMode;
+  label: string;
+}> = [
+  { id: "accuracy", label: "Hit Rate %" },
+  { id: "total", label: "Volume" },
+  { id: "alpha", label: "A–Z" },
+];
+
+function buildSignalTypeBreakdownMarkdown(
+  rows: ReadonlyArray<[string, SignalTypeBreakdown]>,
+  sortMode: SignalTypePageSortMode,
+): string {
+  const sortLabel =
+    SIGNAL_TYPE_PAGE_SORT_OPTIONS.find((opt) => opt.id === sortMode)?.label ??
+    "Hit Rate %";
+  const lines: string[] = [
+    "# MarketPulse Hit Rate by Signal Type",
+    "",
+    `**Sorted by:** ${sortLabel}`,
+    "",
+    "| Signal Type | Hit Rate | Correct / Total | Tier |",
+    "| --- | --- | --- | --- |",
+  ];
+  for (const [type, value] of rows) {
+    const cleanType = sanitizeMdCell(type.replace(/_/g, " ").toLowerCase());
+    const pct = value.accuracy_pct;
+    const rate =
+      pct == null || !Number.isFinite(pct) ? "pending" : `${pct.toFixed(1)}%`;
+    const tier = hitRateVisual(pct).tierLabel;
+    lines.push(
+      `| ${cleanType} | ${rate} | ${value.correct}/${value.total} | ${tier} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
 function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalTypeBreakdown> }) {
-  const rows = Object.entries(byType)
-    .filter(([, value]) => value.total > 0)
-    .sort((a, b) => {
-      const accA = a[1].accuracy_pct ?? -1;
-      const accB = b[1].accuracy_pct ?? -1;
-      if (accB !== accA) return accB - accA;
-      return b[1].total - a[1].total;
-    });
+  const [sortMode, setSortMode] = useState<SignalTypePageSortMode>("accuracy");
+  const [copiedBreakdown, setCopiedBreakdown] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const copyRequestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const activeEntries = useMemo(
+    () => Object.entries(byType).filter(([, value]) => value.total > 0),
+    [byType],
+  );
+
+  const rows = useMemo(() => {
+    if (sortMode === "alpha") {
+      return activeEntries.slice().sort((a, b) => {
+        const cmp = a[0].toLowerCase().localeCompare(b[0].toLowerCase());
+        if (cmp !== 0) return cmp;
+        return a[0].localeCompare(b[0]);
+      });
+    }
+    return sortAccuracyBySignalType(activeEntries, sortMode);
+  }, [activeEntries, sortMode]);
+
   if (!rows.length) return null;
 
+  function handleSelectSortMode(nextMode: SignalTypePageSortMode) {
+    setSortMode(nextMode);
+    playDeskSound("tick");
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedBreakdown(false);
+  }
+
+  async function handleCopyBreakdown() {
+    const requestSeq = ++copyRequestSeqRef.current;
+    const markdown = buildSignalTypeBreakdownMarkdown(rows, sortMode);
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+    if (
+      !copied ||
+      !isMountedRef.current ||
+      requestSeq !== copyRequestSeqRef.current
+    ) {
+      return;
+    }
+    playDeskSound("tick");
+    setCopiedBreakdown(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedBreakdown(false);
+      }
+    }, 1800);
+  }
+
   return (
-    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <section
+      data-testid="accuracy-page-signal-type-section"
+      className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+    >
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Where the edge lives</div>
           <h2 className="mt-1 text-lg">Hit rate by signal type</h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-bullish)" }} aria-hidden />
-            ≥60% Strong
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-amber-bold)" }} aria-hidden />
-            45–59% Mid
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-bearish)" }} aria-hidden />
-            &lt;45% Weak
-          </span>
-          <Target className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-bullish)" }} aria-hidden />
+              ≥60% Strong
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-amber-bold)" }} aria-hidden />
+              45–59% Mid
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-bearish)" }} aria-hidden />
+              &lt;45% Weak
+            </span>
+            <Target className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+          </div>
+
+          <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {rows.length > 1 ? (
+              <div
+                data-testid="accuracy-page-type-sort-bar"
+                role="group"
+                aria-label="Sort signal type hit rates"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                {SIGNAL_TYPE_PAGE_SORT_OPTIONS.map((option) => {
+                  const isActive = sortMode === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={`accuracy-page-type-sort-${option.id}`}
+                      aria-pressed={isActive}
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleSelectSortMode(option.id)}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white",
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              data-testid="accuracy-page-copy-breakdown-btn"
+              data-copied={copiedBreakdown ? "true" : "false"}
+              onClick={() => void handleCopyBreakdown()}
+              aria-label={
+                copiedBreakdown
+                  ? "Copied signal type hit rate breakdown"
+                  : "Copy signal type hit rate breakdown as Markdown"
+              }
+              title="Copy sorted signal type breakdown as Markdown"
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                copiedBreakdown
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
+              )}
+            >
+              {copiedBreakdown ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Breakdown</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -765,7 +940,9 @@ function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalT
           return (
             <div
               key={type}
-              className="min-w-0 space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5"
+              data-testid={`accuracy-page-signal-type-row-${type}`}
+              data-signal-type={type}
+              className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">

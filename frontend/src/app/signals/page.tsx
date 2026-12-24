@@ -20,6 +20,7 @@ import {
   BookOpen,
   Briefcase,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -58,6 +59,7 @@ import {
 } from "@/lib/ticker-notes-store";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
+import { canonicalizeInspectTicker } from "@/components/SignalQuickInspectDrawer";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
@@ -834,6 +836,7 @@ function SignalQuickInspectDrawer({
   onStep,
 }: SignalQuickInspectDrawerProps) {
   const isClient = useIsClient();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const [copiedCardId, setCopiedCardId] = useState<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -884,7 +887,30 @@ function SignalQuickInspectDrawer({
     [card],
   );
 
+  const normalizedTicker =
+    card?.ticker?.trim().toUpperCase().replace(/\s+/g, "") ?? "";
+  const canonicalTicker = useMemo(
+    () => canonicalizeInspectTicker(normalizedTicker),
+    [normalizedTicker],
+  );
+
+  const matchingReviewedKeys = useMemo(() => {
+    if (!canonicalTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalizeInspectTicker(raw) === canonicalTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, canonicalTicker]);
+
+  const isReviewedToday = matchingReviewedKeys.length > 0;
+
   if (!card || !isClient) return null;
+
+  const displayTicker = canonicalTicker || normalizedTicker;
+  const hasTargetTicker = Boolean(displayTicker);
 
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
   const evidencePct = normalizeEvidencePct(card.confidence);
@@ -919,6 +945,19 @@ function SignalQuickInspectDrawer({
         copyTimerRef.current = null;
       }, 2000);
     }
+  }
+
+  function handleToggleReviewed() {
+    if (!card || !hasTargetTicker) return;
+    if (isReviewedToday) {
+      for (const key of matchingReviewedKeys) {
+        toggleReviewed(key);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    toggleReviewed(displayTicker);
+    playDeskSound("complete");
   }
 
   function handleAskChat() {
@@ -1215,14 +1254,17 @@ function SignalQuickInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="shrink-0 border-t border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+        <div
+          data-testid="signals-drawer-footer"
+          className="min-w-0 max-w-full shrink-0 border-t border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 sm:px-5"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleCopyBrief}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   !isCopied &&
                     "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
@@ -1248,21 +1290,78 @@ function SignalQuickInspectDrawer({
 
               <button
                 type="button"
+                data-testid="signals-drawer-reviewed-btn"
+                aria-pressed={isReviewedToday}
+                data-reviewed={isReviewedToday ? "true" : "false"}
+                onClick={handleToggleReviewed}
+                disabled={!hasTargetTicker}
+                title={
+                  isReviewedToday
+                    ? `${displayTicker} marked reviewed today (HKT) — click to unmark`
+                    : hasTargetTicker
+                      ? `Mark ${displayTicker} reviewed in today's HKT triage`
+                      : "Mark reviewed"
+                }
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50",
+                  isReviewedToday
+                    ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                {isReviewedToday ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Reviewed</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Mark Reviewed</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleAskChat}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
               >
                 <MessageSquareText className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Ask Chat</span>
               </button>
             </div>
 
-            <Link
-              href={`/signals/${card.id}`}
-              className="al-gold-gradient inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-[var(--al-gold-on)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-            >
-              <span>Open Full Memo</span>
-              <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
-            </Link>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              {hasTargetTicker ? (
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(canonicalTicker || card.ticker)}`}
+                  data-testid="signals-drawer-open-desk-link"
+                  onClick={() => {
+                    playDeskSound("tick");
+                    onClose();
+                  }}
+                  title={`Open ${displayTicker} Decision Desk`}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold no-underline",
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                    "transition-all duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)]",
+                    "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  )}
+                >
+                  Open Desk →
+                </Link>
+              ) : null}
+
+              <Link
+                href={`/signals/${card.id}`}
+                className="al-gold-gradient inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-bold text-[var(--al-gold-on)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                <span>Open Full Memo</span>
+                <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+              </Link>
+            </div>
           </div>
         </div>
       </aside>
