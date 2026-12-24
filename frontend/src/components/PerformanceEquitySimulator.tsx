@@ -12,8 +12,10 @@ import {
   EyeOff,
   ImageDown,
   Receipt,
+  Search,
   TrendingDown,
   TrendingUp,
+  X,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -97,6 +99,20 @@ export type SimulatedLedgerSortMode = "newest" | "best" | "worst";
 export interface FilterAndSortSimulatedLedgerOptions {
   outcome?: SimulatedLedgerOutcomeFilter;
   sortBy?: SimulatedLedgerSortMode;
+  query?: string;
+}
+
+export interface SimulatedLedgerMarkdownInput {
+  rows: readonly SimulatedCallLedgerRow[];
+  market: "us" | "hk";
+  subset: SimCallSubset;
+  positionSlicePct: PositionSlicePct;
+  includeFees: boolean;
+  brokerLabel: string;
+  outcome?: SimulatedLedgerOutcomeFilter;
+  sortBy?: SimulatedLedgerSortMode;
+  query?: string;
+  hideMoney?: boolean;
 }
 
 export interface PaperEquitySimResult {
@@ -201,6 +217,15 @@ const LEDGER_SORT_CAPTION_LABELS: Record<SimulatedLedgerSortMode, string> = {
   newest: "Newest first",
   best: "Best % first",
   worst: "Worst % first",
+};
+
+const LEDGER_OUTCOME_REPORT_LABELS: Record<
+  SimulatedLedgerOutcomeFilter,
+  string
+> = {
+  all: "All Outcomes",
+  wins: "Wins Only",
+  losses: "Losses Only",
 };
 
 function normalizeCallDirection(call: SimulatableCall): string {
@@ -559,9 +584,39 @@ function compareLedgerDateTickerDesc(
   return b.id - a.id;
 }
 
+function normalizeHkLedgerTicker(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return null;
+  const match = cleaned.match(/^0*([1-9]\d{0,4})(?:\.HK)?$/);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(num) || num <= 0 || num > 99999) return null;
+  const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+  return `${padded}.HK`;
+}
+
+function matchesSimulatedLedgerQuery(
+  ticker: string,
+  normalizedQuery: string,
+  hkQueryTicker: string | null,
+): boolean {
+  const normalizedTicker = ticker.trim().toUpperCase();
+  if (normalizedTicker.includes(normalizedQuery)) {
+    return true;
+  }
+  if (hkQueryTicker && normalizedTicker.endsWith(".HK")) {
+    const normalizedRowHk = normalizeHkLedgerTicker(normalizedTicker);
+    if (normalizedRowHk === hkQueryTicker) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Pure outcome filter & 3-lens sort helper over chronological (oldest-to-newest)
- * simulated call ledger rows. Never mutates the input array.
+ * Pure outcome filter, ticker search (including HKEX numeric shorthand), and
+ * 3-lens sort helper over chronological (oldest-to-newest) simulated call ledger
+ * rows. Never mutates the input array.
  */
 export function filterAndSortSimulatedLedgerRows(
   rows: readonly SimulatedCallLedgerRow[],
@@ -569,13 +624,23 @@ export function filterAndSortSimulatedLedgerRows(
 ): SimulatedCallLedgerRow[] {
   const outcome: SimulatedLedgerOutcomeFilter = options.outcome ?? "all";
   const sortBy: SimulatedLedgerSortMode = options.sortBy ?? "newest";
+  const normalizedQuery = (options.query ?? "").trim().toUpperCase();
+  const hkQueryTicker = normalizedQuery
+    ? normalizeHkLedgerTicker(normalizedQuery)
+    : null;
 
-  const filtered =
+  let filtered =
     outcome === "wins"
       ? rows.filter((row) => row.isWin === true)
       : outcome === "losses"
         ? rows.filter((row) => row.isWin === false)
         : [...rows];
+
+  if (normalizedQuery) {
+    filtered = filtered.filter((row) =>
+      matchesSimulatedLedgerQuery(row.ticker, normalizedQuery, hkQueryTicker),
+    );
+  }
 
   if (sortBy === "newest") {
     return filtered.reverse();
@@ -950,6 +1015,88 @@ export function buildPaperEquityReportMarkdown({
   return lines.join("\n");
 }
 
+function sanitizeLedgerMarkdownCell(raw: string): string {
+  return raw.replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Pure privacy-safe Markdown builder for the Simulated Call Ledger.
+ * Emits a header, scope metadata bullets, and a Markdown table over the active
+ * ledger rows. When `hideMoney` is true, Net P&L and Running Equity cells are
+ * masked to `[Hidden]` with zero raw `$` or `HK$` dollar values leaked.
+ */
+export function buildSimulatedLedgerMarkdown({
+  rows,
+  market,
+  subset,
+  positionSlicePct,
+  includeFees,
+  brokerLabel,
+  outcome = "all",
+  sortBy = "newest",
+  query = "",
+  hideMoney = false,
+}: SimulatedLedgerMarkdownInput): string {
+  const currencyPrefix: "$" | "HK$" = market === "hk" ? "HK$" : "$";
+  const marketCode = market === "hk" ? "HKEX" : "US";
+  const benchmarkSymbol = market === "hk" ? "^HSI" : "SPY";
+  const subsetLabel = SUBSET_REPORT_LABELS[subset];
+  const outcomeLabel = LEDGER_OUTCOME_REPORT_LABELS[outcome];
+  const sortLabel = LEDGER_SORT_CAPTION_LABELS[sortBy];
+  const callsUnit = rows.length === 1 ? "call" : "calls";
+
+  const sanitizedQuery = sanitizeLedgerMarkdownCell(query).replace(/`/g, "");
+  const displayQuery = hideMoney
+    ? sanitizedQuery.replace(/HK\$|\$/gi, "").trim()
+    : sanitizedQuery;
+  const queryScopeSuffix = displayQuery ? ` · Search: \`${displayQuery}\`` : "";
+
+  const feeModeDisplay = includeFees
+    ? `Included (${brokerLabel} · Net of Est. Fees)`
+    : `Excluded (Gross paper · ${brokerLabel})`;
+
+  const lines: string[] = [
+    "# MarketPulse Simulated Call Ledger",
+    "",
+    `- **Market:** ${marketCode} (\`${benchmarkSymbol}\` benchmark)`,
+    `- **Subset:** ${subsetLabel}`,
+    `- **Filter / Sort:** ${outcomeLabel} · ${sortLabel}${queryScopeSuffix} (${rows.length} ${callsUnit})`,
+    `- **Position Slice:** ${positionSlicePct}% per call`,
+    `- **Fee Mode:** ${feeModeDisplay}`,
+    "",
+    "| Date | Ticker | Signal | Return % | Net P&L | Running Equity |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+
+  if (rows.length === 0) {
+    lines.push("| — | No matching calls | — | — | — | — |");
+  } else {
+    for (const row of rows) {
+      const dateCell =
+        sanitizeLedgerMarkdownCell(formatLedgerDate(row.date)) || "—";
+      const tickerCell = sanitizeLedgerMarkdownCell(row.ticker) || "—";
+      const signalCell = sanitizeLedgerMarkdownCell(row.direction) || "—";
+      const returnCell = formatSignedPct(row.directionalReturnPct);
+      const pnlCell = hideMoney
+        ? REPORT_HIDDEN_MONEY
+        : formatSignedLedgerMoney(row.pnlContribution, currencyPrefix);
+      const equityCell = hideMoney
+        ? REPORT_HIDDEN_MONEY
+        : formatWholeMoney(row.equityAfter, currencyPrefix);
+      lines.push(
+        `| ${dateCell} | ${tickerCell} | ${signalCell} | ${returnCell} | ${pnlCell} | ${equityCell} |`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "> Illustrative fixed-slice paper simulation on audited historical calls — not live brokerage execution or financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
 /**
  * Interactive Paper-Equity Track Record Simulator.
  * Lets traders test starting capital, fixed-slice position sizing, and real
@@ -980,10 +1127,14 @@ export function PerformanceEquitySimulator({
     useState<SimulatedLedgerOutcomeFilter>("all");
   const [ledgerSortBy, setLedgerSortBy] =
     useState<SimulatedLedgerSortMode>("newest");
+  const [ledgerQuery, setLedgerQuery] = useState<string>("");
+  const [ledgerExpanded, setLedgerExpanded] = useState<boolean>(false);
+  const [ledgerCopied, setLedgerCopied] = useState<boolean>(false);
   const [shareSaved, setShareSaved] = useState<boolean>(false);
   const [reportCopied, setReportCopied] = useState<boolean>(false);
   const shareTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const ledgerCopyTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -997,6 +1148,10 @@ export function PerformanceEquitySimulator({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (ledgerCopyTimerRef.current !== null) {
+        window.clearTimeout(ledgerCopyTimerRef.current);
+        ledgerCopyTimerRef.current = null;
       }
     };
   }, []);
@@ -1047,19 +1202,28 @@ export function PerformanceEquitySimulator({
     simulation.winsCount > 0 && simulation.lossesCount > 0;
   const effectiveLedgerOutcome: SimulatedLedgerOutcomeFilter =
     hasMixedLedgerOutcomes ? ledgerOutcome : "all";
+  const hasLedgerSearch = ledgerRows.length >= 3;
+  const effectiveLedgerQuery = hasLedgerSearch ? ledgerQuery : "";
 
   const filteredSortedLedger = useMemo(
     () =>
       filterAndSortSimulatedLedgerRows(ledgerRows, {
         outcome: effectiveLedgerOutcome,
         sortBy: ledgerSortBy,
+        query: effectiveLedgerQuery,
       }),
-    [ledgerRows, effectiveLedgerOutcome, ledgerSortBy],
+    [ledgerRows, effectiveLedgerOutcome, ledgerSortBy, effectiveLedgerQuery],
   );
 
-  const recentLedgerRows = useMemo(
-    () => filteredSortedLedger.slice(0, LEDGER_PREVIEW_LIMIT),
-    [filteredSortedLedger],
+  const canExpandLedger = filteredSortedLedger.length > LEDGER_PREVIEW_LIMIT;
+  const isLedgerExpanded = canExpandLedger && ledgerExpanded;
+
+  const visibleLedgerRows = useMemo(
+    () =>
+      isLedgerExpanded
+        ? filteredSortedLedger
+        : filteredSortedLedger.slice(0, LEDGER_PREVIEW_LIMIT),
+    [filteredSortedLedger, isLedgerExpanded],
   );
 
   const riskMetrics = useMemo(
@@ -1149,6 +1313,58 @@ export function PerformanceEquitySimulator({
       playDeskSound("tick");
     }
     setLedgerSortBy(nextSort);
+  };
+
+  const handleClearLedgerSearch = () => {
+    if (ledgerQuery) {
+      playDeskSound("tick");
+    }
+    setLedgerQuery("");
+  };
+
+  const handleResetLedgerFilters = () => {
+    playDeskSound("tick");
+    setLedgerQuery("");
+    setLedgerOutcome("all");
+  };
+
+  const handleToggleLedgerExpand = () => {
+    playDeskSound("tick");
+    setLedgerExpanded((prev) => !prev);
+  };
+
+  const handleCopyLedger = async () => {
+    if (filteredSortedLedger.length === 0) return;
+    const markdown = buildSimulatedLedgerMarkdown({
+      rows: filteredSortedLedger,
+      market,
+      subset,
+      positionSlicePct,
+      includeFees,
+      brokerLabel,
+      outcome: effectiveLedgerOutcome,
+      sortBy: ledgerSortBy,
+      query: effectiveLedgerQuery,
+      hideMoney,
+    });
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(markdown);
+    } catch {
+      ok = false;
+    }
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("complete");
+    setLedgerCopied(true);
+    if (ledgerCopyTimerRef.current !== null) {
+      window.clearTimeout(ledgerCopyTimerRef.current);
+    }
+    ledgerCopyTimerRef.current = window.setTimeout(() => {
+      ledgerCopyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setLedgerCopied(false);
+      }
+    }, 2000);
   };
 
   const handleCopyReport = async () => {
@@ -2032,31 +2248,71 @@ export function PerformanceEquitySimulator({
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/65 px-3 py-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="al-eyebrow">Simulated Call Ledger</span>
-                {filteredSortedLedger.length > LEDGER_PREVIEW_LIMIT ? (
+                {canExpandLedger ? (
                   <span
                     data-testid="perf-sim-ledger-cap-note"
                     className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
                   >
-                    {ledgerSortBy === "newest"
-                      ? `Showing latest ${LEDGER_PREVIEW_LIMIT} of ${filteredSortedLedger.length}`
-                      : `Showing top ${LEDGER_PREVIEW_LIMIT} of ${filteredSortedLedger.length}`}
+                    {isLedgerExpanded
+                      ? `Showing all ${filteredSortedLedger.length} calls`
+                      : ledgerSortBy === "newest"
+                        ? `Showing latest ${LEDGER_PREVIEW_LIMIT} of ${filteredSortedLedger.length}`
+                        : `Showing top ${LEDGER_PREVIEW_LIMIT} of ${filteredSortedLedger.length}`}
                   </span>
                 ) : null}
               </div>
-              <span
-                data-testid="perf-sim-ledger-sort-caption"
-                className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]"
-              >
-                {LEDGER_SORT_CAPTION_LABELS[ledgerSortBy]} · {positionSlicePct}%
-                slice
-                {includeFees ? ` · Net of ${brokerLabel} fees` : " · Gross"}
-              </span>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span
+                  data-testid="perf-sim-ledger-sort-caption"
+                  className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]"
+                >
+                  {LEDGER_SORT_CAPTION_LABELS[ledgerSortBy]} · {positionSlicePct}%
+                  slice
+                  {includeFees ? ` · Net of ${brokerLabel} fees` : " · Gross"}
+                </span>
+                {filteredSortedLedger.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="perf-sim-ledger-copy-btn"
+                    onClick={() => {
+                      void handleCopyLedger();
+                    }}
+                    title={
+                      hideMoney
+                        ? "Copy privacy-masked simulated call ledger as Markdown"
+                        : "Copy simulated call ledger as Markdown"
+                    }
+                    className={cn(
+                      "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      ledgerCopied
+                        ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                    )}
+                  >
+                    {ledgerCopied ? (
+                      <>
+                        <Check className="size-3 shrink-0" aria-hidden="true" />
+                        <span>Copied Ledger</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>Copy Ledger</span>
+                      </>
+                    )}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             {ledgerRows.length >= 2 ? (
               <div
                 data-testid="perf-sim-ledger-controls"
-                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/70 bg-slate-50 dark:bg-[#0f172a] px-3 py-2"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col flex-wrap gap-2 border-b border-[var(--al-outline)]/70 bg-slate-50 px-3 py-2 dark:bg-[#0f172a] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
               >
                 {hasMixedLedgerOutcomes ? (
                   <div
@@ -2106,6 +2362,48 @@ export function PerformanceEquitySimulator({
                   </div>
                 ) : null}
 
+                {hasLedgerSearch ? (
+                  <div className="relative w-full min-w-0 max-w-full sm:w-44">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      data-testid="perf-sim-ledger-search-input"
+                      value={ledgerQuery}
+                      onChange={(e) => setLedgerQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && ledgerQuery) {
+                          e.preventDefault();
+                          handleClearLedgerSearch();
+                        }
+                      }}
+                      placeholder={
+                        market === "hk"
+                          ? "Filter ticker (0700.HK, 700…)"
+                          : "Filter ticker (NVDA, 700…)"
+                      }
+                      aria-label="Filter simulated calls by ticker"
+                      className={cn(
+                        "w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1 pl-7 text-[11px] font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/40",
+                        ledgerQuery ? "pr-7" : "pr-2.5",
+                      )}
+                    />
+                    {ledgerQuery ? (
+                      <button
+                        type="button"
+                        data-testid="perf-sim-ledger-search-clear"
+                        aria-label="Clear ticker search"
+                        onClick={handleClearLedgerSearch}
+                        className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 <div
                   data-testid="perf-sim-ledger-sort-group"
                   role="group"
@@ -2137,86 +2435,159 @@ export function PerformanceEquitySimulator({
               </div>
             ) : null}
 
-            <ul className="divide-y divide-[var(--al-outline)]/60">
-              {recentLedgerRows.map((row, idx) => {
-                const isUp = UP_DIRECTIONS.has(row.direction);
-                const displayDate = formatLedgerDate(row.date);
-                return (
-                  <li
-                    key={`${row.id}-${row.date}-${idx}`}
-                    data-testid="perf-sim-ledger-row"
-                    className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs"
-                  >
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="font-mono font-bold text-[var(--al-on-surface)]">
-                        {row.ticker}
+            {filteredSortedLedger.length === 0 ? (
+              <div
+                data-testid="perf-sim-ledger-empty"
+                role="status"
+                className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 px-3 py-4 text-xs text-[var(--al-on-surface-muted)]"
+              >
+                <p className="min-w-0 leading-relaxed">
+                  No simulated calls match{" "}
+                  {effectiveLedgerQuery.trim() ? (
+                    <>
+                      <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                        “{effectiveLedgerQuery.trim()}”
                       </span>
-                      <span
-                        className={cn(
-                          "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
-                          isUp
-                            ? "border-emerald-600/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/70 dark:text-emerald-300"
-                            : "border-rose-600/30 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/70 dark:text-rose-300",
-                        )}
+                      {effectiveLedgerOutcome !== "all"
+                        ? ` in ${effectiveLedgerOutcome === "wins" ? "Wins" : "Losses"}`
+                        : ""}
+                    </>
+                  ) : (
+                    "the active ledger filter"
+                  )}
+                  .
+                </p>
+                <button
+                  type="button"
+                  data-testid="perf-sim-ledger-reset-btn"
+                  onClick={handleResetLedgerFilters}
+                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                >
+                  Reset Ledger Filters
+                </button>
+              </div>
+            ) : (
+              <>
+                <ul className="divide-y divide-[var(--al-outline)]/60">
+                  {visibleLedgerRows.map((row, idx) => {
+                    const isUp = UP_DIRECTIONS.has(row.direction);
+                    const displayDate = formatLedgerDate(row.date);
+                    return (
+                      <li
+                        key={`${row.id}-${row.date}-${idx}`}
+                        data-testid="perf-sim-ledger-row"
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs"
                       >
-                        {row.direction}
-                      </span>
-                      {displayDate ? (
-                        <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
-                          {displayDate}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
-                      <span
-                        data-testid="perf-sim-ledger-return"
-                        className="font-bold"
-                        style={{ color: polarityColor(row.directionalReturnPct) }}
-                        title="5-trading-day directional return"
-                      >
-                        {formatSignedPct(row.directionalReturnPct)}
-                      </span>
-                      <span
-                        data-testid="perf-sim-ledger-pnl"
-                        className="font-semibold"
-                        style={{
-                          color: hideMoney
-                            ? "var(--al-on-surface-muted)"
-                            : polarityColor(row.pnlContribution),
-                        }}
-                        title={
-                          includeFees && row.feeAmount > 0
-                            ? hideMoney
-                              ? "Net P&L hidden"
-                              : `Net P&L after est. fee ${formatFeeMoney(row.feeAmount, currencyPrefix)}`
-                            : "Simulated P&L contribution"
-                        }
-                      >
-                        {hideMoney
-                          ? MONEY_MASK
-                          : formatSignedLedgerMoney(
-                              row.pnlContribution,
-                              currencyPrefix,
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                            {row.ticker}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
+                              isUp
+                                ? "border-emerald-600/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/70 dark:text-emerald-300"
+                                : "border-rose-600/30 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/70 dark:text-rose-300",
                             )}
-                      </span>
-                      <span
-                        data-testid="perf-sim-ledger-equity"
-                        className="text-[var(--al-on-surface-muted)]"
-                        title="Running simulated paper equity after this call"
-                      >
-                        Eq{" "}
-                        <span className="font-semibold text-[var(--al-on-surface)]">
-                          {hideMoney
-                            ? MONEY_MASK
-                            : formatWholeMoney(row.equityAfter, currencyPrefix)}
-                        </span>
-                      </span>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                          >
+                            {row.direction}
+                          </span>
+                          {displayDate ? (
+                            <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                              {displayDate}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                          <span
+                            data-testid="perf-sim-ledger-return"
+                            className="font-bold"
+                            style={{ color: polarityColor(row.directionalReturnPct) }}
+                            title="5-trading-day directional return"
+                          >
+                            {formatSignedPct(row.directionalReturnPct)}
+                          </span>
+                          <span
+                            data-testid="perf-sim-ledger-pnl"
+                            className="font-semibold"
+                            style={{
+                              color: hideMoney
+                                ? "var(--al-on-surface-muted)"
+                                : polarityColor(row.pnlContribution),
+                            }}
+                            title={
+                              includeFees && row.feeAmount > 0
+                                ? hideMoney
+                                  ? "Net P&L hidden"
+                                  : `Net P&L after est. fee ${formatFeeMoney(row.feeAmount, currencyPrefix)}`
+                                : "Simulated P&L contribution"
+                            }
+                          >
+                            {hideMoney
+                              ? MONEY_MASK
+                              : formatSignedLedgerMoney(
+                                  row.pnlContribution,
+                                  currencyPrefix,
+                                )}
+                          </span>
+                          <span
+                            data-testid="perf-sim-ledger-equity"
+                            className="text-[var(--al-on-surface-muted)]"
+                            title="Running simulated paper equity after this call"
+                          >
+                            Eq{" "}
+                            <span className="font-semibold text-[var(--al-on-surface)]">
+                              {hideMoney
+                                ? MONEY_MASK
+                                : formatWholeMoney(row.equityAfter, currencyPrefix)}
+                            </span>
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {canExpandLedger ? (
+                  <div className="al-print-hide print:hidden flex min-w-0 max-w-full items-center justify-center border-t border-[var(--al-outline)]/70 bg-slate-50 px-3 py-2 dark:bg-[#0f172a]">
+                    <button
+                      type="button"
+                      data-testid="perf-sim-ledger-expand-btn"
+                      aria-expanded={isLedgerExpanded}
+                      onClick={handleToggleLedgerExpand}
+                      className={cn(
+                        "al-print-hide print:hidden inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isLedgerExpanded
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                      )}
+                    >
+                      {isLedgerExpanded ? (
+                        <>
+                          <ChevronUp
+                            className="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Show top {LEDGER_PREVIEW_LIMIT}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown
+                            className="size-3.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Show all {filteredSortedLedger.length} calls
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
         ) : null}
       </div>

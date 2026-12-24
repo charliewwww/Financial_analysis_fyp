@@ -20,12 +20,14 @@ import {
   RotateCcw,
   Save,
   Scale,
+  Search,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
   Workflow,
+  X,
   type LucideIcon,
 } from "lucide-react";
 
@@ -70,6 +72,22 @@ export type RegimePhilosophyId =
   | "risk_first"
   | "accuracy_weighted"
   | "active";
+export type AgentDirectoryFilter = "all" | "builtin" | "custom";
+export type AgentDirectorySort = "default" | "hit_rate" | "calls";
+export type AgentDirectoryStat = {
+  hitRate: number | null;
+  scoredCalls: number;
+  liveCalls: number;
+};
+
+const AGENT_DIRECTORY_SORT_OPTIONS: ReadonlyArray<{
+  id: AgentDirectorySort;
+  label: string;
+}> = [
+  { id: "default", label: "Default" },
+  { id: "hit_rate", label: "Top Hit Rate" },
+  { id: "calls", label: "Most Calls" },
+];
 
 export interface AgentMakerStarterTemplate {
   id: "hkex_southbound" | "earnings_tone" | "options_flow";
@@ -356,6 +374,139 @@ export function filterCoveredSandboxTickers<T extends { ticker: string }>(
   return entries.filter((entry) => {
     const key = normalizeTickerKey(entry.ticker);
     return key ? canonicalOwned.has(key) : false;
+  });
+}
+
+function safePositiveCount(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+
+function resolveValidHitRateStat(
+  stat: AgentDirectoryStat | undefined,
+): { hitRate: number; scoredCalls: number } | null {
+  if (!stat) return null;
+  const scoredCalls = safePositiveCount(stat.scoredCalls);
+  if (
+    scoredCalls <= 0 ||
+    stat.hitRate == null ||
+    typeof stat.hitRate !== "number" ||
+    !Number.isFinite(stat.hitRate)
+  ) {
+    return null;
+  }
+  return { hitRate: stat.hitRate, scoredCalls };
+}
+
+/**
+ * Pure, non-mutating specialist directory filter & 3-lens sort helper.
+ * - Filters by source (`all`, `builtin`, `custom`).
+ * - Sorts by `default` (original input order), `hit_rate` (descending finite
+ *   hitRate with `scoredCalls > 0`, tie-break descending `scoredCalls`, then
+ *   original index; unscored desks stay at the end in original order), or
+ *   `calls` (descending `liveCalls`, tie-break descending `scoredCalls`, then
+ *   original index).
+ */
+export function filterAndSortAgents(
+  agents: readonly AgentSummary[],
+  options: {
+    filter?: AgentDirectoryFilter;
+    sortBy?: AgentDirectorySort;
+    statsById?: ReadonlyMap<number, AgentDirectoryStat>;
+  } = {},
+): AgentSummary[] {
+  if (!agents || agents.length === 0) return [];
+
+  const filter: AgentDirectoryFilter = options.filter ?? "all";
+  const sortBy: AgentDirectorySort = options.sortBy ?? "default";
+  const statsById = options.statsById;
+
+  const indexed: Array<{ agent: AgentSummary; originalIndex: number }> = [];
+  for (let i = 0; i < agents.length; i += 1) {
+    const agent = agents[i];
+    if (filter === "builtin" && agent.is_builtin !== true) continue;
+    if (filter === "custom" && agent.is_builtin) continue;
+    indexed.push({ agent, originalIndex: i });
+  }
+
+  if (sortBy === "default" || indexed.length <= 1) {
+    return indexed.map((entry) => entry.agent);
+  }
+
+  indexed.sort((a, b) => {
+    const statA = statsById?.get(a.agent.id);
+    const statB = statsById?.get(b.agent.id);
+
+    if (sortBy === "hit_rate") {
+      const validA = resolveValidHitRateStat(statA);
+      const validB = resolveValidHitRateStat(statB);
+      if (validA && validB) {
+        if (validB.hitRate !== validA.hitRate) {
+          return validB.hitRate - validA.hitRate;
+        }
+        if (validB.scoredCalls !== validA.scoredCalls) {
+          return validB.scoredCalls - validA.scoredCalls;
+        }
+        return a.originalIndex - b.originalIndex;
+      }
+      if (validA) return -1;
+      if (validB) return 1;
+      return a.originalIndex - b.originalIndex;
+    }
+
+    const liveA = safePositiveCount(statA?.liveCalls);
+    const liveB = safePositiveCount(statB?.liveCalls);
+    if (liveB !== liveA) {
+      return liveB - liveA;
+    }
+
+    const scoredA = safePositiveCount(statA?.scoredCalls);
+    const scoredB = safePositiveCount(statB?.scoredCalls);
+    if (scoredB !== scoredA) {
+      return scoredB - scoredA;
+    }
+
+    return a.originalIndex - b.originalIndex;
+  });
+
+  return indexed.map((entry) => entry.agent);
+}
+
+function normalizeHkexSearchQuery(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const match = /^(?:HKEX:)?0*([1-9]\d{0,3})(?:\.HK)?$/.exec(cleaned);
+  if (!match) return null;
+  return `${match[1].padStart(4, "0")}.HK`;
+}
+
+/**
+ * Pure, non-mutating Consensus Sandbox covered ticker search helper.
+ * Matches trimmed case-insensitive substrings on `ticker.toUpperCase()` plus
+ * canonical HKEX numeric shorthand (e.g. `"700"`, `"00700"`, `"HKEX:700"` ->
+ * `"0700.HK"`, without false-matching `"007"` to `"0700.HK"`).
+ */
+export function filterSandboxTickersByQuery<T extends { ticker: string }>(
+  entries: readonly T[],
+  query: string,
+): T[] {
+  const trimmed = (query ?? "").trim();
+  if (!trimmed) {
+    return [...entries];
+  }
+  const upperQuery = trimmed.toUpperCase();
+  const hkexCanonicalQuery = normalizeHkexSearchQuery(trimmed);
+
+  return entries.filter((entry) => {
+    const tickerUpper = (entry.ticker ?? "").trim().toUpperCase();
+    if (!tickerUpper) return false;
+    if (tickerUpper.includes(upperQuery)) return true;
+    if (hkexCanonicalQuery) {
+      const entryCanonical = normalizeTickerKey(tickerUpper);
+      if (entryCanonical === hkexCanonicalQuery) return true;
+    }
+    return false;
   });
 }
 
@@ -1060,11 +1211,17 @@ export function AgentGallery() {
   const [skillContent, setSkillContent] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
   const [expandedPlaybooks, setExpandedPlaybooks] = useState<Record<number, boolean>>({});
+  const [agentFilter, setAgentFilter] = useState<AgentDirectoryFilter>("all");
+  const [agentSort, setAgentSort] = useState<AgentDirectorySort>("default");
   const [tickerSelection, setTickerSelection] = useState<{
     market: MarketId;
     ticker: string;
   } | null>(null);
   const [sandboxInBookOnly, setSandboxInBookOnly] = useState(false);
+  const [sandboxSearchState, setSandboxSearchState] = useState<{
+    market: MarketId;
+    query: string;
+  }>({ market, query: "" });
   const [weightState, setWeightState] = useState<DeskWeightState>(
     createInitialDeskWeightState,
   );
@@ -1392,7 +1549,7 @@ export function AgentGallery() {
 
   const effectiveSandboxInBookOnly = sandboxInBookOnly && hasMixedCoveredBook;
 
-  const visibleCoveredTickers = useMemo(
+  const inBookFilteredTickers = useMemo(
     () =>
       filterCoveredSandboxTickers(
         coveredTickers,
@@ -1402,16 +1559,44 @@ export function AgentGallery() {
     [coveredTickers, ownedNormalizedKeys, effectiveSandboxInBookOnly],
   );
 
+  const showSandboxTickerSearch = coveredTickers.length >= 4;
+  const rawSandboxQuery =
+    sandboxSearchState.market === market ? sandboxSearchState.query : "";
+  const effectiveSandboxQuery = showSandboxTickerSearch ? rawSandboxQuery : "";
+
+  const visibleCoveredTickers = useMemo(
+    () =>
+      filterSandboxTickersByQuery(inBookFilteredTickers, effectiveSandboxQuery),
+    [inBookFilteredTickers, effectiveSandboxQuery],
+  );
+
   const activeTickerEntry = useMemo(() => {
-    if (visibleCoveredTickers.length === 0) return null;
+    if (coveredTickers.length === 0) return null;
+    if (visibleCoveredTickers.length > 0) {
+      if (tickerSelection && tickerSelection.market === market) {
+        const matched = visibleCoveredTickers.find(
+          (entry) => entry.ticker === tickerSelection.ticker,
+        );
+        if (matched) return matched;
+      }
+      return visibleCoveredTickers[0];
+    }
+    const fallbackPool =
+      inBookFilteredTickers.length > 0 ? inBookFilteredTickers : coveredTickers;
     if (tickerSelection && tickerSelection.market === market) {
-      const matched = visibleCoveredTickers.find(
+      const matchedFallback = fallbackPool.find(
         (entry) => entry.ticker === tickerSelection.ticker,
       );
-      if (matched) return matched;
+      if (matchedFallback) return matchedFallback;
     }
-    return visibleCoveredTickers[0];
-  }, [visibleCoveredTickers, market, tickerSelection]);
+    return fallbackPool[0] ?? null;
+  }, [
+    coveredTickers,
+    inBookFilteredTickers,
+    visibleCoveredTickers,
+    market,
+    tickerSelection,
+  ]);
 
   const accuracyWeights = useMemo(
     () => computeAccuracyWeights(items, statsByAgent),
@@ -1479,6 +1664,54 @@ export function AgentGallery() {
     }
     return { builtin, custom };
   }, [items]);
+
+  const effectiveAgentFilter: AgentDirectoryFilter =
+    counts.custom > 0 ? agentFilter : "all";
+
+  const agentDirectoryStatsById = useMemo(() => {
+    const map = new Map<number, AgentDirectoryStat>();
+    for (const agent of items) {
+      const stat = statsByAgent.get(agent.name.trim().toLowerCase());
+      const hitRate = resolveHitRate(stat);
+      const scoredCalls = stat && stat.n > 0 ? stat.n : 0;
+      const liveCalls = stanceProfilesByAgentId.get(agent.id)?.total ?? 0;
+      map.set(agent.id, {
+        hitRate,
+        scoredCalls,
+        liveCalls,
+      });
+    }
+    return map;
+  }, [items, statsByAgent, stanceProfilesByAgentId]);
+
+  const displayedAgents = useMemo(
+    () =>
+      filterAndSortAgents(items, {
+        filter: effectiveAgentFilter,
+        sortBy: agentSort,
+        statsById: agentDirectoryStatsById,
+      }),
+    [items, effectiveAgentFilter, agentSort, agentDirectoryStatsById],
+  );
+
+  function handleSelectAgentFilter(next: AgentDirectoryFilter) {
+    if (next === effectiveAgentFilter) return;
+    playDeskSound("tick");
+    setAgentFilter(next);
+  }
+
+  function handleSelectAgentSort(next: AgentDirectorySort) {
+    if (next === agentSort) return;
+    playDeskSound("tick");
+    setAgentSort(next);
+  }
+
+  function handleClearSandboxSearch() {
+    if (!effectiveSandboxQuery) return;
+    playDeskSound("tick");
+    clearSavedRegimeNoteFeedback();
+    setSandboxSearchState({ market, query: "" });
+  }
 
   function togglePlaybook(agentId: number) {
     setExpandedPlaybooks((prev) => ({
@@ -1854,11 +2087,101 @@ export function AgentGallery() {
           </p>
         </div>
       ) : (
-        <div
-          data-testid="agent-cards-grid"
-          className="grid grid-cols-1 items-start gap-4 md:grid-cols-2"
-        >
-          {items.map((agent) => {
+        <div className="min-w-0 max-w-full space-y-3">
+          {items.length >= 2 ? (
+            <div
+              data-testid="agent-directory-controls"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+            >
+              {counts.custom > 0 ? (
+                <div
+                  data-testid="agent-filter-group"
+                  role="group"
+                  aria-label="Filter specialist analysts"
+                  className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      { id: "all", label: `All (${items.length})` },
+                      { id: "builtin", label: `Built-in (${counts.builtin})` },
+                      { id: "custom", label: `Custom (${counts.custom})` },
+                    ] as const
+                  ).map((option) => {
+                    const isActive = effectiveAgentFilter === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        data-testid={`agent-filter-${option.id}`}
+                        data-active={isActive ? "true" : "false"}
+                        aria-pressed={isActive}
+                        onClick={() => handleSelectAgentFilter(option.id)}
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span
+                  data-testid="agent-directory-count"
+                  className="font-mono text-[11px] font-medium tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {items.length} specialist desks
+                </span>
+              )}
+
+              <div
+                data-testid="agent-sort-group"
+                role="group"
+                aria-label="Sort specialist analysts"
+                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <span
+                  className="al-eyebrow mr-0.5 shrink-0"
+                  aria-hidden="true"
+                >
+                  Sort
+                </span>
+                {AGENT_DIRECTORY_SORT_OPTIONS.map((option) => {
+                  const isActive = agentSort === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={`agent-sort-${option.id}`}
+                      data-active={isActive ? "true" : "false"}
+                      aria-pressed={isActive}
+                      onClick={() => handleSelectAgentSort(option.id)}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          <div
+            data-testid="agent-cards-grid"
+            className="grid grid-cols-1 items-start gap-4 md:grid-cols-2"
+          >
+            {displayedAgents.map((agent) => {
             const role = agentRoleMeta(agent.name, agent.is_builtin);
             const RoleIcon = role.icon;
             const isDeleting = removeAgent.isPending && pendingDeleteId === agent.id;
@@ -2291,6 +2614,7 @@ export function AgentGallery() {
               </article>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -2311,16 +2635,16 @@ export function AgentGallery() {
             }}
           />
 
-          {/* Sandbox Header + Covered Ticker Selector Chips */}
+          {/* Sandbox Header + Covered Ticker Search & Selector Chips */}
           <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start lg:justify-between">
-            <div className="flex items-start gap-3">
+            <div className="flex min-w-0 items-start gap-3">
               <span
                 className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
                 style={{ color: "var(--al-gold)" }}
               >
                 <SlidersHorizontal className="size-4" aria-hidden />
               </span>
-              <div>
+              <div className="min-w-0">
                 <div className="al-eyebrow">Consensus simulator</div>
                 <h2 className="al-section-title mt-0.5 text-base sm:text-lg">
                   Desk Weighting &amp; Consensus Sandbox
@@ -2335,10 +2659,91 @@ export function AgentGallery() {
             </div>
 
             <div
-              role="group"
-              aria-label="Covered tickers"
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              data-testid="agent-sandbox-ticker-controls"
+              className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end"
             >
+              {showSandboxTickerSearch ? (
+                <div
+                  data-testid="agent-sandbox-search-wrapper"
+                  className="al-print-hide relative w-full min-w-0 max-w-full sm:w-44 print:hidden"
+                >
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--al-on-surface-muted)]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    data-testid="agent-sandbox-search-input"
+                    value={effectiveSandboxQuery}
+                    onChange={(event) => {
+                      clearSavedRegimeNoteFeedback();
+                      setSandboxSearchState({
+                        market,
+                        query: event.target.value,
+                      });
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Escape" &&
+                        effectiveSandboxQuery.length > 0
+                      ) {
+                        event.preventDefault();
+                        handleClearSandboxSearch();
+                      }
+                    }}
+                    placeholder={
+                      market === "hk"
+                        ? "Filter ticker, 700…"
+                        : "Filter ticker, NVDA…"
+                    }
+                    aria-label="Filter covered sandbox tickers"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={cn(
+                      "h-8 w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 pl-8 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:bg-[#1e293b]",
+                      effectiveSandboxQuery.length > 0 ? "pr-7" : "pr-3",
+                    )}
+                  />
+                  {effectiveSandboxQuery.length > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="agent-sandbox-search-clear"
+                      aria-label="Clear covered ticker search"
+                      onClick={handleClearSandboxSearch}
+                      className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                    >
+                      <X className="size-3 shrink-0" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {showSandboxTickerSearch &&
+              effectiveSandboxQuery.trim().length > 0 &&
+              visibleCoveredTickers.length === 0 ? (
+                <div
+                  data-testid="agent-sandbox-search-empty"
+                  className="al-print-hide inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-dashed border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)] dark:bg-[#1e293b] print:hidden"
+                >
+                  <span>
+                    No ticker matches &ldquo;{effectiveSandboxQuery.trim()}&rdquo;
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="agent-sandbox-search-reset-btn"
+                    onClick={handleClearSandboxSearch}
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[10px] font-bold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    Reset
+                  </button>
+                </div>
+              ) : null}
+
+              <div
+                role="group"
+                aria-label="Covered tickers"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
               {hasMixedCoveredBook ? (
                 <button
                   type="button"
@@ -2422,6 +2827,7 @@ export function AgentGallery() {
                   </button>
                 );
               })}
+              </div>
             </div>
           </div>
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
   CalendarCheck2,
   Check,
   Copy,
@@ -30,6 +31,8 @@ import {
   resolveBrokerFeeProfile,
 } from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
+import { roundToHkexTick } from "@/lib/hkex-ticks";
+import { upsertSingleLevelAlert } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   DEFAULT_USD_HKD_FX,
@@ -52,6 +55,24 @@ import { cn } from "@/lib/utils";
 export type PaydayDcaStrategy = "underweight" | "nontech" | "conviction";
 
 export type PaydayDcaCadence = "monthly" | "biweekly" | "quarterly";
+
+export type PaydayRowMarketFilter = "all" | "hk" | "us";
+
+export interface FilterPaydayPlanRowsOptions {
+  market?: PaydayRowMarketFilter;
+  buysOnly?: boolean;
+}
+
+export interface PaydayPullbackTrapSpec {
+  id: string;
+  ticker: string;
+  kind: "entry";
+  label: string;
+  price: number;
+  direction: "below";
+  currencyPrefix: "$" | "HK$";
+  armedSpot: number;
+}
 
 export const PAYDAY_CADENCE_MULTIPLIERS: Readonly<
   Record<PaydayDcaCadence, number>
@@ -1382,9 +1403,139 @@ export function computeBlendedPaydayUpdates(
   };
 }
 
+/**
+ * Pure, non-mutating visual filter for the Payday DCA allocation list.
+ * - `market === "hk"` keeps HKEX / HKD rows (`row.isHkex === true || row.currency === "HKD"`).
+ * - `market === "us"` keeps US / non-HKD rows (`!row.isHkex && row.currency !== "HKD"`).
+ * - `buysOnly === true` keeps active executable buy rows (`row.status === "buy" && row.suggestedShares > 0`).
+ */
+export function filterPaydayPlanRows(
+  rows: readonly PaydayDcaRow[],
+  options?: FilterPaydayPlanRowsOptions,
+): PaydayDcaRow[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const market: PaydayRowMarketFilter = options?.market ?? "all";
+  const buysOnly = Boolean(options?.buysOnly);
+
+  return rows.filter((row) => {
+    const isHkRow = row.isHkex === true || row.currency === "HKD";
+    if (market === "hk" && !isHkRow) return false;
+    if (market === "us" && isHkRow) return false;
+    if (buysOnly && (row.status !== "buy" || !(row.suggestedShares > 0))) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Pure pullback limit-trap spec builder for every executable `"buy"` row in a
+ * `PaydayDcaPlan`:
+ * - Resolves spot price from `holdings` (falling back to `actualSpendLocal / suggestedShares`).
+ * - Computes `spot * (1 - clamp(pullbackPct, 0.5, 10) / 100)`.
+ * - Snaps HKEX rows strictly down via HKEX Rule 501 `roundToHkexTick(rawPrice, "down")`.
+ * - Rounds US rows cleanly to 2 decimal places (`round2`).
+ * - Deduplicates by normalized ticker using deterministic id `${sym}:payday_entry`.
+ */
+export function buildPaydayPullbackTrapSpecs(
+  plan: PaydayDcaPlan,
+  holdings: readonly PaydayDcaHoldingInput[],
+  pullbackPct = 2,
+): PaydayPullbackTrapSpec[] {
+  if (!plan || !Array.isArray(plan.rows) || plan.rows.length === 0) {
+    return [];
+  }
+
+  const rawPullback =
+    typeof pullbackPct === "number" && Number.isFinite(pullbackPct)
+      ? pullbackPct
+      : 2;
+  const clampedPullback = Math.min(10, Math.max(0.5, rawPullback));
+  const pctLabel = Number.isInteger(clampedPullback)
+    ? String(clampedPullback)
+    : String(round2(clampedPullback));
+  const label = `Payday Pullback (-${pctLabel}%)`;
+
+  const spotByTicker = new Map<string, number>();
+  if (Array.isArray(holdings)) {
+    for (const item of holdings) {
+      if (!item || typeof item.ticker !== "string") continue;
+      const sym = normalizePortfolioTicker(item.ticker);
+      if (
+        !sym ||
+        spotByTicker.has(sym) ||
+        typeof item.spotPrice !== "number" ||
+        !Number.isFinite(item.spotPrice) ||
+        item.spotPrice <= 0
+      ) {
+        continue;
+      }
+      spotByTicker.set(sym, item.spotPrice);
+    }
+  }
+
+  const seen = new Set<string>();
+  const specs: PaydayPullbackTrapSpec[] = [];
+
+  for (const row of plan.rows) {
+    if (
+      !row ||
+      row.status !== "buy" ||
+      typeof row.suggestedShares !== "number" ||
+      !Number.isFinite(row.suggestedShares) ||
+      row.suggestedShares <= 0
+    ) {
+      continue;
+    }
+
+    const sym = normalizePortfolioTicker(row.ticker);
+    if (!sym || seen.has(sym)) continue;
+
+    const mapSpot = spotByTicker.get(sym);
+    const fallbackSpot =
+      typeof row.actualSpendLocal === "number" &&
+      Number.isFinite(row.actualSpendLocal) &&
+      row.actualSpendLocal > 0 &&
+      row.suggestedShares > 0
+        ? row.actualSpendLocal / row.suggestedShares
+        : 0;
+    const spot =
+      mapSpot != null && Number.isFinite(mapSpot) && mapSpot > 0
+        ? mapSpot
+        : fallbackSpot;
+    if (!Number.isFinite(spot) || spot <= 0) continue;
+
+    const rawPrice = spot * (1 - clampedPullback / 100);
+    const isHk = row.isHkex === true || row.currency === "HKD";
+    const snappedPrice = isHk
+      ? roundToHkexTick(rawPrice, "down")
+      : round2(rawPrice);
+    if (!Number.isFinite(snappedPrice) || snappedPrice <= 0) continue;
+
+    seen.add(sym);
+    specs.push({
+      id: `${sym}:payday_entry`,
+      ticker: sym,
+      kind: "entry",
+      label,
+      price: snappedPrice,
+      direction: "below",
+      currencyPrefix: isHk ? "HK$" : "$",
+      armedSpot: round2(spot),
+    });
+  }
+
+  return specs;
+}
+
 interface PaydayFillUndoState {
   priorHoldings: PortfolioHolding[];
   updatedCount: number;
+}
+
+interface ArmedTrapsFeedbackState {
+  scopeKey: string;
+  count: number;
 }
 
 export function PortfolioPaydayDcaCard({
@@ -1400,6 +1551,8 @@ export function PortfolioPaydayDcaCard({
   const [strategy, setStrategy] = useState<PaydayDcaStrategy>("underweight");
   const [cadence, setCadence] = useState<PaydayDcaCadence>("monthly");
   const [skippedTickers, setSkippedTickers] = useState<string[]>([]);
+  const [marketFilter, setMarketFilter] = useState<PaydayRowMarketFilter>("all");
+  const [buysOnly, setBuysOnly] = useState(false);
   const [depositDraftByCurrency, setDepositDraftByCurrency] = useState<
     Partial<Record<PortfolioCurrency, string>>
   >({});
@@ -1408,10 +1561,13 @@ export function PortfolioPaydayDcaCard({
   const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
     null,
   );
+  const [armedTrapsState, setArmedTrapsState] =
+    useState<ArmedTrapsFeedbackState | null>(null);
   const [undoState, setUndoState] = useState<PaydayFillUndoState | null>(null);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armTrapsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -1426,6 +1582,10 @@ export function PortfolioPaydayDcaCard({
       if (saveNoteTimerRef.current !== null) {
         clearTimeout(saveNoteTimerRef.current);
         saveNoteTimerRef.current = null;
+      }
+      if (armTrapsTimerRef.current !== null) {
+        clearTimeout(armTrapsTimerRef.current);
+        armTrapsTimerRef.current = null;
       }
       if (undoTimerRef.current !== null) {
         clearTimeout(undoTimerRef.current);
@@ -1536,22 +1696,69 @@ export function PortfolioPaydayDcaCard({
     return round2(total);
   }, [plan.rows, brokerId, displayCurrency, safeFx]);
 
+  const buyRows = useMemo(
+    () => plan.rows.filter((r) => r.status === "buy" && r.suggestedShares > 0),
+    [plan.rows],
+  );
+  const buyCount = buyRows.length;
+
+  const hkRowsCount = useMemo(
+    () =>
+      plan.rows.filter((r) => r.isHkex === true || r.currency === "HKD").length,
+    [plan.rows],
+  );
+  const usRowsCount = plan.rows.length - hkRowsCount;
+  const hasDualMarketRows = hkRowsCount > 0 && usRowsCount > 0;
+  const hasMixedBuyStatuses = buyCount > 0 && buyCount < plan.rows.length;
+  const showListControls = hasDualMarketRows || hasMixedBuyStatuses;
+
+  const effectiveMarketFilter: PaydayRowMarketFilter = hasDualMarketRows
+    ? marketFilter
+    : "all";
+  const effectiveBuysOnly = hasMixedBuyStatuses ? buysOnly : false;
+  const hasActiveListFilter =
+    effectiveMarketFilter !== "all" || effectiveBuysOnly;
+
+  const visiblePlanRows = useMemo(
+    () =>
+      filterPaydayPlanRows(plan.rows, {
+        market: effectiveMarketFilter,
+        buysOnly: effectiveBuysOnly,
+      }),
+    [plan.rows, effectiveMarketFilter, effectiveBuysOnly],
+  );
+
+  const trapSpecs = useMemo(
+    () => buildPaydayPullbackTrapSpecs(plan, holdings),
+    [plan, holdings],
+  );
+
+  const trapScopeKey = useMemo(
+    () =>
+      trapSpecs
+        .map((spec) => `${spec.id}@${spec.price}:${spec.armedSpot}`)
+        .join("|"),
+    [trapSpecs],
+  );
+
   if (holdings.length === 0) {
     return null;
   }
 
-  const buyRows = plan.rows.filter(
-    (r) => r.status === "buy" && r.suggestedShares > 0,
-  );
-  const topBuyRow =
-    plan.rows.find((r) => r.status === "buy" && r.suggestedShares > 0) ?? null;
+  const topBuyRow = buyRows[0] ?? null;
   const skippedSignature = Array.from(effectiveSkippedSet).sort().join(",");
   const noteScopeKey = topBuyRow
     ? `${topBuyRow.ticker}:${plan.strategy}:${plan.depositDisplay}:${displayPrefix}:${hideMoney ? "masked" : "open"}:${skippedSignature}`
     : null;
   const isNoteSaved =
     noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
-  const buyCount = buyRows.length;
+  const armedCount =
+    armedTrapsState !== null &&
+    trapSpecs.length > 0 &&
+    armedTrapsState.scopeKey === trapScopeKey
+      ? armedTrapsState.count
+      : null;
+  const isTrapsArmed = armedCount !== null;
   const saveForLotCount = plan.rows.filter(
     (r) => r.status === "save_for_lot",
   ).length;
@@ -1610,6 +1817,60 @@ export function PortfolioPaydayDcaCard({
     if (skippedCount === 0) return;
     setSkippedTickers([]);
     playDeskSound("tick");
+  }
+
+  function handleSelectMarketFilter(next: PaydayRowMarketFilter) {
+    if (next === effectiveMarketFilter) return;
+    setMarketFilter(next);
+    playDeskSound("tick");
+  }
+
+  function handleToggleBuysOnly() {
+    setBuysOnly(!effectiveBuysOnly);
+    playDeskSound("tick");
+  }
+
+  function handleResetListFilters() {
+    setMarketFilter("all");
+    setBuysOnly(false);
+    playDeskSound("tick");
+  }
+
+  function handleArmPaydayTraps() {
+    if (trapSpecs.length === 0) return;
+
+    let count = 0;
+    for (const spec of trapSpecs) {
+      const created = upsertSingleLevelAlert({
+        id: spec.id,
+        ticker: spec.ticker,
+        kind: spec.kind,
+        label: spec.label,
+        price: spec.price,
+        direction: spec.direction,
+        currencyPrefix: spec.currencyPrefix,
+        armedSpot: spec.armedSpot,
+      });
+      if (created) {
+        count += 1;
+      }
+    }
+
+    if (count === 0 || !mountedRef.current) return;
+    playDeskSound("arm");
+    const capturedScopeKey = trapScopeKey;
+    setArmedTrapsState({ scopeKey: capturedScopeKey, count });
+    if (armTrapsTimerRef.current !== null) {
+      clearTimeout(armTrapsTimerRef.current);
+    }
+    armTrapsTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setArmedTrapsState((prev) =>
+          prev?.scopeKey === capturedScopeKey ? null : prev,
+        );
+      }
+      armTrapsTimerRef.current = null;
+    }, 2000);
   }
 
   function handleRecordPaydayFill() {
@@ -1808,6 +2069,52 @@ export function PortfolioPaydayDcaCard({
             <Plus className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Record Payday Fill</span>
           </button>
+
+          {trapSpecs.length > 0 && (
+            <button
+              type="button"
+              data-testid="payday-arm-alerts-btn"
+              data-armed={isTrapsArmed ? "true" : "false"}
+              onClick={handleArmPaydayTraps}
+              title={
+                isTrapsArmed
+                  ? `Armed ${armedCount} disciplined -2% pullback limit ${armedCount === 1 ? "trap" : "traps"} in Level Alerts`
+                  : `Arm ${trapSpecs.length} disciplined -2% pullback limit ${trapSpecs.length === 1 ? "trap" : "traps"} (HKEX Rule 501 tick-snapped)`
+              }
+              aria-label={
+                isTrapsArmed
+                  ? `Armed ${armedCount} ${armedCount === 1 ? "Trap" : "Traps"}`
+                  : `Arm ${trapSpecs.length} Limit ${trapSpecs.length === 1 ? "Trap" : "Traps"}`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                isTrapsArmed
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b]",
+              )}
+            >
+              {isTrapsArmed ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    Armed {armedCount} {armedCount === 1 ? "Trap" : "Traps"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Bell
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Arm {trapSpecs.length} Limit{" "}
+                    {trapSpecs.length === 1 ? "Trap" : "Traps"}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -2180,9 +2487,122 @@ export function PortfolioPaydayDcaCard({
         </div>
       </div>
 
+      {/* Conditional Allocation List Controls Bar */}
+      {showListControls && (
+        <div
+          data-testid="payday-list-controls"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            {hasDualMarketRows && (
+              <div
+                data-testid="payday-market-filter"
+                role="group"
+                aria-label="Filter payday allocations by market"
+                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                {(
+                  [
+                    {
+                      id: "all" as const,
+                      testId: "payday-market-all",
+                      label: "All",
+                      count: plan.rows.length,
+                    },
+                    {
+                      id: "hk" as const,
+                      testId: "payday-market-hk",
+                      label: "HKEX",
+                      count: hkRowsCount,
+                    },
+                    {
+                      id: "us" as const,
+                      testId: "payday-market-us",
+                      label: "US",
+                      count: usRowsCount,
+                    },
+                  ] as const
+                ).map((option) => {
+                  const isActive = effectiveMarketFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={option.testId}
+                      data-active={isActive ? "true" : "false"}
+                      aria-pressed={isActive}
+                      onClick={() => handleSelectMarketFilter(option.id)}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                      )}
+                    >
+                      {option.label} ({option.count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {hasMixedBuyStatuses && (
+              <button
+                type="button"
+                data-testid="payday-buys-only-btn"
+                data-active={effectiveBuysOnly ? "true" : "false"}
+                aria-pressed={effectiveBuysOnly}
+                onClick={handleToggleBuysOnly}
+                className={cn(
+                  "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  effectiveBuysOnly
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                )}
+              >
+                Buys Only ({buyCount})
+              </button>
+            )}
+          </div>
+
+          {hasActiveListFilter && (
+            <span
+              data-testid="payday-list-count"
+              className="font-mono text-[11px] font-medium tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Showing {visiblePlanRows.length} of {plan.rows.length}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Responsive Allocation List */}
       <div className="min-w-0 max-w-full space-y-2">
-        {plan.rows.map((row) => {
+        {visiblePlanRows.length === 0 ? (
+          <div
+            data-testid="payday-list-empty-state"
+            role="status"
+            className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-4 py-6 text-center dark:bg-[#1e293b]"
+          >
+            <p
+              className="min-w-0 max-w-full break-words text-xs font-medium"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              No payday allocations match your active market and status filters.
+            </p>
+            <button
+              type="button"
+              data-testid="payday-list-reset-btn"
+              onClick={handleResetListFilters}
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+            >
+              <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Reset Filters</span>
+            </button>
+          </div>
+        ) : (
+          visiblePlanRows.map((row) => {
           const buySizeText =
             row.isHkex && row.suggestedLots != null
               ? `+${row.suggestedLots} ${row.suggestedLots === 1 ? "lot" : "lots"} (${row.suggestedShares.toLocaleString("en-US")} sh)`
@@ -2391,7 +2811,8 @@ export function PortfolioPaydayDcaCard({
               </div>
             </div>
           );
-        })}
+          })
+        )}
       </div>
 
       {/* 12-Month Annualized Payday Pace Strip */}
