@@ -202,16 +202,21 @@ describe("Custom Museum-Editorial 404 Not Found page (src/app/not-found.tsx)", (
     expect(kbd).toHaveTextContent("⌘K");
   });
 
-  it("calls playDeskSound('tick') and dispatches Cmd+K keydown on window when Search Desk is clicked", () => {
+  it("calls playDeskSound('tick') and dispatches bubbling Cmd+K keydown on document (reaching CommandPalette and window)", () => {
     const soundSpy = vi
       .spyOn(deskAudio, "playDeskSound")
       .mockReturnValue(true);
 
-    const receivedEvents: KeyboardEvent[] = [];
-    const handleKeyDown = (event: KeyboardEvent) => {
-      receivedEvents.push(event);
+    const docEvents: KeyboardEvent[] = [];
+    const winEvents: KeyboardEvent[] = [];
+    const handleDocKeyDown = (event: KeyboardEvent) => {
+      docEvents.push(event);
     };
-    window.addEventListener("keydown", handleKeyDown);
+    const handleWinKeyDown = (event: KeyboardEvent) => {
+      winEvents.push(event);
+    };
+    document.addEventListener("keydown", handleDocKeyDown);
+    window.addEventListener("keydown", handleWinKeyDown);
 
     try {
       render(<NotFound />);
@@ -221,14 +226,16 @@ describe("Custom Museum-Editorial 404 Not Found page (src/app/not-found.tsx)", (
       expect(soundSpy).toHaveBeenCalledTimes(1);
       expect(soundSpy).toHaveBeenCalledWith("tick");
 
-      expect(receivedEvents).toHaveLength(1);
-      const evt = receivedEvents[0];
+      expect(docEvents).toHaveLength(1);
+      expect(winEvents).toHaveLength(1);
+      const evt = docEvents[0];
       expect(evt.type).toBe("keydown");
       expect(evt.key).toBe("k");
       expect(evt.metaKey).toBe(true);
       expect(evt.bubbles).toBe(true);
     } finally {
-      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", handleDocKeyDown);
+      window.removeEventListener("keydown", handleWinKeyDown);
     }
   });
 

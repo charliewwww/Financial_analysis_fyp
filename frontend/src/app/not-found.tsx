@@ -43,8 +43,8 @@ export default function NotFound() {
 
   const handleOpenSearch = () => {
     playDeskSound("tick");
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(
+    if (typeof document !== "undefined") {
+      document.dispatchEvent(
         new KeyboardEvent("keydown", {
           key: "k",
           metaKey: true,

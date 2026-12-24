@@ -145,6 +145,53 @@ export const TERMS: Record<string, TermDefinition> = {
     href: "/tickers",
   },
 
+  // ── Tickers — Global Healthcare & HKEX Flagships ───────────────────────────
+  LLY: {
+    definition: "Eli Lilly — major US pharmaceutical leader in metabolic, obesity, and oncology therapies.",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "0700.HK": {
+    definition: "Tencent (騰訊) — China's largest social, gaming, fintech, and cloud ecosystem listed on HKEX (100 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "9988.HK": {
+    definition: "Alibaba (阿里巴巴) — Chinese e-commerce, cloud computing, and AI leader listed on HKEX (100 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "1299.HK": {
+    definition: "AIA Group (友邦保險) — pan-Asian life insurance leader headquartered in Hong Kong (200 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "0005.HK": {
+    definition: "HSBC Holdings (滙豐控股) — global banking group with major Hong Kong retail and wealth operations (400 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "3690.HK": {
+    definition: "Meituan (美團) — China's leading on-demand local services and food-delivery platform on HKEX (100 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "0981.HK": {
+    definition: "SMIC (中芯國際) — Mainland China's largest pure-play semiconductor foundry listed on HKEX (500 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "1810.HK": {
+    definition: "Xiaomi (小米集團) — consumer electronics, smartphone, IoT, and EV manufacturer listed on HKEX (200 sh/lot).",
+    kind: "ticker",
+    href: "/tickers",
+  },
+  "3033.HK": {
+    definition: "CSOP Hang Seng TECH ETF (南方恒生科技) — liquid HKEX ETF tracking Hong Kong's 30 largest tech firms.",
+    kind: "ticker",
+    href: "/tickers",
+  },
+
   // ── Finance concepts ───────────────────────────────────────────────────────
   ticker: {
     definition: "A short abbreviation for a stock. Example: NVDA stands for Nvidia.",
@@ -199,6 +246,32 @@ export const TERMS: Record<string, TermDefinition> = {
     kind: "concept",
   },
 
+  // ── Institutional HKEX & Risk-Discipline Concepts ──────────────────────────
+  "board lot": {
+    definition: "The minimum tradable share block on HKEX (e.g., 100 shares for 0700.HK, 400 shares for 0005.HK).",
+    kind: "concept",
+  },
+  "Rule 501": {
+    definition: "Official HKEX spread table defining the exact minimum price tick increment for each Hong Kong share price band.",
+    kind: "concept",
+  },
+  "stamp duty": {
+    definition: "Hong Kong government stock transfer tax (0.10% per side on HKEX equities, rounded up to the nearest HK$1).",
+    kind: "concept",
+  },
+  "R-multiple": {
+    definition: "Trade profit or loss expressed as a multiple of your initial planned stop-loss risk (1R).",
+    kind: "concept",
+  },
+  "Anti-FOMO": {
+    definition: "A 5-point pre-entry discipline check verifying trend, stop distance, R:R, events, and portfolio heat before buying.",
+    kind: "concept",
+  },
+  PageIndex: {
+    definition: "Zero-hallucination filing index that traces each analyst claim directly back to its SEC or HKEX source passage.",
+    kind: "concept",
+  },
+
   // ── Product terms ──────────────────────────────────────────────────────────
   "Decision Desk": {
     definition: "The page where you pick a stock and run a multi-analyst debate to get an evidence-gated recommendation.",
@@ -243,10 +316,20 @@ export const TERMS: Record<string, TermDefinition> = {
   },
 };
 
+const LOWERCASE_TERMS = new Map<string, TermDefinition>(
+  Object.entries(TERMS).map(([key, def]) => [key.toLowerCase(), def])
+);
+
 /**
- * Look up a term definition by key.
+ * Look up a term definition by key (exact match first, then case-insensitive).
+ * Trims surrounding whitespace and guards against Object.prototype keys.
  * Returns null if the term isn't in the dictionary.
  */
 export function lookupTerm(key: string): TermDefinition | null {
-  return TERMS[key] ?? null;
+  const trimmed = key.trim();
+  if (!trimmed) return null;
+  if (Object.prototype.hasOwnProperty.call(TERMS, trimmed)) {
+    return TERMS[trimmed];
+  }
+  return LOWERCASE_TERMS.get(trimmed.toLowerCase()) ?? null;
 }

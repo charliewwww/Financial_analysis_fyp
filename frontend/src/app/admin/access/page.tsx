@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, X } from "lucide-react";
 
 import {
   ApiError,
@@ -16,14 +17,19 @@ import {
   setUserRole,
   suspendUser,
 } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 
 const mutedStyle = { color: "var(--al-on-surface-muted)" } as const;
+const sectionClass =
+  "min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-5 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]";
+const summaryTileClass =
+  "min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-4 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]";
 const btnPrimary =
   "al-gold-gradient rounded-full px-3 py-1.5 text-xs font-semibold disabled:opacity-50";
 const btnGhost =
-  "rounded-full border border-border px-3 py-1.5 text-xs hover:bg-muted/40 disabled:opacity-50";
+  "rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 disabled:opacity-50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
 const btnDanger =
-  "rounded-full border border-border px-3 py-1.5 text-xs text-red-500 hover:bg-muted/40 disabled:opacity-50";
+  "rounded-full border border-rose-500/40 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50 dark:bg-[#2a1219] dark:text-rose-300 dark:hover:bg-[#3a1822]";
 
 export default function AdminAccessPage() {
   const qc = useQueryClient();
@@ -37,11 +43,11 @@ export default function AdminAccessPage() {
   });
   const allowlist = useQuery({
     queryKey: ["admin", "allowlist"],
-    queryFn: fetchAllowlist,
+    queryFn: () => fetchAllowlist(),
   });
   const users = useQuery({
     queryKey: ["admin", "users"],
-    queryFn: fetchUsers,
+    queryFn: () => fetchUsers(),
   });
 
   const [email, setEmail] = React.useState("");
@@ -50,21 +56,30 @@ export default function AdminAccessPage() {
 
   const onError = (e: unknown) =>
     setError(
-      e instanceof ApiError ? e.detail : "Something went wrong. Please try again."
+      e instanceof ApiError
+        ? e.detail
+        : "Something went wrong. Please try again.",
     );
 
   const approve = useMutation({
-    mutationFn: approveAccessRequest,
-    onSuccess: refresh,
+    mutationFn: (targetEmail: string) => approveAccessRequest(targetEmail),
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
     onError,
   });
   const deny = useMutation({
-    mutationFn: denyAccessRequest,
-    onSuccess: refresh,
+    mutationFn: (targetEmail: string) => denyAccessRequest(targetEmail),
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
     onError,
   });
   const invite = useMutation({
-    mutationFn: () => addAllowlist({ email: email.trim().toLowerCase(), role }),
+    mutationFn: (vars: { email: string; role: "user" | "admin" }) =>
+      addAllowlist(vars),
     onSuccess: () => {
       setEmail("");
       setRole("user");
@@ -74,53 +89,122 @@ export default function AdminAccessPage() {
     onError,
   });
   const remove = useMutation({
-    mutationFn: removeAllowlist,
-    onSuccess: refresh,
+    mutationFn: (targetEmail: string) => removeAllowlist(targetEmail),
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
     onError,
   });
   const suspend = useMutation({
-    mutationFn: suspendUser,
-    onSuccess: refresh,
+    mutationFn: (targetEmail: string) => suspendUser(targetEmail),
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
     onError,
   });
   const reactivate = useMutation({
-    mutationFn: reactivateUser,
-    onSuccess: refresh,
+    mutationFn: (targetEmail: string) => reactivateUser(targetEmail),
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
     onError,
   });
   const changeRole = useMutation({
     mutationFn: (v: { email: string; role: "user" | "admin" }) =>
       setUserRole(v.email, v.role),
-    onSuccess: refresh,
+    onSuccess: () => {
+      setError(null);
+      refresh();
+    },
     onError,
   });
 
   const pending = requests.data ?? [];
   const invited = allowlist.data ?? [];
   const people = users.data ?? [];
+  const suspendedCount = people.filter((u) => u.status === "suspended").length;
+  const activeCount = people.length - suspendedCount;
 
   return (
-    <div className="space-y-8">
-      <header>
+    <div className="min-w-0 max-w-full space-y-8">
+      <header className="min-w-0">
         <div className="al-eyebrow">Operator console</div>
-        <h1 className="text-2xl">Access management</h1>
-        <p className="text-sm mt-1" style={mutedStyle}>
+        <h1 className="font-heading text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
+          Access management
+        </h1>
+        <p className="mt-1 text-sm" style={mutedStyle}>
           Approve people into the private beta, manage invites, and suspend
           accounts. Changes take effect immediately.
         </p>
       </header>
 
+      <div
+        data-testid="admin-access-summary"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+      >
+        <div className={summaryTileClass}>
+          <div className="al-eyebrow">Pending Waitlist</div>
+          <div className="mt-1.5 text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {pending.length}
+          </div>
+          <div className="mt-1 text-xs" style={mutedStyle}>
+            {pending.length === 0 ? "Queue clear" : "Awaiting operator review"}
+          </div>
+        </div>
+
+        <div className={summaryTileClass}>
+          <div className="al-eyebrow">Invited Allowlist</div>
+          <div className="mt-1.5 text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {invited.length}
+          </div>
+          <div className="mt-1 text-xs" style={mutedStyle}>
+            Pre-approved access entries
+          </div>
+        </div>
+
+        <div className={summaryTileClass}>
+          <div className="al-eyebrow">Registered Users</div>
+          <div className="mt-1.5 text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {people.length}
+          </div>
+          {people.length > 0 && (
+            <div className="mt-1 text-xs tabular-nums" style={mutedStyle}>
+              {activeCount} active · {suspendedCount} suspended
+            </div>
+          )}
+        </div>
+      </div>
+
       {error && (
         <div
-          className="rounded-lg border border-border px-4 py-3 text-sm"
-          style={{ color: "var(--al-danger, #ef4444)" }}
+          data-testid="admin-access-error"
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-[#2a1219] dark:text-rose-200"
         >
-          {error}
+          <div className="flex min-w-0 items-center gap-2.5">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{error}</span>
+          </div>
+          <button
+            type="button"
+            data-testid="admin-access-error-dismiss"
+            aria-label="Dismiss error"
+            onClick={() => {
+              playDeskSound("tick");
+              setError(null);
+            }}
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-rose-500/35 bg-white text-rose-700 transition-colors hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:bg-[#3a1822]"
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
       {/* ── Waitlist ──────────────────────────────────────────── */}
-      <section className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+      <section className={sectionClass}>
         <div className="al-section-title text-base">
           Waitlist {pending.length > 0 ? `(${pending.length})` : ""}
         </div>
@@ -133,29 +217,39 @@ export default function AdminAccessPage() {
             No pending requests.
           </p>
         ) : (
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-[var(--al-outline)]">
             {pending.map((r) => (
               <li
                 key={r.email}
-                className="flex items-center justify-between gap-3 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
               >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">{r.name ?? r.email}</div>
-                  <div className="text-xs truncate" style={mutedStyle}>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">
+                    {r.name ?? r.email}
+                  </div>
+                  <div className="truncate text-xs" style={mutedStyle}>
                     {r.email}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <button
+                    type="button"
                     className={btnPrimary}
-                    onClick={() => approve.mutate(r.email)}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      approve.mutate(r.email);
+                    }}
                     disabled={approve.isPending}
                   >
                     Approve
                   </button>
                   <button
+                    type="button"
                     className={btnGhost}
-                    onClick={() => deny.mutate(r.email)}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      deny.mutate(r.email);
+                    }}
                     disabled={deny.isPending}
                   >
                     Deny
@@ -168,13 +262,16 @@ export default function AdminAccessPage() {
       </section>
 
       {/* ── Invite + allow-list ───────────────────────────────── */}
-      <section className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+      <section className={sectionClass}>
         <div className="al-section-title text-base">Invited emails</div>
         <form
           className="flex flex-col gap-2 sm:flex-row"
           onSubmit={(e) => {
             e.preventDefault();
-            if (email.trim()) invite.mutate();
+            const normalized = email.trim().toLowerCase();
+            if (!normalized) return;
+            playDeskSound("tick");
+            invite.mutate({ email: normalized, role });
           }}
         >
           <input
@@ -183,12 +280,12 @@ export default function AdminAccessPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="name@example.com"
-            className="flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
+            className="min-w-0 flex-1 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a]"
           />
           <select
             value={role}
             onChange={(e) => setRole(e.target.value as "user" | "admin")}
-            className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+            className="rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a]"
             aria-label="Role for the invited email"
           >
             <option value="user">User</option>
@@ -212,25 +309,31 @@ export default function AdminAccessPage() {
             No invited emails yet.
           </p>
         ) : (
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-[var(--al-outline)]">
             {invited.map((a) => (
               <li
                 key={a.email}
-                className="flex items-center justify-between gap-3 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
               >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">{a.email}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">{a.email}</div>
                   <div className="text-xs" style={mutedStyle}>
                     {a.role === "admin" ? "Admin" : "User"}
                   </div>
                 </div>
-                <button
-                  className={btnGhost}
-                  onClick={() => remove.mutate(a.email)}
-                  disabled={remove.isPending}
-                >
-                  Remove
-                </button>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={btnGhost}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      remove.mutate(a.email);
+                    }}
+                    disabled={remove.isPending}
+                  >
+                    Remove
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -238,7 +341,7 @@ export default function AdminAccessPage() {
       </section>
 
       {/* ── Users ─────────────────────────────────────────────── */}
-      <section className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+      <section className={sectionClass}>
         <div className="al-section-title text-base">Users</div>
         {users.isLoading ? (
           <p className="text-sm" style={mutedStyle}>
@@ -249,37 +352,41 @@ export default function AdminAccessPage() {
             No users have signed in yet.
           </p>
         ) : (
-          <ul className="divide-y divide-border">
+          <ul className="divide-y divide-[var(--al-outline)]">
             {people.map((u) => (
               <li
                 key={u.email}
-                className="flex items-center justify-between gap-3 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
               >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">
                     {u.username ?? u.email}
                   </div>
-                  <div className="text-xs truncate" style={mutedStyle}>
+                  <div className="truncate text-xs" style={mutedStyle}>
                     {u.email} · {u.role} · {u.status}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   {u.role === "admin" ? (
                     <button
+                      type="button"
                       className={btnGhost}
-                      onClick={() =>
-                        changeRole.mutate({ email: u.email, role: "user" })
-                      }
+                      onClick={() => {
+                        playDeskSound("tick");
+                        changeRole.mutate({ email: u.email, role: "user" });
+                      }}
                       disabled={changeRole.isPending}
                     >
                       Make user
                     </button>
                   ) : (
                     <button
+                      type="button"
                       className={btnGhost}
-                      onClick={() =>
-                        changeRole.mutate({ email: u.email, role: "admin" })
-                      }
+                      onClick={() => {
+                        playDeskSound("tick");
+                        changeRole.mutate({ email: u.email, role: "admin" });
+                      }}
                       disabled={changeRole.isPending}
                     >
                       Make admin
@@ -287,16 +394,24 @@ export default function AdminAccessPage() {
                   )}
                   {u.status === "suspended" ? (
                     <button
+                      type="button"
                       className={btnPrimary}
-                      onClick={() => reactivate.mutate(u.email)}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        reactivate.mutate(u.email);
+                      }}
                       disabled={reactivate.isPending}
                     >
                       Reactivate
                     </button>
                   ) : (
                     <button
+                      type="button"
                       className={btnDanger}
-                      onClick={() => suspend.mutate(u.email)}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        suspend.mutate(u.email);
+                      }}
                       disabled={suspend.isPending}
                     >
                       Suspend
