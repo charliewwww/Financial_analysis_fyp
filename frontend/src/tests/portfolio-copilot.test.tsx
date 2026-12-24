@@ -2142,3 +2142,620 @@ describe("Cycle 118 Track 118A: Holdings Quick Filter & Instant Search Strip", (
     expect(emptyState.innerHTML).not.toContain("backdrop-blur");
   });
 });
+
+// ── 8. Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask ──────────────
+
+describe("Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask", () => {
+  function buildPrivacySampleEvaluationAndRecs() {
+    const state: PortfolioState = {
+      holdings: [
+        {
+          id: "priv-hk",
+          ticker: "0700.HK",
+          shares: 200,
+          avgCost: 352,
+          currency: "HKD",
+          thesisTag: "Compounder",
+          note: "Core HKEX cash-flow moat",
+          addedAt: "2026-10-01T00:00:00Z",
+        },
+        {
+          id: "priv-us",
+          ticker: "NVDA",
+          shares: 15,
+          avgCost: 136.5,
+          currency: "USD",
+          thesisTag: "Swing",
+          note: "AI infrastructure rack ramp",
+          addedAt: "2026-10-02T00:00:00Z",
+        },
+      ],
+      idleCashUsd: 12000,
+      idleCashHkd: 120000,
+    };
+
+    const cardsByTicker: Record<string, SignalCard[]> = {
+      "0700.HK": [
+        makeCard({
+          id: 1261,
+          ticker: "0700.HK",
+          signal: "BULLISH",
+          spot: 395,
+          sma20: 382,
+          support: 365,
+          resistance: 445,
+          confidence: 0.88,
+        }),
+      ],
+      NVDA: [
+        makeCard({
+          id: 1262,
+          ticker: "NVDA",
+          signal: "BULLISH",
+          spot: 150,
+          sma20: 142,
+          support: 134,
+          resistance: 175,
+          confidence: 0.86,
+        }),
+      ],
+      "9988.HK": [
+        makeCard({
+          id: 1263,
+          ticker: "9988.HK",
+          signal: "BULLISH",
+          spot: 98,
+          sma20: 93,
+          support: 86,
+          resistance: 112,
+          confidence: 0.9,
+        }),
+      ],
+      AVGO: [
+        makeCard({
+          id: 1264,
+          ticker: "AVGO",
+          signal: "BULLISH",
+          spot: 196,
+          sma20: 188,
+          support: 174,
+          resistance: 230,
+          confidence: 0.87,
+        }),
+      ],
+    };
+
+    const liveQuotesByTicker: Record<string, number> = {
+      "0700.HK": 395,
+      NVDA: 150,
+      "9988.HK": 98,
+      AVGO: 196,
+    };
+
+    const evaluation = evaluatePortfolioPrescriptions({
+      state,
+      cardsByTicker,
+      liveQuotesByTicker,
+      fxRate: 7.78,
+    });
+
+    const recommendations = recommendIdleCashDeployment({
+      state,
+      cardsByTicker,
+      liveQuotesByTicker,
+      fxRate: 7.78,
+      existingWeightByTicker: evaluation.weightByTicker,
+    });
+
+    return { evaluation, recommendations };
+  }
+
+  it("redacts all personal dollar totals, P&L $, overnight stress $, market values, and ticket outlays to [Hidden] in buildPortfolioCopilotMarkdown({ hideMoney: true }) while keeping % metrics, unit prices, shares/lots, actions, and thesis tags", () => {
+    const { evaluation, recommendations } = buildPrivacySampleEvaluationAndRecs();
+    expect(recommendations.length).toBeGreaterThanOrEqual(2);
+
+    const md = buildPortfolioCopilotMarkdown(
+      evaluation,
+      recommendations,
+      "HKD",
+      7.78,
+      new Date("2026-12-24T00:00:00Z"),
+      { preferredBroker: "Futu / Moomoo", hideMoney: true },
+    );
+
+    // Privacy note & broker header preserved
+    expect(md.split("\n")[0]).toBe(
+      "# MarketPulse Personal Portfolio Co-Pilot (2026-12-24) · Futu / Moomoo",
+    );
+    expect(md).toContain(
+      "> Privacy mask active — personal dollar balances redacted.",
+    );
+    expect(md).toContain("| Preferred Broker | Futu / Moomoo |");
+
+    // Executive summary dollar totals strictly redacted to [Hidden] while % & FX remain readable
+    expect(md).toContain("| Total Portfolio Value | [Hidden] (@ 7.78 USD/HKD) |");
+    expect(md).toContain(
+      `| Invested Equity / Idle Cash | [Hidden] (${evaluation.investedPct.toFixed(1)}%) / [Hidden] (${evaluation.cashPct.toFixed(1)}%) |`,
+    );
+    expect(md).toContain(
+      `| Total Unrealized P&L | [Hidden] (+${evaluation.totalUnrealizedPnlPct.toFixed(1)}%) |`,
+    );
+    expect(md).toContain(
+      "| Overnight Sleep-Well Shock (-3% / -5%) | [Hidden] / [Hidden] on invested equity |",
+    );
+
+    // Per-holding Market Value & Unrealized P&L $ redacted while shares, unit prices, % returns, weights, actions, stops, and thesis tags remain readable
+    expect(md).toContain("| 0700.HK | 200 | HK$352.00 | HK$395.00 | [Hidden] | [Hidden] (+12.2%) |");
+    expect(md).toContain("| NVDA | 15 | $136.50 | $150.00 | [Hidden] | [Hidden] (+9.9%) |");
+    expect(md).toContain("[Compounder] Core HKEX cash-flow moat");
+    expect(md).toContain("[Swing] AI infrastructure rack ramp");
+    expect(md).toContain("HK$365.00");
+    expect(md).toContain("$134.00");
+    expect(md).toMatch(/HOLD|ADD PULLBACK|TRIM \/ PROTECT|STOP AT RISK/);
+
+    // Idle Cash Deployment table redacts Est. Cost to [Hidden] while preserving sizing & unit entry/stop
+    const babaRec = recommendations.find((r) => r.ticker === "9988.HK")!;
+    expect(md).toContain(
+      `| 9988.HK | ${babaRec.diversificationTag} | ${babaRec.boardLots} lots (${babaRec.suggestedShares.toLocaleString("en-US")} sh) | [Hidden] | HK$93.00 | HK$86.00 |`,
+    );
+
+    // Zero personal dollar balances leaked anywhere in redacted Markdown
+    expect(md).not.toContain("HK$79,000");
+    expect(md).not.toContain("+HK$8,600.00");
+    expect(md).not.toContain("$2,250");
+    expect(md).not.toContain("+$202.50");
+    expect(md).not.toContain("HK$309,865");
+    expect(md).not.toContain("HK$213,360");
+    expect(md).not.toContain(
+      `HK$${Math.round(babaRec.estimatedCost).toLocaleString("en-US")}`,
+    );
+  });
+
+  it("keeps buildPortfolioCopilotMarkdown 100% backward-compatible when hideMoney is omitted or false", () => {
+    const { evaluation, recommendations } = buildPrivacySampleEvaluationAndRecs();
+
+    const mdOmitted = buildPortfolioCopilotMarkdown(
+      evaluation,
+      recommendations,
+      "HKD",
+      7.78,
+      new Date("2026-12-24T00:00:00Z"),
+    );
+    const mdFalse = buildPortfolioCopilotMarkdown(
+      evaluation,
+      recommendations,
+      "HKD",
+      7.78,
+      new Date("2026-12-24T00:00:00Z"),
+      { hideMoney: false },
+    );
+
+    expect(mdOmitted).toBe(mdFalse);
+    expect(mdOmitted).not.toContain("[Hidden]");
+    expect(mdOmitted).not.toContain("Privacy mask active");
+    expect(mdOmitted).toContain("HK$79,000");
+    expect(mdOmitted).toContain("+HK$8,600.00 (+12.2%)");
+    expect(mdOmitted).toContain("$2,250");
+    expect(mdOmitted).toContain("+$202.50 (+9.9%)");
+    const babaRec = recommendations.find((r) => r.ticker === "9988.HK")!;
+    expect(mdOmitted).toContain(
+      `HK$${babaRec.estimatedCost.toLocaleString("en-US")}`,
+    );
+  });
+
+  it("hides portfolio-privacy-toggle-btn when portfolio is completely empty, shows it when idle cash or holdings exist, and defaults to Hide $ with aria-pressed=false", async () => {
+    const { unmount } = render(<PortfolioCopilotPanel />);
+    expect(
+      screen.queryByTestId("portfolio-privacy-toggle-btn"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // Idle cash only (0 holdings) -> toggle button IS visible to mask cash summary & rec outlays
+    setPortfolioIdleCash({ idleCashUsd: 10000, idleCashHkd: 0 });
+    const { unmount: unmountCashOnly } = render(<PortfolioCopilotPanel />);
+    const cashOnlyBtn = screen.getByTestId("portfolio-privacy-toggle-btn");
+    expect(cashOnlyBtn).toHaveTextContent("Hide $");
+    expect(cashOnlyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(cashOnlyBtn).toHaveAttribute("data-hidden", "false");
+    unmountCashOnly();
+
+    // Sample holdings + cash -> default Hide $ state and craft attributes
+    clearPortfolioState();
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-kpi-strip")).toBeInTheDocument();
+    });
+
+    const toggleBtn = screen.getByTestId("portfolio-privacy-toggle-btn");
+    expect(toggleBtn).toHaveTextContent("Hide $");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveAttribute("data-hidden", "false");
+    expect(toggleBtn.className).toContain("al-print-hide");
+    expect(toggleBtn.className).toContain("print:hidden");
+    expect(toggleBtn.className).not.toContain("al-glass");
+    expect(toggleBtn.className).not.toContain("backdrop-blur");
+    expect(toggleBtn.className).not.toContain("al-chip-btn");
+  });
+
+  it("toggles to high-contrast Light/Dark brushed-gold Show $ pill with aria-pressed=true, data-hidden=true, and fires playDeskSound('tick')", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      loadSampleHkUsPortfolio();
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("portfolio-kpi-strip")).toBeInTheDocument();
+      });
+
+      soundSpy.mockClear();
+      const toggleBtn = screen.getByTestId("portfolio-privacy-toggle-btn");
+      fireEvent.click(toggleBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(toggleBtn).toHaveTextContent("Show $");
+      expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+      expect(toggleBtn).toHaveAttribute("data-hidden", "true");
+      expect(toggleBtn.className).toContain("border-[var(--al-gold)]");
+      expect(toggleBtn.className).toContain("bg-[#fef9eb]");
+      expect(toggleBtn.className).toContain("text-[#7c5a00]");
+      expect(toggleBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(toggleBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(toggleBtn.className).not.toContain("al-glass");
+      expect(toggleBtn.className).not.toContain("backdrop-blur");
+
+      // Toggle back off -> fires tick again and returns to Hide $
+      soundSpy.mockClear();
+      fireEvent.click(toggleBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(toggleBtn).toHaveTextContent("Hide $");
+      expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+      expect(toggleBtn).toHaveAttribute("data-hidden", "false");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("masks all 4 executive KPI tiles, inline cash inputs, and print masthead Total Equity with •••• while keeping % returns, % invested, % cash, and -3%/-5% labels readable", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
+        "HK$395.00",
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("portfolio-privacy-toggle-btn"));
+
+    // KPI 1: Total Portfolio Value & secondary currency equivalent masked, % invested kept
+    expect(screen.getByTestId("portfolio-kpi-total-value")).toHaveTextContent(
+      /^••••$/,
+    );
+    const totalSub = screen.getByTestId("portfolio-kpi-total-sub");
+    expect(totalSub).toHaveTextContent("≈ •••• @ 7.78");
+    expect(totalSub.textContent).toMatch(/\d+% invested/);
+    expect(totalSub.textContent).not.toMatch(/\$[\d,]+/);
+
+    // KPI 2: Unrealized P&L $ and cost basis masked, % return kept
+    expect(screen.getByTestId("portfolio-kpi-unrealized-pnl")).toHaveTextContent(
+      /^••••$/,
+    );
+    const pnlSub = screen.getByTestId("portfolio-kpi-unrealized-pnl-sub");
+    expect(pnlSub.textContent).toMatch(/[+-]\d+\.\d%/);
+    expect(pnlSub).toHaveTextContent("vs •••• cost");
+    expect(pnlSub.textContent).not.toMatch(/HK\$[\d,]+|\$[\d,]+/);
+
+    // KPI 3: Idle Cash $ and USD/HKD inputs masked, % cash pill kept
+    expect(screen.getByTestId("portfolio-kpi-idle-cash")).toHaveTextContent(
+      /^••••$/,
+    );
+    const kpiStripText = screen.getByTestId("portfolio-kpi-strip").textContent ?? "";
+    expect(kpiStripText).toMatch(/\d+\.\d% cash/);
+    const usdInput = screen.getByTestId("portfolio-cash-usd-input");
+    const hkdInput = screen.getByTestId("portfolio-cash-hkd-input");
+    expect(usdInput).toHaveAttribute("type", "text");
+    expect(usdInput).toHaveValue("••••");
+    expect(usdInput).toBeDisabled();
+    expect(hkdInput).toHaveAttribute("type", "text");
+    expect(hkdInput).toHaveValue("••••");
+    expect(hkdInput).toBeDisabled();
+
+    // KPI 4: Overnight -3% and -5% shock dollar figures masked, percentage labels kept
+    const shockEl = screen.getByTestId("portfolio-kpi-overnight-shock");
+    expect(shockEl).toHaveTextContent("-3% shock");
+    expect(shockEl).toHaveTextContent("-5% shock");
+    expect(shockEl.textContent).toContain("••••");
+    expect(shockEl.textContent).not.toMatch(/HK\$[\d,]+|\$[\d,]+/);
+
+    // Print masthead Total Equity masked while Hide $ is active
+    expect(screen.getByTestId("portfolio-print-total-equity")).toHaveTextContent(
+      /^••••$/,
+    );
+  });
+
+  it("masks desktop & mobile holding market values and unrealized P&L $ while preserving ticker, action pill, shares & HKEX lots, unit prices, % return, % weight, thesis tag, and Stop Armed badge", async () => {
+    loadSampleHkUsPortfolio();
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 365,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 395,
+    });
+
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
+        "HK$395.00",
+      );
+      expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent(
+        "$150.00",
+      );
+    });
+
+    // Verify unmasked dollar values & P&L exist prior to masking
+    expect(screen.getByTestId("portfolio-holding-value-0700.HK")).toHaveTextContent(
+      "Val HK$79,000",
+    );
+    expect(screen.getByTestId("portfolio-holding-pnl-0700.HK")).toHaveTextContent(
+      "+HK$8,600.00 (+12.2%)",
+    );
+    expect(
+      screen.getByTestId("portfolio-mobile-value-0700.HK"),
+    ).toHaveTextContent("Val HK$79,000");
+    expect(
+      screen.getByTestId("portfolio-mobile-pnl-0700.HK"),
+    ).toHaveTextContent("+HK$8,600.00 (+12.2%)");
+
+    // Activate privacy mask
+    fireEvent.click(screen.getByTestId("portfolio-privacy-toggle-btn"));
+
+    // Desktop 0700.HK row: Market Value & P&L $ masked, tactical info 100% readable
+    const hkDesktopRow = screen.getByTestId("portfolio-row-0700.HK");
+    expect(screen.getByTestId("portfolio-holding-value-0700.HK")).toHaveTextContent(
+      "Val ••••",
+    );
+    expect(screen.getByTestId("portfolio-holding-pnl-0700.HK")).toHaveTextContent(
+      "•••• (+12.2%)",
+    );
+    expect(hkDesktopRow.textContent).not.toContain("HK$79,000");
+    expect(hkDesktopRow.textContent).not.toContain("+HK$8,600.00");
+    expect(hkDesktopRow).toHaveTextContent("0700.HK");
+    expect(hkDesktopRow).toHaveTextContent("200 sh");
+    expect(hkDesktopRow).toHaveTextContent("(2 lots)");
+    expect(hkDesktopRow).toHaveTextContent("@ HK$352.00");
+    expect(hkDesktopRow).toHaveTextContent("HK$395.00");
+    expect(hkDesktopRow).toHaveTextContent("Compounder");
+    expect(hkDesktopRow).toHaveTextContent("Stop Armed");
+    expect(hkDesktopRow.textContent).toMatch(/\d+\.\d%/);
+    expect(hkDesktopRow.textContent).toMatch(
+      /HOLD|TRIM \/ PROTECT|ADD PULLBACK|STOP AT RISK/,
+    );
+
+    // Mobile 0700.HK card: Market Value & P&L $ masked, tactical info 100% readable
+    const hkMobileCard = screen.getByTestId("portfolio-mobile-card-0700.HK");
+    expect(
+      screen.getByTestId("portfolio-mobile-value-0700.HK"),
+    ).toHaveTextContent("Val ••••");
+    expect(
+      screen.getByTestId("portfolio-mobile-pnl-0700.HK"),
+    ).toHaveTextContent("•••• (+12.2%)");
+    expect(hkMobileCard.textContent).not.toContain("HK$79,000");
+    expect(hkMobileCard.textContent).not.toContain("+HK$8,600.00");
+    expect(hkMobileCard).toHaveTextContent("0700.HK");
+    expect(hkMobileCard).toHaveTextContent("200 sh (2 lots)");
+    expect(hkMobileCard).toHaveTextContent("@ HK$352.00");
+    expect(hkMobileCard).toHaveTextContent("Spot HK$395.00");
+    expect(hkMobileCard).toHaveTextContent("Compounder");
+    expect(hkMobileCard).toHaveTextContent("Stop Armed");
+
+    // Desktop & Mobile NVDA row: US dollar values & P&L masked, unit prices & % preserved
+    expect(screen.getByTestId("portfolio-holding-value-NVDA")).toHaveTextContent(
+      "Val ••••",
+    );
+    expect(screen.getByTestId("portfolio-holding-pnl-NVDA")).toHaveTextContent(
+      "•••• (+9.9%)",
+    );
+    expect(
+      screen.getByTestId("portfolio-mobile-value-NVDA"),
+    ).toHaveTextContent("Val ••••");
+    expect(screen.getByTestId("portfolio-mobile-pnl-NVDA")).toHaveTextContent(
+      "•••• (+9.9%)",
+    );
+    expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent("$136.50");
+    expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent("$150.00");
+  });
+
+  it("masks Idle Cash Deployment recommendation dollar outlays and cash header summary to •••• while preserving ticker, lots/shares, pullback entry, R:R, and % upside", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
+      expect(screen.getByTestId("portfolio-rec-card-AVGO")).toBeInTheDocument();
+    });
+
+    // Confirm real dollar cash & ticket estimates render before masking
+    expect(screen.getByTestId("portfolio-rec-cash-summary")).toHaveTextContent(
+      "US Cash: $12,000",
+    );
+    expect(screen.getByTestId("portfolio-rec-cash-summary")).toHaveTextContent(
+      "HK Cash: HK$120,000",
+    );
+    expect(screen.getByTestId("portfolio-rec-cost-9988.HK")).toHaveTextContent(
+      /Est\. HK\$[\d,]+/,
+    );
+    expect(screen.getByTestId("portfolio-rec-cost-AVGO")).toHaveTextContent(
+      /Est\. \$[\d,]+/,
+    );
+
+    // Enable privacy mask
+    fireEvent.click(screen.getByTestId("portfolio-privacy-toggle-btn"));
+
+    // Cash header summary masked
+    const recSummary = screen.getByTestId("portfolio-rec-cash-summary");
+    expect(recSummary).toHaveTextContent("US Cash: ••••");
+    expect(recSummary).toHaveTextContent("HK Cash: ••••");
+    expect(recSummary.textContent).not.toContain("$12,000");
+    expect(recSummary.textContent).not.toContain("HK$120,000");
+
+    // 9988.HK recommendation card masked outlay, tactical fields intact
+    const babaCard = screen.getByTestId("portfolio-rec-card-9988.HK");
+    expect(screen.getByTestId("portfolio-rec-cost-9988.HK")).toHaveTextContent(
+      /^Est\. ••••$/,
+    );
+    expect(babaCard).toHaveTextContent("9988.HK");
+    expect(babaCard).toHaveTextContent(/lots \(400 sh · 100\/lot\)/);
+    expect(babaCard).toHaveTextContent("Entry HK$93.00");
+    expect(babaCard).toHaveTextContent("Stop HK$86.00");
+    expect(babaCard).toHaveTextContent("2.7:1 R:R");
+    expect(babaCard).toHaveTextContent("+20.4% upside");
+
+    // AVGO recommendation card masked outlay, tactical fields intact
+    const avgoCard = screen.getByTestId("portfolio-rec-card-AVGO");
+    expect(screen.getByTestId("portfolio-rec-cost-AVGO")).toHaveTextContent(
+      /^Est\. ••••$/,
+    );
+    expect(avgoCard).toHaveTextContent("AVGO");
+    expect(avgoCard).toHaveTextContent("22 shares");
+    expect(avgoCard).toHaveTextContent("Entry $188.00");
+    expect(avgoCard).toHaveTextContent("Stop $174.00");
+    expect(avgoCard).toHaveTextContent("3.0:1 R:R");
+    expect(avgoCard).toHaveTextContent("+22.3% upside");
+  });
+
+  it("restores exact dollar readouts and editable numeric cash inputs cleanly when toggling Show $ back off", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
+        "HK$395.00",
+      );
+      expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
+    });
+
+    const beforeTotal = screen.getByTestId("portfolio-kpi-total-value").textContent;
+    const beforePnl = screen.getByTestId("portfolio-kpi-unrealized-pnl").textContent;
+    const beforeIdleCash = screen.getByTestId("portfolio-kpi-idle-cash").textContent;
+    const beforeShock = screen.getByTestId("portfolio-kpi-overnight-shock").textContent;
+    const beforePrintEquity = screen.getByTestId("portfolio-print-total-equity").textContent;
+    const beforeHkVal = screen.getByTestId("portfolio-holding-value-0700.HK").textContent;
+    const beforeHkPnl = screen.getByTestId("portfolio-holding-pnl-0700.HK").textContent;
+    const beforeRecCost = screen.getByTestId("portfolio-rec-cost-9988.HK").textContent;
+
+    // Mask ON
+    const toggleBtn = screen.getByTestId("portfolio-privacy-toggle-btn");
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId("portfolio-kpi-total-value")).toHaveTextContent("••••");
+    expect(screen.getByTestId("portfolio-holding-value-0700.HK")).toHaveTextContent("••••");
+    expect(screen.getByTestId("portfolio-rec-cost-9988.HK")).toHaveTextContent("••••");
+
+    // Mask OFF -> exact restoration across all surfaces
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId("portfolio-kpi-total-value").textContent).toBe(
+      beforeTotal,
+    );
+    expect(screen.getByTestId("portfolio-kpi-unrealized-pnl").textContent).toBe(
+      beforePnl,
+    );
+    expect(screen.getByTestId("portfolio-kpi-idle-cash").textContent).toBe(
+      beforeIdleCash,
+    );
+    expect(screen.getByTestId("portfolio-kpi-overnight-shock").textContent).toBe(
+      beforeShock,
+    );
+    expect(screen.getByTestId("portfolio-print-total-equity").textContent).toBe(
+      beforePrintEquity,
+    );
+    expect(screen.getByTestId("portfolio-holding-value-0700.HK").textContent).toBe(
+      beforeHkVal,
+    );
+    expect(screen.getByTestId("portfolio-holding-pnl-0700.HK").textContent).toBe(
+      beforeHkPnl,
+    );
+    expect(screen.getByTestId("portfolio-rec-cost-9988.HK").textContent).toBe(
+      beforeRecCost,
+    );
+
+    const usdInput = screen.getByTestId("portfolio-cash-usd-input");
+    expect(usdInput).toHaveAttribute("type", "number");
+    expect(usdInput).not.toBeDisabled();
+    expect(usdInput).toHaveValue(12000);
+  });
+
+  it("emits privacy-redacted [Hidden] Markdown when clicking Copy Plan while Hide $ is active without leaking personal dollar balances", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    try {
+      loadSampleHkUsPortfolio();
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
+          "HK$395.00",
+        );
+        expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
+      });
+
+      // Enable Hide $ then click Copy Plan
+      fireEvent.click(screen.getByTestId("portfolio-privacy-toggle-btn"));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("portfolio-copy-plan-btn"));
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMd = copySpy.mock.calls[0][0];
+
+      expect(copiedMd).toContain(
+        "> Privacy mask active — personal dollar balances redacted.",
+      );
+      expect(copiedMd).toContain("| Total Portfolio Value | [Hidden] (@ 7.78 USD/HKD) |");
+      expect(copiedMd).toContain(
+        "| Overnight Sleep-Well Shock (-3% / -5%) | [Hidden] / [Hidden] on invested equity |",
+      );
+      expect(copiedMd).toContain(
+        "| 0700.HK | 200 | HK$352.00 | HK$395.00 | [Hidden] | [Hidden] (+12.2%) |",
+      );
+      expect(copiedMd).toContain(
+        "| NVDA | 15 | $136.50 | $150.00 | [Hidden] | [Hidden] (+9.9%) |",
+      );
+      expect(copiedMd).toContain("[Compounder] Core HKEX cash-flow & gaming moat");
+      expect(copiedMd).toContain("| 9988.HK |");
+      expect(copiedMd).toContain("| [Hidden] | HK$93.00 |");
+
+      // Confirm personal dollar balances did NOT leak into clipboard Markdown
+      expect(copiedMd).not.toContain("HK$79,000");
+      expect(copiedMd).not.toContain("+HK$8,600.00");
+      expect(copiedMd).not.toContain("$2,250");
+      expect(copiedMd).not.toContain("+$202.50");
+      expect(copiedMd).not.toContain("HK$37,200");
+      expect(copiedMd).not.toContain("HK$213,360");
+
+      // Toggle Hide $ off and copy again -> full unredacted balances return
+      copySpy.mockClear();
+      fireEvent.click(screen.getByTestId("portfolio-privacy-toggle-btn"));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("portfolio-copy-plan-btn"));
+      });
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const unredactedMd = copySpy.mock.calls[0][0];
+      expect(unredactedMd).not.toContain("[Hidden]");
+      expect(unredactedMd).toContain("HK$79,000");
+      expect(unredactedMd).toContain("+HK$8,600.00 (+12.2%)");
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
+});

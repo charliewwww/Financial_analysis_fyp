@@ -14,11 +14,14 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Briefcase,
   Calculator,
   Calendar,
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   LoaderCircle,
   Receipt,
   ShieldCheck,
@@ -52,6 +55,10 @@ import {
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import { extractPriceLevels } from "@/lib/price-levels";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
@@ -78,6 +85,8 @@ const OVERNIGHT_HEAT_RISK_EVENT = "mp-watchlist-heat-risk-change";
 const DEFAULT_USD_ACCOUNT = 25_000;
 const DEFAULT_HKD_ACCOUNT = 250_000;
 const DEFAULT_RISK_PCT: AllocatorRiskPct = 1;
+const MONEY_MASK = "••••";
+const REPORT_HIDDEN_MONEY = "[Hidden]";
 
 const US_ACCOUNT_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
   { label: "$10k", value: 10_000 },
@@ -425,6 +434,17 @@ function isPositiveFinite(value: number | null | undefined): value is number {
 
 function normalizeTicker(raw: string): string {
   return raw.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function canonicalPortfolioSymbol(raw: string): string {
+  const normalized = normalizePortfolioTicker(raw);
+  if (!normalized) return "";
+  const hkMatch = /^0*(\d{1,5})\.HK$/.exec(normalized);
+  if (hkMatch) {
+    const digits = hkMatch[1];
+    return `${digits.length <= 4 ? digits.padStart(4, "0") : digits}.HK`;
+  }
+  return normalized;
 }
 
 function parseRiskPct(raw: string | null): AllocatorRiskPct | null {
@@ -1704,12 +1724,16 @@ function formatAllocatorFxEquiv(
   allocation: PortfolioAllocationSummary,
   fxRate: number,
   riskDollars: number = allocation.combinedRiskDollars,
+  moneyMask?: string,
 ): string | null {
   if (
     !isPositiveFinite(fxRate) ||
     !isPositiveFinite(allocation.totalDeployed)
   ) {
     return null;
+  }
+  if (moneyMask) {
+    return `≈ ${moneyMask} deployed · ${moneyMask} max risk (@ ${fxRate.toFixed(2)})`;
   }
   const targetPrefix: "$" | "HK$" = allocation.market === "us" ? "HK$" : "$";
   const convertedDeployed =
@@ -1810,6 +1834,7 @@ export function buildPortfolioOrderTicketText(
   gapShockPct: AllocatorGapShockPct = 0,
   fxRate?: number | null,
   feeSummary?: BasketFeeSummary | null,
+  hideMoney: boolean = false,
 ): string {
   const isHk = allocation.market === "hk";
   const marketLabel = isHk ? "HKEX" : "US";
@@ -1822,9 +1847,16 @@ export function buildPortfolioOrderTicketText(
     ? `Auto-scaled ${allocation.requestedRiskPerTradePct.toFixed(1)}% -> ${allocation.effectiveRiskPerTradePct.toFixed(2)}%/trade (${allocation.heatCapPct.toFixed(1)}% cap)`
     : `${allocation.requestedRiskPerTradePct.toFixed(1)}%/trade`;
 
+  const accountText = hideMoney
+    ? REPORT_HIDDEN_MONEY
+    : fmtCash(allocation.accountSize, p);
+  const deployedText = hideMoney
+    ? REPORT_HIDDEN_MONEY
+    : fmtCash(allocation.totalDeployed, p);
+
   const lines: string[] = [
     `MARKETPULSE PORTFOLIO ORDER TICKET — ${marketLabel} (${dateStamp})`,
-    `Account: ${fmtCash(allocation.accountSize, p)} | Risk: ${riskNote} | Combined Heat: ${allocation.combinedHeatPct.toFixed(2)}% / ${allocation.heatCapPct.toFixed(1)}% Cap | Deployed: ${fmtCash(allocation.totalDeployed, p)} (${allocation.deployedPct.toFixed(1)}%)`,
+    `Account: ${accountText} | Risk: ${riskNote} | Combined Heat: ${allocation.combinedHeatPct.toFixed(2)}% / ${allocation.heatCapPct.toFixed(1)}% Cap | Deployed: ${deployedText} (${allocation.deployedPct.toFixed(1)}%)`,
   ];
 
   const haircutRows = allocation.rows.filter(
@@ -1843,8 +1875,14 @@ export function buildPortfolioOrderTicketText(
     const ceilingNote = stress.breachesCeiling
       ? `BREACHES ${allocation.heatCapPct.toFixed(1)}% Sleep-Well cap`
       : `within ${allocation.heatCapPct.toFixed(1)}% Sleep-Well cap`;
+    const stressedLossText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : `-${fmtCash(stress.stressedLossDollars, p)}`;
+    const gapSlippageText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : `+${fmtCash(stress.totalGapSlippageDollars, p)}`;
     lines.push(
-      `Overnight Stress (${shockLabel}): Stressed Heat ${stress.stressedHeatPct.toFixed(2)}% (-${fmtCash(stress.stressedLossDollars, p)} worst-case | +${stress.slippageHeatDeltaPct.toFixed(2)}% / +${fmtCash(stress.totalGapSlippageDollars, p)} gap slippage vs planned · ${ceilingNote})`,
+      `Overnight Stress (${shockLabel}): Stressed Heat ${stress.stressedHeatPct.toFixed(2)}% (${stressedLossText} worst-case | +${stress.slippageHeatDeltaPct.toFixed(2)}% / ${gapSlippageText} gap slippage vs planned · ${ceilingNote})`,
     );
   }
 
@@ -1891,8 +1929,14 @@ export function buildPortfolioOrderTicketText(
     }
     const brokerGtcText =
       row.side === "SHORT" ? "LIMIT SELL · GTC" : "LIMIT BUY · GTC";
+    const notionalText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : fmtCash(row.notional, p);
+    const maxRiskText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : `-${fmtCash(row.maxRisk, p)}`;
     lines.push(
-      `| ${row.ticker} | ${row.side} | ${spotText} | ${stopText} | ${sizeText} | ${fmtCash(row.notional, p)} (${row.weightPct.toFixed(1)}%) | -${fmtCash(row.maxRisk, p)} (${row.riskPctOfAccount.toFixed(2)}%) | ${brokerGtcText} |`,
+      `| ${row.ticker} | ${row.side} | ${spotText} | ${stopText} | ${sizeText} | ${notionalText} (${row.weightPct.toFixed(1)}%) | ${maxRiskText} (${row.riskPctOfAccount.toFixed(2)}%) | ${brokerGtcText} |`,
     );
   }
 
@@ -1903,7 +1947,7 @@ export function buildPortfolioOrderTicketText(
       `Skipped (below 1 HKEX board lot): ${belowOneLotRows
         .map(
           (r) =>
-            `${r.ticker} (min ${r.oneLotCost != null ? fmtCash(r.oneLotCost, p) : "1 lot"}/lot)`,
+            `${r.ticker} (min ${r.oneLotCost != null ? (hideMoney ? REPORT_HIDDEN_MONEY : fmtCash(r.oneLotCost, p)) : "1 lot"}/lot)`,
         )
         .join(", ")}`,
     );
@@ -1926,12 +1970,23 @@ export function buildPortfolioOrderTicketText(
       );
     }
     if (hasFeeNote) {
+      const oneWayText = hideMoney
+        ? REPORT_HIDDEN_MONEY
+        : fmtPrice(feeSummary.totalOneWayFees, p);
       const stampDutySegment =
         isHk && feeSummary.totalStampDutyOneWay > 0
-          ? ` (incl. ${fmtCash(feeSummary.totalStampDutyOneWay, "HK$")} stamp duty)`
+          ? hideMoney
+            ? ` (incl. ${REPORT_HIDDEN_MONEY} stamp duty)`
+            : ` (incl. ${fmtCash(feeSummary.totalStampDutyOneWay, "HK$")} stamp duty)`
           : "";
+      const roundTripText = hideMoney
+        ? REPORT_HIDDEN_MONEY
+        : fmtPrice(feeSummary.totalRoundTripFees, p);
+      const netMaxLossText = hideMoney
+        ? REPORT_HIDDEN_MONEY
+        : `-${fmtPrice(feeSummary.netMaxLossWithFees, p)}`;
       lines.push(
-        `- Est. Basket Fees (${feeSummary.brokerLabel}): 1-Way ${fmtPrice(feeSummary.totalOneWayFees, p)}${stampDutySegment} | Round-Trip ${fmtPrice(feeSummary.totalRoundTripFees, p)} (${feeSummary.roundTripDragPct.toFixed(2)}%) | Net Max Loss: -${fmtPrice(feeSummary.netMaxLossWithFees, p)}`,
+        `- Est. Basket Fees (${feeSummary.brokerLabel}): 1-Way ${oneWayText}${stampDutySegment} | Round-Trip ${roundTripText} (${feeSummary.roundTripDragPct.toFixed(2)}%) | Net Max Loss: ${netMaxLossText}`,
       );
     }
   }
@@ -1944,6 +1999,7 @@ export function buildPortfolioOrderTicketText(
           stress.isStressed
             ? stress.stressedLossDollars
             : allocation.combinedRiskDollars,
+          hideMoney ? REPORT_HIDDEN_MONEY : undefined,
         )
       : null;
   if (fxEquivLine) {
@@ -2334,6 +2390,8 @@ export function PortfolioRiskAllocator({
   const [gapShockPct, setGapShockPct] = useState<AllocatorGapShockPct>(0);
   const [halveEarningsRisk, setHalveEarningsRisk] = useState(false);
   const [includeBasketFees, setIncludeBasketFees] = useState(false);
+  const [skipInBook, setSkipInBook] = useState(false);
+  const [hideMoney, setHideMoney] = useState(false);
   const [customDraft, setCustomDraft] = useState<{
     market: "us" | "hk";
     value: string;
@@ -2357,6 +2415,7 @@ export function PortfolioRiskAllocator({
   const logJournalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const levelAlerts = useLevelAlerts();
   const journal = useTradeJournal();
+  const portfolioState = usePortfolioState();
 
   useEffect(() => {
     return () => {
@@ -2588,26 +2647,64 @@ export function PortfolioRiskAllocator({
     [activeCandidates],
   );
 
+  const ownedCanonicalTickers = useMemo(() => {
+    const set = new Set<string>();
+    for (const holding of portfolioState.holdings) {
+      if (typeof holding.shares === "number" && holding.shares <= 0) continue;
+      const sym = canonicalPortfolioSymbol(holding.ticker);
+      if (sym) set.add(sym);
+    }
+    return set;
+  }, [portfolioState.holdings]);
+
+  const inBookCandidateTickers = useMemo(() => {
+    const set = new Set<string>();
+    if (ownedCanonicalTickers.size === 0) return set;
+    for (const row of activeCandidates) {
+      if (ownedCanonicalTickers.has(canonicalPortfolioSymbol(row.ticker))) {
+        set.add(row.ticker);
+      }
+    }
+    return set;
+  }, [activeCandidates, ownedCanonicalTickers]);
+  const inBookCandidateCount = inBookCandidateTickers.size;
+  const effectiveSkipInBook = skipInBook && inBookCandidateCount > 0;
+
+  const visibleCandidateInputs = useMemo(
+    () =>
+      effectiveSkipInBook
+        ? candidateInputs.filter(
+            (candidate) => !inBookCandidateTickers.has(candidate.ticker),
+          )
+        : candidateInputs,
+    [candidateInputs, effectiveSkipInBook, inBookCandidateTickers],
+  );
+
+  const visibleCandidateTickerSet = useMemo(
+    () => new Set(visibleCandidateInputs.map((row) => row.ticker)),
+    [visibleCandidateInputs],
+  );
+
   const effectiveExcludedTickers = useMemo(() => {
     if (excludedTickers.size === 0) return excludedTickers;
     const filtered = new Set<string>();
     for (const ticker of excludedTickers) {
-      if (activeCandidateTickerSet.has(ticker)) {
+      if (visibleCandidateTickerSet.has(ticker)) {
         filtered.add(ticker);
       }
     }
     return filtered;
-  }, [excludedTickers, activeCandidateTickerSet]);
+  }, [excludedTickers, visibleCandidateTickerSet]);
   const excludedCount = effectiveExcludedTickers.size;
 
   const includedCandidateInputs = useMemo(
     () =>
       effectiveExcludedTickers.size === 0
-        ? candidateInputs
-        : candidateInputs.filter(
+        ? visibleCandidateInputs
+        : visibleCandidateInputs.filter(
             (candidate) => !effectiveExcludedTickers.has(candidate.ticker),
           ),
-    [candidateInputs, effectiveExcludedTickers],
+    [visibleCandidateInputs, effectiveExcludedTickers],
   );
 
   const baseAllocation = useMemo(
@@ -2645,7 +2742,7 @@ export function PortfolioRiskAllocator({
   // (computed independently of excludedTickers so Skip <-> Re-include is symmetric).
   const imminentEarningsTickers = useMemo(() => {
     const tickers: string[] = [];
-    for (const candidate of candidateInputs) {
+    for (const candidate of visibleCandidateInputs) {
       const catalyst =
         catalystsByTicker[candidate.ticker] ??
         allocatorCatalystCache.get(candidate.ticker);
@@ -2654,7 +2751,7 @@ export function PortfolioRiskAllocator({
       }
     }
     return tickers;
-  }, [candidateInputs, catalystsByTicker]);
+  }, [visibleCandidateInputs, catalystsByTicker]);
 
   const allImminentExcluded =
     imminentEarningsTickers.length > 0 &&
@@ -2691,7 +2788,7 @@ export function PortfolioRiskAllocator({
     for (const row of allocation.rows) {
       allocationByTicker.set(row.ticker, row);
     }
-    return candidateInputs.map((candidate) => {
+    return visibleCandidateInputs.map((candidate) => {
       const allocated = allocationByTicker.get(candidate.ticker);
       if (allocated && !effectiveExcludedTickers.has(candidate.ticker)) {
         return { row: allocated, isExcluded: false };
@@ -2701,7 +2798,7 @@ export function PortfolioRiskAllocator({
         isExcluded: true,
       };
     });
-  }, [allocation.rows, candidateInputs, effectiveExcludedTickers]);
+  }, [allocation.rows, visibleCandidateInputs, effectiveExcludedTickers]);
 
   const stress = useMemo(
     () => computePortfolioStressMetrics(allocation, gapShockPct),
@@ -2972,6 +3069,19 @@ export function PortfolioRiskAllocator({
     playDeskSound("tick");
   }
 
+  function handleToggleSkipInBook() {
+    if (inBookCandidateCount === 0) return;
+    clearBasketActionFeedback();
+    setSkipInBook((prev) => !prev);
+    playDeskSound("tick");
+  }
+
+  function handleTogglePrivacyMask() {
+    clearBasketActionFeedback();
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   async function handleCopyOrderTicket() {
     if (allocation.sizedCount === 0) return;
     const text = buildPortfolioOrderTicketText(
@@ -2982,6 +3092,7 @@ export function PortfolioRiskAllocator({
       includeBasketFees && basketFeeSummary.sizedCount > 0
         ? basketFeeSummary
         : null,
+      hideMoney,
     );
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
@@ -3136,9 +3247,14 @@ export function PortfolioRiskAllocator({
   const fxEquivSummary = useMemo(
     () =>
       fxRate != null && fxRate > 0 && allocation.totalDeployed > 0
-        ? formatAllocatorFxEquiv(allocation, fxRate, displayedLossDollars)
+        ? formatAllocatorFxEquiv(
+            allocation,
+            fxRate,
+            displayedLossDollars,
+            hideMoney ? MONEY_MASK : undefined,
+          )
         : null,
-    [allocation, fxRate, displayedLossDollars],
+    [allocation, fxRate, displayedLossDollars, hideMoney],
   );
   const heatUtilizationPct = Math.min(
     100,
@@ -3237,6 +3353,30 @@ export function PortfolioRiskAllocator({
               className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               {`Select all (${excludedCount} skipped)`}
+            </button>
+          ) : null}
+
+          {inBookCandidateCount > 0 ? (
+            <button
+              type="button"
+              data-testid="allocator-skip-inbook-btn"
+              aria-pressed={effectiveSkipInBook}
+              data-active={effectiveSkipInBook ? "true" : "false"}
+              onClick={handleToggleSkipInBook}
+              title={
+                effectiveSkipInBook
+                  ? `Restore ${inBookCandidateCount} ${inBookCandidateCount === 1 ? "setup" : "setups"} already held in your portfolio`
+                  : `Exclude ${inBookCandidateCount} ${inBookCandidateCount === 1 ? "setup" : "setups"} already held in your portfolio from basket sizing`
+              }
+              className={cn(
+                "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                effectiveSkipInBook
+                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  : "al-chip-btn",
+              )}
+            >
+              <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+              <span>{`Skip In-Book (${inBookCandidateCount})`}</span>
             </button>
           ) : null}
 
@@ -3343,6 +3483,37 @@ export function PortfolioRiskAllocator({
             </span>
           ) : null}
 
+          <button
+            type="button"
+            data-testid="allocator-privacy-toggle-btn"
+            aria-pressed={hideMoney}
+            data-hidden={hideMoney ? "true" : "false"}
+            onClick={handleTogglePrivacyMask}
+            title={
+              hideMoney
+                ? "Show personal dollar balances on screen and in copied order tickets"
+                : "Mask personal dollar balances with •••• on screen and [Hidden] in copied order tickets"
+            }
+            className={cn(
+              "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              hideMoney
+                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                : "al-chip-btn",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
+
           {onClose ? (
             <button
               type="button"
@@ -3390,23 +3561,34 @@ export function PortfolioRiskAllocator({
             })}
             <label className="relative inline-flex min-w-0 items-center">
               <span className="sr-only">Custom account size</span>
-              <span
-                className="pointer-events-none absolute left-2 font-mono text-[11px] font-semibold"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                {currencyPrefix}
-              </span>
+              {!hideMoney ? (
+                <span
+                  className="pointer-events-none absolute left-2 font-mono text-[11px] font-semibold"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {currencyPrefix}
+                </span>
+              ) : null}
               <input
                 type="text"
-                inputMode="numeric"
+                inputMode={hideMoney ? undefined : "numeric"}
+                readOnly={hideMoney}
                 aria-label="Custom account size"
                 data-testid="allocator-account-input"
-                value={inputDisplayValue}
-                onChange={(event) => handleCustomAccountChange(event.target.value)}
+                value={hideMoney ? MONEY_MASK : inputDisplayValue}
+                onChange={(event) => {
+                  if (!hideMoney) {
+                    handleCustomAccountChange(event.target.value);
+                  }
+                }}
                 onBlur={handleCustomAccountBlur}
                 className={cn(
                   "h-7 w-24 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pr-2.5 font-mono text-xs tabular-nums text-[var(--al-on-surface)]",
-                  isHk ? "pl-8" : "pl-5",
+                  hideMoney
+                    ? "pl-2.5 text-[var(--al-on-surface-muted)]"
+                    : isHk
+                      ? "pl-8"
+                      : "pl-5",
                   "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
                 )}
               />
@@ -3599,12 +3781,16 @@ export function PortfolioRiskAllocator({
         >
           <div className="al-eyebrow">Account</div>
           <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-            <AnimatedNumber
-              value={allocation.accountSize}
-              format={(v) =>
-                formatAnimatedCash(allocation.accountSize, v, currencyPrefix)
-              }
-            />
+            {hideMoney ? (
+              MONEY_MASK
+            ) : (
+              <AnimatedNumber
+                value={allocation.accountSize}
+                format={(v) =>
+                  formatAnimatedCash(allocation.accountSize, v, currencyPrefix)
+                }
+              />
+            )}
           </div>
           <div
             data-testid="allocator-kpi-account-subtext"
@@ -3621,12 +3807,16 @@ export function PortfolioRiskAllocator({
         >
           <div className="al-eyebrow">Total Deployed</div>
           <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-            <AnimatedNumber
-              value={allocation.totalDeployed}
-              format={(v) =>
-                formatAnimatedCash(allocation.totalDeployed, v, currencyPrefix)
-              }
-            />
+            {hideMoney ? (
+              MONEY_MASK
+            ) : (
+              <AnimatedNumber
+                value={allocation.totalDeployed}
+                format={(v) =>
+                  formatAnimatedCash(allocation.totalDeployed, v, currencyPrefix)
+                }
+              />
+            )}
           </div>
           <div
             data-testid="allocator-kpi-deployed-subtext"
@@ -3638,12 +3828,16 @@ export function PortfolioRiskAllocator({
               format={(v) => `${v.toFixed(1)}%`}
             />{" "}
             cash ·{" "}
-            <AnimatedNumber
-              value={allocation.remainingCash}
-              format={(v) =>
-                formatAnimatedCash(allocation.remainingCash, v, currencyPrefix)
-              }
-            />{" "}
+            {hideMoney ? (
+              MONEY_MASK
+            ) : (
+              <AnimatedNumber
+                value={allocation.remainingCash}
+                format={(v) =>
+                  formatAnimatedCash(allocation.remainingCash, v, currencyPrefix)
+                }
+              />
+            )}{" "}
             free
           </div>
         </div>
@@ -3717,13 +3911,23 @@ export function PortfolioRiskAllocator({
               className="shrink-0 font-mono text-[11px] font-semibold tabular-nums"
               style={{ color: "var(--al-red-fg)" }}
             >
-              -
-              <AnimatedNumber
-                value={displayedLossDollars}
-                format={(v) =>
-                  formatAnimatedCash(displayedLossDollars, v, currencyPrefix)
-                }
-              />
+              {hideMoney ? (
+                MONEY_MASK
+              ) : (
+                <>
+                  -
+                  <AnimatedNumber
+                    value={displayedLossDollars}
+                    format={(v) =>
+                      formatAnimatedCash(
+                        displayedLossDollars,
+                        v,
+                        currencyPrefix,
+                      )
+                    }
+                  />
+                </>
+              )}
             </span>
           </div>
           {stress.isStressed ? (
@@ -3837,17 +4041,21 @@ export function PortfolioRiskAllocator({
             >
               <div className="al-eyebrow">Est. 1-Way Entry Fees</div>
               <div className="mt-1 whitespace-normal break-words font-mono text-sm font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-                <AnimatedNumber
-                  value={basketFeeSummary.totalOneWayFees}
-                  format={(v) => fmtPrice(v, currencyPrefix)}
-                />
+                {hideMoney ? (
+                  MONEY_MASK
+                ) : (
+                  <AnimatedNumber
+                    value={basketFeeSummary.totalOneWayFees}
+                    format={(v) => fmtPrice(v, currencyPrefix)}
+                  />
+                )}
               </div>
               <div
                 className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
                 {isHk
-                  ? `incl. ${fmtCash(basketFeeSummary.totalStampDutyOneWay, "HK$")} stamp duty`
+                  ? `incl. ${hideMoney ? MONEY_MASK : fmtCash(basketFeeSummary.totalStampDutyOneWay, "HK$")} stamp duty`
                   : `across ${basketFeeSummary.sizedCount} ${basketFeeSummary.sizedCount === 1 ? "order" : "orders"}`}
               </div>
             </div>
@@ -3858,10 +4066,14 @@ export function PortfolioRiskAllocator({
             >
               <div className="al-eyebrow">Est. Round-Trip Fees</div>
               <div className="mt-1 whitespace-normal break-words font-mono text-sm font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-                <AnimatedNumber
-                  value={basketFeeSummary.totalRoundTripFees}
-                  format={(v) => fmtPrice(v, currencyPrefix)}
-                />
+                {hideMoney ? (
+                  MONEY_MASK
+                ) : (
+                  <AnimatedNumber
+                    value={basketFeeSummary.totalRoundTripFees}
+                    format={(v) => fmtPrice(v, currencyPrefix)}
+                  />
+                )}
               </div>
               <div
                 className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
@@ -3880,11 +4092,17 @@ export function PortfolioRiskAllocator({
                 className="mt-1 whitespace-normal break-words font-mono text-sm font-bold leading-tight tabular-nums"
                 style={{ color: "var(--al-red-fg)" }}
               >
-                -
-                <AnimatedNumber
-                  value={basketFeeSummary.netMaxLossWithFees}
-                  format={(v) => fmtPrice(v, currencyPrefix)}
-                />
+                {hideMoney ? (
+                  MONEY_MASK
+                ) : (
+                  <>
+                    -
+                    <AnimatedNumber
+                      value={basketFeeSummary.netMaxLossWithFees}
+                      format={(v) => fmtPrice(v, currencyPrefix)}
+                    />
+                  </>
+                )}
               </div>
               <div
                 className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
@@ -3923,11 +4141,21 @@ export function PortfolioRiskAllocator({
           className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-8 text-center"
         >
           <p className="text-sm font-semibold text-[var(--al-on-surface)]">
-            {!includeNeutral && neutralRows.length > 0
-              ? "No bullish or bearish setups in this view right now."
-              : "No covered setups available to size yet."}
+            {effectiveSkipInBook && inBookCandidateCount > 0
+              ? "All eligible setups in this view are already held in your portfolio."
+              : !includeNeutral && neutralRows.length > 0
+                ? "No bullish or bearish setups in this view right now."
+                : "No covered setups available to size yet."}
           </p>
-          {!includeNeutral && neutralRows.length > 0 ? (
+          {effectiveSkipInBook && inBookCandidateCount > 0 ? (
+            <button
+              type="button"
+              onClick={handleToggleSkipInBook}
+              className="al-chip-btn px-3 py-1 text-xs"
+            >
+              Show In-Book setups ({inBookCandidateCount})
+            </button>
+          ) : !includeNeutral && neutralRows.length > 0 ? (
             <button
               type="button"
               onClick={() => setIncludeNeutral(true)}
@@ -3980,6 +4208,7 @@ export function PortfolioRiskAllocator({
               </thead>
               <tbody className="divide-y divide-[var(--al-outline)]/75">
                 {displayRows.map(({ row, isExcluded }) => {
+                  const isInBook = inBookCandidateTickers.has(row.ticker);
                   const imminentEarnings = isExcluded
                     ? undefined
                     : imminentEarningsByTicker.get(row.ticker);
@@ -4012,8 +4241,23 @@ export function PortfolioRiskAllocator({
                         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
                         className="group block min-w-0 focus-visible:outline-none focus-visible:underline"
                       >
-                        <span className="font-mono text-xs font-bold text-[var(--al-on-surface)] group-hover:text-[var(--al-gold)]">
-                          {row.ticker}
+                        <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-bold text-[var(--al-on-surface)] group-hover:text-[var(--al-gold)]">
+                            {row.ticker}
+                          </span>
+                          {isInBook ? (
+                            <span
+                              data-testid={`allocator-in-book-${row.ticker}`}
+                              title="Already held in your personal portfolio"
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            >
+                              <Briefcase
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>In Book</span>
+                            </span>
+                          ) : null}
                         </span>
                         <span
                           className="block max-w-[10.5rem] truncate text-[11px]"
@@ -4173,7 +4417,9 @@ export function PortfolioRiskAllocator({
                             <span>
                               Below 1 lot (min{" "}
                               {row.oneLotCost != null
-                                ? fmtCash(row.oneLotCost, currencyPrefix)
+                                ? hideMoney
+                                  ? MONEY_MASK
+                                  : fmtCash(row.oneLotCost, currencyPrefix)
                                 : "1 lot"}
                               )
                             </span>
@@ -4184,7 +4430,9 @@ export function PortfolioRiskAllocator({
                               style={{ color: "var(--al-on-surface-muted)" }}
                             >
                               {row.boardLotSize}/lot · risk{" "}
-                              {fmtCash(row.oneLotRisk, currencyPrefix)}
+                              {hideMoney
+                                ? MONEY_MASK
+                                : fmtCash(row.oneLotRisk, currencyPrefix)}
                             </span>
                           ) : null}
                         </div>
@@ -4204,7 +4452,9 @@ export function PortfolioRiskAllocator({
                       {!isExcluded && row.status === "sized" ? (
                         <div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
-                            {fmtCash(row.notional, currencyPrefix)}
+                            {hideMoney
+                              ? MONEY_MASK
+                              : fmtCash(row.notional, currencyPrefix)}
                           </div>
                           <div
                             className="font-mono text-[10px] tabular-nums"
@@ -4236,7 +4486,9 @@ export function PortfolioRiskAllocator({
                                 className="font-mono font-semibold tabular-nums"
                                 style={{ color: "var(--al-red-fg)" }}
                               >
-                                -{fmtCash(lossDollars, currencyPrefix)}
+                                {hideMoney
+                                  ? MONEY_MASK
+                                  : `-${fmtCash(lossDollars, currencyPrefix)}`}
                               </div>
                               <div
                                 className="font-mono text-[10px] tabular-nums"
@@ -4246,7 +4498,9 @@ export function PortfolioRiskAllocator({
                                 {stress.isStressed &&
                                 rowStress &&
                                 rowStress.gapSlippage > 0
-                                  ? ` (+${fmtCash(rowStress.gapSlippage, currencyPrefix)} gap)`
+                                  ? hideMoney
+                                    ? ` (+${MONEY_MASK} gap)`
+                                    : ` (+${fmtCash(rowStress.gapSlippage, currencyPrefix)} gap)`
                                   : ""}
                               </div>
                             </div>
@@ -4269,6 +4523,7 @@ export function PortfolioRiskAllocator({
             className="space-y-2.5 md:hidden"
           >
             {displayRows.map(({ row, isExcluded }) => {
+              const isInBook = inBookCandidateTickers.has(row.ticker);
               const rowStress = isExcluded
                 ? undefined
                 : stress.byTicker[row.ticker];
@@ -4313,8 +4568,23 @@ export function PortfolioRiskAllocator({
                           href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
                           className="block min-w-0"
                         >
-                          <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
-                            {row.ticker}
+                          <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                              {row.ticker}
+                            </span>
+                            {isInBook ? (
+                              <span
+                                data-testid={`allocator-mobile-in-book-${row.ticker}`}
+                                title="Already held in your personal portfolio"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              >
+                                <Briefcase
+                                  className="size-2.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>In Book</span>
+                              </span>
+                            ) : null}
                           </span>
                           <span
                             className="block whitespace-normal break-words text-[11px] leading-snug"
@@ -4437,7 +4707,10 @@ export function PortfolioRiskAllocator({
                             className="mt-0.5 whitespace-normal break-words font-mono text-[10px] leading-snug tabular-nums"
                             style={{ color: "var(--al-on-surface-muted)" }}
                           >
-                            Notional {fmtCash(row.notional, currencyPrefix)}
+                            Notional{" "}
+                            {hideMoney
+                              ? MONEY_MASK
+                              : fmtCash(row.notional, currencyPrefix)}
                           </div>
                           <div
                             data-testid={`allocator-mobile-risk-${row.ticker}`}
@@ -4445,8 +4718,8 @@ export function PortfolioRiskAllocator({
                             style={{ color: "var(--al-red-fg)" }}
                           >
                             {stress.isStressed
-                              ? `Stressed -${fmtCash(mobileLossDollars, currencyPrefix)}`
-                              : `Risk -${fmtCash(mobileLossDollars, currencyPrefix)}`}{" "}
+                              ? `Stressed ${hideMoney ? MONEY_MASK : `-${fmtCash(mobileLossDollars, currencyPrefix)}`}`
+                              : `Risk ${hideMoney ? MONEY_MASK : `-${fmtCash(mobileLossDollars, currencyPrefix)}`}`}{" "}
                             · {mobileLossPct.toFixed(2)}%
                           </div>
                         </>
@@ -4457,7 +4730,9 @@ export function PortfolioRiskAllocator({
                         >
                           Below 1 lot (min{" "}
                           {row.oneLotCost != null
-                            ? fmtCash(row.oneLotCost, currencyPrefix)
+                            ? hideMoney
+                              ? MONEY_MASK
+                              : fmtCash(row.oneLotCost, currencyPrefix)
                             : "1 lot"}
                           )
                         </div>

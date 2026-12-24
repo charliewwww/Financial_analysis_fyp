@@ -13,6 +13,8 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Pencil,
   Plus,
@@ -79,6 +81,7 @@ import {
   updateHoldingThesis,
   upsertPortfolioHolding,
   usePortfolioState,
+  type BuildPortfolioCopilotMarkdownOptions,
   type HoldingPrescriptionAction,
   type HoldingPrescriptionRow,
   type HoldingThesisTag,
@@ -94,6 +97,8 @@ import {
 } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { SignalCard } from "@/types/api";
+
+const MONEY_MASK = "••••";
 
 const ACTION_META: Readonly<
   Record<
@@ -272,6 +277,7 @@ export function PortfolioCopilotPanel() {
 
   const [displayCurrency, setDisplayCurrency] =
     useState<PortfolioCurrency>("HKD");
+  const [hideMoney, setHideMoney] = useState(false);
   const [fxRate, setFxRate] = useState<number>(DEFAULT_USD_HKD_FX);
   const [fxSourceLive, setFxSourceLive] = useState<boolean>(false);
   const [cardsByTicker, setCardsByTicker] = useState<
@@ -790,6 +796,10 @@ export function PortfolioCopilotPanel() {
   );
 
   const isEmpty = portfolio.holdings.length === 0;
+  const hasPortfolioBalances =
+    portfolio.holdings.length > 0 ||
+    portfolio.idleCashUsd > 0 ||
+    portfolio.idleCashHkd > 0;
   const isHkd = displayCurrency === "HKD";
   const displayPrefix: "$" | "HK$" = isHkd ? "HK$" : "$";
   const altPrefix: "$" | "HK$" = isHkd ? "$" : "HK$";
@@ -824,6 +834,11 @@ export function PortfolioCopilotPanel() {
 
   function handleToggleCurrency() {
     setDisplayCurrency((prev) => (prev === "HKD" ? "USD" : "HKD"));
+    playDeskSound("tick");
+  }
+
+  function handleTogglePrivacyMask() {
+    setHideMoney((prev) => !prev);
     playDeskSound("tick");
   }
 
@@ -1296,15 +1311,22 @@ export function PortfolioCopilotPanel() {
   }
 
   async function handleCopyPlan() {
+    const markdownOptions: BuildPortfolioCopilotMarkdownOptions | undefined =
+      riskProfile.customized || hideMoney
+        ? {
+            ...(riskProfile.customized
+              ? { preferredBroker: riskProfile.preferredBroker }
+              : {}),
+            ...(hideMoney ? { hideMoney: true } : {}),
+          }
+        : undefined;
     const markdown = buildPortfolioCopilotMarkdown(
       evaluation,
       recommendations,
       displayCurrency,
       fxRate,
       undefined,
-      riskProfile.customized
-        ? { preferredBroker: riskProfile.preferredBroker }
-        : undefined,
+      markdownOptions,
     );
     if (!markdown) return;
 
@@ -1774,7 +1796,11 @@ export function PortfolioCopilotPanel() {
             <strong className="font-semibold text-[var(--al-on-surface)]">
               Total Equity:
             </strong>{" "}
-            {fmtWholeMoney(totalEquityDisplay, displayPrefix)}
+            <span data-testid="portfolio-print-total-equity">
+              {hideMoney
+                ? MONEY_MASK
+                : fmtWholeMoney(totalEquityDisplay, displayPrefix)}
+            </span>
           </span>
         </div>
       </section>
@@ -1831,6 +1857,39 @@ export function PortfolioCopilotPanel() {
                 {fxSourceLive ? "" : " est"}
               </span>
             </button>
+
+            {hasPortfolioBalances && (
+              <button
+                type="button"
+                data-testid="portfolio-privacy-toggle-btn"
+                aria-pressed={hideMoney}
+                data-hidden={hideMoney ? "true" : "false"}
+                onClick={handleTogglePrivacyMask}
+                title={
+                  hideMoney
+                    ? "Show personal dollar balances & P&L figures"
+                    : "Mask personal dollar balances & P&L figures with •••• on screen and [Hidden] in copied plans"
+                }
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  hideMoney
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                {hideMoney ? (
+                  <>
+                    <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Show $</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Hide $</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -1996,18 +2055,26 @@ export function PortfolioCopilotPanel() {
                   data-testid="portfolio-kpi-total-value"
                   className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
                 >
-                  <AnimatedNumber
-                    value={totalEquityDisplay}
-                    format={(val) => fmtWholeMoney(val, displayPrefix)}
-                  />
+                  {hideMoney ? (
+                    <span>{MONEY_MASK}</span>
+                  ) : (
+                    <AnimatedNumber
+                      value={totalEquityDisplay}
+                      format={(val) => fmtWholeMoney(val, displayPrefix)}
+                    />
+                  )}
                 </div>
                 <div
+                  data-testid="portfolio-kpi-total-sub"
                   className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <span>
-                    ≈ {fmtWholeMoney(totalEquityAlt, altPrefix)} @{" "}
-                    {fxRate.toFixed(2)}
+                    ≈{" "}
+                    {hideMoney
+                      ? MONEY_MASK
+                      : fmtWholeMoney(totalEquityAlt, altPrefix)}{" "}
+                    @ {fxRate.toFixed(2)}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{evaluation.investedPct.toFixed(0)}% invested</span>
@@ -2025,12 +2092,19 @@ export function PortfolioCopilotPanel() {
                   className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums"
                   style={{ color: signedPnlColor(totalPnlDisplay) }}
                 >
-                  <AnimatedNumber
-                    value={totalPnlDisplay}
-                    format={(val) => fmtSignedMoney(val, displayPrefix)}
-                  />
+                  {hideMoney ? (
+                    <span>{MONEY_MASK}</span>
+                  ) : (
+                    <AnimatedNumber
+                      value={totalPnlDisplay}
+                      format={(val) => fmtSignedMoney(val, displayPrefix)}
+                    />
+                  )}
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] tabular-nums">
+                <div
+                  data-testid="portfolio-kpi-unrealized-pnl-sub"
+                  className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] tabular-nums"
+                >
                   <span
                     className="font-semibold"
                     style={{ color: signedPnlColor(totalPnlDisplay) }}
@@ -2038,7 +2112,11 @@ export function PortfolioCopilotPanel() {
                     {fmtSignedPct(evaluation.totalUnrealizedPnlPct)}
                   </span>
                   <span style={{ color: "var(--al-on-surface-muted)" }}>
-                    vs {fmtWholeMoney(totalCostDisplay, displayPrefix)} cost
+                    vs{" "}
+                    {hideMoney
+                      ? MONEY_MASK
+                      : fmtWholeMoney(totalCostDisplay, displayPrefix)}{" "}
+                    cost
                   </span>
                 </div>
               </div>
@@ -2058,10 +2136,14 @@ export function PortfolioCopilotPanel() {
                   data-testid="portfolio-kpi-idle-cash"
                   className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
                 >
-                  <AnimatedNumber
-                    value={totalIdleCashDisplay}
-                    format={(val) => fmtWholeMoney(val, displayPrefix)}
-                  />
+                  {hideMoney ? (
+                    <span>{MONEY_MASK}</span>
+                  ) : (
+                    <AnimatedNumber
+                      value={totalIdleCashDisplay}
+                      format={(val) => fmtWholeMoney(val, displayPrefix)}
+                    />
+                  )}
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-1.5 print:hidden">
                   <label className="flex min-w-0 items-center gap-1 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-1">
@@ -2069,16 +2151,23 @@ export function PortfolioCopilotPanel() {
                       US$
                     </span>
                     <input
-                      type="number"
-                      min="0"
-                      step="100"
+                      type={hideMoney ? "text" : "number"}
+                      min={hideMoney ? undefined : "0"}
+                      step={hideMoney ? undefined : "100"}
+                      readOnly={hideMoney}
+                      disabled={hideMoney}
                       aria-label="Idle USD cash"
                       data-testid="portfolio-cash-usd-input"
-                      value={portfolio.idleCashUsd}
-                      onChange={(e) =>
-                        handleCashChange("idleCashUsd", e.target.value)
-                      }
-                      className="w-full min-w-0 bg-transparent font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] focus:outline-none"
+                      value={hideMoney ? MONEY_MASK : portfolio.idleCashUsd}
+                      onChange={(e) => {
+                        if (!hideMoney) {
+                          handleCashChange("idleCashUsd", e.target.value);
+                        }
+                      }}
+                      className={cn(
+                        "w-full min-w-0 bg-transparent font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] focus:outline-none",
+                        hideMoney && "cursor-not-allowed opacity-75",
+                      )}
                     />
                   </label>
                   <label className="flex min-w-0 items-center gap-1 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-1">
@@ -2086,16 +2175,23 @@ export function PortfolioCopilotPanel() {
                       HK$
                     </span>
                     <input
-                      type="number"
-                      min="0"
-                      step="1000"
+                      type={hideMoney ? "text" : "number"}
+                      min={hideMoney ? undefined : "0"}
+                      step={hideMoney ? undefined : "1000"}
+                      readOnly={hideMoney}
+                      disabled={hideMoney}
                       aria-label="Idle HKD cash"
                       data-testid="portfolio-cash-hkd-input"
-                      value={portfolio.idleCashHkd}
-                      onChange={(e) =>
-                        handleCashChange("idleCashHkd", e.target.value)
-                      }
-                      className="w-full min-w-0 bg-transparent font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] focus:outline-none"
+                      value={hideMoney ? MONEY_MASK : portfolio.idleCashHkd}
+                      onChange={(e) => {
+                        if (!hideMoney) {
+                          handleCashChange("idleCashHkd", e.target.value);
+                        }
+                      }}
+                      className={cn(
+                        "w-full min-w-0 bg-transparent font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] focus:outline-none",
+                        hideMoney && "cursor-not-allowed opacity-75",
+                      )}
                     />
                   </label>
                 </div>
@@ -2128,7 +2224,9 @@ export function PortfolioCopilotPanel() {
                       className="font-bold"
                       style={{ color: "var(--al-amber-fg)" }}
                     >
-                      -{fmtWholeMoney(shock3Display, displayPrefix)}
+                      {hideMoney
+                        ? MONEY_MASK
+                        : `-${fmtWholeMoney(shock3Display, displayPrefix)}`}
                     </span>
                   </div>
                   <div className="flex items-baseline justify-between gap-2 text-xs">
@@ -2139,7 +2237,9 @@ export function PortfolioCopilotPanel() {
                       className="font-bold"
                       style={{ color: "var(--al-red-fg)" }}
                     >
-                      -{fmtWholeMoney(shock5Display, displayPrefix)}
+                      {hideMoney
+                        ? MONEY_MASK
+                        : `-${fmtWholeMoney(shock5Display, displayPrefix)}`}
                     </span>
                   </div>
                 </div>
@@ -2428,6 +2528,17 @@ export function PortfolioCopilotPanel() {
                       const armed = hasArmedStop(row.ticker, levelAlerts);
                       const effectiveStop =
                         row.stopPrice ?? round2(row.spotPrice * 0.94);
+                      const boardLotSize =
+                        row.currency === "HKD"
+                          ? getHkexBoardLotSize(row.ticker)
+                          : null;
+                      const lotCount =
+                        boardLotSize != null &&
+                        boardLotSize > 0 &&
+                        row.shares >= boardLotSize &&
+                        row.shares % boardLotSize === 0
+                          ? Math.round(row.shares / boardLotSize)
+                          : null;
 
                       return (
                         <tr
@@ -2462,12 +2573,33 @@ export function PortfolioCopilotPanel() {
                           <td className="px-3 py-3 text-right align-top font-mono tabular-nums">
                             <div className="font-semibold text-[var(--al-on-surface)]">
                               {row.shares.toLocaleString("en-US")} sh
+                              {lotCount != null && (
+                                <span
+                                  className="ml-1 text-[10px] font-normal"
+                                  style={{ color: "var(--al-on-surface-muted)" }}
+                                >
+                                  ({lotCount} {lotCount === 1 ? "lot" : "lots"})
+                                </span>
+                              )}
                             </div>
                             <div
                               className="text-[11px]"
                               style={{ color: "var(--al-on-surface-muted)" }}
                             >
                               @ {fmtPrice(row.avgCost, row.currencyPrefix)}
+                            </div>
+                            <div
+                              data-testid={`portfolio-holding-value-${row.ticker}`}
+                              className="text-[10px]"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              Val{" "}
+                              {hideMoney
+                                ? MONEY_MASK
+                                : fmtWholeMoney(
+                                    row.marketValue,
+                                    row.currencyPrefix,
+                                  )}
                             </div>
                           </td>
 
@@ -2476,13 +2608,16 @@ export function PortfolioCopilotPanel() {
                               {fmtPrice(row.spotPrice, row.currencyPrefix)}
                             </div>
                             <div
+                              data-testid={`portfolio-holding-pnl-${row.ticker}`}
                               className="text-[11px] font-semibold"
                               style={{ color: signedPnlColor(row.unrealizedPnl) }}
                             >
-                              {fmtSignedMoney(
-                                row.unrealizedPnl,
-                                row.currencyPrefix,
-                              )}{" "}
+                              {hideMoney
+                                ? MONEY_MASK
+                                : fmtSignedMoney(
+                                    row.unrealizedPnl,
+                                    row.currencyPrefix,
+                                  )}{" "}
                               ({fmtSignedPct(row.unrealizedPnlPct)})
                             </div>
                           </td>
@@ -2609,12 +2744,23 @@ export function PortfolioCopilotPanel() {
                   const armed = hasArmedStop(row.ticker, levelAlerts);
                   const effectiveStop =
                     row.stopPrice ?? round2(row.spotPrice * 0.94);
+                  const boardLotSize =
+                    row.currency === "HKD"
+                      ? getHkexBoardLotSize(row.ticker)
+                      : null;
+                  const lotCount =
+                    boardLotSize != null &&
+                    boardLotSize > 0 &&
+                    row.shares >= boardLotSize &&
+                    row.shares % boardLotSize === 0
+                      ? Math.round(row.shares / boardLotSize)
+                      : null;
 
                   return (
                     <article
                       key={`mobile-${row.holding.id}`}
                       data-testid={`portfolio-mobile-card-${row.ticker}`}
-                      className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 space-y-2.5"
+                      className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -2636,8 +2782,11 @@ export function PortfolioCopilotPanel() {
                             className="mt-1 font-mono text-[11px] tabular-nums"
                             style={{ color: "var(--al-on-surface-muted)" }}
                           >
-                            {row.shares.toLocaleString("en-US")} sh @{" "}
-                            {fmtPrice(row.avgCost, row.currencyPrefix)} ·{" "}
+                            {row.shares.toLocaleString("en-US")} sh
+                            {lotCount != null
+                              ? ` (${lotCount} ${lotCount === 1 ? "lot" : "lots"})`
+                              : ""}{" "}
+                            @ {fmtPrice(row.avgCost, row.currencyPrefix)} ·{" "}
                             {row.weightPct.toFixed(1)}% wt
                           </div>
                         </div>
@@ -2662,12 +2811,31 @@ export function PortfolioCopilotPanel() {
                       <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-[var(--al-outline)]/70 py-2 font-mono text-xs tabular-nums">
                         <span className="font-semibold text-[var(--al-on-surface)]">
                           Spot {fmtPrice(row.spotPrice, row.currencyPrefix)}
+                          <span
+                            data-testid={`portfolio-mobile-value-${row.ticker}`}
+                            className="ml-1.5 font-normal text-[11px]"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            · Val{" "}
+                            {hideMoney
+                              ? MONEY_MASK
+                              : fmtWholeMoney(
+                                  row.marketValue,
+                                  row.currencyPrefix,
+                                )}
+                          </span>
                         </span>
                         <span
+                          data-testid={`portfolio-mobile-pnl-${row.ticker}`}
                           className="font-bold"
                           style={{ color: signedPnlColor(row.unrealizedPnl) }}
                         >
-                          {fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)}{" "}
+                          {hideMoney
+                            ? MONEY_MASK
+                            : fmtSignedMoney(
+                                row.unrealizedPnl,
+                                row.currencyPrefix,
+                              )}{" "}
                           ({fmtSignedPct(row.unrealizedPnlPct)})
                         </span>
                       </div>
@@ -2855,20 +3023,25 @@ export function PortfolioCopilotPanel() {
           </div>
 
           <div
+            data-testid="portfolio-rec-cash-summary"
             className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             <span>
               US Cash:{" "}
               <strong className="text-[var(--al-on-surface)]">
-                {fmtWholeMoney(portfolio.idleCashUsd, "$")}
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtWholeMoney(portfolio.idleCashUsd, "$")}
               </strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
               HK Cash:{" "}
               <strong className="text-[var(--al-on-surface)]">
-                {fmtWholeMoney(portfolio.idleCashHkd, "HK$")}
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtWholeMoney(portfolio.idleCashHkd, "HK$")}
               </strong>
             </span>
           </div>
@@ -2916,10 +3089,14 @@ export function PortfolioCopilotPanel() {
                         {sizeText}
                       </span>
                       <span
+                        data-testid={`portfolio-rec-cost-${rec.ticker}`}
                         className="font-semibold"
                         style={{ color: "var(--al-gold)" }}
                       >
-                        Est. {fmtWholeMoney(rec.estimatedCost, rec.currencyPrefix)}
+                        Est.{" "}
+                        {hideMoney
+                          ? MONEY_MASK
+                          : fmtWholeMoney(rec.estimatedCost, rec.currencyPrefix)}
                       </span>
                     </div>
 
@@ -2949,6 +3126,22 @@ export function PortfolioCopilotPanel() {
                           {rec.riskReward.toFixed(1)}:1 R:R
                         </span>
                       )}
+                      {rec.targetPrice != null &&
+                        rec.targetPrice > rec.pullbackEntry &&
+                        rec.pullbackEntry > 0 && (
+                          <span
+                            className="font-semibold"
+                            style={{ color: "var(--al-green-fg)" }}
+                          >
+                            +
+                            {(
+                              ((rec.targetPrice - rec.pullbackEntry) /
+                                rec.pullbackEntry) *
+                              100
+                            ).toFixed(1)}
+                            % upside
+                          </span>
+                        )}
                     </div>
 
                     <p className="text-xs leading-snug text-[var(--al-on-surface)]">

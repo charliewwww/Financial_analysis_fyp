@@ -1571,13 +1571,16 @@ export default function PlansPage() {
               From holdings audit to anti-FOMO discipline — built for daily habits
             </h2>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+          <span
+            data-testid="plans-problem-solver-subtitle"
+            className="inline-flex min-w-0 max-w-full items-start gap-1.5 text-[11px] leading-4 font-medium text-[var(--al-on-surface-muted)]"
+          >
             <ShieldCheck
-              className="size-3.5 shrink-0"
+              className="mt-0.5 size-3.5 shrink-0"
               style={{ color: "var(--al-gold)" }}
               aria-hidden
             />
-            <span>
+            <span className="min-w-0 break-words">
               Milestone Cycle 125 · 2,500+ Tests (1,700+ UI · 82 Suites) · 110+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Backup · 100.0% Zero-Glass (25 Routes)
             </span>
           </span>

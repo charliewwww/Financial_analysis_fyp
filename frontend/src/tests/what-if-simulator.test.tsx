@@ -1984,3 +1984,574 @@ describe("Cycle 119 Track 119B: Precision -1/+1 Tick Stepper & 1-Click Save to N
     expect(simulator.innerHTML).not.toContain("backdrop-blur");
   });
 });
+
+describe("Cycle 126 Track 126C: 1-Click Hide $ Privacy Mask & Privacy-Safe Exports", () => {
+  beforeEach(() => {
+    clearTickerNotes();
+  });
+
+  afterEach(() => {
+    clearTickerNotes();
+  });
+
+  it("masks gross P&L to [Hidden] in buildWhatIfScenarioSummary when hideMoney is true while preserving prices, shares/lots, %, R-multiple, and backward-compat when omitted", () => {
+    const usEval = evaluateWhatIfPrice({
+      simulatedPrice: 218.4,
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      direction: "LONG",
+      accountSize: 25_000,
+    });
+
+    const visibleSummary = buildWhatIfScenarioSummary({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      evaluation: usEval,
+    });
+    expect(visibleSummary).toContain("P&L +$460");
+    expect(visibleSummary).not.toContain("[Hidden]");
+
+    const hiddenSummary = buildWhatIfScenarioSummary({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      evaluation: usEval,
+      hideMoney: true,
+    });
+    expect(hiddenSummary).toContain("**NVDA (LONG What-If)**");
+    expect(hiddenSummary).toContain("$218.40");
+    expect(hiddenSummary).toContain("+9.2% vs $200.00 entry");
+    expect(hiddenSummary).toContain("P&L [Hidden] (+1.84R, +1.8% acct)");
+    expect(hiddenSummary).toContain("Stop $190.00 · 25 sh [Profit Zone]");
+    expect(hiddenSummary).not.toContain("$460");
+
+    // HKEX LONG keeps HKEX Rule 501 tick & board-lot info while masking dollar P&L
+    const hkEval = evaluateWhatIfPrice({
+      simulatedPrice: 470.25,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkHidden = buildWhatIfScenarioSummary({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      evaluation: hkEval,
+      boardLotSize: 100,
+      boardLots: 1,
+      hideMoney: true,
+    });
+    expect(hkHidden).toContain("**0700.HK (LONG What-If)**");
+    expect(hkHidden).toContain("HK$470.25");
+    expect(hkHidden).toContain("HKEX Tick HK$470.20 (HK$0.20 grid)");
+    expect(hkHidden).toContain("P&L [Hidden] (-1.99R, -2.0% acct)");
+    expect(hkHidden).toContain("100 sh (1 lot)");
+    expect(hkHidden).not.toContain("4,975");
+  });
+
+  it("masks gross P&L, round-trip fees, and net after-fee P&L to [Hidden] in buildWhatIfScenarioSummary when feeImpact & hideMoney are active while keeping fee break-even price", () => {
+    const hkEval = evaluateWhatIfPrice({
+      simulatedPrice: 545,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkFees = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 520,
+      simulatedPrice: 545,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+      evaluation: hkEval,
+      broker: "futu",
+    });
+
+    const hiddenWithFees = buildWhatIfScenarioSummary({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      evaluation: hkEval,
+      boardLotSize: 100,
+      boardLots: 1,
+      feeImpact: hkFees,
+      hideMoney: true,
+    });
+
+    expect(hiddenWithFees).toContain("P&L [Hidden] (+1.00R, +1.0% acct)");
+    expect(hiddenWithFees).toContain(
+      "Net after Futu / Moomoo fees ([Hidden]): [Hidden] · Fee break-even HK$521.50",
+    );
+    expect(hiddenWithFees).not.toContain("2,500");
+    expect(hiddenWithFees).not.toContain("2,349.95");
+    expect(hiddenWithFees).not.toContain("150.05");
+  });
+
+  it("redacts dollar P&L and fees to [Hidden] in buildWhatIfNoteText when hideMoney is true (gross & feeImpact) while staying <=200 chars and keeping prices & R-multiples", () => {
+    const usEval = evaluateWhatIfPrice({
+      simulatedPrice: 210,
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      direction: "LONG",
+      accountSize: 25_000,
+    });
+
+    const visibleNote = buildWhatIfNoteText({
+      direction: "LONG",
+      currencyPrefix: "$",
+      entryPrice: 200,
+      stopPrice: 190,
+      evaluation: usEval,
+    });
+    expect(visibleNote).toContain("+$250");
+    expect(visibleNote).not.toContain("[Hidden]");
+
+    const hiddenGrossNote = buildWhatIfNoteText({
+      direction: "LONG",
+      currencyPrefix: "$",
+      entryPrice: 200,
+      stopPrice: 190,
+      evaluation: usEval,
+      hideMoney: true,
+    });
+    expect(hiddenGrossNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hiddenGrossNote).toContain("What-If LONG @ $210.00 (+5.0%): [Hidden]");
+    expect(hiddenGrossNote).toContain("+1.00R, +1.0% acct");
+    expect(hiddenGrossNote).toContain("Entry $200.00 · Stop $190.00");
+    expect(hiddenGrossNote).not.toContain("$250");
+
+    // HKEX with feeImpact (both normal & extreme multi-million numbers) stays <= 200 chars and hides dollar P&L/fees
+    const hkEval = evaluateWhatIfPrice({
+      simulatedPrice: 545,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkFees = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 520,
+      simulatedPrice: 545,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+      evaluation: hkEval,
+      broker: "futu",
+    });
+
+    const hiddenFeeNote = buildWhatIfNoteText({
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 520,
+      stopPrice: 495,
+      evaluation: hkEval,
+      feeImpact: hkFees,
+      hideMoney: true,
+    });
+    expect(hiddenFeeNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hiddenFeeNote).toContain("HK$545.00 (+4.8%): [Hidden]");
+    expect(hiddenFeeNote).toContain("+1.00R, +1.0% acct");
+    expect(hiddenFeeNote).toContain("Net [Hidden]");
+    expect(hiddenFeeNote).toContain("HK$521.50");
+    expect(hiddenFeeNote).not.toContain("2,500");
+    expect(hiddenFeeNote).not.toContain("2,349.95");
+    expect(hiddenFeeNote).not.toContain("150.05");
+
+    const hugeEval = evaluateWhatIfPrice({
+      simulatedPrice: 9995,
+      entryPrice: 9000,
+      stopPrice: 8500,
+      shares: 1000,
+      direction: "LONG",
+      accountSize: 10_000_000,
+    });
+    const hugeFees = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 9000,
+      simulatedPrice: 9995,
+      shares: 1000,
+      direction: "LONG",
+      accountSize: 10_000_000,
+      evaluation: hugeEval,
+      broker: "futu",
+    });
+    const hugeHiddenNote = buildWhatIfNoteText({
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 9000,
+      stopPrice: 8500,
+      evaluation: hugeEval,
+      feeImpact: hugeFees,
+      hideMoney: true,
+    });
+    expect(hugeHiddenNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(hugeHiddenNote).toContain("[Hidden]");
+    expect(hugeHiddenNote).not.toContain("995,000");
+  });
+
+  it("renders what-if-privacy-btn right beside whatif-fee-toggle, toggles brushed-gold Show $ styling with playDeskSound('tick'), and enforces zero glass/blur & print:hidden", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        shares={25}
+        direction="LONG"
+        accountSize={25_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const feeToggle = within(simulator).getByTestId("whatif-fee-toggle");
+    const privacyBtn = within(simulator).getByTestId("what-if-privacy-btn");
+
+    // Positioned directly after Est. Fees toggle in header bar
+    expect(
+      Boolean(
+        feeToggle.compareDocumentPosition(privacyBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Default visible state: Hide $, aria-pressed="false", data-hidden="false", neutral Light/Dark pill
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden", "max-w-full", "shrink-0");
+    expect(privacyBtn.className).toContain("border-[var(--al-outline)]");
+    expect(privacyBtn.className).toContain("bg-slate-50");
+    expect(privacyBtn.className).toContain("text-slate-700");
+    expect(privacyBtn.className).toContain("dark:bg-[#1e293b]");
+    expect(privacyBtn.className).toContain("dark:text-slate-200");
+    expect(privacyBtn.className).not.toContain("al-glass");
+    expect(privacyBtn.className).not.toContain("backdrop-blur");
+    expect(privacyBtn.className).not.toContain("al-chip-btn");
+    expect(privacyBtn.querySelector("svg")).not.toBeNull();
+
+    // Toggle ON -> brushed-gold Show $, aria-pressed="true", data-hidden="true", playDeskSound("tick")
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+    expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+    expect(privacyBtn.className).toContain("text-[#7c5a00]");
+    expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(simulator.innerHTML).not.toContain("al-glass");
+    expect(simulator.innerHTML).not.toContain("backdrop-blur");
+  });
+
+  it("masks on-screen US dollar P&L and fees to •••• when Hide $ is active while keeping price, %, R-Multiple, account %, break-even, presets, stepper, and Arm Alert readable", () => {
+    savePersonalRiskProfile({ preferredBroker: "IBKR" });
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        shares={25}
+        direction="LONG"
+        accountSize={25_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    fireEvent.click(within(simulator).getByTestId("whatif-fee-toggle"));
+    fireEvent.click(within(simulator).getByTestId("what-if-privacy-btn"));
+
+    const pnl = within(simulator).getByTestId("what-if-pnl");
+    const breakdown = within(simulator).getByTestId("whatif-fee-breakdown");
+    const netPnl = within(breakdown).getByTestId("whatif-net-pnl");
+    const roundTrip = within(breakdown).getByTestId("whatif-roundtrip-fees");
+    const breakEven = within(breakdown).getByTestId("whatif-breakeven-price");
+    const slider = within(simulator).getByTestId("what-if-slider");
+
+    // Personal dollar P&L and fees are masked to ••••
+    expect(pnl).toHaveTextContent("••••");
+    expect(pnl).not.toHaveTextContent("$250");
+    expect(netPnl).toHaveTextContent("••••");
+    expect(netPnl).not.toHaveTextContent("$248");
+    expect(netPnl).toHaveTextContent("(+1.0%)");
+    expect(roundTrip).toHaveTextContent("••••");
+    expect(roundTrip).not.toHaveTextContent("$2.00");
+    expect(breakdown).toHaveTextContent("Entry •••• + Exit ••••");
+    expect(breakdown).not.toHaveTextContent("$1.00");
+    expect(slider.getAttribute("aria-valuetext")).toContain("P&L hidden");
+    expect(slider.getAttribute("aria-valuetext")).not.toContain("$250");
+
+    // Price, %, R-Multiple, Account Impact %, Break-Even, Zone Pill, Stepper, Presets, and Arm Alert stay 100% readable
+    expect(within(simulator).getByTestId("what-if-price-readout")).toHaveTextContent(
+      "$210.00 (+5.0%)",
+    );
+    expect(within(simulator).getByTestId("what-if-r-multiple")).toHaveTextContent(
+      "+1.00R",
+    );
+    expect(within(simulator).getByTestId("what-if-account-pct")).toHaveTextContent(
+      "+1.0%",
+    );
+    expect(breakEven).toHaveTextContent("$200.08");
+    expect(simulator).toHaveTextContent("Profit Zone");
+    expect(within(simulator).getByTestId("what-if-arm-alert-btn")).toHaveTextContent(
+      "Arm Alert @ $210.00",
+    );
+
+    // Presets & stepper remain 100% interactive while masked
+    fireEvent.click(within(simulator).getByTestId("what-if-preset-r2"));
+    expect(within(simulator).getByTestId("what-if-price-readout")).toHaveTextContent(
+      "$220.00 (+10.0%)",
+    );
+    expect(within(simulator).getByTestId("what-if-r-multiple")).toHaveTextContent(
+      "+2.00R",
+    );
+    expect(within(simulator).getByTestId("what-if-account-pct")).toHaveTextContent(
+      "+2.0%",
+    );
+    expect(pnl).toHaveTextContent("••••");
+    expect(pnl).not.toHaveTextContent("$500");
+  });
+
+  it("masks HKEX 0700.HK Gross P&L, Net P&L, Round-Trip Fees, and 0.10% Stamp Duty dollar readout while keeping HKEX Rule 501 stepper, break-even, and Arm Alert readable", () => {
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    fireEvent.click(within(simulator).getByTestId("whatif-fee-toggle"));
+
+    const breakdown = within(simulator).getByTestId("whatif-fee-breakdown");
+    expect(breakdown).toHaveTextContent("incl. HKEX 0.10% stamp duty (HK$107.00)");
+
+    // Activate Hide $ privacy mask
+    fireEvent.click(within(simulator).getByTestId("what-if-privacy-btn"));
+
+    expect(within(simulator).getByTestId("what-if-pnl")).toHaveTextContent("••••");
+    expect(within(simulator).getByTestId("what-if-pnl")).not.toHaveTextContent("2,500");
+    expect(within(breakdown).getByTestId("whatif-net-pnl")).toHaveTextContent("••••");
+    expect(within(breakdown).getByTestId("whatif-net-pnl")).not.toHaveTextContent(
+      "2,349.95",
+    );
+    expect(within(breakdown).getByTestId("whatif-roundtrip-fees")).toHaveTextContent(
+      "••••",
+    );
+    expect(within(breakdown).getByTestId("whatif-roundtrip-fees")).not.toHaveTextContent(
+      "150.05",
+    );
+    expect(breakdown).toHaveTextContent("incl. HKEX 0.10% stamp duty (••••)");
+    expect(breakdown).not.toHaveTextContent("HK$107.00");
+
+    // Break-even price, Rule 501 stepper (+HK$0.50 above HK$500), and Arm Alert stay readable & working
+    expect(within(breakdown).getByTestId("whatif-breakeven-price")).toHaveTextContent(
+      "HK$521.50",
+    );
+    fireEvent.click(within(simulator).getByTestId("what-if-step-up"));
+    expect(within(simulator).getByTestId("what-if-price-readout")).toHaveTextContent(
+      "HK$545.50 (+4.9%)",
+    );
+    expect(within(simulator).getByTestId("what-if-arm-alert-btn")).toHaveTextContent(
+      "Arm Alert @ HK$545.50",
+    );
+    expect(within(simulator).getByTestId("what-if-pnl")).toHaveTextContent("••••");
+  });
+
+  it("restores exact dollar P&L, net P&L, round-trip fees, and stamp duty readouts cleanly when Show $ is toggled back OFF", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const privacyBtn = within(simulator).getByTestId("what-if-privacy-btn");
+
+    fireEvent.click(within(simulator).getByTestId("whatif-fee-toggle"));
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(within(simulator).getByTestId("what-if-pnl")).toHaveTextContent("••••");
+
+    // Toggle back OFF -> plays "tick" and restores every exact HK$ readout immediately
+    fireEvent.click(privacyBtn);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+
+    const breakdown = within(simulator).getByTestId("whatif-fee-breakdown");
+    expect(within(simulator).getByTestId("what-if-pnl")).toHaveTextContent("+HK$2,500");
+    expect(within(breakdown).getByTestId("whatif-net-pnl")).toHaveTextContent(
+      "+HK$2,349.95",
+    );
+    expect(within(breakdown).getByTestId("whatif-roundtrip-fees")).toHaveTextContent(
+      "-HK$150.05",
+    );
+    expect(breakdown).toHaveTextContent("incl. HKEX 0.10% stamp duty (HK$107.00)");
+  });
+
+  it("masks dollar P&L and fees in Copy What-If clipboard output while Hide $ is active and restores raw values after Show $ is turned off", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const privacyBtn = within(simulator).getByTestId("what-if-privacy-btn");
+    const feeToggle = within(simulator).getByTestId("whatif-fee-toggle");
+    const copyBtn = within(simulator).getByTestId("what-if-copy-btn");
+
+    // 1. Hide $ ON (gross-only) -> clipboard masks gross P&L to [Hidden]
+    fireEvent.click(privacyBtn);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const maskedGross = writeText.mock.calls[0][0] as string;
+    expect(maskedGross).toContain("**0700.HK (LONG What-If)** @ HK$545.00");
+    expect(maskedGross).toContain("P&L [Hidden] (+1.00R, +1.0% acct)");
+    expect(maskedGross).toContain("100 sh (1 lot)");
+    expect(maskedGross).not.toContain("2,500");
+
+    // 2. Enable Est. Fees while Hide $ is ON -> clipboard masks gross P&L, fees, and net P&L, keeps Fee break-even
+    fireEvent.click(feeToggle);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const maskedWithFees = writeText.mock.calls[1][0] as string;
+    expect(maskedWithFees).toContain("P&L [Hidden] (+1.00R, +1.0% acct)");
+    expect(maskedWithFees).toContain(
+      "Net after Futu / Moomoo fees ([Hidden]): [Hidden] · Fee break-even HK$521.50",
+    );
+    expect(maskedWithFees).not.toContain("2,500");
+    expect(maskedWithFees).not.toContain("2,349.95");
+    expect(maskedWithFees).not.toContain("150.05");
+
+    // 3. Turn Show $ back OFF -> clipboard restores full dollar readouts
+    fireEvent.click(privacyBtn);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(3);
+    const unmaskedWithFees = writeText.mock.calls[2][0] as string;
+    expect(unmaskedWithFees).toContain("P&L +HK$2,500");
+    expect(unmaskedWithFees).toContain(
+      "Net after Futu / Moomoo fees (-HK$150.05): +HK$2,349.95 · Fee break-even HK$521.50",
+    );
+  });
+
+  it("masks dollar P&L and fees in Save to Note notebook entries while Hide $ is active (<=200 chars) and saves raw dollars once Show $ is toggled off", () => {
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const privacyBtn = within(simulator).getByTestId("what-if-privacy-btn");
+    const feeToggle = within(simulator).getByTestId("whatif-fee-toggle");
+    const saveBtn = within(simulator).getByTestId("what-if-save-note-btn");
+
+    // 1. Save with Hide $ ON (gross-only)
+    fireEvent.click(privacyBtn);
+    fireEvent.click(saveBtn);
+    let saved = getTickerNote("0700.HK");
+    expect(saved).not.toBeNull();
+    expect(saved!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved!.note).toContain("HK$545.00 (+4.8%): [Hidden]");
+    expect(saved!.note).toContain("+1.00R, +1.0% acct");
+    expect(saved!.note).not.toContain("2,500");
+
+    // 2. Save with Hide $ ON + Est. Fees ON -> redacts gross P&L, net P&L, and fee $, keeps break-even price
+    fireEvent.click(feeToggle);
+    fireEvent.click(saveBtn);
+    saved = getTickerNote("0700.HK");
+    expect(saved).not.toBeNull();
+    expect(saved!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved!.note).toContain("HK$545.00 (+4.8%): [Hidden]");
+    expect(saved!.note).toContain("Net [Hidden]");
+    expect(saved!.note).toContain("HK$521.50");
+    expect(saved!.note).not.toContain("2,500");
+    expect(saved!.note).not.toContain("2,349.95");
+    expect(saved!.note).not.toContain("150.05");
+
+    // 3. Turn Show $ OFF and save -> restores full dollar P&L & net fee note
+    fireEvent.click(privacyBtn);
+    fireEvent.click(saveBtn);
+    saved = getTickerNote("0700.HK");
+    expect(saved).not.toBeNull();
+    expect(saved!.note).toContain("+HK$2,500");
+    expect(saved!.note).toContain("Net +HK$2,349.95");
+    expect(saved!.note).toContain("HK$521.50");
+  });
+});

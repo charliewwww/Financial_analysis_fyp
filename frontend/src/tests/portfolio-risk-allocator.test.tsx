@@ -46,6 +46,10 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
@@ -182,6 +186,7 @@ beforeEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
   clearTradeJournal();
+  clearPortfolioState();
   clearPortfolioAllocatorCache();
   vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
     as_of: "2026-12-20T09:00:00Z",
@@ -194,6 +199,7 @@ afterEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
   clearTradeJournal();
+  clearPortfolioState();
   clearPortfolioAllocatorCache();
   vi.clearAllMocks();
 });
@@ -1672,5 +1678,716 @@ describe("PortfolioRiskAllocator Real Broker Fee Reality & HKEX Rule 501 Tick Pr
     expect(feeToggle.className).toContain("dark:border-[var(--al-gold)]");
     expect(feeToggle.style.backgroundColor).toBe("");
     expect(feeToggle.style.color).toBe("");
+  });
+});
+
+function makeHkBabaRow(): AllocatorWatchlistRow {
+  const card = makeCard({
+    id: 602,
+    ticker: "9988.HK",
+    signal: "BULLISH",
+    price_snapshot: [{ ticker: "9988.HK", price: 100, currency: "HKD" }],
+    technical_snapshot: [{ ticker: "9988.HK", support: 92, sma50: 90 }],
+  });
+  return {
+    ticker: "9988.HK",
+    name: "Alibaba 阿里巴巴",
+    signal: "BULLISH",
+    conviction: 4,
+    confidencePct: 80,
+    leadCardId: card.id,
+    cards: [card],
+  };
+}
+
+function makeHkBelowOneLotRow(): AllocatorWatchlistRow {
+  const card = makeCard({
+    id: 603,
+    ticker: "0388.HK",
+    signal: "BULLISH",
+    price_snapshot: [{ ticker: "0388.HK", price: 320, currency: "HKD" }],
+    technical_snapshot: [{ ticker: "0388.HK", support: 280, sma50: 275 }],
+  });
+  return {
+    ticker: "0388.HK",
+    name: "HKEX 港交所",
+    signal: "BULLISH",
+    conviction: 3,
+    confidencePct: 76,
+    leadCardId: card.id,
+    cards: [card],
+  };
+}
+
+describe("PortfolioRiskAllocator Conditional 1-Click Skip In-Book Filter (Track 126B)", () => {
+  it("hides allocator-skip-inbook-btn and In Book badges when zero portfolio holdings overlap the active basket", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    const view1 = render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    expect(
+      screen.queryByTestId("allocator-skip-inbook-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-in-book-MSFT"),
+    ).not.toBeInTheDocument();
+    view1.unmount();
+
+    // Non-overlapping portfolio holding (AAPL) must also keep Skip In-Book hidden
+    upsertPortfolioHolding({
+      ticker: "AAPL",
+      shares: 20,
+      avgCost: 220,
+      currency: "USD",
+    });
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+    expect(
+      screen.queryByTestId("allocator-skip-inbook-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("mounts Skip In-Book (N) and solid brushed-gold In Book badges for owned US holdings, excludes owned tickers on toggle with heat/sizing recalculation, and restores cleanly on toggle-off", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockImplementation(() => false);
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 250_000, riskPct: 2 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "2");
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+
+    try {
+      // 3 setups × 2% = 6.0% > 5.0% cap -> auto-scaled: NVDA 83 sh, MSFT 33 sh, LLY 16 sh
+      render(
+        <PortfolioRiskAllocator
+          rows={[makeUsRow(), makeMsftRow(), makeLlyShortRow()]}
+          market="us"
+        />,
+      );
+      await screen.findByTestId("allocator-fx-equiv");
+
+      const skipInBookBtn = screen.getByTestId("allocator-skip-inbook-btn");
+      expect(skipInBookBtn).toHaveTextContent("Skip In-Book (1)");
+      expect(skipInBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(skipInBookBtn).toHaveAttribute("data-active", "false");
+      expect(skipInBookBtn.className).toContain("al-chip-btn");
+      expect(skipInBookBtn.className).toContain("print:hidden");
+      expect(skipInBookBtn.querySelector("svg")).not.toBeNull();
+
+      // Solid brushed-gold In Book micro-badge appears ONLY on owned NVDA (desktop & mobile)
+      const nvdaBadge = screen.getByTestId("allocator-in-book-NVDA");
+      expect(nvdaBadge).toHaveTextContent("In Book");
+      expect(nvdaBadge.className).toContain("border-[var(--al-gold)]");
+      expect(nvdaBadge.className).toContain("bg-[#fef9eb]");
+      expect(nvdaBadge.className).toContain("text-[#7c5a00]");
+      expect(nvdaBadge.className).toContain("dark:bg-[#241d0c]");
+      expect(nvdaBadge.className).toContain("dark:text-[#f5d57a]");
+      expect(
+        screen.getByTestId("allocator-mobile-in-book-NVDA"),
+      ).toHaveTextContent("In Book");
+      expect(
+        screen.queryByTestId("allocator-in-book-MSFT"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("allocator-in-book-LLY"),
+      ).not.toBeInTheDocument();
+
+      expect(
+        screen.getByTestId("allocator-heat-scaled-badge"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("allocator-row-MSFT")).toHaveTextContent(
+        "33 sh",
+      );
+
+      // Toggle ON -> excludes NVDA, fires tick sound, lifts 5.0% heat cap so MSFT/LLY size up
+      fireEvent.click(skipInBookBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(skipInBookBtn).toHaveAttribute("aria-pressed", "true");
+      expect(skipInBookBtn).toHaveAttribute("data-active", "true");
+      expect(skipInBookBtn.className).not.toContain("al-chip-btn");
+      expect(skipInBookBtn.className).toContain("border-[var(--al-gold)]");
+      expect(skipInBookBtn.className).toContain("bg-[#fef9eb]");
+      expect(skipInBookBtn.className).toContain("text-[#7c5a00]");
+      expect(skipInBookBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(skipInBookBtn.className).toContain("dark:text-[#f5d57a]");
+
+      expect(
+        screen.queryByTestId("allocator-row-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("allocator-heat-scaled-badge"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("allocator-row-MSFT")).toHaveTextContent(
+        "40 sh",
+      );
+      expect(screen.getByTestId("allocator-row-LLY")).toHaveTextContent(
+        "20 sh",
+      );
+      // Deployed: 40 × $450 ($18,000) + 20 × $780 ($15,600) = $33,600; Free: $16,400; Heat: 4.00%
+      expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+        "$33,600",
+      );
+      expect(
+        screen.getByTestId("allocator-kpi-deployed-subtext"),
+      ).toHaveTextContent("67.2% cash · $16,400 free");
+      expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+        "4.00% / 5.0% cap",
+      );
+      expect(screen.getByTestId("allocator-kpi-sized")).toHaveTextContent(
+        "2 / 2 listed",
+      );
+
+      // Toggle OFF -> restores NVDA cleanly with In Book badge & original heat scaling
+      fireEvent.click(skipInBookBtn);
+      expect(skipInBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(skipInBookBtn).toHaveAttribute("data-active", "false");
+      expect(screen.getByTestId("allocator-row-NVDA")).toHaveTextContent(
+        "83 sh",
+      );
+      expect(screen.getByTestId("allocator-in-book-NVDA")).toHaveTextContent(
+        "In Book",
+      );
+      expect(
+        screen.getByTestId("allocator-heat-scaled-badge"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("allocator-kpi-sized")).toHaveTextContent(
+        "3 / 3 listed",
+      );
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("matches canonical HKEX symbols (700.HK <-> 0700.HK), recalculates HKEX board lots when skipping owned stock, and derives effectiveSkipInBook cleanly when holdings clear", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    // Store unpadded "700.HK" in portfolio while watchlist row uses canonical "0700.HK"
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 200,
+      avgCost: 480,
+      currency: "HKD",
+    });
+
+    // HK$250k @ 1% = HK$2,500/trade:
+    // 0700.HK (520 / 495, rps 25, 100/lot) -> 1 lot (100 sh), HK$52,000 notional, HK$2,500 risk
+    // 9988.HK (100 / 92, rps 8, 100/lot) -> 3 lots (300 sh), HK$30,000 notional, HK$2,400 risk
+    const view = render(
+      <PortfolioRiskAllocator
+        rows={[makeHkRow(), makeHkBabaRow()]}
+        market="hk"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    const skipBtn = screen.getByTestId("allocator-skip-inbook-btn");
+    expect(skipBtn).toHaveTextContent("Skip In-Book (1)");
+    expect(screen.getByTestId("allocator-in-book-0700.HK")).toHaveTextContent(
+      "In Book",
+    );
+    expect(
+      screen.queryByTestId("allocator-in-book-9988.HK"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "HK$82,000",
+    );
+
+    // Skip owned 0700.HK -> only 9988.HK remains (300 sh / 3 lots, HK$30,000 deployed, 0.96% heat)
+    fireEvent.click(skipBtn);
+    expect(
+      screen.queryByTestId("allocator-row-0700.HK"),
+    ).not.toBeInTheDocument();
+    const babaRow = screen.getByTestId("allocator-row-9988.HK");
+    expect(babaRow).toHaveTextContent("300 sh");
+    expect(babaRow).toHaveTextContent("(3 lots)");
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "HK$30,000",
+    );
+    expect(
+      screen.getByTestId("allocator-kpi-deployed-subtext"),
+    ).toHaveTextContent("12.0% cash · HK$220,000 free");
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "0.96% / 5.0% cap",
+    );
+
+    // Clearing portfolio while skipInBook is active derives effectiveSkipInBook=false reactively
+    act(() => {
+      clearPortfolioState();
+    });
+    expect(
+      screen.queryByTestId("allocator-skip-inbook-btn"),
+    ).not.toBeInTheDocument();
+    const restoredTencentRow = screen.getByTestId("allocator-row-0700.HK");
+    expect(restoredTencentRow).toHaveTextContent("100 sh");
+    expect(restoredTencentRow).toHaveTextContent("(1 lot)");
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "HK$82,000",
+    );
+    view.unmount();
+
+    // Reverse direction: canonical "0700.HK" in portfolio matches unpadded "700.HK" watchlist row
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 100,
+      avgCost: 500,
+      currency: "HKD",
+    });
+    const unpaddedRow: AllocatorWatchlistRow = {
+      ...makeHkRow(),
+      ticker: "700.HK",
+    };
+    render(<PortfolioRiskAllocator rows={[unpaddedRow]} market="hk" />);
+    expect(screen.getByTestId("allocator-skip-inbook-btn")).toHaveTextContent(
+      "Skip In-Book (1)",
+    );
+    expect(screen.getByTestId("allocator-in-book-700.HK")).toHaveTextContent(
+      "In Book",
+    );
+  });
+
+  it("renders a clean recovery empty state when Skip In-Book excludes every active setup", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 190,
+      currency: "USD",
+    });
+
+    render(<PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />);
+    await screen.findByTestId("allocator-fx-equiv");
+
+    fireEvent.click(screen.getByTestId("allocator-skip-inbook-btn"));
+
+    const emptyState = screen.getByTestId("allocator-empty-state");
+    expect(emptyState).toHaveTextContent(
+      "All eligible setups in this view are already held in your portfolio.",
+    );
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$0",
+    );
+    expect(screen.getByTestId("allocator-copy-ticket-btn")).toBeDisabled();
+
+    fireEvent.click(within(emptyState).getByText("Show In-Book setups (1)"));
+    expect(
+      screen.queryByTestId("allocator-empty-state"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("allocator-row-NVDA")).toHaveTextContent("25 sh");
+  });
+});
+
+describe("PortfolioRiskAllocator 1-Click Hide $ Privacy Mask (Track 126B)", () => {
+  it("defaults allocator-privacy-toggle-btn to Hide $, toggles to brushed-gold Show $ with playDeskSound('tick'), and restores cleanly on toggle-off", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockImplementation(() => false);
+
+    try {
+      render(<PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />);
+      await screen.findByTestId("allocator-fx-equiv");
+
+      const privacyBtn = screen.getByTestId("allocator-privacy-toggle-btn");
+      expect(privacyBtn).toHaveTextContent("Hide $");
+      expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+      expect(privacyBtn.className).toContain("al-chip-btn");
+      expect(privacyBtn.className).toContain("al-print-hide");
+      expect(privacyBtn.className).toContain("print:hidden");
+      expect(privacyBtn.querySelector("svg")).not.toBeNull();
+
+      // Toggle ON -> brushed-gold Show $ without conflicting al-chip-btn
+      fireEvent.click(privacyBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(privacyBtn).toHaveTextContent("Show $");
+      expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+      expect(privacyBtn).toHaveAttribute("data-hidden", "true");
+      expect(privacyBtn.className).not.toContain("al-chip-btn");
+      expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+      expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+      expect(privacyBtn.className).toContain("text-[#7c5a00]");
+      expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+      // Toggle OFF -> restores Hide $ cleanly
+      fireEvent.click(privacyBtn);
+      expect(soundSpy).toHaveBeenCalledTimes(2);
+      expect(privacyBtn).toHaveTextContent("Hide $");
+      expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+      expect(privacyBtn.className).toContain("al-chip-btn");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("masks all personal on-screen dollar totals to •••• across account, cash, heat, stress, FX, broker fees, and rows while preserving prices, shares, and percentages", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    // Enable -3% gap shock and Est. Fees so every personal dollar surface is rendered
+    fireEvent.click(screen.getByTestId("allocator-stress-3"));
+    fireEvent.click(screen.getByTestId("allocator-fee-toggle"));
+
+    const accountInput = screen.getByTestId(
+      "allocator-account-input",
+    ) as HTMLInputElement;
+    expect(accountInput.value).toBe("25000");
+    expect(screen.getByTestId("allocator-kpi-account")).toHaveTextContent(
+      "$25,000",
+    );
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$9,500",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent("-$785");
+    expect(screen.getByTestId("allocator-fee-summary")).toHaveTextContent(
+      "$3.98",
+    );
+
+    // Toggle Hide $ ON
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+
+    // Custom input masks display to •••• and becomes readOnly while preserving numeric state
+    expect(accountInput.value).toBe("••••");
+    expect(accountInput).toHaveAttribute("readonly");
+
+    // KPI tiles mask dollar balances while keeping % metrics readable
+    const kpiAccount = screen.getByTestId("allocator-kpi-account");
+    expect(kpiAccount).toHaveTextContent("••••");
+    expect(kpiAccount).not.toHaveTextContent("$25,000");
+
+    const kpiDeployed = screen.getByTestId("allocator-kpi-deployed");
+    expect(kpiDeployed).toHaveTextContent("••••");
+    expect(kpiDeployed).not.toHaveTextContent("$9,500");
+    expect(kpiDeployed).not.toHaveTextContent("$15,500");
+    expect(
+      screen.getByTestId("allocator-kpi-deployed-subtext"),
+    ).toHaveTextContent("38.0% cash · •••• free");
+
+    const kpiHeat = screen.getByTestId("allocator-kpi-heat");
+    expect(kpiHeat).toHaveTextContent("3.14% / 5.0% cap");
+    expect(kpiHeat).toHaveTextContent("••••");
+    expect(kpiHeat).toHaveTextContent("+1.14% gap slippage vs planned");
+    expect(kpiHeat).not.toHaveTextContent("$785");
+
+    // FX Equivalent masks cash totals while keeping exchange rate readable
+    const fxStrip = screen.getByTestId("allocator-fx-equiv");
+    expect(fxStrip).toHaveTextContent(
+      "HKD Equiv ≈ •••• deployed · •••• max risk (@ 7.78)",
+    );
+    expect(fxStrip).not.toHaveTextContent("HK$73,910");
+
+    // Basket Fee Summary masks all 3 dollar figures while keeping % drag readable
+    const feeOneWay = screen.getByTestId("allocator-fee-oneway");
+    const feeRoundTrip = screen.getByTestId("allocator-fee-roundtrip");
+    const feeNetLoss = screen.getByTestId("allocator-fee-net-loss");
+    expect(feeOneWay).toHaveTextContent("••••");
+    expect(feeOneWay).not.toHaveTextContent("$3.98");
+    expect(feeRoundTrip).toHaveTextContent("••••");
+    expect(feeRoundTrip).toHaveTextContent("0.08% drag across 2 orders");
+    expect(feeRoundTrip).not.toHaveTextContent("$7.96");
+    expect(feeNetLoss).toHaveTextContent("••••");
+    expect(feeNetLoss).not.toHaveTextContent("$792.96");
+
+    // Desktop row keeps Spot/Stop prices, shares, weight %, and risk % readable while masking notional & risk/gap $
+    const nvdaRow = screen.getByTestId("allocator-row-NVDA");
+    expect(nvdaRow).toHaveTextContent("$200.00");
+    expect(nvdaRow).toHaveTextContent("$190.00");
+    expect(nvdaRow).toHaveTextContent("25 sh");
+    expect(nvdaRow).toHaveTextContent("20.0%");
+    expect(nvdaRow).toHaveTextContent("1.60%");
+    expect(nvdaRow).toHaveTextContent("(+•••• gap)");
+    expect(nvdaRow).not.toHaveTextContent("$5,000");
+    expect(nvdaRow).not.toHaveTextContent("$400");
+    expect(nvdaRow).not.toHaveTextContent("$150");
+
+    // Mobile card keeps Spot/Stop & shares readable while masking Notional & Risk $
+    expect(screen.getByTestId("allocator-mobile-size-NVDA")).toHaveTextContent(
+      "25 sh",
+    );
+    expect(
+      screen.getByTestId("allocator-mobile-notional-NVDA"),
+    ).toHaveTextContent("Notional ••••");
+    expect(screen.getByTestId("allocator-mobile-risk-NVDA")).toHaveTextContent(
+      "Stressed •••• · 1.60%",
+    );
+
+    // Toggle Show $ back OFF -> exact stored numeric state & dollar readouts return cleanly
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+    expect(accountInput.value).toBe("25000");
+    expect(accountInput).not.toHaveAttribute("readonly");
+    expect(screen.getByTestId("allocator-kpi-account")).toHaveTextContent(
+      "$25,000",
+    );
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$9,500",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent("-$785");
+    expect(screen.getByTestId("allocator-row-NVDA")).toHaveTextContent("$5,000");
+    expect(screen.getByTestId("allocator-fee-oneway")).toHaveTextContent(
+      "$3.98",
+    );
+  });
+
+  it("masks HKEX one-lot cost/risk and stamp duty to •••• while keeping HKEX board lots, unit prices, and fee drag % readable", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeHkRow(), makeHkBelowOneLotRow()]}
+        market="hk"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    fireEvent.click(screen.getByTestId("allocator-fee-toggle"));
+    expect(screen.getByTestId("allocator-fee-oneway")).toHaveTextContent(
+      "incl. HK$52 stamp duty",
+    );
+    expect(screen.getByTestId("allocator-row-0388.HK")).toHaveTextContent(
+      "Below 1 lot (min HK$32,000)",
+    );
+
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+
+    // Sized 0700.HK keeps HK$ unit prices & board lots while masking Notional & Risk HK$
+    const tencentRow = screen.getByTestId("allocator-row-0700.HK");
+    expect(tencentRow).toHaveTextContent("HK$520.00");
+    expect(tencentRow).toHaveTextContent("HK$495.00");
+    expect(tencentRow).toHaveTextContent("100 sh");
+    expect(tencentRow).toHaveTextContent("(1 lot)");
+    expect(tencentRow).toHaveTextContent("100/lot");
+    expect(tencentRow).toHaveTextContent("20.8%");
+    expect(tencentRow).not.toHaveTextContent("HK$52,000");
+    expect(tencentRow).not.toHaveTextContent("HK$2,500");
+
+    // Below-1-lot 0388.HK masks oneLotCost & oneLotRisk on both desktop and mobile
+    const hkexRow = screen.getByTestId("allocator-row-0388.HK");
+    expect(hkexRow).toHaveTextContent("Below 1 lot (min ••••)");
+    expect(hkexRow).toHaveTextContent("100/lot · risk ••••");
+    expect(hkexRow).not.toHaveTextContent("HK$32,000");
+    expect(hkexRow).not.toHaveTextContent("HK$4,000");
+
+    const hkexMobileRow = screen.getByTestId("allocator-mobile-row-0388.HK");
+    expect(hkexMobileRow).toHaveTextContent("Below 1 lot (min ••••)");
+    expect(hkexMobileRow).not.toHaveTextContent("HK$32,000");
+
+    // HKEX stamp duty masked while fee drag % remains readable
+    expect(screen.getByTestId("allocator-fee-oneway")).toHaveTextContent(
+      "incl. •••• stamp duty",
+    );
+    expect(screen.getByTestId("allocator-fee-oneway")).not.toHaveTextContent(
+      "HK$52",
+    );
+    expect(screen.getByTestId("allocator-fee-roundtrip")).toHaveTextContent(
+      "0.28% drag across 1 order",
+    );
+  });
+
+  it("emits [Hidden] across all personal dollar figures in buildPortfolioOrderTicketText when hideMoney is true while remaining backward-compatible when omitted", () => {
+    const stamp = new Date("2026-12-20T00:00:00Z");
+    const hkAllocation = computePortfolioAllocation({
+      market: "hk",
+      accountSize: 250_000,
+      riskPerTradePct: 1,
+      candidates: [
+        {
+          ticker: "0700.HK",
+          name: "Tencent 騰訊",
+          signal: "BULLISH",
+          spot: 520,
+          stop: 495,
+          stopBasis: "Support",
+        },
+        {
+          ticker: "0388.HK",
+          name: "HKEX 港交所",
+          signal: "BULLISH",
+          spot: 320,
+          stop: 280,
+          stopBasis: "Support",
+        },
+      ],
+    });
+    const feeSummary = computeBasketFeeSummary(
+      [{ ticker: "0700.HK", shares: 100, entryPrice: 520, maxLoss: 2500 }],
+      true,
+      "futu",
+    );
+
+    // Backward-compatible default (hideMoney omitted) still renders full HK$ figures
+    const normalText = buildPortfolioOrderTicketText(
+      hkAllocation,
+      stamp,
+      3,
+      7.78,
+      feeSummary,
+    );
+    expect(normalText).toContain("Account: HK$250,000");
+    expect(normalText).toContain("Deployed: HK$52,000 (20.8%)");
+    expect(normalText).toContain("HK$52,000 (20.8%)");
+    expect(normalText).toContain("-HK$2,500 (1.00%)");
+    expect(normalText).toContain("min HK$32,000/lot");
+    expect(normalText).toContain("incl. HK$52 stamp duty");
+    expect(normalText).not.toContain("[Hidden]");
+
+    // Privacy-masked export replaces ALL personal dollar balances with [Hidden]
+    const hiddenText = buildPortfolioOrderTicketText(
+      hkAllocation,
+      stamp,
+      3,
+      7.78,
+      feeSummary,
+      true,
+    );
+    expect(hiddenText).toContain(
+      "Account: [Hidden] | Risk: 1.0%/trade | Combined Heat: 1.00% / 5.0% Cap | Deployed: [Hidden] (20.8%)",
+    );
+    expect(hiddenText).toContain(
+      "Overnight Stress (-3% Gap Shock): Stressed Heat 1.62% ([Hidden] worst-case | +0.62% / [Hidden] gap slippage vs planned · within 5.0% Sleep-Well cap)",
+    );
+    expect(hiddenText).toContain(
+      "| 0700.HK | LONG | HK$520.00 | HK$495.00 (Support) | 100 sh (1 lot) | [Hidden] (20.8%) | [Hidden] (1.00%) | LIMIT BUY · GTC |",
+    );
+    expect(hiddenText).toContain("0388.HK (min [Hidden]/lot)");
+    expect(hiddenText).toContain(
+      "- Est. Basket Fees (Futu / Moomoo): 1-Way [Hidden] (incl. [Hidden] stamp duty) | Round-Trip [Hidden] (0.28%) | Net Max Loss: [Hidden]",
+    );
+    expect(hiddenText).toContain(
+      "FX Reference (USD Equiv): ≈ [Hidden] deployed · [Hidden] max risk (@ 7.78)",
+    );
+    // Unit prices & Rule 501 tick precision stay intact
+    expect(hiddenText).toContain(
+      "- HKEX Rule 501 Tick Precision: 0700.HK: Entry HK$520.00 / Stop HK$495.00 (HK$0.50 tick)",
+    );
+    // Zero personal dollar leaks
+    expect(hiddenText).not.toContain("HK$250,000");
+    expect(hiddenText).not.toContain("HK$52,000");
+    expect(hiddenText).not.toContain("HK$2,500");
+    expect(hiddenText).not.toContain("HK$4,060");
+    expect(hiddenText).not.toContain("HK$1,560");
+    expect(hiddenText).not.toContain("HK$32,000");
+    expect(hiddenText).not.toContain("HK$73.42");
+    expect(hiddenText).not.toContain("HK$146.84");
+    expect(hiddenText).not.toContain("$6,684");
+  });
+
+  it("wires active Hide $ privacy state into Copy Order Ticket clipboard output and restores full dollars when Show $ is toggled off", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />);
+    await screen.findByTestId("allocator-fx-equiv");
+
+    // Toggle Hide $ ON and copy ticket
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const maskedTicket = writeText.mock.calls[0][0] as string;
+    expect(maskedTicket).toContain("Account: [Hidden]");
+    expect(maskedTicket).toContain("Deployed: [Hidden] (20.0%)");
+    expect(maskedTicket).toContain(
+      "| NVDA | LONG | $200.00 | $190.00 (Support) | 25 sh | [Hidden] (20.0%) | [Hidden] (1.00%) | LIMIT BUY · GTC |",
+    );
+    expect(maskedTicket).toContain(
+      "FX Reference (HKD Equiv): ≈ [Hidden] deployed · [Hidden] max risk (@ 7.78)",
+    );
+    expect(maskedTicket).not.toContain("$25,000");
+    expect(maskedTicket).not.toContain("$5,000");
+    expect(maskedTicket).not.toContain("-$250");
+    expect(maskedTicket).not.toContain("HK$38,900");
+
+    // Toggle Show $ back OFF and copy ticket again -> full dollars restored
+    fireEvent.click(screen.getByTestId("allocator-privacy-toggle-btn"));
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
+    const unmaskedTicket = writeText.mock.calls[1][0] as string;
+    expect(unmaskedTicket).toContain("Account: $25,000");
+    expect(unmaskedTicket).toContain("Deployed: $5,000 (20.0%)");
+    expect(unmaskedTicket).not.toContain("[Hidden]");
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, and 390px mobile overflow safety across Track 126B controls", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+
+    const componentPath = path.resolve(
+      __dirname,
+      "../components/PortfolioRiskAllocator.tsx",
+    );
+    const source = fs.readFileSync(componentPath, "utf8");
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+
+    const { container } = render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+
+    const skipBtn = screen.getByTestId("allocator-skip-inbook-btn");
+    const privacyBtn = screen.getByTestId("allocator-privacy-toggle-btn");
+    for (const btn of [skipBtn, privacyBtn]) {
+      expect(btn.className).toContain("min-w-0");
+      expect(btn.className).toContain("max-w-full");
+      expect(btn.className).toContain("shrink-0");
+      expect(btn.className).toContain("whitespace-nowrap");
+    }
+
+    fireEvent.click(privacyBtn);
+    const nvdaMobileRow = screen.getByTestId("allocator-mobile-row-NVDA");
+    expect(nvdaMobileRow.querySelectorAll(".truncate")).toHaveLength(0);
+    expect(container.querySelector(".al-glass")).toBeNull();
   });
 });

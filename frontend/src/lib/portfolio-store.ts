@@ -1579,7 +1579,11 @@ const ACTION_DISPLAY_LABEL: Readonly<Record<HoldingPrescriptionAction, string>> 
 
 export interface BuildPortfolioCopilotMarkdownOptions {
   preferredBroker?: string | null;
+  /** When true, redacts personal dollar balances, P&L $, overnight stress $, and ticket outlays with `[Hidden]`. */
+  hideMoney?: boolean;
 }
+
+const HIDDEN_MONEY_MARKDOWN = "[Hidden]";
 
 /**
  * Structured institutional Markdown export of the Personal Portfolio Co-Pilot plan
@@ -1603,6 +1607,7 @@ export function buildPortfolioCopilotMarkdown(
     options.preferredBroker.trim().length > 0
       ? options.preferredBroker.trim()
       : null;
+  const hideMoney = Boolean(options?.hideMoney);
 
   const totalEq = isHkd ? evaluation.totalEquityHkd : evaluation.totalEquityUsd;
   const totalEqAlt = isHkd ? evaluation.totalEquityUsd : evaluation.totalEquityHkd;
@@ -1622,18 +1627,34 @@ export function buildPortfolioCopilotMarkdown(
     ? `# MarketPulse Personal Portfolio Co-Pilot (${dateStamp}) · ${brokerLabel}`
     : `# MarketPulse Personal Portfolio Co-Pilot (${dateStamp})`;
 
+  const totalValueCell = hideMoney
+    ? `${HIDDEN_MONEY_MARKDOWN} (@ ${safeFx.toFixed(2)} USD/HKD)`
+    : `${fmtMoneyCompact(totalEq, prefix)} (${fmtMoneyCompact(totalEqAlt, altPrefix)} @ ${safeFx.toFixed(2)} USD/HKD)`;
+  const investedAndCashCell = hideMoney
+    ? `${HIDDEN_MONEY_MARKDOWN} (${evaluation.investedPct.toFixed(1)}%) / ${HIDDEN_MONEY_MARKDOWN} (${evaluation.cashPct.toFixed(1)}%)`
+    : `${fmtMoneyCompact(invested, prefix)} (${evaluation.investedPct.toFixed(1)}%) / ${fmtMoneyCompact(idleCash, prefix)} (${evaluation.cashPct.toFixed(1)}%)`;
+  const totalPnlCell = hideMoney
+    ? `${HIDDEN_MONEY_MARKDOWN} (${fmtSignedPct(evaluation.totalUnrealizedPnlPct)})`
+    : `${fmtSignedMoney(pnl, prefix)} (${fmtSignedPct(evaluation.totalUnrealizedPnlPct)})`;
+  const shockCell = hideMoney
+    ? `${HIDDEN_MONEY_MARKDOWN} / ${HIDDEN_MONEY_MARKDOWN} on invested equity`
+    : `-${fmtMoneyCompact(shock3, prefix)} / -${fmtMoneyCompact(shock5, prefix)} on invested equity`;
+
   const lines: string[] = [
     headerLine,
     "",
+    ...(hideMoney
+      ? ["> Privacy mask active — personal dollar balances redacted.", ""]
+      : []),
     "| Metric | Value |",
     "| --- | --- |",
     ...(brokerLabel
       ? [`| Preferred Broker | ${escapeMarkdownCell(brokerLabel)} |`]
       : []),
-    `| Total Portfolio Value | ${fmtMoneyCompact(totalEq, prefix)} (${fmtMoneyCompact(totalEqAlt, altPrefix)} @ ${safeFx.toFixed(2)} USD/HKD) |`,
-    `| Invested Equity / Idle Cash | ${fmtMoneyCompact(invested, prefix)} (${evaluation.investedPct.toFixed(1)}%) / ${fmtMoneyCompact(idleCash, prefix)} (${evaluation.cashPct.toFixed(1)}%) |`,
-    `| Total Unrealized P&L | ${fmtSignedMoney(pnl, prefix)} (${fmtSignedPct(evaluation.totalUnrealizedPnlPct)}) |`,
-    `| Overnight Sleep-Well Shock (-3% / -5%) | -${fmtMoneyCompact(shock3, prefix)} / -${fmtMoneyCompact(shock5, prefix)} on invested equity |`,
+    `| Total Portfolio Value | ${totalValueCell} |`,
+    `| Invested Equity / Idle Cash | ${investedAndCashCell} |`,
+    `| Total Unrealized P&L | ${totalPnlCell} |`,
+    `| Overnight Sleep-Well Shock (-3% / -5%) | ${shockCell} |`,
     `| Action Mix | ${evaluation.actionCounts.STOP_AT_RISK} Stop at Risk · ${evaluation.actionCounts.TRIM_PROTECT} Trim/Protect · ${evaluation.actionCounts.ADD_PULLBACK} Add Pullback · ${evaluation.actionCounts.HOLD} Hold |`,
     "",
   ];
@@ -1654,20 +1675,26 @@ export function buildPortfolioCopilotMarkdown(
     );
     if (hasAnyThesis) {
       lines.push(
-        "| Ticker | Shares | Avg Cost | Spot | Unrealized P&L | Weight | Action | Stop | Buy Thesis | Rationale |",
+        "| Ticker | Shares | Avg Cost | Spot | Market Value | Unrealized P&L | Weight | Action | Stop | Buy Thesis | Rationale |",
       );
-      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     } else {
       lines.push(
-        "| Ticker | Shares | Avg Cost | Spot | Unrealized P&L | Weight | Action | Stop | Rationale |",
+        "| Ticker | Shares | Avg Cost | Spot | Market Value | Unrealized P&L | Weight | Action | Stop | Rationale |",
       );
-      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     }
     for (const row of evaluation.rows) {
       const stopStr =
         row.stopPrice != null
           ? fmtPriceInline(row.stopPrice, row.currencyPrefix)
           : "—";
+      const marketValueCell = hideMoney
+        ? HIDDEN_MONEY_MARKDOWN
+        : fmtMoneyCompact(row.marketValue, row.currencyPrefix);
+      const rowPnlCell = hideMoney
+        ? `${HIDDEN_MONEY_MARKDOWN} (${fmtSignedPct(row.unrealizedPnlPct)})`
+        : `${fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)} (${fmtSignedPct(row.unrealizedPnlPct)})`;
       if (hasAnyThesis) {
         const thesisParts: string[] = [];
         if (row.holding.thesisTag) thesisParts.push(`[${row.holding.thesisTag}]`);
@@ -1675,11 +1702,11 @@ export function buildPortfolioCopilotMarkdown(
         const thesisCell =
           thesisParts.length > 0 ? escapeMarkdownCell(thesisParts.join(" ")) : "—";
         lines.push(
-          `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)} (${fmtSignedPct(row.unrealizedPnlPct)}) | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${thesisCell} | ${escapeMarkdownCell(row.rationale)} |`,
+          `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${marketValueCell} | ${rowPnlCell} | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${thesisCell} | ${escapeMarkdownCell(row.rationale)} |`,
         );
       } else {
         lines.push(
-          `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${fmtSignedMoney(row.unrealizedPnl, row.currencyPrefix)} (${fmtSignedPct(row.unrealizedPnlPct)}) | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${escapeMarkdownCell(row.rationale)} |`,
+          `| ${escapeMarkdownCell(row.ticker)} | ${row.shares.toLocaleString("en-US")} | ${fmtPriceInline(row.avgCost, row.currencyPrefix)} | ${fmtPriceInline(row.spotPrice, row.currencyPrefix)} | ${marketValueCell} | ${rowPnlCell} | ${row.weightPct.toFixed(1)}% | ${ACTION_DISPLAY_LABEL[row.action]} | ${stopStr} | ${escapeMarkdownCell(row.rationale)} |`,
         );
       }
     }
@@ -1704,8 +1731,11 @@ export function buildPortfolioCopilotMarkdown(
         rec.stopPrice != null
           ? fmtPriceInline(rec.stopPrice, rec.currencyPrefix)
           : "—";
+      const estCostCell = hideMoney
+        ? HIDDEN_MONEY_MARKDOWN
+        : fmtMoneyCompact(rec.estimatedCost, rec.currencyPrefix);
       lines.push(
-        `| ${escapeMarkdownCell(rec.ticker)} | ${escapeMarkdownCell(rec.diversificationTag)} | ${escapeMarkdownCell(sizing)} | ${fmtMoneyCompact(rec.estimatedCost, rec.currencyPrefix)} | ${fmtPriceInline(rec.pullbackEntry, rec.currencyPrefix)} | ${stopStr} | ${escapeMarkdownCell(rec.reason)} |`,
+        `| ${escapeMarkdownCell(rec.ticker)} | ${escapeMarkdownCell(rec.diversificationTag)} | ${escapeMarkdownCell(sizing)} | ${estCostCell} | ${fmtPriceInline(rec.pullbackEntry, rec.currencyPrefix)} | ${stopStr} | ${escapeMarkdownCell(rec.reason)} |`,
       );
     }
     lines.push("");

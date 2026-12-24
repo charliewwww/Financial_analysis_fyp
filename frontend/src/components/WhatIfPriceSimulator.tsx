@@ -6,6 +6,8 @@ import {
   Bell,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Minus,
   NotebookPen,
   Plus,
@@ -138,6 +140,8 @@ export interface BuildWhatIfScenarioSummaryInput {
   boardLotSize?: number | null;
   boardLots?: number | null;
   feeImpact?: WhatIfFeeEvaluation | null;
+  /** When true, masks personal dollar P&L and fee figures with `[Hidden]`. */
+  hideMoney?: boolean;
 }
 
 export interface BuildWhatIfNoteInput {
@@ -147,7 +151,12 @@ export interface BuildWhatIfNoteInput {
   stopPrice: number;
   evaluation: WhatIfEvaluation;
   feeImpact?: WhatIfFeeEvaluation | null;
+  /** When true, masks personal dollar P&L and fee figures with `[Hidden]`. */
+  hideMoney?: boolean;
 }
+
+const WHAT_IF_MASKED_MONEY = "••••";
+const WHAT_IF_HIDDEN_TEXT_MONEY = "[Hidden]";
 
 export interface WhatIfPriceSimulatorProps {
   ticker: string;
@@ -618,6 +627,7 @@ export function buildWhatIfScenarioSummary(
     feeImpact,
   } = input;
 
+  const maskMoney = Boolean(input.hideMoney);
   const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
   const isHkex = isHkexInstrument(normalizedTicker, currencyPrefix);
   const prefix = currencyPrefix.trim() || (isHkex ? "HK$" : "$");
@@ -626,7 +636,9 @@ export function buildWhatIfScenarioSummary(
   const moveText = formatSignedPct(evaluation.pctFromEntry);
   const entryText = fmtPrice(entryPrice, prefix);
   const stopText = fmtPrice(stopPrice, prefix);
-  const pnlText = formatSignedPnl(evaluation.pnlAmount, prefix);
+  const pnlText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : formatSignedPnl(evaluation.pnlAmount, prefix);
   const rText = formatSignedR(evaluation.rMultiple);
   const acctText = formatSignedPct(evaluation.accountImpactPct);
   const zoneLabel = zoneMeta(evaluation.zone).label;
@@ -649,11 +661,19 @@ export function buildWhatIfScenarioSummary(
     return baseSummary;
   }
 
-  const feesText = fmtPrice(feeImpact.roundTripFees, prefix);
-  const netPnlText = formatSignedPnl(feeImpact.netPnlAmount, prefix);
+  const feesText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : fmtPrice(feeImpact.roundTripFees, prefix);
+  const netPnlText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : formatSignedPnl(feeImpact.netPnlAmount, prefix);
   const bePriceText = fmtPrice(feeImpact.feeAdjustedBreakEvenPrice, prefix);
 
-  return `${baseSummary}\nNet after ${feeImpact.brokerLabel} fees (-${feesText}): ${netPnlText} · Fee break-even ${bePriceText}`;
+  const feeLine = maskMoney
+    ? `Net after ${feeImpact.brokerLabel} fees (${feesText}): ${netPnlText} · Fee break-even ${bePriceText}`
+    : `Net after ${feeImpact.brokerLabel} fees (-${feesText}): ${netPnlText} · Fee break-even ${bePriceText}`;
+
+  return `${baseSummary}\n${feeLine}`;
 }
 
 /**
@@ -708,24 +728,35 @@ export function buildWhatIfNoteText(input: BuildWhatIfNoteInput): string {
     feeImpact,
   } = input;
 
+  const maskMoney = Boolean(input.hideMoney);
   const prefix = currencyPrefix.trim() || "$";
   const simPriceText = fmtPrice(evaluation.simulatedPrice, prefix);
   const moveText = formatSignedPct(evaluation.pctFromEntry);
-  const pnlText = formatSignedPnl(evaluation.pnlAmount, prefix);
+  const pnlText = maskMoney
+    ? WHAT_IF_HIDDEN_TEXT_MONEY
+    : formatSignedPnl(evaluation.pnlAmount, prefix);
   const rText = formatSignedR(evaluation.rMultiple);
   const acctText = formatSignedPct(evaluation.accountImpactPct);
 
   const core = `What-If ${direction} @ ${simPriceText} (${moveText}): ${pnlText} (${rText}, ${acctText} acct)`;
 
   if (feeImpact) {
-    const netPnlText = formatSignedPnl(feeImpact.netPnlAmount, prefix);
-    const feesText = fmtPrice(feeImpact.roundTripFees, prefix);
+    const netPnlText = maskMoney
+      ? WHAT_IF_HIDDEN_TEXT_MONEY
+      : formatSignedPnl(feeImpact.netPnlAmount, prefix);
+    const feesText = maskMoney
+      ? WHAT_IF_HIDDEN_TEXT_MONEY
+      : fmtPrice(feeImpact.roundTripFees, prefix);
     const bePriceText = fmtPrice(feeImpact.feeAdjustedBreakEvenPrice, prefix);
-    const withBroker = `${core} | Net ${netPnlText} (${feeImpact.brokerLabel} -${feesText}) · Fee break-even ${bePriceText}`;
+    const withBroker = maskMoney
+      ? `${core} | Net ${netPnlText} (${feeImpact.brokerLabel} fees ${feesText}) · Fee break-even ${bePriceText}`
+      : `${core} | Net ${netPnlText} (${feeImpact.brokerLabel} -${feesText}) · Fee break-even ${bePriceText}`;
     if (withBroker.length <= TICKER_NOTE_MAX_LENGTH) {
       return withBroker;
     }
-    const compact = `${core} | Net ${netPnlText} (-${feesText}) · BE ${bePriceText}`;
+    const compact = maskMoney
+      ? `${core} | Net ${netPnlText} · BE ${bePriceText}`
+      : `${core} | Net ${netPnlText} (-${feesText}) · BE ${bePriceText}`;
     return compact.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
   }
 
@@ -776,6 +807,7 @@ export function WhatIfPriceSimulator({
     price: number;
   } | null>(null);
   const [includeFees, setIncludeFees] = useState(false);
+  const [hideMoney, setHideMoney] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -841,7 +873,7 @@ export function WhatIfPriceSimulator({
     alertSpec && levelAlerts.some((rule) => rule.id === alertSpec.id),
   );
 
-  const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}|${includeFees ? brokerProfile : "gross"}`;
+  const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}|${includeFees ? brokerProfile : "gross"}|${hideMoney ? "hidden" : "visible"}`;
   const isCopied = copiedKey === activeCopyKey;
   const isNoteSaved = savedNoteKey === activeCopyKey;
   const isAtMinPrice = simulatedPrice <= bounds.minPrice + 1e-6;
@@ -948,6 +980,7 @@ export function WhatIfPriceSimulator({
       stopPrice,
       evaluation,
       feeImpact: includeFees ? feeImpact : null,
+      hideMoney,
     });
 
     const saved = saveTickerNote(normalizedTicker, noteText);
@@ -993,6 +1026,11 @@ export function WhatIfPriceSimulator({
     playDeskSound("tick");
   }
 
+  function handleToggleHideMoney() {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   async function handleCopyScenario() {
     const summary = buildWhatIfScenarioSummary({
       ticker: normalizedTicker,
@@ -1005,6 +1043,7 @@ export function WhatIfPriceSimulator({
       boardLotSize,
       boardLots,
       feeImpact: includeFees ? feeImpact : null,
+      hideMoney,
     });
 
     const ok = await copyTextToClipboard(summary);
@@ -1131,6 +1170,41 @@ export function WhatIfPriceSimulator({
             <Receipt className="size-3 shrink-0" aria-hidden="true" />
             <span>Est. Fees</span>
           </button>
+          <button
+            type="button"
+            data-testid="what-if-privacy-btn"
+            aria-pressed={hideMoney}
+            data-hidden={hideMoney ? "true" : "false"}
+            aria-label={
+              hideMoney
+                ? "Show personal dollar P&L figures"
+                : "Mask personal dollar P&L figures"
+            }
+            onClick={handleToggleHideMoney}
+            title={
+              hideMoney
+                ? "Show personal dollar P&L and fee amounts"
+                : "Mask personal dollar P&L and fee amounts while keeping prices, %, R-multiple & break-even visible"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
           {isMovedOffDefault ? (
             <button
               type="button"
@@ -1172,10 +1246,14 @@ export function WhatIfPriceSimulator({
             className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
             style={{ color: pnlColor }}
           >
-            <AnimatedNumber
-              value={evaluation.pnlAmount}
-              format={(val) => formatSignedPnl(val, currencyPrefix)}
-            />
+            {hideMoney ? (
+              WHAT_IF_MASKED_MONEY
+            ) : (
+              <AnimatedNumber
+                value={evaluation.pnlAmount}
+                format={(val) => formatSignedPnl(val, currencyPrefix)}
+              />
+            )}
           </div>
         </div>
 
@@ -1240,8 +1318,8 @@ export function WhatIfPriceSimulator({
             </span>
             <span className="min-w-0 break-words text-[10px] text-slate-500 dark:text-slate-400">
               {isHk
-                ? `incl. HKEX 0.10% stamp duty (${fmtPrice(feeImpact.stampDutyTotal, resolvedCurrencyPrefix)})`
-                : `Entry ${fmtPrice(feeImpact.entryFees, resolvedCurrencyPrefix)} + Exit ${fmtPrice(feeImpact.exitFees, resolvedCurrencyPrefix)}`}
+                ? `incl. HKEX 0.10% stamp duty (${hideMoney ? WHAT_IF_MASKED_MONEY : fmtPrice(feeImpact.stampDutyTotal, resolvedCurrencyPrefix)})`
+                : `Entry ${hideMoney ? WHAT_IF_MASKED_MONEY : fmtPrice(feeImpact.entryFees, resolvedCurrencyPrefix)} + Exit ${hideMoney ? WHAT_IF_MASKED_MONEY : fmtPrice(feeImpact.exitFees, resolvedCurrencyPrefix)}`}
             </span>
           </div>
 
@@ -1261,10 +1339,14 @@ export function WhatIfPriceSimulator({
                       : "text-slate-600 dark:text-slate-300",
                 )}
               >
-                <AnimatedNumber
-                  value={feeImpact.netPnlAmount}
-                  format={(val) => formatSignedPnl(val, resolvedCurrencyPrefix)}
-                />
+                {hideMoney ? (
+                  WHAT_IF_MASKED_MONEY
+                ) : (
+                  <AnimatedNumber
+                    value={feeImpact.netPnlAmount}
+                    format={(val) => formatSignedPnl(val, resolvedCurrencyPrefix)}
+                  />
+                )}
                 <span className="ml-1 text-[10px] font-medium opacity-80">
                   {`(${formatSignedPct(feeImpact.netAccountImpactPct)})`}
                 </span>
@@ -1279,10 +1361,14 @@ export function WhatIfPriceSimulator({
                 data-testid="whatif-roundtrip-fees"
                 className="min-w-0 break-words font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
               >
-                <AnimatedNumber
-                  value={feeImpact.roundTripFees}
-                  format={(val) => `-${fmtPrice(val, resolvedCurrencyPrefix)}`}
-                />
+                {hideMoney ? (
+                  WHAT_IF_MASKED_MONEY
+                ) : (
+                  <AnimatedNumber
+                    value={feeImpact.roundTripFees}
+                    format={(val) => `-${fmtPrice(val, resolvedCurrencyPrefix)}`}
+                  />
+                )}
                 {isHk ? (
                   <span className="ml-1 font-sans text-[10px] font-normal text-slate-500 dark:text-slate-400">
                     incl. HKEX stamp duty
@@ -1359,7 +1445,7 @@ export function WhatIfPriceSimulator({
             type="range"
             data-testid="what-if-slider"
             aria-label="Simulate exit price"
-            aria-valuetext={`${formattedReadout}, ${formatSignedPnl(evaluation.pnlAmount, currencyPrefix)}, ${formatSignedR(evaluation.rMultiple)}`}
+            aria-valuetext={`${formattedReadout}, ${hideMoney ? "P&L hidden" : formatSignedPnl(evaluation.pnlAmount, currencyPrefix)}, ${formatSignedR(evaluation.rMultiple)}`}
             min={bounds.minPrice}
             max={bounds.maxPrice}
             step={bounds.step}

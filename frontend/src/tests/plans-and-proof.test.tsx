@@ -4001,6 +4001,11 @@ describe("Milestone Cycle 120 Executive Proof Sync (Cycles 116–120)", () => {
     expect(readmeSource).not.toContain("100+ consecutive green CI cycles");
     expect(readmeSource).not.toContain("Milestone Cycle 115");
 
+    // Mobile-safe wrapping on Retention Suite subtitle pill (prevents 390px right-edge clipping)
+    const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
+    expect(subtitlePill).toHaveClass("min-w-0", "max-w-full");
+    expect(subtitlePill.className).not.toContain("shrink-0");
+
     // Zero local machine path leaks
     expect(readmeSource).not.toMatch(/C:\\Users\\/i);
     expect(plansSource).not.toMatch(/C:\\Users\\/i);
@@ -4323,6 +4328,11 @@ describe("Milestone Cycle 125 Executive Proof Sync (Cycles 121–125)", () => {
     expect(readmeSource).not.toContain("105+ consecutive green CI cycles");
     expect(readmeSource).not.toContain("Milestone Cycle 120");
     expect(readmeSource).not.toContain("Cycles 15–120");
+
+    // Mobile-safe wrapping on Retention Suite subtitle pill (prevents 390px right-edge clipping)
+    const subtitlePill = screen.getByTestId("plans-problem-solver-subtitle");
+    expect(subtitlePill).toHaveClass("min-w-0", "max-w-full");
+    expect(subtitlePill.className).not.toContain("shrink-0");
 
     // Zero local machine path leaks
     expect(readmeSource).not.toMatch(/C:\\Users\\/i);
