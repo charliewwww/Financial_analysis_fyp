@@ -433,6 +433,61 @@ export function buildCitationsBundleMarkdown(
   return lines.join("\n");
 }
 
+function hasPageIndexReference(src: RichSource): boolean {
+  const hasPage =
+    typeof src.page_number === "number" && Number.isFinite(src.page_number);
+  const hasSection =
+    typeof src.section_path === "string" && src.section_path.trim().length > 0;
+  return hasPage || hasSection;
+}
+
+function cleanSingleLine(text: string | null | undefined): string {
+  if (!text) return "";
+  return text.replace(/\r?\n+/g, " ").replace(/\s{2,}/g, " ").trim();
+}
+
+/**
+ * Format a crisp single-citation Markdown excerpt suitable for 1-click pasting
+ * into institutional memos, Slack, or notes.
+ */
+export function buildSingleCitationQuoteMarkdown(
+  source: RichSource,
+  index: number,
+): string {
+  const displayIndex =
+    Number.isFinite(index) && index >= 0 ? Math.floor(index) + 1 : 1;
+  const domain = cleanSingleLine(source.domain);
+  const title = cleanSingleLine(source.title) || domain || "Untitled source";
+  const breadcrumbs = parseSectionBreadcrumb(source.section_path);
+  const hasPage =
+    typeof source.page_number === "number" && Number.isFinite(source.page_number);
+  const quote = cleanSingleLine(source.quote ?? source.summary);
+  const validUrl = isValidHttpUrl(source.url) ? source.url.trim() : "";
+
+  const locationParts: string[] = [];
+  if (breadcrumbs.length > 0) {
+    locationParts.push(breadcrumbs.join(" > "));
+  }
+  if (hasPage) {
+    locationParts.push(`p. ${source.page_number}`);
+  }
+
+  const headerSuffix =
+    locationParts.length > 0 ? ` — ${locationParts.join(" · ")}` : "";
+  const lines: string[] = [`[${displayIndex}] **${title}**${headerSuffix}`];
+
+  if (quote) {
+    lines.push(`> "${quote}"`);
+  }
+
+  const originParts = [domain, validUrl].filter(Boolean);
+  if (originParts.length > 0) {
+    lines.push(`Source: ${originParts.join(" · ")}`);
+  }
+
+  return lines.join("\n");
+}
+
 function matchInitialSourceKey(
   sources: RichSource[],
   activeSourceId?: string | null,
@@ -522,8 +577,8 @@ export function ProvenanceSummaryBar({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5",
-        "border-[var(--al-outline)] bg-[var(--al-surface-card)] backdrop-blur-md",
+        "flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5",
+        "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
         className,
       )}
     >
@@ -582,15 +637,21 @@ export function CitationDrawer({
   const [searchQuery, setSearchQuery] = React.useState("");
   const [category, setCategory] = React.useState<ProvenanceCategory>("all");
   const [verifiedOnly, setVerifiedOnly] = React.useState(false);
+  const [pageIndexOnly, setPageIndexOnly] = React.useState(false);
   const [copiedQuoteKey, setCopiedQuoteKey] = React.useState<string | null>(null);
+  const [copiedCardKey, setCopiedCardKey] = React.useState<string | null>(null);
   const [copiedAll, setCopiedAll] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
+  const copyCardTimerRef = React.useRef<number | null>(null);
   const copyAllTimerRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     return () => {
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (copyCardTimerRef.current != null) {
+        window.clearTimeout(copyCardTimerRef.current);
       }
       if (copyAllTimerRef.current != null) {
         window.clearTimeout(copyAllTimerRef.current);
@@ -646,6 +707,7 @@ export function CitationDrawer({
         const sourceType = classifySourceType(src);
         const retrievalMethod = normalizeRetrievalMethod(src, sourceType);
         const cat = categoryForSourceType(sourceType);
+        const hasPageIndex = hasPageIndexReference(src);
         return {
           src,
           idx,
@@ -653,10 +715,18 @@ export function CitationDrawer({
           sourceType,
           retrievalMethod,
           category: cat,
+          hasPageIndex,
         };
       }),
     [sources],
   );
+
+  const pageIndexCount = React.useMemo(
+    () => enrichedSources.filter((item) => item.hasPageIndex).length,
+    [enrichedSources],
+  );
+
+  const effectivePageIndexOnly = pageIndexOnly && pageIndexCount > 0;
 
   const categoryCounts = React.useMemo(() => {
     const counts: Record<ProvenanceCategory, number> = {
@@ -686,6 +756,7 @@ export function CitationDrawer({
     return enrichedSources.filter((item) => {
       if (category !== "all" && item.category !== category) return false;
       if (verifiedOnly && item.src.verified === false) return false;
+      if (effectivePageIndexOnly && !item.hasPageIndex) return false;
       if (!q) return true;
       const haystack = [
         item.src.title,
@@ -700,10 +771,13 @@ export function CitationDrawer({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [enrichedSources, category, verifiedOnly, searchQuery]);
+  }, [enrichedSources, category, verifiedOnly, effectivePageIndexOnly, searchQuery]);
 
   const isFilterActive =
-    category !== "all" || searchQuery.trim().length > 0 || verifiedOnly;
+    category !== "all" ||
+    searchQuery.trim().length > 0 ||
+    verifiedOnly ||
+    effectivePageIndexOnly;
 
   const stepList = React.useMemo(() => {
     if (
@@ -816,6 +890,30 @@ export function CitationDrawer({
     }
   }
 
+  async function handleCopyCardQuote(
+    entry: (typeof enrichedSources)[number],
+    e: React.MouseEvent<HTMLButtonElement>,
+  ) {
+    e.stopPropagation();
+    const markdown = buildSingleCitationQuoteMarkdown(entry.src, entry.idx);
+    if (!markdown) return;
+
+    const copiedOk = await copyTextToClipboard(markdown);
+    if (copiedOk) {
+      playDeskSound("complete");
+      setCopiedCardKey(entry.key);
+      if (copyCardTimerRef.current != null) {
+        window.clearTimeout(copyCardTimerRef.current);
+      }
+      copyCardTimerRef.current = window.setTimeout(() => {
+        setCopiedCardKey((current) =>
+          current === entry.key ? null : current,
+        );
+        copyCardTimerRef.current = null;
+      }, 2000);
+    }
+  }
+
   async function handleCopyAllCitations() {
     if (filteredSources.length === 0) return;
     const activeCategoryLabel =
@@ -825,6 +923,7 @@ export function CitationDrawer({
     const trimmedSearch = searchQuery.trim();
     const filterLabelParts = [
       activeCategoryLabel,
+      effectivePageIndexOnly ? "PageIndex" : undefined,
       trimmedSearch ? `Search: "${trimmedSearch}"` : undefined,
     ].filter((part): part is string => Boolean(part));
     const filterLabel =
@@ -856,7 +955,7 @@ export function CitationDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-sm dark:bg-black/65"
+      className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -866,7 +965,7 @@ export function CitationDrawer({
         aria-modal="true"
         aria-label="Evidence & Source Provenance"
         className={cn(
-          "flex h-full w-full max-w-lg flex-col border-l",
+          "flex h-full w-full min-w-0 max-w-lg flex-col border-l",
           "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
           "shadow-[var(--al-shadow-premium)]",
         )}
@@ -1230,9 +1329,9 @@ export function CitationDrawer({
               )}
             </div>
 
-            {/* Category filter pills + Verified only toggle */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by source type">
+            {/* Category filter pills + Verified only & PageIndex toggles */}
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <div className="flex min-w-0 max-w-full flex-wrap gap-1.5" role="tablist" aria-label="Filter by source type">
                 {CATEGORY_TABS.map((tab) => {
                   const active = category === tab.id;
                   const count = categoryCounts[tab.id];
@@ -1244,7 +1343,7 @@ export function CitationDrawer({
                       aria-selected={active}
                       onClick={() => setCategory(tab.id)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                         "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                         active
@@ -1268,7 +1367,7 @@ export function CitationDrawer({
                   playDeskSound("tick");
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
                   "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   verifiedOnly
@@ -1276,10 +1375,34 @@ export function CitationDrawer({
                     : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
                 )}
               >
-                <ShieldCheck className="size-3" aria-hidden />
+                <ShieldCheck className="size-3 shrink-0" aria-hidden />
                 <span>Verified only</span>
                 <span className="tabular-nums opacity-75">{metrics.verifiedCount}</span>
               </button>
+
+              {pageIndexCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="citation-filter-pageindex"
+                  aria-pressed={effectivePageIndexOnly}
+                  data-active={effectivePageIndexOnly ? "true" : "false"}
+                  onClick={() => {
+                    setPageIndexOnly(!effectivePageIndexOnly);
+                    playDeskSound("tick");
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                    "cursor-pointer transition-all duration-150 active:scale-[0.985]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    effectivePageIndexOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  <BookOpen className="size-3 shrink-0" aria-hidden="true" />
+                  <span>PageIndex ({pageIndexCount})</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1294,13 +1417,14 @@ export function CitationDrawer({
                   ? "No citations were attached to this analysis card."
                   : "Adjust your search, category, or verification filter to view all provenance records."}
               </p>
-              {(searchQuery || category !== "all" || verifiedOnly) && (
+              {(searchQuery || category !== "all" || verifiedOnly || effectivePageIndexOnly) && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery("");
                     setCategory("all");
                     setVerifiedOnly(false);
+                    setPageIndexOnly(false);
                   }}
                   className={cn(
                     "mt-3 inline-flex items-center rounded-lg border px-3 py-1.5 text-xs font-semibold",
@@ -1317,67 +1441,112 @@ export function CitationDrawer({
             <div className="space-y-2">
               {filteredSources.map((entry) => {
                 const isSelected = activeEntry?.key === entry.key;
+                const isCardCopied = copiedCardKey === entry.key;
                 const meta = sourceTypeMeta(entry.sourceType);
                 const TypeIcon = meta.icon;
                 const snippet = (entry.src.quote ?? entry.src.summary ?? "").trim();
 
                 return (
-                  <button
+                  <div
                     key={entry.key}
-                    type="button"
-                    onClick={() => setUserSelection({ scope: propScope, key: entry.key })}
-                    aria-pressed={isSelected}
                     className={cn(
-                      "group block w-full rounded-xl border p-3 text-left",
-                      "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "group min-w-0 max-w-full rounded-xl border p-3 transition-all duration-150",
                       isSelected
                         ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/30 shadow-xs"
                         : "border-[var(--al-outline)] bg-[var(--al-surface-card)] hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)]",
                     )}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="tabular-nums inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-mono text-[10px] font-bold text-[var(--al-on-surface-muted)]">
-                          {entry.idx + 1}
-                        </span>
-                        <Pill variant={meta.variant} className="normal-case">
-                          <TypeIcon className="size-3" aria-hidden />
-                          {entry.sourceType}
-                        </Pill>
-                        <span className="truncate text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
-                          {entry.retrievalMethod}
-                        </span>
+                    <button
+                      type="button"
+                      onClick={() => setUserSelection({ scope: propScope, key: entry.key })}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        "block w-full min-w-0 cursor-pointer rounded-lg text-left",
+                        "transition-transform duration-150 active:scale-[0.99]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      )}
+                    >
+                      <div className="flex min-w-0 items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="tabular-nums inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-mono text-[10px] font-bold text-[var(--al-on-surface-muted)]">
+                            {entry.idx + 1}
+                          </span>
+                          <Pill variant={meta.variant} className="normal-case">
+                            <TypeIcon className="size-3" aria-hidden />
+                            {entry.sourceType}
+                          </Pill>
+                          <span className="truncate text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
+                            {entry.retrievalMethod}
+                          </span>
+                        </div>
+
+                        {entry.src.page_number != null && (
+                          <span className="tabular-nums shrink-0 font-mono text-[10px] font-bold text-[var(--al-gold)]">
+                            p. {entry.src.page_number}
+                          </span>
+                        )}
                       </div>
 
-                      {entry.src.page_number != null && (
-                        <span className="tabular-nums shrink-0 font-mono text-[10px] font-bold text-[var(--al-gold)]">
-                          p. {entry.src.page_number}
-                        </span>
+                      <p className="mt-2 line-clamp-2 text-xs font-semibold leading-snug text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
+                        {entry.src.title || entry.src.domain || "Untitled source"}
+                      </p>
+
+                      {entry.src.section_path && (
+                        <p className="mt-1 truncate text-[11px] text-[var(--al-on-surface-muted)]">
+                          {entry.src.section_path}
+                        </p>
                       )}
+
+                      {snippet && (
+                        <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--al-on-surface-muted)]">
+                          {snippet}
+                        </p>
+                      )}
+                    </button>
+
+                    <div className="mt-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 text-[10px] text-[var(--al-on-surface-muted)]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                        {entry.src.domain && (
+                          <span className="truncate font-mono">{entry.src.domain}</span>
+                        )}
+                        {entry.src.published && (
+                          <span className="shrink-0">{entry.src.published}</span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid={`citation-copy-quote-${entry.idx}`}
+                        data-copied={isCardCopied ? "true" : "false"}
+                        onClick={(e) => void handleCopyCardQuote(entry, e)}
+                        aria-label={
+                          isCardCopied
+                            ? `Copied quote for source ${entry.idx + 1}`
+                            : `Copy quote for source ${entry.idx + 1}`
+                        }
+                        className={cn(
+                          "al-print-hide print:hidden inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold",
+                          "cursor-pointer transition-all duration-150 active:scale-[0.98]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          isCardCopied
+                            ? "border-[var(--al-green-bold)]/40 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        {isCardCopied ? (
+                          <>
+                            <Check className="size-3 shrink-0" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="size-3 shrink-0" aria-hidden="true" />
+                            <span>Copy Quote</span>
+                          </>
+                        )}
+                      </button>
                     </div>
-
-                    <p className="mt-2 line-clamp-2 text-xs font-semibold leading-snug text-[var(--al-on-surface)] group-hover:text-[var(--al-gold)] transition-colors duration-150">
-                      {entry.src.title || entry.src.domain || "Untitled source"}
-                    </p>
-
-                    {entry.src.section_path && (
-                      <p className="mt-1 truncate text-[11px] text-[var(--al-on-surface-muted)]">
-                        {entry.src.section_path}
-                      </p>
-                    )}
-
-                    {snippet && (
-                      <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--al-on-surface-muted)]">
-                        {snippet}
-                      </p>
-                    )}
-
-                    <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-[var(--al-on-surface-muted)]">
-                      <span className="truncate font-mono">{entry.src.domain}</span>
-                      {entry.src.published && <span className="shrink-0">{entry.src.published}</span>}
-                    </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

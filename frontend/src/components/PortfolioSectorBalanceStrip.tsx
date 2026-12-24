@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Layers,
+  NotebookPen,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -25,6 +26,11 @@ import {
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  sanitizeTickerNoteText,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export const SINGLE_SECTOR_CONCENTRATION_PCT = 50;
@@ -659,6 +665,78 @@ export function computePortfolioSectorBalance(
   };
 }
 
+/**
+ * Generates a concise, privacy-safe single-line sector allocation summary for
+ * the lead sector's top holding ticker (`summary.topSector.tickers[0]`),
+ * strictly capped at `TICKER_NOTE_MAX_LENGTH` (200 chars) with clean `…`
+ * truncation and zero raw `$` / `HK$` balances regardless of `Hide $` state.
+ */
+export function buildPortfolioSectorNoteSummary(
+  summary: PortfolioSectorBalanceSummary,
+): string {
+  const topSector = summary.topSector;
+  if (!topSector || topSector.tickers.length === 0) return "";
+
+  const leadTicker =
+    normalizeLookupTicker(topSector.tickers[0] ?? "") ||
+    (topSector.tickers[0] ?? "")
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toUpperCase();
+  if (!leadTicker) return "";
+
+  const sectorName = topSector.sector
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!sectorName) return "";
+
+  const leadWeightPct = Number.isFinite(topSector.weightPct)
+    ? round1(Math.max(0, topSector.weightPct))
+    : 0;
+  const concentrationStatus = summary.hasSectorConcentration
+    ? "CONCENTRATED"
+    : "Balanced";
+
+  const techClusterPct = Number.isFinite(summary.techClusterPct)
+    ? round1(Math.max(0, summary.techClusterPct))
+    : 0;
+  const diversification = computeSectorDiversificationScore(summary.sectors);
+  const effSectors = Number.isFinite(diversification.effectiveSectors)
+    ? round1(Math.max(0, diversification.effectiveSectors))
+    : 0;
+  const totalSectors =
+    Number.isFinite(summary.sectorCount) && summary.sectorCount > 0
+      ? Math.round(summary.sectorCount)
+      : summary.sectors.length;
+  const totalSectorsLabel =
+    totalSectors === 1 ? "1 sector" : `${totalSectors} sectors`;
+
+  const segments: string[] = [
+    `[Sector Mix] ${leadTicker} leads ${sectorName} ${leadWeightPct.toFixed(1)}% (${concentrationStatus})`,
+  ];
+  if (techClusterPct > 0) {
+    segments.push(`Tech Cluster ${techClusterPct.toFixed(1)}%`);
+  }
+  segments.push(
+    `Eff. ${effSectors.toFixed(1)} sectors (${totalSectorsLabel})`,
+  );
+
+  const raw = segments
+    .join(" · ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (raw.length <= TICKER_NOTE_MAX_LENGTH) {
+    return sanitizeTickerNoteText(raw);
+  }
+  return sanitizeTickerNoteText(
+    `${raw.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`,
+  );
+}
+
 export function PortfolioSectorBalanceStrip({
   rows,
   displayCurrency,
@@ -669,7 +747,11 @@ export function PortfolioSectorBalanceStrip({
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [hideMoney, setHideMoney] = useState(false);
   const [copiedMix, setCopiedMix] = useState(false);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
+    null,
+  );
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -679,6 +761,10 @@ export function PortfolioSectorBalanceStrip({
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -698,6 +784,14 @@ export function PortfolioSectorBalanceStrip({
   }
 
   const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
+  const leadTicker = summary.topSector?.tickers[0] ?? null;
+  // Scoped confirmation key so lead ticker, lead sector, or sector count changes auto-reset without useEffect setState.
+  const noteScopeKey =
+    leadTicker !== null
+      ? `${leadTicker}:${summary.topSector?.slug}:${summary.sectorCount}`
+      : null;
+  const isNoteSaved =
+    noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
   const effectiveSelectedSlug =
     selectedSlug !== null &&
     summary.sectors.some((bucket) => bucket.slug === selectedSlug)
@@ -748,6 +842,30 @@ export function PortfolioSectorBalanceStrip({
         setCopiedMix(false);
       }
       copyTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleSaveSectorNote() {
+    if (leadTicker === null || noteScopeKey === null) return;
+    const noteText = buildPortfolioSectorNoteSummary(summary);
+    if (!noteText) return;
+
+    const saved = saveTickerNote(leadTicker, noteText);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    const capturedScopeKey = noteScopeKey;
+    setSavedNoteScopeKey(capturedScopeKey);
+    if (saveNoteTimerRef.current !== null) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((prev) =>
+          prev === capturedScopeKey ? null : prev,
+        );
+      }
+      saveNoteTimerRef.current = null;
     }, 2000);
   }
 
@@ -973,6 +1091,52 @@ export function PortfolioSectorBalanceStrip({
               </>
             )}
           </button>
+
+          {leadTicker !== null && (
+            <button
+              type="button"
+              data-testid="sector-balance-save-note-btn"
+              data-saved={isNoteSaved ? "true" : "false"}
+              onClick={handleSaveSectorNote}
+              title={
+                isNoteSaved
+                  ? `Saved privacy-safe sector mix summary to ${leadTicker} private ticker note`
+                  : `Save privacy-safe sector mix summary to ${leadTicker} private ticker note`
+              }
+              aria-label={
+                isNoteSaved
+                  ? `Saved ${leadTicker} sector mix summary to private ticker note`
+                  : `Save ${leadTicker} sector mix summary to private ticker note`
+              }
+              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                isNoteSaved
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {isNoteSaved ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save Note</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 

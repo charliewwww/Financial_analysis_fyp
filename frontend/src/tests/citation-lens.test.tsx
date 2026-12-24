@@ -8,6 +8,8 @@
  *   filtering Source Pack with "Showing X of Y sources · Clear lens", hover preview & drawer opening)
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,7 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   CitationDrawer,
+  ProvenanceSummaryBar,
   buildCitationsBundleMarkdown,
+  buildSingleCitationQuoteMarkdown,
   getSourceCategory,
   type RichSource,
 } from "@/components/CitationDrawer";
@@ -995,5 +999,411 @@ describe("CitationDrawer Cycle 110A: provenance bundle export & verified-only fi
 
     expect(dialog.querySelector(".al-glass")).toBeNull();
     expect(dialog.outerHTML).not.toContain("al-glass");
+  });
+});
+
+// ── 5. Cycle 136A: PageIndex Filter, Per-Citation Copy Quote & Zero Backdrop-Blur ─
+
+describe("CitationDrawer Cycle 136A: PageIndex filter, per-citation Copy Quote & zero backdrop-blur", () => {
+  it("renders citation-filter-pageindex with accurate count for page_number or section_path items and hides when count is 0", () => {
+    const mixedPageIndexSources: RichSource[] = [
+      SOURCES_4[0], // both page_number & section_path
+      {
+        id: "src-page-only",
+        url: "https://www.sec.gov/Archives/edgar/data/1/page-only.htm",
+        title: "Form 10-K Footnote Page Reference",
+        domain: "sec.gov",
+        source_type: "sec_filing",
+        page_number: 5,
+        section_path: null,
+        quote: "Lease commitments totaled $1.2B.",
+        verified: true,
+      },
+      {
+        id: "src-section-only",
+        url: "https://www.sec.gov/Archives/edgar/data/1/section-only.htm",
+        title: "Form 10-K Risk Factors Section",
+        domain: "sec.gov",
+        source_type: "sec_filing",
+        page_number: null,
+        section_path: "Item 1A > Risk Factors",
+        quote: "Supply concentration could disrupt shipments.",
+        verified: true,
+      },
+      {
+        ...SOURCES_4[2],
+        section_path: "   ", // whitespace-only does not count
+        page_number: null,
+      },
+    ];
+
+    const { rerender } = render(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={mixedPageIndexSources}
+        activeSourceId="src-1"
+      />,
+    );
+
+    const verifiedBtn = screen.getByTestId("citation-verified-only-btn");
+    const pageIndexBtn = screen.getByTestId("citation-filter-pageindex");
+
+    expect(pageIndexBtn).toBeInTheDocument();
+    expect(pageIndexBtn).toHaveTextContent("PageIndex (3)");
+    expect(pageIndexBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pageIndexBtn).toHaveAttribute("data-active", "false");
+    expect(pageIndexBtn.className).toContain("whitespace-nowrap");
+    expect(pageIndexBtn.querySelector("svg")).not.toBeNull();
+    expect(pageIndexBtn.parentElement).toBe(verifiedBtn.parentElement);
+
+    // Rerender with zero PageIndex references -> pill disappears cleanly
+    rerender(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={[SOURCES_4[2], SOURCES_4[3]]}
+        activeSourceId="src-3"
+      />,
+    );
+    expect(screen.queryByTestId("citation-filter-pageindex")).not.toBeInTheDocument();
+  });
+
+  it("toggles citation-filter-pageindex with brushed-gold active styling, filters sources, and plays 'tick'", () => {
+    render(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={SOURCES_4}
+        activeSourceId="src-1"
+      />,
+    );
+
+    const pageIndexBtn = screen.getByTestId("citation-filter-pageindex");
+    expect(pageIndexBtn).toHaveTextContent("PageIndex (2)");
+    expect(screen.getByText("All Sources (4/4)")).toBeInTheDocument();
+
+    fireEvent.click(pageIndexBtn);
+
+    expect(mockPlayDeskSound).toHaveBeenCalledWith("tick");
+    expect(pageIndexBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pageIndexBtn).toHaveAttribute("data-active", "true");
+    expect(pageIndexBtn.className).toContain("border-[var(--al-gold)]");
+    expect(pageIndexBtn.className).toContain("bg-[#fef9eb]");
+    expect(pageIndexBtn.className).toContain("text-[#7c5a00]");
+    expect(pageIndexBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(pageIndexBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(screen.getByText("All Sources (2/4)")).toBeInTheDocument();
+    expect(screen.queryByText("TSMC expands CoWoS packaging capacity for hyperscaler AI demand")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prior Supply Chain Analyst Episode (2026-06-04)")).not.toBeInTheDocument();
+
+    // Toggle off restores full source list
+    fireEvent.click(pageIndexBtn);
+    expect(pageIndexBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pageIndexBtn).toHaveAttribute("data-active", "false");
+    expect(screen.getByText("All Sources (4/4)")).toBeInTheDocument();
+    expect(screen.getByText("TSMC expands CoWoS packaging capacity for hyperscaler AI demand")).toBeInTheDocument();
+  });
+
+  it("composes citation-filter-pageindex cleanly with verifiedOnly, category tabs, search input, and Reset filters", () => {
+    const combinedSources = [...SOURCES_4, UNVERIFIED_FILING_SOURCE, UNVERIFIED_WEB_SOURCE];
+
+    render(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={combinedSources}
+        activeSourceId="src-1"
+      />,
+    );
+
+    const pageIndexBtn = screen.getByTestId("citation-filter-pageindex");
+    expect(pageIndexBtn).toHaveTextContent("PageIndex (3)");
+
+    // 1. PageIndex only -> 3 filings (2 verified + 1 unverified)
+    fireEvent.click(pageIndexBtn);
+    expect(screen.getByText("All Sources (3/6)")).toBeInTheDocument();
+    expect(screen.getByText("Unverified Draft Form 8-K Excerpt")).toBeInTheDocument();
+
+    // 2. Compose with Verified Only -> 2 verified PageIndex filings
+    fireEvent.click(screen.getByTestId("citation-verified-only-btn"));
+    expect(screen.getByText("All Sources (2/6)")).toBeInTheDocument();
+    expect(screen.queryByText("Unverified Draft Form 8-K Excerpt")).not.toBeInTheDocument();
+
+    // 3. Compose with search input -> 1 matching Tencent filing
+    const searchInput = screen.getByLabelText(/filter sources/i);
+    fireEvent.change(searchInput, { target: { value: "Tencent" } });
+    expect(screen.getByText("All Sources (1/6)")).toBeInTheDocument();
+    expect(screen.getByText("Tencent 0700.HK Q1 2026 Interim Filing")).toBeInTheDocument();
+
+    // 4. Compose with non-overlapping category tab -> 0/6 empty state & Reset filters clears all
+    fireEvent.click(screen.getByRole("tab", { name: /web/i }));
+    expect(screen.getByText("All Sources (0/6)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /reset filters/i }));
+    expect(screen.getByText("All Sources (6/6)")).toBeInTheDocument();
+    expect(screen.getByTestId("citation-filter-pageindex")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("citation-filter-pageindex")).toHaveAttribute("data-active", "false");
+    expect(screen.getByTestId("citation-verified-only-btn")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("auto-clears active PageIndex filter without stuck empty state when sources update to 0 PageIndex items", () => {
+    const { rerender } = render(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={SOURCES_4}
+        activeSourceId="src-1"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("citation-filter-pageindex"));
+    expect(screen.getByText("All Sources (2/4)")).toBeInTheDocument();
+
+    // Switch sources to 0 PageIndex items -> effectivePageIndexOnly auto-resets cleanly
+    rerender(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={[SOURCES_4[2], SOURCES_4[3]]}
+        activeSourceId="src-3"
+      />,
+    );
+
+    expect(screen.queryByTestId("citation-filter-pageindex")).not.toBeInTheDocument();
+    expect(screen.getByText("All Sources (2/2)")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("TSMC expands CoWoS packaging capacity for hyperscaler AI demand").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Prior Supply Chain Analyst Episode (2026-06-04)")).toBeInTheDocument();
+    expect(screen.getByTestId("citation-copy-quote-0")).toBeInTheDocument();
+    expect(screen.getByTestId("citation-copy-quote-1")).toBeInTheDocument();
+  });
+
+  it("buildSingleCitationQuoteMarkdown formats title, page/section badge, clean single-line quote, and http(s) URL safely", () => {
+    const fullExcerpt = buildSingleCitationQuoteMarkdown(SOURCES_4[0], 0);
+    expect(fullExcerpt).toContain("[1] **NVIDIA Q1 FY2027 Form 10-Q**");
+    expect(fullExcerpt).toContain("Part I > Item 2 — MD&A > Data Center Revenue · p. 14");
+    expect(fullExcerpt).toContain(
+      '> "Data Center revenue increased 42% year-over-year driven by Blackwell architecture demand."',
+    );
+    expect(fullExcerpt).toContain("sec.gov");
+    expect(fullExcerpt).toContain("https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm");
+
+    // Multiline quote + non-http URL + missing title/domain + page-only badge
+    const sanitizedExcerpt = buildSingleCitationQuoteMarkdown(
+      {
+        title: "   ",
+        domain: "",
+        url: "javascript:alert(1)",
+        page_number: 7,
+        quote: "First line of quote\r\n\nSecond line   with   gaps\nThird line",
+      },
+      2,
+    );
+    expect(sanitizedExcerpt).toContain("[3] **Untitled source** — p. 7");
+    expect(sanitizedExcerpt).toContain(
+      '> "First line of quote Second line with gaps Third line"',
+    );
+    expect(sanitizedExcerpt).not.toContain("javascript:alert(1)");
+    expect(sanitizedExcerpt).not.toContain("\r");
+
+    // Source with no quote and no PageIndex badge
+    const minimalExcerpt = buildSingleCitationQuoteMarkdown(
+      {
+        title: "Reuters Flash Alert",
+        domain: "reuters.com",
+        url: "https://www.reuters.com/flash",
+      },
+      1,
+    );
+    expect(minimalExcerpt).toBe(
+      "[2] **Reuters Flash Alert**\nSource: reuters.com · https://www.reuters.com/flash",
+    );
+  });
+
+  it("citation-copy-quote-0 copies single-citation Markdown, scopes emerald Copied state with <Check /> (no ✓), plays 'complete', and reverts after 2000ms", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      render(
+        <CitationDrawer
+          open
+          onClose={vi.fn()}
+          sources={SOURCES_4}
+          activeSourceId="src-1"
+        />,
+      );
+
+      const copyBtn0 = screen.getByTestId("citation-copy-quote-0");
+      const copyBtn1 = screen.getByTestId("citation-copy-quote-1");
+
+      expect(copyBtn0).toHaveAttribute("data-copied", "false");
+      expect(copyBtn0).toHaveTextContent("Copy Quote");
+      expect(copyBtn0.className).toContain("al-print-hide");
+      expect(copyBtn0.className).toContain("print:hidden");
+      expect(copyBtn0.className).toContain("whitespace-nowrap");
+
+      await act(async () => {
+        fireEvent.click(copyBtn0);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(
+        buildSingleCitationQuoteMarkdown(SOURCES_4[0], 0),
+      );
+      expect(mockPlayDeskSound).toHaveBeenCalledWith("complete");
+
+      // Only card 0 flips to solid emerald Copied with single Lucide <Check /> and ZERO literal ✓
+      expect(copyBtn0).toHaveAttribute("data-copied", "true");
+      expect(copyBtn0).toHaveTextContent("Copied");
+      expect(copyBtn0.textContent).not.toContain("✓");
+      expect(copyBtn0.querySelectorAll("svg")).toHaveLength(1);
+      expect(copyBtn0.className).toContain("bg-[var(--al-green-bg)]");
+      expect(copyBtn0.className).toContain("text-[var(--al-green-fg)]");
+
+      // Sibling card 1 remains unaffected
+      expect(copyBtn1).toHaveAttribute("data-copied", "false");
+      expect(copyBtn1).toHaveTextContent("Copy Quote");
+      expect(copyBtn1.className).not.toContain("bg-[var(--al-green-bg)]");
+
+      // Still copied at 1900ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn0).toHaveAttribute("data-copied", "true");
+      expect(copyBtn0).toHaveTextContent("Copied");
+
+      // Reverts after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn0).toHaveAttribute("data-copied", "false");
+      expect(copyBtn0).toHaveTextContent("Copy Quote");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("citation-copy-quote-0 falls back to document.execCommand when navigator.clipboard is unavailable", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommandMock,
+      configurable: true,
+    });
+
+    render(
+      <CitationDrawer
+        open
+        onClose={vi.fn()}
+        sources={SOURCES_4}
+        activeSourceId="src-1"
+      />,
+    );
+
+    const copyBtn0 = screen.getByTestId("citation-copy-quote-0");
+    await act(async () => {
+      fireEvent.click(copyBtn0);
+    });
+
+    expect(execCommandMock).toHaveBeenCalledWith("copy");
+    expect(mockPlayDeskSound).toHaveBeenCalledWith("complete");
+    expect(copyBtn0).toHaveAttribute("data-copied", "true");
+    expect(copyBtn0).toHaveTextContent("Copied");
+  });
+
+  it("citation-copy-quote-0 clears its pending 2000ms reset timeout on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const { unmount } = render(
+        <CitationDrawer
+          open
+          onClose={vi.fn()}
+          sources={SOURCES_4}
+          activeSourceId="src-1"
+        />,
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("citation-copy-quote-0"));
+      });
+      expect(screen.getByTestId("citation-copy-quote-0")).toHaveAttribute("data-copied", "true");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces strict zero .al-glass and zero backdrop-blur across ProvenanceSummaryBar, CitationDrawer scrim/panel, and component source", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { container } = render(
+      <>
+        <ProvenanceSummaryBar
+          sources={SOURCES_4}
+          ragMetadata={{ page_index_hits: 2, hybrid_hits: 1, memory_hits: 1 }}
+          onInspect={vi.fn()}
+        />
+        <CitationDrawer
+          open
+          onClose={vi.fn()}
+          sources={SOURCES_4}
+          activeSourceId="src-1"
+        />
+      </>,
+    );
+
+    // ProvenanceSummaryBar: zero backdrop-blur, zero al-glass, mobile-safe flex-wrap
+    const summaryBar = container.firstElementChild as HTMLElement;
+    expect(summaryBar).toBeTruthy();
+    expect(summaryBar.outerHTML).not.toContain("backdrop-blur");
+    expect(summaryBar.outerHTML).not.toContain("al-glass");
+    expect(summaryBar.className).toContain("min-w-0");
+    expect(summaryBar.className).toContain("max-w-full");
+    expect(summaryBar.className).toContain("flex-wrap");
+
+    // CitationDrawer overlay scrim & dialog panel across active filter + copied card states
+    const dialog = screen.getByRole("dialog", { name: /evidence & source provenance/i });
+    const overlay = dialog.parentElement as HTMLElement;
+    expect(overlay.className).toContain("bg-black/45");
+    expect(overlay.outerHTML).not.toContain("backdrop-blur");
+    expect(overlay.outerHTML).not.toContain("al-glass");
+
+    fireEvent.click(screen.getByTestId("citation-filter-pageindex"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("citation-copy-quote-0"));
+    });
+    expect(overlay.outerHTML).not.toContain("backdrop-blur");
+    expect(overlay.outerHTML).not.toContain("al-glass");
+
+    // Verify zero occurrences in CitationDrawer.tsx source file itself
+    const sourcePath = path.resolve(process.cwd(), "src/components/CitationDrawer.tsx");
+    const sourceCode = fs.readFileSync(sourcePath, "utf8");
+    expect(sourceCode).not.toContain("backdrop-blur");
+    expect(sourceCode).not.toContain("al-glass");
   });
 });

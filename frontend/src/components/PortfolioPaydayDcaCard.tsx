@@ -9,6 +9,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  NotebookPen,
   Plus,
   Receipt,
   RotateCcw,
@@ -41,6 +42,11 @@ import {
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  sanitizeTickerNoteText,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export type PaydayDcaStrategy = "underweight" | "nontech" | "conviction";
@@ -106,6 +112,13 @@ export interface BuildPaydayDcaMarkdownInput
   plan: PaydayDcaPlan;
   displayPrefix: string;
   brokerLabel: string;
+}
+
+export interface BuildPaydayDcaNoteSummaryInput {
+  plan: PaydayDcaPlan;
+  topBuyRow: PaydayDcaRow;
+  displayPrefix: string;
+  hideMoney?: boolean;
 }
 
 export interface ComputePaydayDcaPlanInput {
@@ -959,6 +972,120 @@ export function buildPaydayDcaMarkdown(
 }
 
 /**
+ * Pure 1-line payday DCA summary builder for saving the top buy ticker's
+ * allocation plan into the private per-ticker notebook (`ticker-notes-store`).
+ * Strictly capped at `TICKER_NOTE_MAX_LENGTH` (200 chars) with clean `…` truncation,
+ * and omits all raw `$` / `HK$` amounts when `hideMoney` is active.
+ */
+export function buildPaydayDcaNoteSummary({
+  plan,
+  topBuyRow,
+  displayPrefix,
+  hideMoney = false,
+}: BuildPaydayDcaNoteSummaryInput): string {
+  const strategyLabel =
+    STRATEGY_LABELS[plan.strategy] ??
+    (typeof plan.strategy === "string" && plan.strategy.trim()
+      ? plan.strategy.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim()
+      : "Rebalance Underweight");
+
+  const ticker =
+    typeof topBuyRow.ticker === "string"
+      ? topBuyRow.ticker
+          .replace(/[\r\n]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toUpperCase()
+      : "";
+
+  const shares =
+    typeof topBuyRow.suggestedShares === "number" &&
+    Number.isFinite(topBuyRow.suggestedShares) &&
+    topBuyRow.suggestedShares > 0
+      ? Math.round(topBuyRow.suggestedShares)
+      : 0;
+  const sharesText = shares.toLocaleString("en-US");
+
+  const lots =
+    topBuyRow.isHkex &&
+    typeof topBuyRow.suggestedLots === "number" &&
+    Number.isFinite(topBuyRow.suggestedLots) &&
+    topBuyRow.suggestedLots > 0
+      ? Math.round(topBuyRow.suggestedLots)
+      : null;
+  const buySegment =
+    lots != null
+      ? `Buy ${sharesText} sh (${lots} ${lots === 1 ? "lot" : "lots"})`
+      : `Buy ${sharesText} sh`;
+
+  const currentWeightPct =
+    typeof topBuyRow.currentWeightPct === "number" &&
+    Number.isFinite(topBuyRow.currentWeightPct)
+      ? round1(Math.max(0, topBuyRow.currentWeightPct))
+      : 0;
+  const postBuyWeightPct =
+    typeof topBuyRow.postBuyWeightPct === "number" &&
+    Number.isFinite(topBuyRow.postBuyWeightPct)
+      ? round1(Math.max(0, topBuyRow.postBuyWeightPct))
+      : currentWeightPct;
+  const weightSegment = `Wt ${currentWeightPct.toFixed(1)}% → ${postBuyWeightPct.toFixed(1)}%`;
+
+  const deploymentPct =
+    typeof plan.deploymentPct === "number" &&
+    Number.isFinite(plan.deploymentPct)
+      ? round1(Math.max(0, plan.deploymentPct))
+      : 0;
+
+  let spendText: string;
+  if (hideMoney) {
+    spendText = BRIEF_HIDDEN_MONEY;
+  } else {
+    const localPrefix = topBuyRow.currencyPrefix || displayPrefix || "$";
+    if (
+      typeof topBuyRow.actualSpendLocal === "number" &&
+      Number.isFinite(topBuyRow.actualSpendLocal) &&
+      topBuyRow.actualSpendLocal > 0
+    ) {
+      spendText = fmtWholeMoney(topBuyRow.actualSpendLocal, localPrefix);
+    } else if (
+      typeof topBuyRow.actualSpendDisplay === "number" &&
+      Number.isFinite(topBuyRow.actualSpendDisplay) &&
+      topBuyRow.actualSpendDisplay > 0
+    ) {
+      spendText = fmtWholeMoney(
+        topBuyRow.actualSpendDisplay,
+        displayPrefix || localPrefix,
+      );
+    } else {
+      spendText = fmtWholeMoney(0, localPrefix);
+    }
+  }
+
+  const headerSegment = ticker
+    ? `[Payday DCA · ${strategyLabel}] ${ticker}`
+    : `[Payday DCA · ${strategyLabel}]`;
+
+  const raw = [
+    headerSegment,
+    buySegment,
+    weightSegment,
+    `Spend ${spendText}`,
+    `Deployed ${deploymentPct.toFixed(1)}%`,
+  ]
+    .join(" · ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (raw.length <= TICKER_NOTE_MAX_LENGTH) {
+    return sanitizeTickerNoteText(raw);
+  }
+  return sanitizeTickerNoteText(
+    `${raw.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`,
+  );
+}
+
+/**
  * Pure blended fill calculator:
  * Matches each executable `"buy"` row in `plan.rows` against the live portfolio store holdings
  * (by normalized ticker), computes the exact weighted blended average cost in local currency,
@@ -1075,9 +1202,13 @@ export function PortfolioPaydayDcaCard({
   >({});
   const [hideMoney, setHideMoney] = useState(false);
   const [copiedPlan, setCopiedPlan] = useState(false);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = useState<string | null>(
+    null,
+  );
   const [undoState, setUndoState] = useState<PaydayFillUndoState | null>(null);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -1088,6 +1219,10 @@ export function PortfolioPaydayDcaCard({
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
       if (undoTimerRef.current !== null) {
         clearTimeout(undoTimerRef.current);
@@ -1182,6 +1317,13 @@ export function PortfolioPaydayDcaCard({
   const buyRows = plan.rows.filter(
     (r) => r.status === "buy" && r.suggestedShares > 0,
   );
+  const topBuyRow =
+    plan.rows.find((r) => r.status === "buy" && r.suggestedShares > 0) ?? null;
+  const noteScopeKey = topBuyRow
+    ? `${topBuyRow.ticker}:${plan.strategy}:${plan.depositDisplay}:${displayPrefix}:${hideMoney ? "masked" : "open"}`
+    : null;
+  const isNoteSaved =
+    noteScopeKey !== null && savedNoteScopeKey === noteScopeKey;
   const buyCount = buyRows.length;
   const saveForLotCount = plan.rows.filter(
     (r) => r.status === "save_for_lot",
@@ -1324,6 +1466,35 @@ export function PortfolioPaydayDcaCard({
     }, 2000);
   }
 
+  function handleSavePaydayNote() {
+    if (!topBuyRow || !noteScopeKey) return;
+    const summary = buildPaydayDcaNoteSummary({
+      plan,
+      topBuyRow,
+      displayPrefix,
+      hideMoney,
+    });
+    if (!summary) return;
+
+    const saved = saveTickerNote(topBuyRow.ticker, summary);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    const capturedScopeKey = noteScopeKey;
+    setSavedNoteScopeKey(capturedScopeKey);
+    if (saveNoteTimerRef.current !== null) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((prev) =>
+          prev === capturedScopeKey ? null : prev,
+        );
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <section
       {...magneticCardProps}
@@ -1454,6 +1625,52 @@ export function PortfolioPaydayDcaCard({
               </>
             )}
           </button>
+
+          {topBuyRow && (
+            <button
+              type="button"
+              data-testid="payday-save-note-btn"
+              data-saved={isNoteSaved ? "true" : "false"}
+              onClick={handleSavePaydayNote}
+              title={
+                isNoteSaved
+                  ? `Saved ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
+                  : `Save ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
+              }
+              aria-label={
+                isNoteSaved
+                  ? `Saved ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
+                  : `Save ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
+              }
+              className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                isNoteSaved
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {isNoteSaved ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save Note</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 

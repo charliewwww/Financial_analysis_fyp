@@ -32,12 +32,14 @@ import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildPaydayDcaMarkdown,
+  buildPaydayDcaNoteSummary,
   computeAnnualizedPaydayPace,
   computeBlendedPaydayUpdates,
   computePaydayDcaPlan,
   PAYDAY_UNDO_DURATION_MS,
   PortfolioPaydayDcaCard,
   type PaydayDcaHoldingInput,
+  type PaydayDcaStrategy,
 } from "@/components/PortfolioPaydayDcaCard";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
@@ -55,6 +57,11 @@ import {
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
 import * as tearSheet from "@/lib/tear-sheet";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -118,6 +125,7 @@ beforeEach(() => {
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
+  clearTickerNotes();
   resetPersonalRiskProfile();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
@@ -243,6 +251,7 @@ afterEach(() => {
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
+  clearTickerNotes();
   resetPersonalRiskProfile();
 });
 
@@ -2026,5 +2035,556 @@ describe("Cycle 121B: 12-Month Payday Pace Strip & 1-Click Hide $ Privacy Mask",
       "_No portfolio holdings available for payday allocation._",
     );
     expect(emptyMaskedMd).not.toMatch(/(?:HK\$|US\$|\$)\s?[\d,]+/);
+  });
+});
+
+// ── 7. Cycle 136C: buildPaydayDcaNoteSummary & 1-Click Save Plan Note ────────
+
+describe("Cycle 136C: buildPaydayDcaNoteSummary & 1-Click Save Plan Note", () => {
+  const usHoldings: PaydayDcaHoldingInput[] = [
+    { ticker: "NVDA", shares: 10, spotPrice: 100, currency: "USD" }, // $1,000 (10%)
+    { ticker: "MSFT", shares: 10, spotPrice: 200, currency: "USD" }, // $2,000 (20%)
+    { ticker: "JPM", shares: 35, spotPrice: 200, currency: "USD" }, // $7,000 (70%) -> capped at 50%
+  ];
+
+  const mixedHkUsHoldings: PaydayDcaHoldingInput[] = [
+    {
+      ticker: "0700.HK",
+      shares: 100,
+      spotPrice: 390,
+      currency: "HKD",
+      boardLot: 100,
+      signal: "BULLISH",
+      conviction: 4,
+    },
+    {
+      ticker: "1299.HK",
+      shares: 400,
+      spotPrice: 70,
+      currency: "HKD",
+      boardLot: 200,
+      signal: "BULLISH",
+      conviction: 4,
+    },
+    {
+      ticker: "NVDA",
+      shares: 15,
+      spotPrice: 150,
+      currency: "USD",
+      signal: "BULLISH",
+      conviction: 5,
+    },
+    {
+      ticker: "INTC",
+      shares: 40,
+      spotPrice: 25,
+      currency: "USD",
+      signal: "BEARISH",
+      conviction: 2,
+    },
+  ];
+
+  it("buildPaydayDcaNoteSummary formats US whole-share plans with strategy prefix, share count, weight shift, exact $ spend, and deployment %", () => {
+    const plan = computePaydayDcaPlan({
+      holdings: usHoldings,
+      depositDisplay: 1_500,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 50,
+    });
+    const topBuyRow = plan.rows.find(
+      (r) => r.status === "buy" && r.suggestedShares > 0,
+    )!;
+    expect(topBuyRow.ticker).toBe("NVDA");
+    expect(topBuyRow.suggestedLots).toBeNull();
+
+    const summary = buildPaydayDcaNoteSummary({
+      plan,
+      topBuyRow,
+      displayPrefix: "$",
+      hideMoney: false,
+    });
+
+    expect(summary).toContain("[Payday DCA · Rebalance Underweight]");
+    expect(summary).toContain("NVDA");
+    expect(summary).toContain("Buy 10 sh");
+    expect(summary).not.toContain("lot");
+    expect(summary).toContain(
+      `${topBuyRow.currentWeightPct.toFixed(1)}% → ${topBuyRow.postBuyWeightPct.toFixed(1)}%`,
+    );
+    expect(summary).toContain("Spend $1,000");
+    expect(summary).toContain(`Deployed ${plan.deploymentPct.toFixed(1)}%`);
+    expect(summary).not.toMatch(/[\r\n]/);
+    expect(summary.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+  });
+
+  it("buildPaydayDcaNoteSummary includes singular/plural HKEX board-lot counts and exact HK$ spend", () => {
+    // 1 lot of 1299.HK (200 sh/lot) under Balance Non-Tech
+    const oneLotPlan = computePaydayDcaPlan({
+      holdings: [
+        {
+          ticker: "1299.HK",
+          shares: 200,
+          spotPrice: 70,
+          currency: "HKD",
+          boardLot: 200,
+        },
+        { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" },
+      ],
+      depositDisplay: 25_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "nontech",
+      maxSingleNameCapPct: 80,
+    });
+    const aiaTop = oneLotPlan.rows.find(
+      (r) => r.status === "buy" && r.suggestedShares > 0,
+    )!;
+    expect(aiaTop.ticker).toBe("1299.HK");
+    expect(aiaTop.suggestedLots).toBe(1);
+
+    const oneLotNote = buildPaydayDcaNoteSummary({
+      plan: oneLotPlan,
+      topBuyRow: aiaTop,
+      displayPrefix: "HK$",
+      hideMoney: false,
+    });
+    expect(oneLotNote).toContain("[Payday DCA · Balance Non-Tech]");
+    expect(oneLotNote).toContain("1299.HK");
+    expect(oneLotNote).toContain("Buy 200 sh (1 lot)");
+    expect(oneLotNote).toContain(
+      `${aiaTop.currentWeightPct.toFixed(1)}% → ${aiaTop.postBuyWeightPct.toFixed(1)}%`,
+    );
+    expect(oneLotNote).toContain("Spend HK$14,000");
+    expect(oneLotNote).toContain(
+      `Deployed ${oneLotPlan.deploymentPct.toFixed(1)}%`,
+    );
+
+    // 2 lots of 0700.HK (100 sh/lot -> 200 sh) under Top Conviction
+    const twoLotPlan = computePaydayDcaPlan({
+      holdings: [
+        {
+          ticker: "0700.HK",
+          shares: 100,
+          spotPrice: 390,
+          currency: "HKD",
+          boardLot: 100,
+          signal: "BULLISH",
+          conviction: 5,
+        },
+      ],
+      depositDisplay: 80_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "conviction",
+      maxSingleNameCapPct: 100,
+    });
+    const tencentTop = twoLotPlan.rows[0]!;
+    expect(tencentTop.suggestedLots).toBe(2);
+
+    const twoLotNote = buildPaydayDcaNoteSummary({
+      plan: twoLotPlan,
+      topBuyRow: tencentTop,
+      displayPrefix: "HK$",
+      hideMoney: false,
+    });
+    expect(twoLotNote).toContain("[Payday DCA · Top Conviction]");
+    expect(twoLotNote).toContain("0700.HK");
+    expect(twoLotNote).toContain("Buy 200 sh (2 lots)");
+    expect(twoLotNote).toContain("Spend HK$78,000");
+    expect(twoLotNote).toContain("Deployed 97.5%");
+  });
+
+  it("buildPaydayDcaNoteSummary strips all raw $/HK$ amounts when hideMoney is true and enforces strict <=200 char ellipsis cap", () => {
+    const plan = computePaydayDcaPlan({
+      holdings: [
+        {
+          ticker: "1299.HK",
+          shares: 200,
+          spotPrice: 70,
+          currency: "HKD",
+          boardLot: 200,
+        },
+        { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" },
+      ],
+      depositDisplay: 25_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "nontech",
+      maxSingleNameCapPct: 80,
+    });
+    const topBuyRow = plan.rows.find(
+      (r) => r.status === "buy" && r.suggestedShares > 0,
+    )!;
+
+    const maskedNote = buildPaydayDcaNoteSummary({
+      plan,
+      topBuyRow,
+      displayPrefix: "HK$",
+      hideMoney: true,
+    });
+
+    expect(maskedNote).toContain("[Payday DCA · Balance Non-Tech]");
+    expect(maskedNote).toContain("Buy 200 sh (1 lot)");
+    expect(maskedNote).toContain(
+      `${topBuyRow.currentWeightPct.toFixed(1)}% → ${topBuyRow.postBuyWeightPct.toFixed(1)}%`,
+    );
+    expect(maskedNote).toContain(
+      `Spend [Hidden] · Deployed ${plan.deploymentPct.toFixed(1)}%`,
+    );
+    expect(maskedNote).not.toMatch(/(?:HK\$|US\$|\$)\s?[\d,]+/);
+    expect(maskedNote).not.toContain("$");
+    expect(maskedNote).not.toContain("14,000");
+
+    // Strict <= 200 char cap with clean single-line `…` truncation
+    const oversizedStrategy =
+      `${"Ultra-Long Institutional Rebalance Discipline ".repeat(5)}\nMultiline` as PaydayDcaStrategy;
+    const truncatedNote = buildPaydayDcaNoteSummary({
+      plan: { ...plan, strategy: oversizedStrategy },
+      topBuyRow: { ...topBuyRow, ticker: "1299.HK\nEXTRA" },
+      displayPrefix: "HK$",
+      hideMoney: false,
+    });
+    expect(truncatedNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncatedNote.endsWith("…")).toBe(true);
+    expect(truncatedNote).not.toMatch(/[\r\n]/);
+  });
+
+  it("hides payday-save-note-btn when 0 buy rows exist (save_for_lot / capped / skipped_bearish / 0 deposit) and reveals it right beside payday-copy-btn once a buy row appears", () => {
+    // 1. All save_for_lot (0700.HK lot = HK$39,000 > default HK$10,000)
+    const { rerender } = render(
+      <PortfolioPaydayDcaCard
+        holdings={[
+          {
+            ticker: "0700.HK",
+            shares: 100,
+            spotPrice: 390,
+            currency: "HKD",
+            boardLot: 100,
+            signal: "BULLISH",
+            conviction: 4,
+          },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        maxSingleNameCapPct={100}
+      />,
+    );
+    expect(
+      screen.queryByTestId("payday-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    // Increase deposit to HK$40,000 -> 1 lot buy row appears -> Save Note button renders right beside Copy Payday Plan
+    fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+      target: { value: "40000" },
+    });
+    const copyBtn = screen.getByTestId("payday-copy-btn");
+    const saveNoteBtn = screen.getByTestId("payday-save-note-btn");
+    expect(saveNoteBtn).toBeInTheDocument();
+    expect(copyBtn.nextElementSibling).toBe(saveNoteBtn);
+
+    // 2. Mix of capped + skipped_bearish + save_for_lot -> 0 buy rows under Top Conviction
+    rerender(
+      <PortfolioPaydayDcaCard
+        holdings={[
+          {
+            ticker: "MSFT",
+            shares: 50,
+            spotPrice: 400,
+            currency: "USD",
+            signal: "BULLISH",
+            conviction: 5,
+          }, // $20,000 (already > 20% cap)
+          {
+            ticker: "INTC",
+            shares: 10,
+            spotPrice: 30,
+            currency: "USD",
+            signal: "BEARISH",
+            conviction: 2,
+          }, // skipped_bearish in conviction mode
+          {
+            ticker: "0700.HK",
+            shares: 100,
+            spotPrice: 390,
+            currency: "HKD",
+            boardLot: 100,
+            signal: "BULLISH",
+            conviction: 4,
+          }, // HK$39,000/lot -> save_for_lot on small deposit
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+        maxSingleNameCapPct={20}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("payday-mode-bullish"));
+    fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+      target: { value: "500" },
+    });
+    expect(
+      screen.queryByTestId("payday-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    // 3. Zero deposit -> 0 buy rows -> hidden
+    fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+      target: { value: "0" },
+    });
+    expect(
+      screen.queryByTestId("payday-save-note-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("saves US top buy plan note on click, plays 'complete', flips to single-SVG emerald Saved (zero literal ✓), and reverts after 2000ms", () => {
+    vi.useFakeTimers();
+    try {
+      const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+      render(
+        <PortfolioPaydayDcaCard
+          holdings={usHoldings}
+          displayCurrency="USD"
+          fxRate={7.78}
+          maxSingleNameCapPct={50}
+        />,
+      );
+
+      const saveBtn = screen.getByTestId("payday-save-note-btn");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save Note");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.textContent).not.toContain("✓");
+
+      fireEvent.click(saveBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn).toHaveTextContent("Saved");
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.textContent).not.toContain("✔");
+
+      // Persisted under top buy ticker NVDA
+      const expectedPlan = computePaydayDcaPlan({
+        holdings: usHoldings,
+        depositDisplay: 1_500,
+        displayCurrency: "USD",
+        fxRate: 7.78,
+        strategy: "underweight",
+        maxSingleNameCapPct: 50,
+      });
+      const expectedTopBuy = expectedPlan.rows.find(
+        (r) => r.status === "buy" && r.suggestedShares > 0,
+      )!;
+      const savedEntry = getTickerNote("NVDA");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry!.note).toBe(
+        buildPaydayDcaNoteSummary({
+          plan: expectedPlan,
+          topBuyRow: expectedTopBuy,
+          displayPrefix: "$",
+          hideMoney: false,
+        }),
+      );
+      expect(savedEntry!.note).toContain("[Payday DCA · Rebalance Underweight]");
+      expect(savedEntry!.note).toContain("Buy 10 sh");
+      expect(savedEntry!.note).toContain("Spend $1,000");
+      expect(getTickerNote("MSFT")).toBeNull();
+
+      // Reverts cleanly at exactly 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save Note");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves under HKEX .HK top buy ticker with board-lot count and HK$ spend", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={[
+          {
+            ticker: "1299.HK",
+            shares: 200,
+            spotPrice: 70,
+            currency: "HKD",
+            boardLot: 200,
+          },
+          { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        maxSingleNameCapPct={80}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("payday-preset-25000"));
+    fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+    soundSpy.mockClear();
+
+    const saveBtn = screen.getByTestId("payday-save-note-btn");
+    fireEvent.click(saveBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    const savedHkNote = getTickerNote("1299.HK");
+    expect(savedHkNote).not.toBeNull();
+    expect(savedHkNote!.note).toContain("[Payday DCA · Balance Non-Tech]");
+    expect(savedHkNote!.note).toContain("1299.HK");
+    expect(savedHkNote!.note).toContain("Buy 200 sh (1 lot)");
+    expect(savedHkNote!.note).toContain("Spend HK$14,000");
+    expect(getTickerNote("NVDA")).toBeNull();
+  });
+
+  it("respects Hide $ toggle when saving note (zero $/HK$ leaked) and auto-resets confirmation when privacy mask toggles", () => {
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={mixedHkUsHoldings}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        maxSingleNameCapPct={60}
+      />,
+    );
+
+    // Set HK$35,000 + Non-Tech so 1299.HK buys 1 full lot (HK$14,000) as top buy row
+    fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+      target: { value: "35000" },
+    });
+    fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+
+    // Enable Hide $ before saving
+    const privacyBtn = screen.getByTestId("payday-privacy-toggle-btn");
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+
+    const saveBtn = screen.getByTestId("payday-save-note-btn");
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    const maskedEntry = getTickerNote("1299.HK");
+    expect(maskedEntry).not.toBeNull();
+    expect(maskedEntry!.note).toContain("Spend [Hidden]");
+    expect(maskedEntry!.note).toContain("Deployed ");
+    expect(maskedEntry!.note).not.toMatch(/(?:HK\$|US\$|\$)\s?[\d,]+/);
+    expect(maskedEntry!.note).not.toContain("$");
+
+    // Toggling Hide $ OFF immediately auto-resets Saved state via scoped key (zero useEffect setState)
+    fireEvent.click(privacyBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save Note");
+
+    // Re-saving unmasked restores exact HK$ spend
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    const openEntry = getTickerNote("1299.HK");
+    expect(openEntry!.note).toContain("Spend HK$14,000");
+    expect(openEntry!.note).not.toContain("[Hidden]");
+  });
+
+  it("auto-resets Saved confirmation on strategy or deposit switch and cleans up pending timeout on unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+      const { unmount } = render(
+        <PortfolioPaydayDcaCard
+          holdings={mixedHkUsHoldings}
+          displayCurrency="HKD"
+          fxRate={7.8}
+          maxSingleNameCapPct={60}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("payday-preset-25000"));
+      const saveBtn = screen.getByTestId("payday-save-note-btn");
+
+      // 1. Save -> switch strategy -> auto-resets immediately before 2000ms
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save Note");
+
+      // 2. Save -> change deposit -> auto-resets immediately before 2000ms
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+        target: { value: "30000" },
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save Note");
+
+      // 3. Save -> unmount while timer pending -> clearTimeout cleans up timer
+      clearTimeoutSpy.mockClear();
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(4000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces solid non-glass styling, zero backdrop-blur, print:hidden, mobile wrap safety, and zero duplicate checkmarks on payday-save-note-btn", () => {
+    const { container } = render(
+      <PortfolioPaydayDcaCard
+        holdings={usHoldings}
+        displayCurrency="USD"
+        fxRate={7.78}
+        maxSingleNameCapPct={50}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-payday-dca-card");
+    const saveBtn = screen.getByTestId("payday-save-note-btn");
+
+    expect(saveBtn.className).toContain("al-chip-btn");
+    expect(saveBtn.className).toContain("al-print-hide");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("shrink-0");
+    expect(saveBtn.className).toContain("whitespace-nowrap");
+    expect(saveBtn.className).not.toContain("al-glass");
+    expect(saveBtn.className).not.toContain("backdrop-blur");
+
+    // Parent action bar preserves mobile-safe wrap & print hygiene
+    const actionBar = saveBtn.parentElement!;
+    expect(actionBar.className).toContain("min-w-0");
+    expect(actionBar.className).toContain("max-w-full");
+    expect(actionBar.className).toContain("flex-wrap");
+    expect(actionBar.className).toContain("print:hidden");
+
+    // Idle & Saved states keep zero .al-glass, zero backdrop-blur, and zero literal ✓/✔
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.textContent).not.toContain("✔");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
   });
 });

@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildPortfolioSectorNoteSummary,
   buildSectorBalanceMarkdown,
   computePortfolioSectorBalance,
   computeSectorDiversificationScore,
@@ -40,6 +41,11 @@ import {
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
 import { resetPersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { clearTradeJournal } from "@/lib/trade-journal-store";
 import type { Signal, SignalCard } from "@/types/api";
 
@@ -105,6 +111,7 @@ beforeEach(() => {
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
   resetPersonalRiskProfile();
+  clearTickerNotes();
   clearTradeJournal();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
@@ -244,6 +251,7 @@ afterEach(() => {
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
   resetPersonalRiskProfile();
+  clearTickerNotes();
   clearTradeJournal();
 });
 
@@ -1678,5 +1686,409 @@ describe("Cycle 123B: Effective Independent Sectors (HHI) & 1-Click Hide $ Priva
         "diversified",
       );
     });
+  });
+});
+
+// ── 8. Cycle 136 Track 136B: Privacy-Safe 1-Click Save Sector Mix Note ───────
+
+describe("Cycle 136 Track 136B: buildPortfolioSectorNoteSummary pure helper", () => {
+  it("formats a concentrated US Tech portfolio with [Sector Mix] prefix, lead sector weight %, CONCENTRATED status, Tech Cluster %, HHI Eff. sectors, total sector count, and zero $/HK$ leaks", () => {
+    const summary = computePortfolioSectorBalance(
+      [
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+        { ticker: "AVGO", currency: "USD", marketValueUsd: 16_000 },
+        { ticker: "MSFT", currency: "USD", marketValueUsd: 15_000 },
+        { ticker: "0700.HK", currency: "HKD", marketValueUsd: 15_000 },
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 30_000 },
+      ],
+      7.78,
+      "USD",
+    );
+
+    const note = buildPortfolioSectorNoteSummary(summary);
+    expect(note).toBe(
+      "[Sector Mix] NVDA leads Semiconductors & AI Hardware 40.0% (CONCENTRATED) · Tech Cluster 70.0% · Eff. 3.4 sectors (4 sectors)",
+    );
+    expect(note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(note).not.toMatch(/[\r\n]/);
+    expect(note).not.toContain("$");
+    expect(note).not.toContain("HK$");
+    expect(note).not.toContain("24,000");
+    expect(note).not.toContain("40,000");
+    expect(note).not.toContain("100,000");
+  });
+
+  it("handles diversified HKEX .HK lead tickers as Balanced, omits Tech Cluster when techClusterPct is 0, and leaks zero HK$/USD balances", () => {
+    const diversifiedHk = computePortfolioSectorBalance(
+      [
+        { ticker: "1299.HK", currency: "HKD", marketValueHkd: 156_000 },
+        { ticker: "JPM", currency: "USD", marketValueUsd: 10_000 },
+        { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 20_000 },
+        { ticker: "1211.HK", currency: "HKD", marketValueHkd: 117_000 },
+        { ticker: "0941.HK", currency: "HKD", marketValueHkd: 78_000 },
+      ],
+      7.8,
+      "HKD",
+    );
+
+    const balancedNote = buildPortfolioSectorNoteSummary(diversifiedHk);
+    expect(balancedNote).toContain(
+      "[Sector Mix] 1299.HK leads Financials & Insurance 30.0% (Balanced)",
+    );
+    expect(balancedNote).toContain("Tech Cluster 20.0%");
+    expect(balancedNote).toContain("Eff. 4.4 sectors (5 sectors)");
+    expect(balancedNote).not.toContain("CONCENTRATED");
+    expect(balancedNote).not.toContain("$");
+    expect(balancedNote).not.toContain("HK$");
+    expect(balancedNote).not.toContain("156,000");
+    expect(balancedNote).not.toContain("780,000");
+
+    // Non-tech concentrated book (techClusterPct === 0) omits Tech Cluster segment
+    const zeroTech = computePortfolioSectorBalance(
+      [
+        { ticker: "1299.HK", currency: "HKD", marketValueHkd: 429_000 },
+        { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+        { ticker: "XOM", currency: "USD", marketValueUsd: 20_000 },
+      ],
+      7.8,
+      "HKD",
+    );
+
+    const zeroTechNote = buildPortfolioSectorNoteSummary(zeroTech);
+    expect(zeroTechNote).toContain(
+      "[Sector Mix] 1299.HK leads Financials & Insurance 55.0% (CONCENTRATED)",
+    );
+    expect(zeroTechNote).not.toContain("Tech Cluster");
+    expect(zeroTechNote).toContain("Eff. 2.5 sectors (3 sectors)");
+    expect(zeroTechNote).not.toContain("$");
+    expect(zeroTechNote).not.toContain("HK$");
+    expect(zeroTechNote).not.toContain("429,000");
+  });
+
+  it("returns empty string when topSector is null or has no tickers, and caps oversized text strictly at 200 chars with clean ellipsis truncation", () => {
+    const emptySummary = computePortfolioSectorBalance([], 7.78, "HKD");
+    expect(buildPortfolioSectorNoteSummary(emptySummary)).toBe("");
+
+    const baseSummary = computePortfolioSectorBalance(
+      [{ ticker: "NVDA", currency: "USD", marketValueUsd: 50_000 }],
+      7.78,
+      "USD",
+    );
+    expect(
+      buildPortfolioSectorNoteSummary({
+        ...baseSummary,
+        topSector: baseSummary.topSector
+          ? { ...baseSummary.topSector, tickers: [] }
+          : null,
+      }),
+    ).toBe("");
+
+    const oversizedTicker = `MEGA${"X".repeat(175)}`;
+    const oversizedSummary: PortfolioSectorSummary = {
+      ...baseSummary,
+      topSector: baseSummary.topSector
+        ? {
+            ...baseSummary.topSector,
+            tickers: [oversizedTicker],
+          }
+        : null,
+    };
+
+    const truncated = buildPortfolioSectorNoteSummary(oversizedSummary);
+    expect(truncated.startsWith("[Sector Mix] ")).toBe(true);
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).not.toMatch(/[\r\n]/);
+    expect(truncated).not.toContain("$");
+    expect(truncated).not.toContain("HK$");
+  });
+});
+
+describe("Cycle 136 Track 136B: PortfolioSectorBalanceStrip Save Note button", () => {
+  it("hides sector-balance-save-note-btn when 0 holdings exist and renders a solid non-glass print:hidden pill beside Copy Mix when holdings exist", () => {
+    const { rerender } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[]}
+        displayCurrency="HKD"
+        fxRate={7.78}
+      />,
+    );
+    expect(
+      screen.queryByTestId("sector-balance-save-note-btn"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 35_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 25_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 20_000 },
+          { ticker: "XOM", currency: "USD", marketValueUsd: 20_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("sector-balance-copy-btn");
+    const saveBtn = screen.getByTestId("sector-balance-save-note-btn");
+
+    expect(
+      copyBtn.compareDocumentPosition(saveBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(saveBtn.tagName).toBe("BUTTON");
+    expect(saveBtn).toHaveAttribute("type", "button");
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+    expect(saveBtn.className).toContain("al-chip-btn");
+    expect(saveBtn.className).toContain("al-print-hide");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(saveBtn.className).toContain("shrink-0");
+    expect(saveBtn.className).toContain("whitespace-nowrap");
+    expect(saveBtn.className).not.toContain("al-glass");
+    expect(saveBtn.className).not.toContain("backdrop-blur");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(saveBtn.parentElement?.className).toContain("min-w-0");
+    expect(saveBtn.parentElement?.className).toContain("max-w-full");
+    expect(saveBtn.parentElement?.className).toContain("flex-wrap");
+  });
+
+  it("persists note under US lead ticker (NVDA), plays complete sound, flips to single-SVG emerald Saved with zero literal ✓, and reverts after 2000ms", () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 40_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 15_000 },
+          { ticker: "MSFT", currency: "USD", marketValueUsd: 15_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 30_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("sector-balance-save-note-btn");
+    fireEvent.click(saveBtn);
+
+    const saved = getTickerNote("NVDA");
+    expect(saved).not.toBeNull();
+    expect(saved?.ticker).toBe("NVDA");
+    expect(saved?.note).toBe(
+      "[Sector Mix] NVDA leads Semiconductors & AI Hardware 55.0% (CONCENTRATED) · Tech Cluster 70.0% · Eff. 2.4 sectors (3 sectors)",
+    );
+    expect(saved?.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved?.note).not.toContain("$");
+    expect(saved?.note).not.toContain("HK$");
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+    expect(saveBtn.style.backgroundColor).toBe("");
+  });
+
+  it("saves privacy-safe sector mix note under HKEX .HK lead ticker (0700.HK) with complete sound and zero HK$ balance leaks", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "0700.HK", currency: "HKD", marketValueHkd: 390_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueHkd: 234_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 20_000 },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.8}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("sector-balance-save-note-btn");
+    fireEvent.click(saveBtn);
+
+    const saved = getTickerNote("0700.HK");
+    expect(saved).not.toBeNull();
+    expect(saved?.ticker).toBe("0700.HK");
+    expect(saved?.note).toContain(
+      "[Sector Mix] 0700.HK leads China Internet & Platform 50.0% (Balanced)",
+    );
+    expect(saved?.note).toContain("Tech Cluster 50.0%");
+    expect(saved?.note).toContain("Eff. 2.6 sectors (3 sectors)");
+    expect(saved?.note).not.toContain("HK$");
+    expect(saved?.note).not.toContain("$");
+    expect(saved?.note).not.toContain("390,000");
+    expect(saved?.note).not.toContain("234,000");
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+    expect(saveBtn.textContent).not.toContain("✓");
+  });
+
+  it("auto-resets Saved state cleanly via scoped key when lead ticker or sector count changes without useEffect setState", () => {
+    vi.useFakeTimers();
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const { rerender } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 60_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 40_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const saveBtn = screen.getByTestId("sector-balance-save-note-btn");
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+
+    // 1. Sector count changes (2 -> 3) while lead ticker remains NVDA -> immediate reset
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 60_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 25_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 15_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(getTickerNote("NVDA")?.note).toContain("(3 sectors)");
+
+    // 2. Lead ticker & sector change to 0700.HK -> immediate reset
+    rerender(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "0700.HK", currency: "HKD", marketValueUsd: 65_000 },
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 20_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 15_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn.textContent).toBe("Save Note");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(getTickerNote("0700.HK")?.note).toContain(
+      "[Sector Mix] 0700.HK leads China Internet & Platform 65.0% (CONCENTRATED)",
+    );
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it("stays strictly privacy-safe with zero $/HK$ leaks both when Hide $ is OFF and when toggled ON", () => {
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "0700.HK", currency: "HKD", marketValueHkd: 420_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueHkd: 280_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+        ]}
+        displayCurrency="HKD"
+        fxRate={7.8}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("sector-balance-privacy-btn");
+    const saveBtn = screen.getByTestId("sector-balance-save-note-btn");
+
+    // Default Hide $ OFF
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(saveBtn);
+    const noteWithHideOff = getTickerNote("0700.HK")?.note ?? "";
+    expect(noteWithHideOff).toContain("[Sector Mix] 0700.HK leads");
+    expect(noteWithHideOff).not.toContain("$");
+    expect(noteWithHideOff).not.toContain("HK$");
+    expect(noteWithHideOff).not.toContain("420,000");
+    expect(noteWithHideOff).not.toContain("280,000");
+
+    // Toggle Hide $ ON -> saved note stays identical and 100% privacy-safe
+    fireEvent.click(privacyBtn);
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(saveBtn);
+    const noteWithHideOn = getTickerNote("0700.HK")?.note ?? "";
+    expect(noteWithHideOn).toBe(noteWithHideOff);
+    expect(noteWithHideOn).not.toContain("$");
+    expect(noteWithHideOn).not.toContain("HK$");
+    expect(noteWithHideOn).not.toContain("420,000");
+    expect(noteWithHideOn).not.toContain("••••");
+  });
+
+  it("cleans up the 2000ms Save Note confirmation timer on unmount and enforces zero .al-glass, zero backdrop-blur, and print:hidden invariants", () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const { unmount } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 45_000 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 35_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 20_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const strip = screen.getByTestId("portfolio-sector-balance-strip");
+    const saveBtn = screen.getByTestId("sector-balance-save-note-btn");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved");
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+
+    // Engineering & UI craft invariants
+    expect(strip.innerHTML).not.toContain("al-glass");
+    expect(strip.innerHTML).not.toContain("backdrop-blur");
+    expect(strip.querySelector(".al-glass")).toBeNull();
+    expect(saveBtn.className).toContain("al-print-hide");
+    expect(saveBtn.className).toContain("print:hidden");
+    expect(strip.querySelectorAll("a button")).toHaveLength(0);
+    expect(strip.querySelectorAll("button a")).toHaveLength(0);
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 });
