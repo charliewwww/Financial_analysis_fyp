@@ -13,7 +13,9 @@ import {
   Activity,
   Briefcase,
   Check,
+  ChevronDown,
   Copy,
+  MessageSquareText,
   Network,
   NotebookPen,
   Scale,
@@ -23,6 +25,10 @@ import {
 
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   normalizePortfolioTicker,
@@ -170,6 +176,24 @@ export interface WatchlistHealthScore {
   label: string;
 }
 
+export type WatchlistHealthPillarStatus = "strong" | "watch" | "risk";
+
+export interface WatchlistHealthPillar {
+  id: "sector" | "crowding" | "evidence" | "heat";
+  label: string;
+  metric: string;
+  status: WatchlistHealthPillarStatus;
+  tip: string;
+}
+
+export interface WatchlistRiskAskPromptInput {
+  summary: WatchlistRiskSummary;
+  heatBudget: OvernightHeatBudget;
+  health?: WatchlistHealthScore;
+  scopeLabel?: string;
+  regimeLabel?: string | null;
+}
+
 export interface WatchlistRiskGuardNoteSummaryInput {
   summary: WatchlistRiskSummary;
   heatBudget: OvernightHeatBudget;
@@ -183,6 +207,34 @@ const HEALTH_GRADE_PILL_CLASSES: Record<WatchlistHealthGrade, string> = {
   B: "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   C: "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#2a1f0b] dark:text-amber-300",
   D: "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-[#261116] dark:text-rose-300",
+};
+
+const HEALTH_PILLAR_STATUS_META: Record<
+  WatchlistHealthPillarStatus,
+  {
+    label: string;
+    dotClass: string;
+    badgeClass: string;
+  }
+> = {
+  strong: {
+    label: "Strong",
+    dotClass: "bg-emerald-500 dark:bg-emerald-400",
+    badgeClass:
+      "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300",
+  },
+  watch: {
+    label: "Watch",
+    dotClass: "bg-[var(--al-gold)]",
+    badgeClass:
+      "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+  },
+  risk: {
+    label: "Risk",
+    dotClass: "bg-rose-500 dark:bg-rose-400",
+    badgeClass:
+      "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-[#261116] dark:text-rose-300",
+  },
 };
 
 export interface OvernightHeatBudget {
@@ -687,6 +739,189 @@ export function computeWatchlistDiversificationScore(
   return { score, grade: "D", label: "High Risk Bias" };
 }
 
+/**
+ * Pure, deterministic 4-pillar diagnostic breakdown backing the Watchlist
+ * Health Score: Sector Spread, Directional Balance, Evidence Backing, and
+ * Overnight Heat.
+ */
+export function buildWatchlistHealthPillars(
+  summary: WatchlistRiskSummary,
+  heatBudget: OvernightHeatBudget,
+): WatchlistHealthPillar[] {
+  const sectorStatus: WatchlistHealthPillarStatus =
+    summary.topSector.pct >= 60
+      ? "risk"
+      : summary.isConcentrated
+        ? "watch"
+        : "strong";
+  const sectorTip =
+    sectorStatus === "risk"
+      ? `Heavy concentration in ${summary.topSector.sector} — add an uncorrelated sector or trim overlap.`
+      : sectorStatus === "watch"
+        ? `Elevated ${summary.topSector.sector} share — diversify beyond this theme before adding.`
+        : `Healthy spread across ${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"} with no dominant theme.`;
+
+  const crowdingMetric =
+    summary.signalCoveredCount > 0
+      ? `${summary.bullPct}% Bull · ${summary.bearPct}% Bear`
+      : "No directional calls";
+  const crowdingStatus: WatchlistHealthPillarStatus =
+    summary.isBullishCrowded ||
+    summary.isBearishCrowded ||
+    summary.signalCoveredCount === 0
+      ? "watch"
+      : "strong";
+  const crowdingTip = summary.isBullishCrowded
+    ? "One-sided bullish lean — pair a defensive or bearish hedge before sizing up."
+    : summary.isBearishCrowded
+      ? "One-sided bearish lean — verify rebound risk before adding short exposure."
+      : summary.signalCoveredCount === 0
+        ? "Scan names to check bullish vs. bearish crowding before sizing."
+        : `Balanced stance across ${summary.signalCoveredCount} covered ${summary.signalCoveredCount === 1 ? "name" : "names"}.`;
+
+  const evidenceMetric =
+    summary.avgEvidence != null ? `${summary.avgEvidence}% avg` : "Awaiting scans";
+  const evidenceStatus: WatchlistHealthPillarStatus =
+    summary.avgEvidence == null
+      ? "watch"
+      : summary.avgEvidence >= 80
+        ? "strong"
+        : summary.avgEvidence >= 65
+          ? "watch"
+          : "risk";
+  const evidenceTip =
+    summary.avgEvidence == null
+      ? "Run analyst scans to verify audited citation backing."
+      : summary.avgEvidence >= 80
+        ? "Strong audited citation depth across active desk memos."
+        : summary.avgEvidence >= 65
+          ? "Moderate audit depth — verify lower-conviction citations before sizing."
+          : "Thin evidence backing — inspect primary citations before deploying risk.";
+
+  const heatMetric =
+    heatBudget.activeSetups > 0
+      ? `${heatBudget.totalHeatPct}% / ${heatBudget.ceilingPct}% cap`
+      : "0% idle";
+  const heatStatus: WatchlistHealthPillarStatus =
+    heatBudget.status === "elevated"
+      ? "risk"
+      : heatBudget.utilizationPct >= 80
+        ? "watch"
+        : "strong";
+  const heatTip =
+    heatBudget.status === "elevated"
+      ? `Over ${heatBudget.ceilingPct}% ceiling — cap at ${heatBudget.maxSafePositions} ${heatBudget.maxSafePositions === 1 ? "trade" : "trades"} or cut risk/trade to 0.5%.`
+      : heatBudget.utilizationPct >= 80
+        ? `Near ceiling (${heatBudget.utilizationPct}% used) — keep buffer before adding another setup.`
+        : heatBudget.activeSetups > 0
+          ? `Within ${heatBudget.ceilingPct}% Sleep-Well cap across ${heatBudget.activeSetups} active ${heatBudget.activeSetups === 1 ? "setup" : "setups"}.`
+          : "Zero overnight directional heat — budget ready for high-conviction entries.";
+
+  return [
+    {
+      id: "sector",
+      label: "Sector Spread",
+      metric: `${summary.topSector.pct}% in ${summary.topSector.sector}`,
+      status: sectorStatus,
+      tip: sectorTip,
+    },
+    {
+      id: "crowding",
+      label: "Directional Balance",
+      metric: crowdingMetric,
+      status: crowdingStatus,
+      tip: crowdingTip,
+    },
+    {
+      id: "evidence",
+      label: "Evidence Backing",
+      metric: evidenceMetric,
+      status: evidenceStatus,
+      tip: evidenceTip,
+    },
+    {
+      id: "heat",
+      label: "Overnight Heat",
+      metric: heatMetric,
+      status: heatStatus,
+      tip: heatTip,
+    },
+  ];
+}
+
+function sanitizePrivacySafeRiskPromptFragment(
+  raw: string | null | undefined,
+): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(/(?:HK|US|SG|AU|CA|NT)?\$\s*\d[\d,.]*(?:\s*[kmb])?\b/gi, "")
+    .replace(/\b(?:USD|HKD|SGD|AUD|CAD)\s*\d[\d,.]*(?:\s*[kmb])?\b/gi, "")
+    .replace(/\b\d[\d,.]*\s*(?:shares?|shs)\b/gi, "")
+    .replace(/(?:HK|US|SG|AU|CA|NT)?\$/gi, "")
+    .replace(/\(\s*[·,;:-]*\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:)])/g, "$1")
+    .trim();
+}
+
+/**
+ * Pure, strictly privacy-safe portfolio-risk interrogation prompt for
+ * FloatingEvidenceChat (zero user balances, share counts, or currency amounts).
+ */
+export function buildWatchlistRiskAskPrompt(
+  input: WatchlistRiskAskPromptInput,
+): string {
+  const { summary, heatBudget, scopeLabel, regimeLabel } = input;
+  const health =
+    input.health ?? computeWatchlistDiversificationScore(summary, heatBudget);
+  const cleanScope = sanitizePrivacySafeRiskPromptFragment(scopeLabel);
+  const cleanSector =
+    sanitizePrivacySafeRiskPromptFragment(summary.topSector.sector) ||
+    FALLBACK_SECTOR;
+  const cleanRegime = sanitizePrivacySafeRiskPromptFragment(regimeLabel);
+
+  const scopePhrase = cleanScope
+    ? `${cleanScope} portfolio`
+    : "watchlist portfolio";
+  const clauses: string[] = [
+    `top sector is ${summary.topSector.pct}% in ${cleanSector}`,
+  ];
+
+  if (summary.signalCoveredCount > 0) {
+    clauses.push(
+      `directional mix is ${summary.bullPct}% Bullish / ${summary.bearPct}% Bearish`,
+    );
+  } else {
+    clauses.push("directional mix has 0 directional calls yet");
+  }
+
+  clauses.push(
+    summary.avgEvidence != null
+      ? `avg evidence backing is ${summary.avgEvidence}%`
+      : "avg evidence backing is awaiting scans",
+  );
+
+  if (heatBudget.activeSetups > 0) {
+    clauses.push(
+      `overnight heat is ${heatBudget.totalHeatPct.toFixed(1)}% vs ${heatBudget.ceilingPct}% ceiling`,
+    );
+  }
+
+  if (cleanRegime) {
+    clauses.push(`macro regime is ${cleanRegime}`);
+  }
+
+  if (summary.comparePair) {
+    clauses.push(
+      `top compare pair is ${summary.comparePair.primary} vs ${summary.comparePair.secondary}`,
+    );
+  }
+
+  const rawPrompt = `Audit my ${scopePhrase} risk (Health ${health.score}/100 · Grade ${health.grade}): ${clauses.join(", ")}. Which concentration, crowding, or overnight-heat risk should I trim or hedge first?`;
+  return sanitizePrivacySafeRiskPromptFragment(rawPrompt);
+}
+
 function sanitizePrivacySafeNoteFragment(raw: string | null | undefined): string {
   if (typeof raw !== "string") return "";
   return raw
@@ -947,6 +1182,10 @@ export function WatchlistRiskGuard({
         : null,
     [summary, heatBudget],
   );
+  const healthPillars = useMemo(
+    () => (summary ? buildWatchlistHealthPillars(summary, heatBudget) : []),
+    [summary, heatBudget],
+  );
   const saveNoteTicker = useMemo(() => {
     const candidate =
       summary?.comparePair?.primary ??
@@ -957,6 +1196,23 @@ export function WatchlistRiskGuard({
       "";
     return normalizeNoteTicker(candidate);
   }, [summary, activeRows]);
+  const askChatTicker = useMemo(() => {
+    if (saveNoteTicker) return saveNoteTicker;
+    const comparePrimary = summary?.comparePair?.primary?.trim().toUpperCase();
+    if (comparePrimary) return comparePrimary;
+    const firstActive = activeRows
+      .find((row) => row.ticker.trim().length > 0)
+      ?.ticker.trim()
+      .toUpperCase();
+    if (firstActive) return firstActive;
+    return (
+      rows
+        .find((row) => row.ticker.trim().length > 0)
+        ?.ticker.trim()
+        .toUpperCase() ?? ""
+    );
+  }, [saveNoteTicker, summary, activeRows, rows]);
+  const [healthDrawerOpen, setHealthDrawerOpen] = useState(false);
   const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
     () => readFreshGuardRegimeCache(),
   );
@@ -971,6 +1227,36 @@ export function WatchlistRiskGuard({
   const saveNoteTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const shouldFetchRegime = Boolean(summary && heatBudget.activeSetups > 0);
+
+  const handleToggleHealthDrawer = useCallback(() => {
+    setHealthDrawerOpen((prev) => !prev);
+    playDeskSound("tick");
+  }, []);
+
+  const handleAskRiskChat = useCallback(() => {
+    if (!summary || !healthScore || !askChatTicker) return;
+    const prompt = buildWatchlistRiskAskPrompt({
+      summary,
+      heatBudget,
+      health: healthScore,
+      scopeLabel: activeScopeLabel,
+      regimeLabel: regimeLabel || null,
+    });
+    if (!prompt) return;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: askChatTicker,
+      prompt,
+    };
+    openEvidenceChat(detail);
+    playDeskSound("tick");
+  }, [
+    summary,
+    healthScore,
+    askChatTicker,
+    heatBudget,
+    activeScopeLabel,
+    regimeLabel,
+  ]);
 
   const handleToggleInBookScope = useCallback(() => {
     if (!canToggleInBookScope) return;
@@ -1179,18 +1465,33 @@ export function WatchlistRiskGuard({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-          <span
+          <button
+            type="button"
             data-testid="risk-guard-score-pill"
             data-health-grade={healthScore.grade}
             data-health-score={healthScore.score}
-            title={`Watchlist Health: ${healthScore.score}/100 · Grade ${healthScore.grade} (${healthScore.label})`}
+            data-expanded={healthDrawerOpen ? "true" : "false"}
+            aria-expanded={healthDrawerOpen}
+            aria-controls="risk-guard-health-drawer-panel"
+            onClick={handleToggleHealthDrawer}
+            title={`Watchlist Health: ${healthScore.score}/100 · Grade ${healthScore.grade} (${healthScore.label}) — click to ${healthDrawerOpen ? "hide" : "inspect"} 4-pillar breakdown`}
             className={cn(
-              "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
+              "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               HEALTH_GRADE_PILL_CLASSES[healthScore.grade],
+              healthDrawerOpen && "ring-1 ring-[var(--al-gold)]/70",
             )}
           >
-            Health {healthScore.score}/100 · Grade {healthScore.grade}
-          </span>
+            <span>
+              Health {healthScore.score}/100 · Grade {healthScore.grade}
+            </span>
+            <ChevronDown
+              className={cn(
+                "size-3 shrink-0 transition-transform duration-150",
+                healthDrawerOpen && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
 
           {inBookOverlapTickers.length > 0 ? (
             <button
@@ -1250,6 +1551,81 @@ export function WatchlistRiskGuard({
           )}
         </div>
       </div>
+
+      {/* Interactive Health Score 4-Pillar Diagnostic Breakdown Drawer */}
+      {healthDrawerOpen ? (
+        <div
+          id="risk-guard-health-drawer-panel"
+          data-testid="risk-guard-health-drawer"
+          role="region"
+          aria-label="Watchlist health score 4-pillar breakdown"
+          className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-white p-3 shadow-xs dark:bg-[#161e2e]"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="al-eyebrow">
+                Health Score 4-Pillar Breakdown
+              </span>
+              <span
+                className="text-xs font-medium tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                · {healthScore.score}/100 ({healthScore.label})
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="risk-guard-health-drawer-close"
+              onClick={handleToggleHealthDrawer}
+              className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              Hide
+            </button>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+            {healthPillars.map((pillar) => {
+              const statusMeta = HEALTH_PILLAR_STATUS_META[pillar.status];
+              return (
+                <div
+                  key={pillar.id}
+                  data-testid={`risk-guard-pillar-${pillar.id}`}
+                  data-status={pillar.status}
+                  className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-2.5"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <span className="al-eyebrow truncate">{pillar.label}</span>
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight",
+                        statusMeta.badgeClass,
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          statusMeta.dotClass,
+                        )}
+                      />
+                      <span>{statusMeta.label}</span>
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
+                    {pillar.metric}
+                  </div>
+                  <p
+                    className="mt-1 text-[11px] leading-snug"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {pillar.tip}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {/* Visual Sector Allocation Bar + Top-3 Breakdown Strip */}
       <div className="space-y-2">
@@ -1851,6 +2227,26 @@ export function WatchlistRiskGuard({
                 <span>Save Note</span>
               </>
             )}
+          </button>
+        ) : null}
+
+        {askChatTicker ? (
+          <button
+            type="button"
+            data-testid="risk-guard-ask-chat-btn"
+            data-target-ticker={askChatTicker}
+            onClick={handleAskRiskChat}
+            title={`Ask Evidence Chat to audit portfolio risk (anchored on ${askChatTicker})`}
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150",
+              "hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]",
+            )}
+          >
+            <MessageSquareText
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span>Ask Chat on Risk</span>
           </button>
         ) : null}
       </div>

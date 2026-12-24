@@ -13,6 +13,7 @@ import {
   Briefcase,
   Calendar,
   Check,
+  CheckCircle2,
   ClipboardCheck,
   Copy,
   ImageDown,
@@ -31,8 +32,12 @@ import {
 
 import * as api from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
-import { openEvidenceChat } from "@/lib/chat-events";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
@@ -2047,6 +2052,161 @@ export function buildCompareEdgeNoteSummary(
   return `${full.slice(0, budget).trimEnd()}…`;
 }
 
+export interface CompareAskChatPromptInput {
+  primaryTicker: string;
+  peerTicker: string;
+  primaryPosture?: ConsensusSignal | string | null;
+  peerPosture?: ConsensusSignal | string | null;
+  primaryConviction?: number | null;
+  peerConviction?: number | null;
+  primaryEvidence?: number | null;
+  peerEvidence?: number | null;
+  winnerTicker?: string | null;
+  edgeTag?: string | null;
+  divergentDesks?: readonly string[] | null;
+}
+
+const COMPARE_PROMPT_CURRENCY_RE =
+  /(?:(?:HK|US)\s*\$\s*[\d,.]+(?:\s*[KMBTkmbt])?|\$\s*[\d,.]+(?:\s*[KMBTkmbt])?|\b(?:USD|HKD|CNY|RMB|EUR|GBP)\s*[\d,.]+(?:\s*[KMBTkmbt])?|\b\d[\d,.]*(?:\s*[KMBTkmbt])?\s*(?:USD|HKD|CNY|RMB|EUR|GBP)\b)/gi;
+const COMPARE_PROMPT_SHARES_RE =
+  /\b\d[\d,.]*\s*(?:shares?|sh\.?)(?=\b|$)/gi;
+
+function sanitizeComparePromptText(raw: string | null | undefined): string {
+  const withoutCitations = stripCitationTags(raw);
+  if (!withoutCitations) return "";
+  return withoutCitations
+    .replace(COMPARE_PROMPT_CURRENCY_RE, "")
+    .replace(COMPARE_PROMPT_SHARES_RE, "")
+    .replace(/\$/g, "")
+    .replace(/\(\s*[/·•,\-:;]*\s*\)/g, "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s·•\-:;,/]+|[\s·•\-:;,/]+$/g, "")
+    .trim();
+}
+
+function sanitizeComparePromptTicker(raw: string | null | undefined): string {
+  const cleaned = (raw ?? "")
+    .replace(COMPARE_PROMPT_CURRENCY_RE, "")
+    .replace(COMPARE_PROMPT_SHARES_RE, "")
+    .replace(/\$/g, "");
+  return normalizeTicker(cleaned);
+}
+
+function formatComparePromptPosture(
+  posture: ConsensusSignal | string | null | undefined,
+): string {
+  const cleaned = sanitizeComparePromptText(posture).toUpperCase();
+  if (!cleaned || cleaned === "NONE") return "UNRATED";
+  return cleaned;
+}
+
+function formatComparePromptConviction(
+  value: number | null | undefined,
+): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const clamped = Math.max(0, Math.min(5, value));
+  return `${clamped.toFixed(1)}/5`;
+}
+
+function formatComparePromptEvidence(
+  value: number | null | undefined,
+): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const pct =
+    value > 0 && value < 1
+      ? Math.round(value * 100)
+      : Math.round(Math.max(0, Math.min(100, value)));
+  return `${pct}%`;
+}
+
+function formatComparePromptLeg(
+  ticker: string,
+  posture: ConsensusSignal | string | null | undefined,
+  conviction: number | null | undefined,
+  evidence: number | null | undefined,
+): string {
+  const parts: string[] = [formatComparePromptPosture(posture)];
+  const convText = formatComparePromptConviction(conviction);
+  if (convText) parts.push(`${convText} conviction`);
+  const evText = formatComparePromptEvidence(evidence);
+  if (evText) parts.push(`${evText} evidence`);
+  return `${ticker} (${parts.join(", ")})`;
+}
+
+/**
+ * Pure helper building a concise, strictly privacy-safe interrogation prompt for
+ * FloatingEvidenceChat to settle a head-to-head comparison between Primary and Peer.
+ * Defensively strips any accidental currency balances or share counts and never mutates inputs.
+ */
+export function buildCompareAskChatPrompt(
+  input: CompareAskChatPromptInput,
+): string {
+  const primary = sanitizeComparePromptTicker(input.primaryTicker) || "Primary";
+  const peer = sanitizeComparePromptTicker(input.peerTicker) || "Peer";
+  const primaryLeg = formatComparePromptLeg(
+    primary,
+    input.primaryPosture,
+    input.primaryConviction,
+    input.primaryEvidence,
+  );
+  const peerLeg = formatComparePromptLeg(
+    peer,
+    input.peerPosture,
+    input.peerConviction,
+    input.peerEvidence,
+  );
+
+  const cleanWinner = sanitizeComparePromptTicker(input.winnerTicker);
+  const cleanEdgeTag = sanitizeComparePromptText(input.edgeTag);
+  let edgeSentence: string;
+  if (cleanWinner && cleanEdgeTag) {
+    edgeSentence = cleanEdgeTag.toUpperCase().includes(cleanWinner)
+      ? `Deterministic edge: ${cleanEdgeTag}.`
+      : `Deterministic edge: ${cleanWinner} (${cleanEdgeTag}).`;
+  } else if (cleanWinner) {
+    edgeSentence = `Deterministic edge: ${cleanWinner}.`;
+  } else if (cleanEdgeTag) {
+    edgeSentence = `Deterministic edge: ${cleanEdgeTag} (tie).`;
+  } else {
+    edgeSentence = "Deterministic edge: Evenly matched (tie).";
+  }
+
+  const cleanDesks: string[] = [];
+  const seenDesks = new Set<string>();
+  if (Array.isArray(input.divergentDesks)) {
+    for (const rawDesk of input.divergentDesks) {
+      if (typeof rawDesk !== "string") continue;
+      const cleaned = sanitizeComparePromptText(rawDesk);
+      if (!cleaned) continue;
+      const dedupeKey = cleaned.toLowerCase();
+      if (seenDesks.has(dedupeKey)) continue;
+      seenDesks.add(dedupeKey);
+      cleanDesks.push(cleaned);
+    }
+  }
+
+  const divergenceSentence =
+    cleanDesks.length > 0
+      ? `Divergent specialist desks: ${cleanDesks.join(", ")}.`
+      : "All specialist desks aligned.";
+
+  const question =
+    cleanDesks.length > 0
+      ? `Settle the head-to-head decision between ${primary} and ${peer}: explain what resolves the ${cleanDesks.join(", ")} divergence and cite the deciding catalyst and invalidation risk.`
+      : `Settle the head-to-head decision between ${primary} and ${peer}: identify which setup offers the stronger risk-adjusted edge and cite the deciding catalyst and invalidation risk.`;
+
+  return [
+    `Compare ${primaryLeg} vs ${peerLeg}.`,
+    edgeSentence,
+    divergenceSentence,
+    question,
+  ]
+    .join(" ")
+    .replace(/\$/g, "");
+}
+
 function cleanBriefTableCell(
   value: string | null | undefined,
   fallback = "—",
@@ -2341,6 +2501,22 @@ function canonicalCompareTicker(raw: string): string {
     return `${hkShortMatch[1].padStart(4, "0")}.HK`;
   }
   return normalized;
+}
+
+function canonicalizeCompareTriageTicker(
+  raw: string | null | undefined,
+): string {
+  const norm = (raw ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!norm) return "";
+  const hkMatch = norm.match(/^0*(\d{1,5})(?:\.HK)?$/);
+  if (hkMatch) {
+    const num = Number.parseInt(hkMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return norm;
 }
 
 function toBuyCheckConsensus(posture: ConsensusSignal): BuyCheckConsensusSignal {
@@ -3790,6 +3966,46 @@ export function TickerComparePanel({
   }, [portfolioState.holdings, pinnedTickers, normalizedPrimary]);
 
   const tickerNotes = useTickerNotes();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const primaryTriageTicker = useMemo(
+    () => canonicalizeCompareTriageTicker(normalizedPrimary),
+    [normalizedPrimary],
+  );
+  const peerTriageTicker = useMemo(
+    () => canonicalizeCompareTriageTicker(peerTicker),
+    [peerTicker],
+  );
+  const primaryReviewedKeys = useMemo(() => {
+    if (!primaryTriageTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalizeCompareTriageTicker(raw) === primaryTriageTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, primaryTriageTicker]);
+  const peerReviewedKeys = useMemo(() => {
+    if (!peerTriageTicker) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (canonicalizeCompareTriageTicker(raw) === peerTriageTicker) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, peerTriageTicker]);
+  const primaryReviewed = primaryReviewedKeys.length > 0;
+  const peerReviewed = peerReviewedKeys.length > 0;
+  const bothReviewed = Boolean(
+    primaryTriageTicker && peerTriageTicker && primaryReviewed && peerReviewed,
+  );
+  const unreviewedLegTicker =
+    !primaryReviewed && peerReviewed
+      ? normalizedPrimary
+      : primaryReviewed && !peerReviewed
+        ? peerTicker
+        : null;
   const primarySavedNote = useMemo<TickerNoteEntry | null>(() => {
     const key = normalizeNoteTicker(normalizedPrimary);
     return key ? (tickerNotes[key] ?? null) : null;
@@ -3934,6 +4150,29 @@ export function TickerComparePanel({
       ),
     [showDeskDivergenceBar, deskDivergence.divergentDeskKeys],
   );
+  const divergentDeskLabels = useMemo(() => {
+    if (!showDeskDivergenceBar || deskDivergence.divergentDeskKeys.length === 0) {
+      return [] as string[];
+    }
+    const labelByKey = new Map<string, string>();
+    for (const slot of [
+      ...primaryMetrics.specialistVotes,
+      ...peerMetrics.specialistVotes,
+    ]) {
+      const key = slot.key || slot.label;
+      if (key && slot.label && !labelByKey.has(key)) {
+        labelByKey.set(key, slot.label);
+      }
+    }
+    return deskDivergence.divergentDeskKeys.map(
+      (key) => labelByKey.get(key) ?? key,
+    );
+  }, [
+    showDeskDivergenceBar,
+    deskDivergence.divergentDeskKeys,
+    primaryMetrics.specialistVotes,
+    peerMetrics.specialistVotes,
+  ]);
 
   const winnerTicker = edgeSummary?.winnerTicker ?? null;
   const winnerPinned = Boolean(
@@ -4051,6 +4290,53 @@ export function TickerComparePanel({
     if (!canBuyCheckWinner || !winnerMetrics) return;
     playDeskSound("tick");
     setBuyCheckTarget({ pairKey, ticker: winnerMetrics.ticker });
+  }
+
+  function handleAskChatCompare() {
+    if (!bothLegsHaveCoverage || !normalizedPrimary || !peerTicker) return;
+    const prompt = buildCompareAskChatPrompt({
+      primaryTicker: normalizedPrimary,
+      peerTicker,
+      primaryPosture: primaryMetrics.posture,
+      peerPosture: peerMetrics.posture,
+      primaryConviction: primaryMetrics.avgConviction,
+      peerConviction: peerMetrics.avgConviction,
+      primaryEvidence: primaryMetrics.avgEvidenceScore,
+      peerEvidence: peerMetrics.avgEvidenceScore,
+      winnerTicker: edgeSummary?.winnerTicker ?? null,
+      edgeTag: edgeSummary?.edgeTag ?? null,
+      divergentDesks: divergentDeskLabels,
+    });
+    const chatDetail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: normalizedPrimary,
+      prompt,
+    };
+    openEvidenceChat(chatDetail);
+    playDeskSound("tick");
+  }
+
+  function handleToggleBothReviewed() {
+    if (!bothLegsHaveCoverage || !primaryTriageTicker || !peerTriageTicker) {
+      return;
+    }
+    if (bothReviewed) {
+      const keysToUnmark = new Set<string>([
+        ...primaryReviewedKeys,
+        ...peerReviewedKeys,
+      ]);
+      for (const key of keysToUnmark) {
+        toggleReviewed(key);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    if (!primaryReviewed) {
+      toggleReviewed(primaryTriageTicker);
+    }
+    if (!peerReviewed && peerTriageTicker !== primaryTriageTicker) {
+      toggleReviewed(peerTriageTicker);
+    }
+    playDeskSound("complete");
   }
 
   async function handleCopyBrief() {
@@ -4242,6 +4528,52 @@ export function TickerComparePanel({
                   <span>Share Compare</span>
                 </>
               )}
+            </button>
+          ) : null}
+          {bothLegsHaveCoverage ? (
+            <button
+              type="button"
+              data-testid="compare-mark-both-reviewed-btn"
+              aria-pressed={bothReviewed}
+              data-reviewed={bothReviewed ? "true" : "false"}
+              onClick={handleToggleBothReviewed}
+              aria-label={
+                bothReviewed
+                  ? `Unmark ${normalizedPrimary} and ${peerTicker} reviewed today`
+                  : unreviewedLegTicker
+                    ? `Mark ${unreviewedLegTicker} reviewed today`
+                    : `Mark both ${normalizedPrimary} and ${peerTicker} reviewed today`
+              }
+              title={
+                bothReviewed
+                  ? `${normalizedPrimary} and ${peerTicker} marked reviewed today (HKT) — click to unmark both`
+                  : unreviewedLegTicker
+                    ? `Mark ${unreviewedLegTicker} reviewed in today's HKT daily triage`
+                    : `Mark both ${normalizedPrimary} and ${peerTicker} reviewed in today's HKT daily triage`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
+                bothReviewed
+                  ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/70 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-500/45 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:border-emerald-400/70 dark:hover:bg-emerald-950/90"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:ring-[var(--al-gold)]/55 dark:hover:border-[#d4af37]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {bothReviewed ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {bothReviewed
+                  ? "Both Reviewed"
+                  : unreviewedLegTicker
+                    ? `Mark ${unreviewedLegTicker} Reviewed`
+                    : "Mark Both Reviewed"}
+              </span>
             </button>
           ) : null}
           <Button
@@ -4476,6 +4808,27 @@ export function TickerComparePanel({
               )}
               <span>{edgeNoteSaved ? "Saved" : "Save Edge to Note"}</span>
             </button>
+
+            {bothLegsHaveCoverage ? (
+              <button
+                type="button"
+                data-testid="compare-ask-chat-btn"
+                onClick={handleAskChatCompare}
+                aria-label={`Ask Evidence Chat to compare ${normalizedPrimary} vs ${peerTicker}`}
+                title={`Ask Evidence Chat to compare ${normalizedPrimary} vs ${peerTicker}`}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:border-[#d4af37]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                <MessageSquareText
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Ask Chat</span>
+              </button>
+            ) : null}
 
             {canBuyCheckWinner && winnerMetrics ? (
               <button

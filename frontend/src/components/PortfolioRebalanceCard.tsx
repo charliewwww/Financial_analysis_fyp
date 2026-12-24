@@ -59,6 +59,15 @@ const TICKET_HIDDEN_MONEY = "[Hidden]";
 
 export type RebalanceMode = "trim" | "add";
 
+export type RebalanceHoldingMarketFilter = "all" | "hk" | "us";
+
+export const REBALANCE_LIMIT_OFFSET_PRESETS: Readonly<
+  Record<RebalanceMode, readonly number[]>
+> = {
+  trim: [2, 5, 10],
+  add: [-2, -5, -8],
+} as const;
+
 export type RebalanceFocusCommand = {
   ticker: string;
   mode: RebalanceMode;
@@ -278,6 +287,82 @@ function isHkexHolding(holding: RebalanceHoldingInput): boolean {
     holding.market === "HKEX" ||
     normalizePortfolioTicker(holding.ticker).endsWith(".HK")
   );
+}
+
+/**
+ * Pure non-mutating market filter for the PortfolioRebalanceCard holding selector.
+ */
+export function filterRebalanceHoldingsByMarket(
+  holdings: readonly RebalanceHoldingInput[],
+  market: RebalanceHoldingMarketFilter,
+): RebalanceHoldingInput[] {
+  if (market === "hk") {
+    return holdings.filter((holding) => isHkexHolding(holding));
+  }
+  if (market === "us") {
+    return holdings.filter((holding) => !isHkexHolding(holding));
+  }
+  return [...holdings];
+}
+
+/**
+ * Computes a mode-aware offset limit price from `spotPrice` and `offsetPct`.
+ *
+ * - Returns `null` for non-finite or non-positive spot prices, non-finite
+ *   offsets, or resulting limit prices `<= 0`.
+ * - On HKEX (`isHkex === true`), snaps strictly UP (`"up"`) for positive
+ *   offsets (take-profit trim limits), strictly DOWN (`"down"`) for negative
+ *   offsets (pullback add limits), and `"nearest"` for `0%`.
+ * - On US equities (`isHkex === false`), rounds cleanly to 2 decimal places.
+ */
+export function computeOffsetLimitPrice({
+  spotPrice,
+  offsetPct,
+  isHkex,
+}: {
+  spotPrice: number;
+  offsetPct: number;
+  isHkex: boolean;
+}): number | null {
+  if (
+    typeof spotPrice !== "number" ||
+    !Number.isFinite(spotPrice) ||
+    spotPrice <= 0 ||
+    typeof offsetPct !== "number" ||
+    !Number.isFinite(offsetPct)
+  ) {
+    return null;
+  }
+
+  const raw = spotPrice * (1 + offsetPct / 100);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+
+  if (isHkex) {
+    const tickMode =
+      offsetPct > 0 ? "up" : offsetPct < 0 ? "down" : "nearest";
+    const snapped = roundToHkexTick(raw, tickMode);
+    if (Number.isFinite(snapped) && snapped > 0) {
+      return snapped;
+    }
+    const fallback = round2(raw);
+    return fallback > 0 ? fallback : null;
+  }
+
+  const rounded = round2(raw);
+  return rounded > 0 ? rounded : null;
+}
+
+function formatLimitPriceDraftValue(price: number, isHkex: boolean): string {
+  if (!Number.isFinite(price) || price <= 0) return "";
+  if (isHkex) {
+    const tickSize = getHkexTickSize(price);
+    const scaledTick = Math.round(tickSize * 1000);
+    const decimals = scaledTick % 10 !== 0 ? 3 : 2;
+    return price.toFixed(decimals);
+  }
+  return price.toFixed(2);
 }
 
 /**
@@ -1393,6 +1478,8 @@ export function PortfolioRebalanceCard({
         : REBALANCE_CONCENTRATION_CAP_PCT;
 
   const limitPriceInputId = useId();
+  const [holdingMarketFilter, setHoldingMarketFilter] =
+    useState<RebalanceHoldingMarketFilter>("all");
   const [selectedTicker, setSelectedTicker] = useState<string>(() =>
     holdings[0] ? normalizePortfolioTicker(holdings[0].ticker) : "",
   );
@@ -1442,6 +1529,13 @@ export function PortfolioRebalanceCard({
 
     if (matchedHolding) {
       setSelectedTicker(normalizePortfolioTicker(matchedHolding.ticker));
+      const targetIsHk = isHkexHolding(matchedHolding);
+      if (
+        (holdingMarketFilter === "hk" && !targetIsHk) ||
+        (holdingMarketFilter === "us" && targetIsHk)
+      ) {
+        setHoldingMarketFilter("all");
+      }
     }
     setMode(focusCommand.mode);
     setLimitPriceDraft(null);
@@ -1494,13 +1588,28 @@ export function PortfolioRebalanceCard({
     };
   }, [highlightedFocusSeq]);
 
+  const hkHoldingsCount = useMemo(
+    () => holdings.filter((h) => isHkexHolding(h)).length,
+    [holdings],
+  );
+  const usHoldingsCount = holdings.length - hkHoldingsCount;
+  const hasDualMarketHoldings = hkHoldingsCount > 0 && usHoldingsCount > 0;
+  const effectiveHoldingMarket: RebalanceHoldingMarketFilter =
+    hasDualMarketHoldings ? holdingMarketFilter : "all";
+
+  const visibleHoldings = useMemo(
+    () => filterRebalanceHoldingsByMarket(holdings, effectiveHoldingMarket),
+    [holdings, effectiveHoldingMarket],
+  );
+
   const activeHolding = useMemo(() => {
     if (holdings.length === 0) return null;
-    const match = holdings.find(
+    const pool = visibleHoldings.length > 0 ? visibleHoldings : holdings;
+    const match = pool.find(
       (h) => normalizePortfolioTicker(h.ticker) === selectedTicker,
     );
-    return match ?? holdings[0];
-  }, [holdings, selectedTicker]);
+    return match ?? pool[0] ?? holdings[0];
+  }, [holdings, visibleHoldings, selectedTicker]);
 
   const activeHoldingSym = activeHolding
     ? normalizePortfolioTicker(activeHolding.ticker)
@@ -1698,6 +1807,29 @@ export function PortfolioRebalanceCard({
     playDeskSound("tick");
   }
 
+  function handleSelectHoldingMarket(nextMarket: RebalanceHoldingMarketFilter) {
+    if (nextMarket === effectiveHoldingMarket) return;
+    const nextVisible = filterRebalanceHoldingsByMarket(holdings, nextMarket);
+    setHoldingMarketFilter(nextMarket);
+    const activeStillVisible = nextVisible.some(
+      (holding) => normalizePortfolioTicker(holding.ticker) === activeSym,
+    );
+    if (!activeStillVisible && nextVisible[0]) {
+      const nextHolding = nextVisible[0];
+      setSelectedTicker(normalizePortfolioTicker(nextHolding.ticker));
+      setLimitPriceDraft(null);
+      setActiveTargetPreset(null);
+      clearSaveNoteFeedback();
+      clearArmAlertFeedback();
+      const nextShares =
+        mode === "trim"
+          ? computeTrimPresetShares(nextHolding, 0.25)
+          : pickInitialAddShares(nextHolding, idleCashUsd, idleCashHkd);
+      setSharesInput(String(nextShares));
+    }
+    playDeskSound("tick");
+  }
+
   function handleSelectHolding(holding: RebalanceHoldingInput) {
     const nextSym = normalizePortfolioTicker(holding.ticker);
     if (nextSym === activeSym) return;
@@ -1711,6 +1843,23 @@ export function PortfolioRebalanceCard({
         ? computeTrimPresetShares(holding, 0.25)
         : pickInitialAddShares(holding, idleCashUsd, idleCashHkd);
     setSharesInput(String(nextShares));
+    playDeskSound("tick");
+  }
+
+  function handleLimitOffsetPreset(offsetPct: number) {
+    const computed = computeOffsetLimitPrice({
+      spotPrice: activeSpotPrice,
+      offsetPct,
+      isHkex: activeIsHkex,
+    });
+    if (computed === null) return;
+    setLimitPriceDraft({
+      ticker: activeSym,
+      value: formatLimitPriceDraftValue(computed, activeIsHkex),
+    });
+    setActiveTargetPreset(null);
+    clearSaveNoteFeedback();
+    clearArmAlertFeedback();
     playDeskSound("tick");
   }
 
@@ -2014,9 +2163,13 @@ export function PortfolioRebalanceCard({
         );
         setSharesInput(String(nextPreset));
       } else {
-        const nextHolding = holdings.find(
-          (h) => normalizePortfolioTicker(h.ticker) !== preview.ticker,
-        );
+        const nextHolding =
+          visibleHoldings.find(
+            (h) => normalizePortfolioTicker(h.ticker) !== preview.ticker,
+          ) ??
+          holdings.find(
+            (h) => normalizePortfolioTicker(h.ticker) !== preview.ticker,
+          );
         if (nextHolding) {
           setSelectedTicker(normalizePortfolioTicker(nextHolding.ticker));
           setLimitPriceDraft(null);
@@ -2114,48 +2267,96 @@ export function PortfolioRebalanceCard({
         </div>
       </div>
 
-      {/* Holding Selector Pill Bar */}
-      <div
-        role="group"
-        aria-label="Select holding to simulate"
-        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-      >
-        {holdings.map((holding) => {
-          const sym = normalizePortfolioTicker(holding.ticker);
-          const isSelected = sym === activeSym;
-          return (
-            <button
-              key={holding.id ?? sym}
-              type="button"
-              data-testid={`rebalance-holding-${sym}`}
-              aria-pressed={isSelected}
-              onClick={() => handleSelectHolding(holding)}
-              className={cn(
-                "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                isSelected
-                  ? "text-[var(--al-on-surface)]"
-                  : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
-              )}
-              style={
-                isSelected
-                  ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                      backgroundColor: "var(--al-gold-container)",
-                    }
-                  : undefined
-              }
-            >
-              <span>{sym}</span>
-              <span
-                className="text-[10px] font-normal tabular-nums"
-                style={{ color: "var(--al-on-surface-muted)" }}
+      {/* Conditional Dual-Market Holding Filter + Holding Selector Pill Bar */}
+      <div className="min-w-0 max-w-full space-y-2">
+        {hasDualMarketHoldings && (
+          <div
+            data-testid="rebalance-holding-market-filter"
+            role="group"
+            aria-label="Filter holdings by market"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                {
+                  id: "all",
+                  label: `All (${holdings.length})`,
+                },
+                {
+                  id: "hk",
+                  label: `HKEX (${hkHoldingsCount})`,
+                },
+                {
+                  id: "us",
+                  label: `US (${usHoldingsCount})`,
+                },
+              ] as const
+            ).map((option) => {
+              const isActive = effectiveHoldingMarket === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-testid={`rebalance-holding-market-${option.id}`}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectHoldingMarket(option.id)}
+                  className={cn(
+                    "inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div
+          role="group"
+          aria-label="Select holding to simulate"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {visibleHoldings.map((holding) => {
+            const sym = normalizePortfolioTicker(holding.ticker);
+            const isSelected = sym === activeSym;
+            return (
+              <button
+                key={holding.id ?? sym}
+                type="button"
+                data-testid={`rebalance-holding-${sym}`}
+                aria-pressed={isSelected}
+                onClick={() => handleSelectHolding(holding)}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isSelected
+                    ? "text-[var(--al-on-surface)]"
+                    : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                )}
+                style={
+                  isSelected
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                        backgroundColor: "var(--al-gold-container)",
+                      }
+                    : undefined
+                }
               >
-                {fmtShares(holding.shares)} sh
-              </span>
-            </button>
-          );
-        })}
+                <span>{sym}</span>
+                <span
+                  className="text-[10px] font-normal tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {fmtShares(holding.shares)} sh
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Segmented Mode Toggle */}
@@ -2323,6 +2524,59 @@ export function PortfolioRebalanceCard({
           >
             Limit Price (optional)
           </label>
+          <div
+            data-testid="rebalance-limit-offsets"
+            role="group"
+            aria-label="Quick limit price offsets"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
+          >
+            {REBALANCE_LIMIT_OFFSET_PRESETS[mode].map((offsetPct) => {
+              const presetPrice = computeOffsetLimitPrice({
+                spotPrice: activeSpotPrice,
+                offsetPct,
+                isHkex: activeIsHkex,
+              });
+              const isActive =
+                presetPrice !== null &&
+                resolvedLimit.isCustomLimit &&
+                Math.abs(resolvedLimit.effectivePrice - presetPrice) <= 1e-4;
+              const offsetLabel =
+                offsetPct > 0 ? `+${offsetPct}%` : `${offsetPct}%`;
+              return (
+                <button
+                  key={offsetPct}
+                  type="button"
+                  data-testid={`rebalance-limit-offset-${offsetPct}`}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  disabled={presetPrice === null}
+                  onClick={() => handleLimitOffsetPreset(offsetPct)}
+                  title={
+                    presetPrice !== null
+                      ? `Set ${mode === "trim" ? "limit trim" : "limit add"} price to ${
+                          activeIsHkex
+                            ? fmtHkexOrderPrice(
+                                presetPrice,
+                                preview.currencyPrefix,
+                                getHkexTickSize(presetPrice),
+                              )
+                            : fmtPrice(presetPrice, preview.currencyPrefix)
+                        } (${offsetLabel} vs spot)`
+                      : undefined
+                  }
+                  className={cn(
+                    "inline-flex shrink-0 items-center justify-center rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    presetPrice === null && "cursor-not-allowed opacity-45",
+                  )}
+                >
+                  {offsetLabel}
+                </button>
+              );
+            })}
+          </div>
           {resolvedLimit.isCustomLimit && (
             <span
               data-testid="rebalance-limit-price-delta"
