@@ -22,10 +22,14 @@ import {
   X,
   ChevronUp,
   ChevronDown,
+  Copy,
+  Check,
 } from "lucide-react";
 import { fetchRuns } from "@/lib/api";
 import type { PipelineRun, RunStatus, RunSummary } from "@/types/api";
 import { cn } from "@/lib/utils";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   runProgressPct,
   estimateRemainingSeconds,
@@ -133,6 +137,136 @@ function summarizeRunError(errorText: string): string {
   return clean.length > 140 ? `${clean.slice(0, 137)}…` : clean;
 }
 
+function collapseInlineText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function escapeMarkdownCell(text: string): string {
+  return collapseInlineText(text).replaceAll("|", "\\|");
+}
+
+/**
+ * Pure Markdown exporter summarizing a RunProgressDock run batch:
+ * headline counts (completed / failed / active), estimated batch spend,
+ * per-ticker Markdown table, and an optional failure summary quote.
+ */
+export function buildRunDockSummaryMarkdown(runs: readonly RunSummary[]): string {
+  if (runs.length === 0) return "";
+
+  const completedCount = runs.filter((r) => r.status === "completed").length;
+  const failedCount = runs.filter((r) => r.status === "failed").length;
+  const activeCount = runs.filter(
+    (r) => r.status === "pending" || r.status === "running",
+  ).length;
+
+  const grouped = runs.reduce((map, run) => {
+    const key = run.ticker.trim() || "—";
+    const rows = map.get(key) ?? [];
+    rows.push(run);
+    map.set(key, rows);
+    return map;
+  }, new Map<string, RunSummary[]>());
+
+  const batchSpend = formatBatchSpend([...runs]);
+  const spendText = batchSpend.hasUsage
+    ? `${batchSpend.label} (${batchSpend.detail})`
+    : batchSpend.label;
+
+  const tickerCount = grouped.size;
+  const lines: string[] = [
+    "# MarketPulse Run Summary",
+    "",
+    `- **Status:** ${completedCount} completed · ${failedCount} failed · ${activeCount} active (${runs.length} run${runs.length === 1 ? "" : "s"} across ${tickerCount} ticker${tickerCount === 1 ? "" : "s"})`,
+    `- **Estimated Spend:** ${spendText}`,
+    "",
+    "| Ticker | Status | Runs | Detail |",
+    "| --- | --- | ---: | --- |",
+  ];
+
+  for (const [ticker, rows] of grouped.entries()) {
+    const activeRows = rows.filter(
+      (r) => r.status === "pending" || r.status === "running",
+    );
+    const completedRows = rows.filter((r) => r.status === "completed");
+    const failedRows = rows.filter((r) => r.status === "failed");
+
+    let statusLabel: string;
+    if (activeRows.length > 0) {
+      statusLabel = failedRows.length > 0 ? "Active / Failed" : "Active";
+    } else if (failedRows.length > 0 && completedRows.length > 0) {
+      statusLabel = "Partial";
+    } else if (failedRows.length > 0) {
+      statusLabel = "Failed";
+    } else {
+      statusLabel = "Completed";
+    }
+
+    const tickerErrorRaw =
+      failedRows.find((r) => r.error?.trim())?.error?.trim() ?? null;
+    const tickerError = tickerErrorRaw
+      ? collapseInlineText(summarizeRunError(tickerErrorRaw))
+      : null;
+
+    const tickerSpend = formatBatchSpend(rows);
+
+    let detail: string;
+    if (activeRows.length > 0) {
+      const current = activeRows[0];
+      const parts: string[] = [
+        `${activeRows.length} active${current?.current_node ? ` (${current.current_node})` : ""}`,
+      ];
+      if (completedRows.length > 0) {
+        parts.push(`${completedRows.length} completed`);
+      }
+      if (failedRows.length > 0) {
+        parts.push(`${failedRows.length} failed`);
+      }
+      if (tickerSpend.hasUsage) {
+        parts.push(tickerSpend.label);
+      }
+      detail = parts.join(" · ");
+    } else if (failedRows.length > 0 && completedRows.length > 0) {
+      const counts = `${completedRows.length} completed · ${failedRows.length} failed`;
+      detail = tickerError ? `${counts} — ${tickerError}` : counts;
+    } else if (failedRows.length > 0) {
+      detail = tickerError ?? `${failedRows.length} failed`;
+    } else {
+      const uniqueAgents = Array.from(
+        new Set(
+          rows
+            .map((r) => r.agent_name?.trim() ?? "")
+            .filter((name) => name.length > 0),
+        ),
+      );
+      const agentText =
+        uniqueAgents.length > 3
+          ? `${uniqueAgents.slice(0, 3).join(", ")} +${uniqueAgents.length - 3} more`
+          : uniqueAgents.length > 0
+            ? uniqueAgents.join(", ")
+            : "Ready";
+      detail = tickerSpend.hasUsage
+        ? `${agentText} · ${tickerSpend.label}`
+        : agentText;
+    }
+
+    lines.push(
+      `| ${escapeMarkdownCell(ticker)} | ${escapeMarkdownCell(statusLabel)} | ${rows.length} | ${escapeMarkdownCell(detail)} |`,
+    );
+  }
+
+  if (failedCount > 0) {
+    const firstErrorRaw =
+      runs.find((r) => r.status === "failed" && r.error?.trim())?.error?.trim() ??
+      null;
+    const failureQuote = firstErrorRaw
+      ? collapseInlineText(summarizeRunError(firstErrorRaw))
+      : `${failedCount} run${failedCount === 1 ? "" : "s"} failed.`;
+    lines.push("", `> **Failure Summary:** ${failureQuote}`);
+  }
+
+  return lines.join("\n");
+}
+
 export function RunProgressDock() {
   const [minimizedActiveScope, setMinimizedActiveScope] = useState<MinimizedActiveScope | null>(
     null,
@@ -147,7 +281,22 @@ export function RunProgressDock() {
   const [stageStartedAt, setStageStartedAt] = useState<Record<string, { node: string; at: number }>>(
     {},
   );
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
   const fastPollUntilRef = useRef<number>(0);
+  const wasActiveRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const runs = useQuery({
     queryKey: ["runs", "dock"],
@@ -177,6 +326,11 @@ export function RunProgressDock() {
       fastPollUntilRef.current = startedAt + OPTIMISTIC_TTL_MS;
       setMinimizedActiveScope(null);
       setFinishedViewOverride(null);
+      setCopiedSummary(false);
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
       setNow(Date.now());
       setOptimisticLaunches((prev) => [
         ...prev.filter((item) => startedAt - item.startedAt < OPTIMISTIC_TTL_MS),
@@ -353,13 +507,22 @@ export function RunProgressDock() {
     });
   }, [minimizedActiveScope, active]);
 
-  if (visible.length === 0) return null;
-
   const total = visible.length;
   const done = visible.filter((r) => r.status === "completed").length;
   const failed = visible.filter((r) => r.status === "failed").length;
   const running = active.length;
   const hasActiveRuns = running > 0;
+
+  // Opt-in desk audio cue when an active batch finishes with at least one completed run.
+  useEffect(() => {
+    if (wasActiveRef.current && !hasActiveRuns && done > 0) {
+      playDeskSound("complete");
+    }
+    wasActiveRef.current = hasActiveRuns;
+  }, [hasActiveRuns, done]);
+
+  if (visible.length === 0) return null;
+
   const nowDate = new Date(now);
   const overallPct = Math.max(
     hasActiveRuns ? 4 : 0,
@@ -415,11 +578,34 @@ export function RunProgressDock() {
     if (hasActiveRuns || undismissedDone.length === 0) return;
     const keysToDismiss = undismissedDone.map(finishedRunKey);
     setFinishedViewOverride(null);
+    setCopiedSummary(false);
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
     setDismissedKeys((prev) => {
       const merged = Array.from(new Set([...prev, ...keysToDismiss])).slice(-MAX_DISMISSED_KEYS);
       writeDismissedKeys(merged);
       return merged;
     });
+  }
+
+  async function handleCopySummary() {
+    const markdown = buildRunDockSummaryMarkdown(visible);
+    if (!markdown) return;
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedSummary(true);
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      copyResetTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedSummary(false);
+      }
+    }, 2000);
   }
 
   const stocksRunning = new Set(active.map((run) => run.ticker)).size;
@@ -639,7 +825,17 @@ export function RunProgressDock() {
                     style={{ background: statusTint[current?.status ?? "running"] }}
                     aria-hidden
                   />
-                  <span className="font-mono font-semibold">{ticker}</span>
+                  {ticker.trim().length > 0 && ticker.trim().toUpperCase() !== "BATCH" ? (
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+                      data-testid={`run-dock-ticker-link-${ticker}`}
+                      className="rounded-sm font-mono font-semibold transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    >
+                      {ticker}
+                    </Link>
+                  ) : (
+                    <span className="font-mono font-semibold">{ticker}</span>
+                  )}
                   <span className="truncate text-muted-foreground">
                     {activeRows.length
                       ? `${activeRows.length} analyst${activeRows.length === 1 ? "" : "s"}`
@@ -681,15 +877,48 @@ export function RunProgressDock() {
           </div>
         ) : null}
 
-        <Link
-          href="/tickers"
-          className={cn(
-            "mt-2 inline-flex items-center gap-1 text-[11px] font-semibold hover:underline",
-          )}
-          style={{ color: "var(--al-gold)" }}
-        >
-          Open analysis board <ArrowRight className="size-3" aria-hidden />
-        </Link>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <Link
+            href="/tickers"
+            className={cn(
+              "inline-flex items-center gap-1 text-[11px] font-semibold hover:underline",
+            )}
+            style={{ color: "var(--al-gold)" }}
+          >
+            Open analysis board <ArrowRight className="size-3" aria-hidden />
+          </Link>
+          {!hasActiveRuns ? (
+            <button
+              type="button"
+              data-testid="run-dock-copy-summary-btn"
+              onClick={() => void handleCopySummary()}
+              aria-label={
+                copiedSummary
+                  ? "Copied run summary"
+                  : "Copy run summary as Markdown"
+              }
+              title="Copy run summary (.md)"
+              className={cn(
+                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                copiedSummary
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-slate-100",
+              )}
+            >
+              {copiedSummary ? (
+                <>
+                  <Check className="size-3 shrink-0" aria-hidden />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3 shrink-0" aria-hidden />
+                  <span>Copy Summary</span>
+                </>
+              )}
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );
