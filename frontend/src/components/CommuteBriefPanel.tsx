@@ -31,9 +31,11 @@ import {
   Printer,
   RefreshCw,
   Scale,
+  Search,
   SlidersHorizontal,
   Star,
   StickyNote,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -725,6 +727,194 @@ export function buildCommuteBriefRows(
     }
     return { ...row, comparePeer };
   });
+}
+
+export type CommuteSortMode = "priority" | "move" | "conviction" | "alpha";
+
+export interface CommuteFilterSortableRow {
+  ticker: string;
+  displayName?: string | null;
+  name?: string | null;
+  sector?: string | null;
+  avgConviction?: number | null;
+  conviction?: number | null;
+  cards?: readonly { sector_context?: string | null }[];
+}
+
+export interface FilterAndSortCommuteRowsOptions {
+  query?: string;
+  sortBy?: CommuteSortMode;
+  change1dByTicker?: ReadonlyMap<string, number | null | undefined>;
+}
+
+const COMMUTE_SORT_OPTIONS: readonly {
+  id: CommuteSortMode;
+  label: string;
+  title: string;
+}[] = [
+  {
+    id: "priority",
+    label: "Priority",
+    title: "Sort by action triage priority and watchlist order",
+  },
+  {
+    id: "move",
+    label: "1D Move",
+    title: "Sort by largest absolute 1-day price move",
+  },
+  {
+    id: "conviction",
+    label: "Conviction",
+    title: "Sort by highest average desk conviction",
+  },
+  {
+    id: "alpha",
+    label: "A–Z",
+    title: "Sort alphabetically by ticker symbol",
+  },
+] as const;
+
+function normalizeHkNumericCode(raw: string): string | null {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return null;
+  const match = cleaned.match(/^0*([1-9]\d{0,4})(?:\.HK)?$/);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(num) || num <= 0 || num > 99999) return null;
+  const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+  return `${padded}.HK`;
+}
+
+function rowMatchesCommuteQuery(
+  row: CommuteFilterSortableRow,
+  normalizedQuery: string,
+  hkQueryCode: string | null,
+): boolean {
+  const ticker = row.ticker.trim();
+  const tickerLower = ticker.toLowerCase();
+  if (tickerLower.includes(normalizedQuery)) return true;
+
+  if (hkQueryCode) {
+    const rowHkCode = tickerLower.endsWith(".hk")
+      ? normalizeHkNumericCode(ticker)
+      : null;
+    if (rowHkCode && rowHkCode === hkQueryCode) return true;
+  }
+
+  const displayName = (row.displayName ?? row.name ?? "").trim().toLowerCase();
+  if (displayName && displayName.includes(normalizedQuery)) return true;
+
+  const sector = (row.sector ?? "").trim().toLowerCase();
+  if (sector && sector.includes(normalizedQuery)) return true;
+
+  if (Array.isArray(row.cards)) {
+    for (const card of row.cards) {
+      const ctx = card?.sector_context?.trim().toLowerCase();
+      if (ctx && ctx.includes(normalizedQuery)) return true;
+    }
+  }
+
+  return false;
+}
+
+function lookupRowChange1dAbs(
+  ticker: string,
+  change1dByTicker?: ReadonlyMap<string, number | null | undefined>,
+): number | null {
+  if (!change1dByTicker || change1dByTicker.size === 0) return null;
+  const direct = change1dByTicker.get(ticker);
+  const value =
+    direct !== undefined
+      ? direct
+      : change1dByTicker.get(ticker.trim().toUpperCase());
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.abs(value)
+    : null;
+}
+
+function resolveRowConviction(row: CommuteFilterSortableRow): number | null {
+  if (
+    typeof row.avgConviction === "number" &&
+    Number.isFinite(row.avgConviction)
+  ) {
+    return row.avgConviction;
+  }
+  if (typeof row.conviction === "number" && Number.isFinite(row.conviction)) {
+    return row.conviction;
+  }
+  return null;
+}
+
+/**
+ * Pure, non-mutating live ticker filter + 4-lens sort helper for CommuteBriefPanel.
+ * Matches trimmed case-insensitive queries across ticker, displayName/name,
+ * sector/sector_context, plus HKEX numeric shorthand (e.g. "700" or "00700" -> "0700.HK").
+ */
+export function filterAndSortCommuteRows<T extends CommuteFilterSortableRow>(
+  rows: readonly T[],
+  options?: FilterAndSortCommuteRowsOptions,
+): T[] {
+  if (!rows || rows.length === 0) return [];
+
+  const trimmedQuery = (options?.query ?? "").trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
+  const hkQueryCode = normalizedQuery
+    ? normalizeHkNumericCode(normalizedQuery)
+    : null;
+
+  const indexed: Array<{ row: T; originalIndex: number }> = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (
+      !normalizedQuery ||
+      rowMatchesCommuteQuery(row, normalizedQuery, hkQueryCode)
+    ) {
+      indexed.push({ row, originalIndex: i });
+    }
+  }
+
+  const sortBy: CommuteSortMode = options?.sortBy ?? "priority";
+
+  if (sortBy === "priority") {
+    return indexed.map((entry) => entry.row);
+  }
+
+  if (sortBy === "move") {
+    const changeMap = options?.change1dByTicker;
+    indexed.sort((a, b) => {
+      const moveA = lookupRowChange1dAbs(a.row.ticker, changeMap);
+      const moveB = lookupRowChange1dAbs(b.row.ticker, changeMap);
+      if (moveA !== null && moveB !== null) {
+        if (moveB !== moveA) return moveB - moveA;
+        return a.originalIndex - b.originalIndex;
+      }
+      if (moveA !== null) return -1;
+      if (moveB !== null) return 1;
+      return a.originalIndex - b.originalIndex;
+    });
+    return indexed.map((entry) => entry.row);
+  }
+
+  if (sortBy === "conviction") {
+    indexed.sort((a, b) => {
+      const convA = resolveRowConviction(a.row);
+      const convB = resolveRowConviction(b.row);
+      if (convA !== null && convB !== null) {
+        if (convB !== convA) return convB - convA;
+        return a.originalIndex - b.originalIndex;
+      }
+      if (convA !== null) return -1;
+      if (convB !== null) return 1;
+      return a.originalIndex - b.originalIndex;
+    });
+    return indexed.map((entry) => entry.row);
+  }
+
+  indexed.sort((a, b) => {
+    const cmp = a.row.ticker.localeCompare(b.row.ticker);
+    return cmp !== 0 ? cmp : a.originalIndex - b.originalIndex;
+  });
+  return indexed.map((entry) => entry.row);
 }
 
 export function formatCommuteDigestText(
@@ -2739,6 +2929,8 @@ export function CommuteBriefPanel({
 }: CommuteBriefPanelProps) {
   const [activeFilter, setActiveFilter] = useState<TriageFilter>("all");
   const [unreviewedOnly, setUnreviewedOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortMode, setSortMode] = useState<CommuteSortMode>("priority");
   const [marketScope, setMarketScope] =
     useState<CommuteMarketScope>("combined");
   const [copied, setCopied] = useState(false);
@@ -3475,12 +3667,40 @@ export function CommuteBriefPanel({
     notesByTicker,
   ]);
 
-  const visibleRows = useMemo(() => {
+  const effectiveSearchQuery = rows.length > 1 ? searchQuery : "";
+  const trimmedSearchQuery = effectiveSearchQuery.trim();
+  const effectiveSortMode: CommuteSortMode =
+    rows.length > 1 ? sortMode : "priority";
+
+  const change1dByTicker = useMemo(() => {
+    const map = new Map<string, number | null>();
+    for (const [ticker, quote] of scopedQuotesMap.entries()) {
+      map.set(ticker, quote.change1dPct);
+    }
+    return map;
+  }, [scopedQuotesMap]);
+
+  const unreviewedFilteredRows = useMemo(() => {
     if (!effectiveUnreviewedOnly) return bucketFilteredRows;
     return bucketFilteredRows.filter(
       (row) => !normalizedReviewed.has(row.ticker),
     );
   }, [bucketFilteredRows, effectiveUnreviewedOnly, normalizedReviewed]);
+
+  const visibleRows = useMemo(
+    () =>
+      filterAndSortCommuteRows(unreviewedFilteredRows, {
+        query: effectiveSearchQuery,
+        sortBy: effectiveSortMode,
+        change1dByTicker,
+      }),
+    [
+      unreviewedFilteredRows,
+      effectiveSearchQuery,
+      effectiveSortMode,
+      change1dByTicker,
+    ],
+  );
 
   const visibleTickerQueue = useMemo(
     () => visibleRows.map((row) => row.ticker),
@@ -3636,11 +3856,17 @@ export function CommuteBriefPanel({
   const blitzPlan = useMemo(() => {
     if (rows.length === 0) return null;
     let pool: CommuteBriefRow[];
-    let bucket: TriageBucket | "gaps" | "personal";
+    let bucket: TriageBucket | "gaps" | "personal" | "all";
+
+    const hasSearchOrSort =
+      trimmedSearchQuery.length > 0 || effectiveSortMode !== "priority";
 
     if (effectiveFilter !== "all") {
       pool = visibleRows;
       bucket = effectiveFilter;
+    } else if (hasSearchOrSort) {
+      pool = visibleRows;
+      bucket = "all";
     } else {
       const actionRows = rows.filter((row) => row.bucket === "action");
       const watchRows = rows.filter((row) => row.bucket === "watch");
@@ -3666,15 +3892,26 @@ export function CommuteBriefPanel({
       queue,
       bucket,
       bucketLabel:
-        bucket === "gaps"
-          ? GAPS_FILTER_META.label
-          : bucket === "personal"
-            ? PERSONAL_FILTER_META.label
-            : TRIAGE_META[bucket].label,
+        bucket === "all"
+          ? trimmedSearchQuery.length > 0
+            ? "Filtered"
+            : "All"
+          : bucket === "gaps"
+            ? GAPS_FILTER_META.label
+            : bucket === "personal"
+              ? PERSONAL_FILTER_META.label
+              : TRIAGE_META[bucket].label,
       unreviewedCount: unreviewed.length,
       totalCount: pool.length,
     };
-  }, [rows, visibleRows, effectiveFilter, normalizedReviewed]);
+  }, [
+    rows,
+    visibleRows,
+    effectiveFilter,
+    trimmedSearchQuery,
+    effectiveSortMode,
+    normalizedReviewed,
+  ]);
 
   const refreshTargets = useMemo(() => {
     const out: string[] = [];
@@ -4894,6 +5131,79 @@ export function CommuteBriefPanel({
         </div>
       ) : null}
 
+      {/* Live Ticker Search & 4-Lens Setup Sort Strip (omitted while loading or <=1 row) */}
+      {!isLoading && rows.length > 1 ? (
+        <div
+          data-testid="commute-search-and-sort"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/60 bg-[var(--al-surface-card)] px-4 py-2 sm:px-5"
+        >
+          <div className="relative flex min-w-0 max-w-full flex-1 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 sm:max-w-[260px]">
+            <Search
+              className="pointer-events-none size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              data-testid="commute-search-input"
+              aria-label="Filter commute setups"
+              placeholder="Filter ticker or name…"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="min-w-0 w-full flex-1 bg-transparent text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+            />
+            {searchQuery.length > 0 ? (
+              <button
+                type="button"
+                data-testid="commute-search-clear"
+                aria-label="Clear commute search"
+                title="Clear search"
+                onClick={() => {
+                  playDeskSound("tick");
+                  setSearchQuery("");
+                }}
+                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-gray-bg)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <X className="size-3 shrink-0" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div
+            data-testid="commute-sort-bar"
+            role="group"
+            aria-label="Sort commute setups"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
+          >
+            {COMMUTE_SORT_OPTIONS.map((option) => {
+              const active = effectiveSortMode === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-testid={`commute-sort-${option.id}`}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  title={option.title}
+                  onClick={() => {
+                    if (effectiveSortMode === option.id) return;
+                    playDeskSound("tick");
+                    setSortMode(option.id);
+                  }}
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {/* Scannable Commute Table (Single-DOM Responsive Tear-Sheet) */}
       <div className="min-w-0 px-4 py-3 sm:px-5">
         {isLoading ? (
@@ -5310,6 +5620,26 @@ export function CommuteBriefPanel({
                 );
               })}
             </ul>
+          </div>
+        ) : trimmedSearchQuery.length > 0 ? (
+          <div
+            data-testid="commute-empty-search"
+            className="flex min-w-0 max-w-full flex-col items-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]"
+          >
+            <p className="max-w-full break-words">
+              {`No commute setups match "${trimmedSearchQuery}".`}
+            </p>
+            <button
+              type="button"
+              data-testid="commute-search-reset-btn"
+              onClick={() => {
+                playDeskSound("tick");
+                setSearchQuery("");
+              }}
+              className="inline-flex max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+            >
+              Reset search
+            </button>
           </div>
         ) : (
           <div

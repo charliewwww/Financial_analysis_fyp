@@ -67,6 +67,21 @@ export type WeeklyReviewPillarKey =
   | "journal"
   | "portfolio";
 
+export type WeeklyPillarSortMode = "default" | "weakest" | "strongest";
+
+export interface WeeklyPillarInspectorDetail {
+  key: WeeklyReviewPillarKey;
+  label: string;
+  score: number;
+  max: number;
+  pct: number;
+  pointsAvailable: number;
+  statusLabel: string;
+  detail: string;
+  ctaLabel: string;
+  ctaHref: string;
+}
+
 export interface LowestProcessPillarTip {
   pillar: WeeklyReviewPillarKey | null;
   title: string;
@@ -1202,6 +1217,220 @@ export function getWeakestPillarAction(
   }
 }
 
+const PILLAR_SORT_OPTIONS: ReadonlyArray<{
+  mode: WeeklyPillarSortMode;
+  label: string;
+}> = [
+  { mode: "default", label: "Default" },
+  { mode: "weakest", label: "Weakest First" },
+  { mode: "strongest", label: "Strongest First" },
+];
+
+const PILLAR_ICON_MAP = {
+  discipline: Flame,
+  riskRules: ShieldCheck,
+  journal: NotebookText,
+  portfolio: Briefcase,
+} as const;
+
+/**
+ * Pure non-mutating sorter for the 4 Weekly Process Score pillars.
+ * - `"default"`: preserves original order (`discipline`, `riskRules`, `journal`, `portfolio`).
+ * - `"weakest"`: sorts by lowest `pct` -> largest point gap (`max - score`) -> original order.
+ * - `"strongest"`: sorts by highest `pct` -> highest `score` -> original order.
+ */
+export function sortWeeklyReviewPillars<
+  T extends {
+    key: WeeklyReviewPillarKey;
+    pct: number;
+    score: number;
+    max: number;
+  },
+>(rows: readonly T[], sortBy: WeeklyPillarSortMode = "default"): T[] {
+  if (sortBy === "default") {
+    return [...rows];
+  }
+
+  const indexed = rows.map((row, index) => ({ row, index }));
+
+  indexed.sort((a, b) => {
+    const pctA = Number.isFinite(a.row.pct) ? a.row.pct : 0;
+    const pctB = Number.isFinite(b.row.pct) ? b.row.pct : 0;
+
+    if (sortBy === "weakest") {
+      const pctDiff = pctA - pctB;
+      if (pctDiff !== 0) return pctDiff;
+      const maxA = Number.isFinite(a.row.max) ? a.row.max : 0;
+      const maxB = Number.isFinite(b.row.max) ? b.row.max : 0;
+      const scoreA = Number.isFinite(a.row.score) ? a.row.score : 0;
+      const scoreB = Number.isFinite(b.row.score) ? b.row.score : 0;
+      const gapA = Math.max(0, maxA - scoreA);
+      const gapB = Math.max(0, maxB - scoreB);
+      const gapDiff = gapB - gapA;
+      if (gapDiff !== 0) return gapDiff;
+      return a.index - b.index;
+    }
+
+    const pctDiff = pctB - pctA;
+    if (pctDiff !== 0) return pctDiff;
+    const scoreA = Number.isFinite(a.row.score) ? a.row.score : 0;
+    const scoreB = Number.isFinite(b.row.score) ? b.row.score : 0;
+    const scoreDiff = scoreB - scoreA;
+    if (scoreDiff !== 0) return scoreDiff;
+    return a.index - b.index;
+  });
+
+  return indexed.map((entry) => entry.row);
+}
+
+/**
+ * Pure inspector-drawer builder returning privacy-safe coaching detail, point
+ * upside, and direct navigation CTA for any of the 4 Weekly Process pillars.
+ * Never embeds raw account dollar balances or idle cash dollar amounts.
+ */
+export function buildWeeklyPillarInspectorDetail(
+  key: WeeklyReviewPillarKey,
+  summary: WeeklyReviewSummary,
+): WeeklyPillarInspectorDetail {
+  const max = WEEKLY_REVIEW_PILLAR_MAX[key];
+  const rawScore = summary.breakdown[key];
+  const score = Number.isFinite(rawScore)
+    ? Math.max(0, Math.min(max, Math.round(rawScore)))
+    : 0;
+  const pct = Math.round((score / max) * 100);
+  const pointsAvailable = Math.max(0, max - score);
+  const statusLabel =
+    pointsAvailable === 0
+      ? "Maxed"
+      : pct >= 80
+        ? "Strong"
+        : pct >= 50
+          ? "Building"
+          : "Focus Area";
+
+  const action = getWeakestPillarAction(key)!;
+  const { discipline, riskRules, journal, portfolio } = summary;
+
+  if (key === "discipline") {
+    const detail =
+      pointsAvailable === 0
+        ? `${discipline.currentStreakDays}d streak (${discipline.completedLast7Days}/7 last 7d · ${discipline.consistency30dPct}% 30d consistency) — full ${max}/${max} discipline credit locked in.`
+        : `${discipline.currentStreakDays}d streak · ${discipline.completedLast7Days}/7 last 7d · ${discipline.consistency30dPct}% 30d rate. ${
+            discipline.todayCompleted
+              ? "Extend your streak toward 7/7 nights and ≥70% 30d consistency"
+              : "Complete tonight's 3-step Sleep-Well check-in and build toward 7/7 nights"
+          } to unlock up to +${pointsAvailable} pts.`;
+
+    return {
+      key,
+      label: "Sleep-Well Discipline",
+      score,
+      max,
+      pct,
+      pointsAvailable,
+      statusLabel,
+      detail,
+      ctaLabel: action.label,
+      ctaHref: action.href,
+    };
+  }
+
+  if (key === "riskRules") {
+    const riskCapLabel = `${fmtRiskPct(riskRules.defaultRiskPct)}%`;
+    const detail =
+      pointsAvailable === 0
+        ? `Customized ${riskCapLabel} risk cap & ${riskRules.maxSingleNameCapPct}% single-name limit on ${riskRules.preferredBroker} — full ${max}/${max} risk-rule credit locked in.`
+        : `Risk cap ${riskCapLabel} · single-name cap ${riskRules.maxSingleNameCapPct}% · ${riskRules.preferredBroker}. ${
+            !riskRules.customized
+              ? `Customize your US/HKEX risk rules above (≤1.5% risk cap & ≤35% single-name cap) to unlock +${pointsAvailable} pts immediately.`
+              : `Tighten risk per trade to ≤1.5% and single-name cap to ≤35% to unlock the remaining +${pointsAvailable} pts.`
+          }`;
+
+    return {
+      key,
+      label: "Personal Risk Rules",
+      score,
+      max,
+      pct,
+      pointsAvailable,
+      statusLabel,
+      detail,
+      ctaLabel: action.label,
+      ctaHref: action.href,
+    };
+  }
+
+  if (key === "journal") {
+    const riskCapLabel = `${fmtRiskPct(riskRules.defaultRiskPct)}%`;
+    let detail: string;
+    if (pointsAvailable === 0) {
+      const expSuffix =
+        journal.expectancyR != null
+          ? ` · ${fmtSignedR2(journal.expectancyR)} exp`
+          : "";
+      detail = `${journal.total} logged plans (${journal.closedCount} closed · 100% hard stops within ${riskCapLabel} cap${expSuffix}) — full ${max}/${max} journal credit locked in.`;
+    } else if (journal.total === 0) {
+      detail = `0 plans logged so far. Log at least 3 trade plans (2+ closed) with defined hard stops inside your ${riskCapLabel} risk cap to unlock up to +${pointsAvailable} pts.`;
+    } else {
+      const stopsText =
+        journal.withDefinedStopPct != null
+          ? `${fmtPct(journal.withDefinedStopPct)}%`
+          : "0%";
+      const capText =
+        journal.withinRiskCapPct != null
+          ? `${fmtPct(journal.withinRiskCapPct)}%`
+          : "0%";
+      const nextStep =
+        journal.closedCount < 2
+          ? "Close 2+ setups with hard stops inside your risk cap"
+          : journal.total < 3
+            ? "Log at least 3 setups with hard stops inside your risk cap"
+            : "Keep 100% of logged trades with hard stops inside your risk cap";
+      detail = `${journal.total} logged (${journal.closedCount} closed · ${stopsText} hard stops · ${capText} within ${riskCapLabel} cap). ${nextStep} to unlock +${pointsAvailable} pts.`;
+    }
+
+    return {
+      key,
+      label: "Trade Journal Execution",
+      score,
+      max,
+      pct,
+      pointsAvailable,
+      statusLabel,
+      detail,
+      ctaLabel: action.label,
+      ctaHref: action.href,
+    };
+  }
+
+  const holdingsNoun = portfolio.holdingsCount === 1 ? "holding" : "holdings";
+  let detail: string;
+  if (pointsAvailable === 0) {
+    detail = `${portfolio.holdingsCount} tracked ${holdingsNoun} (HKEX ${portfolio.hkexHoldingsCount} · US ${portfolio.usHoldingsCount}) with ${portfolio.stopProtectedHoldingsCount}/${portfolio.holdingsCount} stop-linked — full ${max}/${max} portfolio credit locked in.`;
+  } else if (portfolio.holdingsCount === 0) {
+    detail = `0 holdings tracked across HKEX & US. Track 2+ core holdings across both markets and link hard stop-loss plans to unlock up to +${pointsAvailable} pts.`;
+  } else {
+    const nextStep =
+      portfolio.stopProtectedHoldingsCount < portfolio.holdingsCount
+        ? "Link hard stop-loss plans to every tracked holding"
+        : "Diversify across HKEX & US (or 3+ positions)";
+    detail = `${portfolio.holdingsCount} ${holdingsNoun} tracked (HKEX ${portfolio.hkexHoldingsCount} · US ${portfolio.usHoldingsCount} · ${portfolio.stopProtectedHoldingsCount}/${portfolio.holdingsCount} stop-linked). ${nextStep} to unlock +${pointsAvailable} pts.`;
+  }
+
+  return {
+    key,
+    label: "Portfolio Stop Protection",
+    score,
+    max,
+    pct,
+    pointsAvailable,
+    statusLabel,
+    detail,
+    ctaLabel: action.label,
+    ctaHref: action.href,
+  };
+}
+
 export function WeeklyReviewPacketCard({
   todayHktKey,
   now,
@@ -1225,6 +1454,10 @@ export function WeeklyReviewPacketCard({
   const [selectedHistoryWeekKey, setSelectedHistoryWeekKey] = useState<
     string | null
   >(null);
+  const [pillarSort, setPillarSort] =
+    useState<WeeklyPillarSortMode>("default");
+  const [inspectedPillarKey, setInspectedPillarKey] =
+    useState<WeeklyReviewPillarKey | null>(null);
 
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
@@ -1364,6 +1597,28 @@ export function WeeklyReviewPacketCard({
     setSelectedHistoryWeekKey(null);
   }, []);
 
+  const handleSelectPillarSort = useCallback(
+    (nextSort: WeeklyPillarSortMode) => {
+      if (nextSort === pillarSort) return;
+      playDeskSound("tick");
+      setPillarSort(nextSort);
+    },
+    [pillarSort],
+  );
+
+  const handleTogglePillarInspector = useCallback(
+    (key: WeeklyReviewPillarKey) => {
+      playDeskSound("tick");
+      setInspectedPillarKey((prev) => (prev === key ? null : key));
+    },
+    [],
+  );
+
+  const handleClosePillarInspector = useCallback(() => {
+    playDeskSound("tick");
+    setInspectedPillarKey(null);
+  }, []);
+
   const pillarBreakdownRows = useMemo(
     () => [
       {
@@ -1415,6 +1670,19 @@ export function WeeklyReviewPacketCard({
       },
     ],
     [summary.breakdown, formatOutOf30, formatOutOf20],
+  );
+
+  const sortedPillarRows = useMemo(
+    () => sortWeeklyReviewPillars(pillarBreakdownRows, pillarSort),
+    [pillarBreakdownRows, pillarSort],
+  );
+
+  const inspectedPillarDetail = useMemo(
+    () =>
+      inspectedPillarKey
+        ? buildWeeklyPillarInspectorDetail(inspectedPillarKey, summary)
+        : null,
+    [inspectedPillarKey, summary],
   );
 
   const handleCopyWeeklyReview = useCallback(async () => {
@@ -1841,28 +2109,71 @@ export function WeeklyReviewPacketCard({
           data-testid="weekly-review-pillar-bars"
           className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 sm:p-4 dark:bg-[#0f172a]"
         >
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
             <span className="al-eyebrow">4-Pillar Process Score Breakdown</span>
-            <span
-              className="font-mono text-[11px] font-semibold tabular-nums"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              Weighted total · {summary.processScore}/100
-            </span>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <div
+                data-testid="weekly-review-pillar-sort"
+                role="group"
+                aria-label="Sort process pillars"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                {PILLAR_SORT_OPTIONS.map((opt) => {
+                  const active = pillarSort === opt.mode;
+                  return (
+                    <button
+                      key={opt.mode}
+                      type="button"
+                      data-testid={`weekly-pillar-sort-${opt.mode}`}
+                      aria-pressed={active}
+                      data-active={active ? "true" : "false"}
+                      onClick={() => handleSelectPillarSort(opt.mode)}
+                      className={cn(
+                        "inline-flex cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        active
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span
+                className="font-mono text-[11px] font-semibold tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Weighted total · {summary.processScore}/100
+              </span>
+            </div>
           </div>
 
           <div className="grid min-w-0 max-w-full grid-cols-1 gap-3 sm:grid-cols-2">
-            {pillarBreakdownRows.map((row) => {
+            {sortedPillarRows.map((row) => {
               const Icon = row.Icon;
               const isLowest = lowestPillarTip.pillar === row.key;
+              const isInspected = inspectedPillarKey === row.key;
               return (
-                <div
+                <button
                   key={row.key}
+                  type="button"
                   data-testid={`weekly-review-pillar-bar-${row.key}`}
-                  className="min-w-0 max-w-full space-y-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2.5 dark:bg-[#161e2e]"
+                  aria-pressed={isInspected}
+                  aria-expanded={isInspected}
+                  data-inspected={isInspected ? "true" : "false"}
+                  onClick={() => handleTogglePillarInspector(row.key)}
+                  className={cn(
+                    "block w-full min-w-0 max-w-full cursor-pointer space-y-1.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    isInspected
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c]"
+                      : "border-[var(--al-outline)] bg-white hover:border-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+                  )}
                 >
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="flex min-w-0 items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5">
                       <Icon
                         className="size-3.5 shrink-0"
                         style={{ color: "var(--al-gold)" }}
@@ -1884,8 +2195,8 @@ export function WeeklyReviewPacketCard({
                           Focus
                         </span>
                       ) : null}
-                    </div>
-                    <div className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs tabular-nums">
+                    </span>
+                    <span className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs tabular-nums">
                       <AnimatedNumber
                         value={row.score}
                         format={row.format}
@@ -1899,29 +2210,120 @@ export function WeeklyReviewPacketCard({
                       >
                         ({row.pct}%)
                       </span>
-                    </div>
-                  </div>
-                  <div
+                    </span>
+                  </span>
+                  <span
                     role="progressbar"
                     aria-label={`${row.label} process score`}
                     aria-valuenow={row.score}
                     aria-valuemin={0}
                     aria-valuemax={row.max}
-                    className="h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                    className="block h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
                   >
-                    <div
+                    <span
                       data-testid={`weekly-review-pillar-fill-${row.key}`}
-                      className="al-bar-fill-smooth h-full rounded-full"
+                      className="al-bar-fill-smooth block h-full rounded-full"
                       style={{
                         width: `${row.pct}%`,
                         backgroundColor: pillarBarFillColor(row.pct),
                       }}
                     />
-                  </div>
-                </div>
+                  </span>
+                </button>
               );
             })}
           </div>
+
+          {inspectedPillarDetail ? (
+            (() => {
+              const InspectedIcon = PILLAR_ICON_MAP[inspectedPillarDetail.key];
+              const isMaxed = inspectedPillarDetail.pointsAvailable === 0;
+              return (
+                <div
+                  data-testid="weekly-review-pillar-inspector"
+                  data-inspected-pillar={inspectedPillarDetail.key}
+                  aria-live="polite"
+                  className="al-print-hide print:hidden min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-gold)]/55 bg-white px-3.5 py-3 text-xs dark:bg-[#161e2e]"
+                >
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[var(--al-on-surface)]">
+                        <InspectedIcon
+                          className="size-3.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 break-words">
+                          {inspectedPillarDetail.label}
+                        </span>
+                      </span>
+                      <span
+                        data-testid="weekly-review-pillar-inspector-score"
+                        className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] dark:bg-[#0f172a]"
+                      >
+                        {inspectedPillarDetail.score}/
+                        {inspectedPillarDetail.max} ·{" "}
+                        {inspectedPillarDetail.pct}%
+                      </span>
+                      <span
+                        data-testid="weekly-review-pillar-inspector-upside"
+                        data-maxed={isMaxed ? "true" : "false"}
+                        className={cn(
+                          "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
+                          isMaxed
+                            ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                            : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                        )}
+                      >
+                        {isMaxed
+                          ? "Maxed"
+                          : `+${inspectedPillarDetail.pointsAvailable} pts available`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="weekly-review-pillar-inspector-close"
+                      aria-label="Close pillar inspector"
+                      onClick={handleClosePillarInspector}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+                    >
+                      <X className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Close</span>
+                    </button>
+                  </div>
+
+                  <div className="flex min-w-0 max-w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <p
+                      data-testid="weekly-review-pillar-inspector-detail"
+                      className="min-w-0 flex-1 break-words text-xs leading-5"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {inspectedPillarDetail.detail}
+                    </p>
+                    {inspectedPillarDetail.ctaHref.startsWith("/") ? (
+                      <Link
+                        href={inspectedPillarDetail.ctaHref}
+                        data-testid="weekly-review-pillar-inspector-cta"
+                        onClick={() => playDeskSound("tick")}
+                        className="inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                      >
+                        {inspectedPillarDetail.ctaLabel}
+                      </Link>
+                    ) : (
+                      <a
+                        href={inspectedPillarDetail.ctaHref}
+                        data-testid="weekly-review-pillar-inspector-cta"
+                        onClick={() => playDeskSound("tick")}
+                        className="inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                      >
+                        {inspectedPillarDetail.ctaLabel}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })()
+          ) : null}
 
           {/* 1-Line Fastest Upgrade to Next Grade Coaching Callout */}
           <div

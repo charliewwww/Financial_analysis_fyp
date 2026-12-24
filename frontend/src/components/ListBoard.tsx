@@ -30,6 +30,7 @@ import {
   NotebookPen,
   Printer,
   RefreshCw,
+  RotateCcw,
   Scale,
   ScanSearch,
   Search,
@@ -1572,6 +1573,101 @@ function buildWatchlistPacketMarkdown(params: {
   return lines.join("\n");
 }
 
+export interface ActiveListFilterState {
+  query?: string;
+  sector?: string;
+  quickFilter?: string;
+  signalFilter?: string;
+  investorLens?: string;
+  inBookOnly?: boolean;
+  pinnedOnly?: boolean;
+  notedOnly?: boolean;
+  unreviewedOnly?: boolean;
+  gapsOnly?: boolean;
+}
+
+/**
+ * Pure helper returning deduplicated uppercase tickers from the visible covered
+ * shortlist that have not yet been marked reviewed today.
+ */
+export function computeUnreviewedFilteredTickers(
+  visibleCoveredTickers: readonly string[],
+  reviewedSet: ReadonlySet<string>,
+): string[] {
+  const normalizedReviewed = new Set<string>();
+  for (const raw of reviewedSet) {
+    const sym = raw.trim().toUpperCase();
+    if (sym) normalizedReviewed.add(sym);
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of visibleCoveredTickers) {
+    const sym = raw.trim().toUpperCase();
+    if (!sym || seen.has(sym) || normalizedReviewed.has(sym)) continue;
+    seen.add(sym);
+    out.push(sym);
+  }
+  return out;
+}
+
+/**
+ * Pure helper counting the exact number of currently active non-default filters
+ * across search, sector, signal/quick stance, investor lens, and triage pills.
+ */
+export function countActiveListFilters(state: ActiveListFilterState): number {
+  let count = 0;
+
+  if (typeof state.query === "string" && state.query.trim().length > 0) {
+    count += 1;
+  }
+
+  if (typeof state.sector === "string") {
+    const normalizedSector = state.sector.trim().toLowerCase();
+    if (normalizedSector && normalizedSector !== "all") {
+      count += 1;
+    }
+  }
+
+  const normalizedSignal =
+    typeof state.signalFilter === "string"
+      ? state.signalFilter.trim().toLowerCase()
+      : "";
+  const normalizedQuick =
+    typeof state.quickFilter === "string"
+      ? state.quickFilter.trim().toLowerCase()
+      : "";
+  const activeSignalOrQuick =
+    normalizedSignal && normalizedSignal !== "all"
+      ? normalizedSignal
+      : normalizedQuick;
+
+  if (activeSignalOrQuick && activeSignalOrQuick !== "all") {
+    const overlapsPinned =
+      activeSignalOrQuick === "pinned" && Boolean(state.pinnedOnly);
+    const overlapsGaps =
+      activeSignalOrQuick === "gaps" && Boolean(state.gapsOnly);
+    if (!overlapsPinned && !overlapsGaps) {
+      count += 1;
+    }
+  }
+
+  if (typeof state.investorLens === "string") {
+    const normalizedLens = state.investorLens.trim().toLowerCase();
+    if (normalizedLens && normalizedLens !== "all") {
+      count += 1;
+    }
+  }
+
+  if (state.inBookOnly) count += 1;
+  if (state.pinnedOnly) count += 1;
+  if (state.notedOnly) count += 1;
+  if (state.unreviewedOnly) count += 1;
+  if (state.gapsOnly) count += 1;
+
+  return count;
+}
+
 export function ListBoard() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
@@ -1618,6 +1714,10 @@ export function ListBoard() {
   const [exportedPacket, setExportedPacket] = useState(false);
   const [copiedShortlist, setCopiedShortlist] = useState(false);
   const [copiedTvCount, setCopiedTvCount] = useState<number | null>(null);
+  const [markedFilteredDone, setMarkedFilteredDone] = useState<{
+    market: string;
+    count: number;
+  } | null>(null);
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, MarketCatalystItem>
   >(() => readFreshListCatalystsSnapshot());
@@ -1626,6 +1726,7 @@ export function ListBoard() {
   const exportTimerRef = useRef<number | null>(null);
   const copyShortlistTimerRef = useRef<number | null>(null);
   const copyTvTimerRef = useRef<number | null>(null);
+  const markFilteredTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
@@ -1668,6 +1769,10 @@ export function ListBoard() {
       if (copyTvTimerRef.current != null) {
         window.clearTimeout(copyTvTimerRef.current);
         copyTvTimerRef.current = null;
+      }
+      if (markFilteredTimerRef.current != null) {
+        window.clearTimeout(markFilteredTimerRef.current);
+        markFilteredTimerRef.current = null;
       }
     };
   }, []);
@@ -1920,6 +2025,11 @@ export function ListBoard() {
     writeInvestorLens("all");
   }, [market]);
 
+  const handleResetAllFilters = useCallback(() => {
+    playDeskSound("tick");
+    resetAllFilters();
+  }, [resetAllFilters]);
+
   const pinnedCountInMarket = useMemo(() => {
     let count = 0;
     for (const row of rows) {
@@ -2094,6 +2204,73 @@ export function ListBoard() {
     setQuickBriefQueueOverride(visibleCoveredTickers);
     setQuickBriefTicker(visibleCoveredTickers[0]);
   }, [visibleCoveredTickers]);
+
+  const unreviewedFilteredTickers = useMemo(
+    () =>
+      computeUnreviewedFilteredTickers(visibleCoveredTickers, reviewedTickers),
+    [visibleCoveredTickers, reviewedTickers],
+  );
+
+  const effectiveMarkedFilteredCount =
+    markedFilteredDone?.market === market ? markedFilteredDone.count : null;
+
+  const handleMarkFilteredReviewed = useCallback(() => {
+    const targets = computeUnreviewedFilteredTickers(
+      visibleCoveredTickers,
+      reviewedTickers,
+    );
+    if (targets.length === 0) return;
+
+    for (const ticker of targets) {
+      if (!reviewedTickers.has(ticker)) {
+        toggleReviewed(ticker);
+      }
+    }
+
+    setUnreviewedOnlyState((prev) =>
+      prev.market === market && prev.active
+        ? { market, active: false }
+        : prev,
+    );
+    playDeskSound("complete");
+    setMarkedFilteredDone({ market, count: targets.length });
+    if (markFilteredTimerRef.current != null) {
+      window.clearTimeout(markFilteredTimerRef.current);
+    }
+    markFilteredTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setMarkedFilteredDone(null);
+      }
+      markFilteredTimerRef.current = null;
+    }, 2000);
+  }, [visibleCoveredTickers, reviewedTickers, toggleReviewed, market]);
+
+  const activeFilterCount = useMemo(
+    () =>
+      countActiveListFilters({
+        query,
+        sector: effectiveSector,
+        signalFilter:
+          effectiveQuickFilter !== "pinned" && effectiveQuickFilter !== "gaps"
+            ? effectiveQuickFilter
+            : "all",
+        investorLens,
+        inBookOnly: effectiveInBookOnly,
+        pinnedOnly: effectiveQuickFilter === "pinned",
+        notedOnly: effectiveNotedOnly,
+        unreviewedOnly: effectiveUnreviewedOnly,
+        gapsOnly: effectiveQuickFilter === "gaps",
+      }),
+    [
+      query,
+      effectiveSector,
+      effectiveQuickFilter,
+      investorLens,
+      effectiveInBookOnly,
+      effectiveNotedOnly,
+      effectiveUnreviewedOnly,
+    ],
+  );
 
   // Lazily fetch upcoming earnings & dividend catalysts for up to 20 visible
   // covered/watchlist tickers (5-minute cache, guarded for partial test mocks).
@@ -2523,14 +2700,7 @@ export function ListBoard() {
 
   const currency = quotes.data?.market.currency ?? (market === "hk" ? "HKD" : "USD");
   const when = scannedLabel(quotes.data?.scanned_at);
-  const hasActiveFilters =
-    Boolean(query.trim()) ||
-    effectiveSector !== "all" ||
-    effectiveQuickFilter !== "all" ||
-    effectiveInBookOnly ||
-    effectiveNotedOnly ||
-    effectiveUnreviewedOnly ||
-    investorLens !== "all";
+  const hasActiveFilters = activeFilterCount > 0;
   const showCounts = !quotes.isLoading || rows.length > 0;
   const spectrumSegments = useMemo(
     () =>
@@ -3782,6 +3952,41 @@ export function ListBoard() {
               <span>{`Blitz Filtered (${visibleCoveredTickers.length})`}</span>
             </button>
           ) : null}
+          {unreviewedFilteredTickers.length >= 2 ? (
+            <button
+              type="button"
+              data-testid="list-mark-filtered-reviewed-btn"
+              onClick={handleMarkFilteredReviewed}
+              title={`Mark ${unreviewedFilteredTickers.length} unreviewed visible covered stocks reviewed today`}
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-800 transition-all duration-150 hover:bg-emerald-100 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 dark:border-emerald-700/70 dark:bg-[#0f2922] dark:text-emerald-300 dark:hover:bg-[#14372d]"
+            >
+              <Check className="size-3 shrink-0" aria-hidden="true" />
+              <span>{`Mark Filtered Done (${unreviewedFilteredTickers.length})`}</span>
+            </button>
+          ) : null}
+          {effectiveMarkedFilteredCount != null ? (
+            <span
+              data-testid="list-mark-filtered-done-badge"
+              role="status"
+              aria-live="polite"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-800 dark:border-emerald-700/70 dark:bg-[#0f2922] dark:text-emerald-300"
+            >
+              <Check className="size-3 shrink-0" aria-hidden="true" />
+              <span>{`Marked ${effectiveMarkedFilteredCount} Reviewed`}</span>
+            </span>
+          ) : null}
+          {activeFilterCount >= 2 ? (
+            <button
+              type="button"
+              data-testid="list-active-filters-reset-btn"
+              onClick={handleResetAllFilters}
+              title={`Reset all ${activeFilterCount} active list filters`}
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+            >
+              <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+              <span>{`Reset Filters (${activeFilterCount})`}</span>
+            </button>
+          ) : null}
         </div>
 
         {legendOpen ? (
@@ -4707,6 +4912,7 @@ function CompanyLogo({ ticker }: { ticker: string }) {
     );
   }
   return (
+    // eslint-disable-next-line @next/next/no-img-element
     <img
       src={src}
       alt=""
