@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
+  ArrowUpDown,
   BarChart3,
   Bell,
   BellRing,
@@ -20,6 +21,7 @@ import {
   Keyboard,
   Pencil,
   RotateCw,
+  Search,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -439,6 +441,97 @@ export function normalizeQuickAlertTicker(
   };
 }
 
+export type NavAlertSortMode = "nearest" | "alpha";
+
+const NAV_ALERT_STATUS_RANK: Readonly<Record<LevelAlertStatus, number>> = {
+  triggered: 0,
+  approaching: 1,
+  watching: 2,
+};
+
+function matchesNavAlertQuery(
+  item: EvaluatedLevelAlert,
+  normalizedQuery: string,
+  normalizedTickerQuery: string | null,
+): boolean {
+  const tickerLower = item.ticker.toLowerCase();
+  if (tickerLower.includes(normalizedQuery)) return true;
+  if (item.label.toLowerCase().includes(normalizedQuery)) return true;
+  if (item.kind.toLowerCase().includes(normalizedQuery)) return true;
+  if (normalizedTickerQuery) {
+    if (tickerLower === normalizedTickerQuery) return true;
+    const itemNormalized = normalizeQuickAlertTicker(item.ticker);
+    if (
+      itemNormalized &&
+      itemNormalized.ticker.toLowerCase() === normalizedTickerQuery
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure search & sort helper for the global Armed Price Level Alerts popover.
+ * Always returns a new array without mutating `items`.
+ */
+export function filterAndSortNavAlerts(
+  items: readonly EvaluatedLevelAlert[],
+  query: string,
+  sortMode: NavAlertSortMode,
+): EvaluatedLevelAlert[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedTickerQuery = normalizedQuery
+    ? (normalizeQuickAlertTicker(normalizedQuery)?.ticker.toLowerCase() ?? null)
+    : null;
+
+  const filtered = normalizedQuery
+    ? items.filter((item) =>
+        matchesNavAlertQuery(item, normalizedQuery, normalizedTickerQuery),
+      )
+    : [...items];
+
+  if (sortMode === "alpha") {
+    return filtered.sort((a, b) => {
+      const tickerCmp = a.ticker.localeCompare(b.ticker);
+      if (tickerCmp !== 0) return tickerCmp;
+      const aPrice = Number.isFinite(a.price)
+        ? a.price
+        : Number.POSITIVE_INFINITY;
+      const bPrice = Number.isFinite(b.price)
+        ? b.price
+        : Number.POSITIVE_INFINITY;
+      if (aPrice !== bPrice) return aPrice - bPrice;
+      return 0;
+    });
+  }
+
+  return filtered.sort((a, b) => {
+    const rankDiff =
+      NAV_ALERT_STATUS_RANK[a.status] - NAV_ALERT_STATUS_RANK[b.status];
+    if (rankDiff !== 0) return rankDiff;
+    const aDist =
+      a.distancePct != null && Number.isFinite(a.distancePct)
+        ? Math.abs(a.distancePct)
+        : Number.POSITIVE_INFINITY;
+    const bDist =
+      b.distancePct != null && Number.isFinite(b.distancePct)
+        ? Math.abs(b.distancePct)
+        : Number.POSITIVE_INFINITY;
+    if (aDist !== bDist) return aDist - bDist;
+    const tickerCmp = a.ticker.localeCompare(b.ticker);
+    if (tickerCmp !== 0) return tickerCmp;
+    const aPrice = Number.isFinite(a.price)
+      ? a.price
+      : Number.POSITIVE_INFINITY;
+    const bPrice = Number.isFinite(b.price)
+      ? b.price
+      : Number.POSITIVE_INFINITY;
+    if (aPrice !== bPrice) return aPrice - bPrice;
+    return 0;
+  });
+}
+
 export function alertStatusMeta(alert: EvaluatedLevelAlert): {
   label: string;
   style: React.CSSProperties;
@@ -611,6 +704,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     React.useState<AlertStatusFilter>("all");
   const [marketFilter, setMarketFilter] =
     React.useState<AlertMarketFilter>("all");
+  const [alertSearch, setAlertSearch] = React.useState("");
+  const [alertSort, setAlertSort] =
+    React.useState<NavAlertSortMode>("nearest");
   const [editingAlertId, setEditingAlertId] = React.useState<string | null>(
     null,
   );
@@ -627,6 +723,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const alertsTriggerRef = React.useRef<HTMLButtonElement>(null);
   const popoverRef = React.useRef<HTMLDivElement>(null);
   const quickTickerInputRef = React.useRef<HTMLInputElement>(null);
+  const alertSearchInputRef = React.useRef<HTMLInputElement>(null);
   const editInputRef = React.useRef<HTMLInputElement>(null);
   const copyAlertsTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
@@ -667,6 +764,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     setEditingError(null);
     setAlertFilter("all");
     setMarketFilter("all");
+    setAlertSearch("");
+    setAlertSort("nearest");
   }, []);
 
   const handleShortcutsOpened = React.useCallback(() => {
@@ -752,19 +851,32 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           marketScopedAlerts.approachingCount === 0
         ? "all"
         : alertFilter;
-  const visibleAlerts = React.useMemo(() => {
+  const showAlertSearch = alerts.length >= 3;
+  const showAlertSort = alerts.length >= 2;
+  const showSearchSortBar = showAlertSearch || showAlertSort;
+  const effectiveAlertSearch = showAlertSearch ? alertSearch : "";
+  const effectiveAlertSort: NavAlertSortMode = showAlertSort
+    ? alertSort
+    : "nearest";
+
+  const statusFilteredAlerts = React.useMemo(() => {
     if (effectiveAlertFilter === "all") return marketScopedAlerts.items;
     return marketScopedAlerts.items.filter(
       (item) => item.status === effectiveAlertFilter,
     );
   }, [marketScopedAlerts.items, effectiveAlertFilter]);
+
+  const visibleAlerts = React.useMemo(
+    () =>
+      filterAndSortNavAlerts(
+        statusFilteredAlerts,
+        effectiveAlertSearch,
+        effectiveAlertSort,
+      ),
+    [statusFilteredAlerts, effectiveAlertSearch, effectiveAlertSort],
+  );
+
   const visibleAlertsEvaluation = React.useMemo<LevelAlertsEvaluation>(() => {
-    if (effectiveMarketFilter === "all" && effectiveAlertFilter === "all") {
-      return evaluatedAlerts;
-    }
-    if (effectiveAlertFilter === "all") {
-      return marketScopedAlerts;
-    }
     let triggeredCount = 0;
     let approachingCount = 0;
     for (const item of visibleAlerts) {
@@ -777,13 +889,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       approachingCount,
       totalCount: visibleAlerts.length,
     };
-  }, [
-    effectiveAlertFilter,
-    effectiveMarketFilter,
-    evaluatedAlerts,
-    marketScopedAlerts,
-    visibleAlerts,
-  ]);
+  }, [visibleAlerts]);
 
   // Close dropdown on outside click or Escape (restoring focus to trigger).
   React.useEffect(() => {
@@ -812,11 +918,17 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   React.useEffect(() => {
     if (!alertsOpen) return;
     function onDocClick(e: MouseEvent) {
-      const target = e.target as Node;
-      if (
-        !alertsRef.current?.contains(target) &&
-        !popoverRef.current?.contains(target)
-      ) {
+      const target = e.target as Node | null;
+      const path =
+        typeof e.composedPath === "function" ? e.composedPath() : [];
+      const insideAlerts =
+        (alertsRef.current != null &&
+          ((target != null && alertsRef.current.contains(target)) ||
+            path.includes(alertsRef.current))) ||
+        (popoverRef.current != null &&
+          ((target != null && popoverRef.current.contains(target)) ||
+            path.includes(popoverRef.current)));
+      if (!insideAlerts) {
         closeAlertsPopover();
       }
     }
@@ -974,6 +1086,39 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     },
     [effectiveMarketFilter],
   );
+
+  const handleAlertSearchChange = React.useCallback((nextValue: string) => {
+    setAlertSearch(nextValue);
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+  }, []);
+
+  const handleClearAlertSearch = React.useCallback(() => {
+    setAlertSearch("");
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+    playDeskSound("tick");
+    alertSearchInputRef.current?.focus();
+  }, []);
+
+  const handleToggleAlertSort = React.useCallback(() => {
+    setAlertSort((prev) => (prev === "nearest" ? "alpha" : "nearest"));
+    setEditingAlertId(null);
+    setEditingPriceInput("");
+    setEditingError(null);
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+    playDeskSound("tick");
+  }, []);
 
   const handleCancelInlineEdit = React.useCallback(() => {
     setEditingAlertId(null);
@@ -1171,6 +1316,12 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     if (!remainingHasHk || !remainingHasUs) {
       setMarketFilter("all");
     }
+    if (remaining.length < 3) {
+      setAlertSearch("");
+    }
+    if (remaining.length < 2) {
+      setAlertSort("nearest");
+    }
     setAlertFilter((prev) => (prev === "triggered" ? "all" : prev));
     if (editingAlertId !== null && triggeredIds.has(editingAlertId)) {
       setEditingAlertId(null);
@@ -1190,6 +1341,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     setQuotesBusy(false);
     setAlertFilter("all");
     setMarketFilter("all");
+    setAlertSearch("");
+    setAlertSort("nearest");
     setEditingAlertId(null);
     setEditingPriceInput("");
     setEditingError(null);
@@ -1747,6 +1900,77 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     ) : null}
                   </div>
                 ) : null}
+
+                {showSearchSortBar ? (
+                  <div
+                    data-testid="nav-alerts-search-sort-bar"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pt-0.5 print:hidden"
+                  >
+                    {showAlertSearch ? (
+                      <div className="relative flex min-w-0 max-w-full flex-1 items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/40 dark:border-slate-700 dark:bg-[#0f172a]">
+                        <Search
+                          className="mr-1.5 size-3 shrink-0 text-[var(--al-on-surface-muted)]"
+                          aria-hidden
+                        />
+                        <input
+                          ref={alertSearchInputRef}
+                          type="text"
+                          data-testid="nav-alerts-search-input"
+                          value={alertSearch}
+                          onChange={(e) =>
+                            handleAlertSearchChange(e.target.value)
+                          }
+                          placeholder="Filter ticker or note…"
+                          aria-label="Filter armed alerts by ticker or note"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="w-full min-w-0 bg-transparent text-[11px] font-medium leading-4 text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none"
+                        />
+                        {alertSearch.length > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="nav-alerts-search-clear"
+                            aria-label="Clear alert search"
+                            title="Clear search"
+                            onClick={handleClearAlertSearch}
+                            className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                          >
+                            <X className="size-2.5" aria-hidden />
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {showAlertSort ? (
+                      <button
+                        type="button"
+                        data-testid="nav-alerts-sort-toggle"
+                        aria-pressed={effectiveAlertSort === "alpha"}
+                        aria-label={
+                          effectiveAlertSort === "alpha"
+                            ? "Sorted A–Z, click to sort by nearest"
+                            : "Sorted by nearest, click to sort A–Z"
+                        }
+                        title={
+                          effectiveAlertSort === "alpha"
+                            ? "Sorted A–Z · click to sort by nearest"
+                            : "Sorted by nearest · click to sort A–Z"
+                        }
+                        onClick={handleToggleAlertSort}
+                        className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 font-mono text-[10px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                          effectiveAlertSort === "alpha"
+                            ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                        }`}
+                      >
+                        <ArrowUpDown className="size-3 shrink-0" aria-hidden />
+                        <span>
+                          {effectiveAlertSort === "alpha" ? "A–Z" : "Nearest"}
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
 
               {/* Inline Quick Custom Price Alert Creator (100% solid opaque surface) */}
@@ -1919,6 +2143,23 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     Open Decision Desk →
                   </Link>
                 </div>
+              ) : visibleAlerts.length === 0 && effectiveAlertSearch.trim() ? (
+                <div
+                  data-testid="nav-alerts-empty-search"
+                  className="flex min-w-0 max-w-full flex-col items-start gap-2 bg-white px-3.5 py-4 dark:bg-[#161e2e]"
+                >
+                  <p className="min-w-0 max-w-full break-words text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                    {`No alerts match "${effectiveAlertSearch.trim()}"`}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="nav-alerts-empty-clear-search"
+                    onClick={handleClearAlertSearch}
+                    className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold text-[#7c5a00] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    Clear search
+                  </button>
+                </div>
               ) : (
                 <ul
                   aria-label="Armed price level alerts"
@@ -2050,6 +2291,12 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                                 );
                                 if (!remainingHasHk || !remainingHasUs) {
                                   setMarketFilter("all");
+                                }
+                                if (remaining.length < 3) {
+                                  setAlertSearch("");
+                                }
+                                if (remaining.length < 2) {
+                                  setAlertSort("nearest");
                                 }
                                 if (editingAlertId === alert.id) {
                                   setEditingAlertId(null);

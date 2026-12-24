@@ -194,6 +194,8 @@ export type HktSessionWindowId =
   | "pre_us_open"
   | "weekend_review";
 
+export type HktSessionWindowOverride = "auto" | HktSessionWindowId;
+
 export interface HktSessionWindow {
   id: HktSessionWindowId;
   label: string;
@@ -329,6 +331,80 @@ export function getHktDateKey(now?: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+const CANONICAL_HKT_SESSION_WINDOWS: Readonly<
+  Record<HktSessionWindowId, Readonly<HktSessionWindow>>
+> = Object.freeze({
+  post_us_close: Object.freeze({
+    id: "post_us_close",
+    label: "08:15 HKT · Post-US Close Queue",
+    subtitle:
+      "Morning commute check · protect holdings and triage overnight moves before HKEX open.",
+  }),
+  hkex_lunch: Object.freeze({
+    id: "hkex_lunch",
+    label: "12:15 HKT · HKEX Midday Queue",
+    subtitle:
+      "Midday break check · verify HKEX stops, act or pass on #1 setup, and stage orders.",
+  }),
+  pre_us_open: Object.freeze({
+    id: "pre_us_open",
+    label: "21:00 HKT · Pre-US Open & Sleep-Well Queue",
+    subtitle:
+      "Pre-sleep routine · check stops and stage Futu/IBKR GTC limit orders before US open.",
+  }),
+  weekend_review: Object.freeze({
+    id: "weekend_review",
+    label: "Weekend Review",
+    subtitle:
+      "Markets closed · audit stops, review top idea, and stage Monday GTC orders.",
+  }),
+});
+
+const HKT_SESSION_SWITCHER_OPTIONS: readonly {
+  id: HktSessionWindowOverride;
+  shortLabel: string;
+  ariaLabel: string;
+}[] = [
+  {
+    id: "auto",
+    shortLabel: "Auto",
+    ariaLabel: "Use live HKT session window",
+  },
+  {
+    id: "post_us_close",
+    shortLabel: "08:15 HK",
+    ariaLabel: "Preview 08:15 HKT Post-US Close session window",
+  },
+  {
+    id: "hkex_lunch",
+    shortLabel: "12:15 Lunch",
+    ariaLabel: "Preview 12:15 HKT HKEX Midday session window",
+  },
+  {
+    id: "pre_us_open",
+    shortLabel: "21:00 US",
+    ariaLabel: "Preview 21:00 HKT Pre-US Open session window",
+  },
+  {
+    id: "weekend_review",
+    shortLabel: "Weekend",
+    ariaLabel: "Preview Weekend Review session window",
+  },
+];
+
+/**
+ * Returns the canonical Hong Kong / US commuter session window definition
+ * for a given `HktSessionWindowId`.
+ */
+export function getHktSessionWindowById(
+  id: HktSessionWindowId,
+): HktSessionWindow {
+  const canonical =
+    CANONICAL_HKT_SESSION_WINDOWS[id] ??
+    CANONICAL_HKT_SESSION_WINDOWS.post_us_close;
+  return { ...canonical };
+}
+
 /**
  * Resolves the active Hong Kong / US commuter session window cleanly in Asia/Hong_Kong (UTC+8):
  * - Sat/Sun HKT: "Weekend Review"
@@ -353,40 +429,20 @@ export function getActiveHktSessionWindow(now?: Date): HktSessionWindow {
   const minute = Number(map.get("minute") ?? "0");
 
   if (weekday === "Sat" || weekday === "Sun") {
-    return {
-      id: "weekend_review",
-      label: "Weekend Review",
-      subtitle:
-        "Markets closed · audit stops, review top idea, and stage Monday GTC orders.",
-    };
+    return getHktSessionWindowById("weekend_review");
   }
 
   const totalMinutes = hour * 60 + minute;
 
   if (totalMinutes < 11 * 60 + 30) {
-    return {
-      id: "post_us_close",
-      label: "08:15 HKT · Post-US Close Queue",
-      subtitle:
-        "Morning commute check · protect holdings and triage overnight moves before HKEX open.",
-    };
+    return getHktSessionWindowById("post_us_close");
   }
 
   if (totalMinutes < 16 * 60 + 30) {
-    return {
-      id: "hkex_lunch",
-      label: "12:15 HKT · HKEX Midday Queue",
-      subtitle:
-        "Midday break check · verify HKEX stops, act or pass on #1 setup, and stage orders.",
-    };
+    return getHktSessionWindowById("hkex_lunch");
   }
 
-  return {
-    id: "pre_us_open",
-    label: "21:00 HKT · Pre-US Open & Sleep-Well Queue",
-    subtitle:
-      "Pre-sleep routine · check stops and stage Futu/IBKR GTC limit orders before US open.",
-  };
+  return getHktSessionWindowById("pre_us_open");
 }
 
 // ── SSR-Safe Minute Clock via useSyncExternalStore ───────────────────────────
@@ -1480,7 +1536,13 @@ export function DailyActionQueuePanel({
     return null;
   }, [now, clockMs]);
 
+  const [sessionOverride, setSessionOverride] =
+    useState<HktSessionWindowOverride>("auto");
+
   const sessionWindow = useMemo<HktSessionWindow>(() => {
+    if (sessionOverride !== "auto") {
+      return getHktSessionWindowById(sessionOverride);
+    }
     if (!resolvedNow) {
       return {
         id: "post_us_close",
@@ -1490,7 +1552,7 @@ export function DailyActionQueuePanel({
       };
     }
     return getActiveHktSessionWindow(resolvedNow);
-  }, [resolvedNow]);
+  }, [resolvedNow, sessionOverride]);
 
   const dateKey = useMemo(
     () => (resolvedNow ? getHktDateKey(resolvedNow) : ""),
@@ -1832,6 +1894,12 @@ export function DailyActionQueuePanel({
     playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
+  function handleSelectSessionOverride(next: HktSessionWindowOverride) {
+    if (next === sessionOverride) return;
+    setSessionOverride(next);
+    playDeskSound("tick");
+  }
+
   function handleToggleHideMoney() {
     setHideMoney((prev) => !prev);
     playDeskSound("tick");
@@ -2070,10 +2138,49 @@ export function DailyActionQueuePanel({
                 />
                 <span className="truncate">{sessionWindow.label}</span>
               </span>
+              {sessionOverride !== "auto" ? (
+                <span
+                  data-testid="daily-queue-session-preview-badge"
+                  className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  Preview
+                </span>
+              ) : null}
             </div>
-            <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            <p
+              data-testid="action-queue-session-subtitle"
+              className="text-xs leading-5 text-[var(--al-on-surface-muted)]"
+            >
               {sessionSubtitle}
             </p>
+            <div
+              data-testid="daily-queue-session-switcher"
+              role="group"
+              aria-label="HKT session window switcher"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pt-0.5"
+            >
+              {HKT_SESSION_SWITCHER_OPTIONS.map((opt) => {
+                const isActive = sessionOverride === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`daily-queue-session-${opt.id}`}
+                    aria-pressed={isActive}
+                    aria-label={opt.ariaLabel}
+                    onClick={() => handleSelectSessionOverride(opt.id)}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                    )}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Live Progress Pill, Completion Badge, Quick Actions, Reset & Collapse */}

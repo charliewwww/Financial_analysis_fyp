@@ -41,6 +41,21 @@ import { cn } from "@/lib/utils";
 import type { SignalCard } from "@/types/api";
 
 const EMPTY_PULSE_CARDS: SignalCard[] = [];
+const EMPTY_PINNED_SET: ReadonlySet<string> = new Set();
+
+export type NotebookSortMode = "newest" | "alpha" | "pinned" | "longest";
+
+interface NotebookSortOption {
+  readonly id: NotebookSortMode;
+  readonly label: string;
+}
+
+const NOTEBOOK_SORT_OPTIONS: readonly NotebookSortOption[] = [
+  { id: "newest", label: "Newest" },
+  { id: "alpha", label: "A–Z" },
+  { id: "pinned", label: "Pinned First" },
+  { id: "longest", label: "Longest" },
+] as const;
 
 export interface ProfileNotebookCardProps {
   /** Optional fixed Date override for deterministic export timestamps in tests. */
@@ -68,14 +83,75 @@ function parseTimestampMs(updatedAt: string): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function sortNotesDescending(
-  notes: readonly TickerNoteEntry[],
+/**
+ * Pure non-mutating sort helper for private investment notebook entries.
+ * Supports `"newest"`, `"alpha"`, `"pinned"`, and `"longest"` ordering with
+ * deterministic tie-breaking (newest `updatedAt` descending, then ticker A–Z).
+ */
+export function sortPrivateNotebookEntries(
+  entries: readonly TickerNoteEntry[],
+  mode: NotebookSortMode,
+  pinnedTickers: ReadonlySet<string>,
 ): TickerNoteEntry[] {
-  return [...notes].sort((a, b) => {
+  const copy = [...entries];
+  if (copy.length <= 1) return copy;
+
+  const compareNewestThenTicker = (
+    a: TickerNoteEntry,
+    b: TickerNoteEntry,
+  ): number => {
     const diff = parseTimestampMs(b.updatedAt) - parseTimestampMs(a.updatedAt);
     if (diff !== 0) return diff;
     return a.ticker.localeCompare(b.ticker);
-  });
+  };
+
+  switch (mode) {
+    case "alpha":
+      return copy.sort((a, b) => {
+        const cmp = a.ticker.localeCompare(b.ticker);
+        if (cmp !== 0) return cmp;
+        return parseTimestampMs(b.updatedAt) - parseTimestampMs(a.updatedAt);
+      });
+
+    case "pinned": {
+      const normalizedPinned = new Set<string>();
+      for (const raw of pinnedTickers) {
+        normalizedPinned.add(raw);
+        const canonical = normalizeNoteTicker(raw);
+        if (canonical) {
+          normalizedPinned.add(canonical);
+        }
+      }
+      const isEntryPinned = (entry: TickerNoteEntry): boolean =>
+        normalizedPinned.has(entry.ticker) ||
+        normalizedPinned.has(normalizeNoteTicker(entry.ticker));
+
+      return copy.sort((a, b) => {
+        const aPinned = isEntryPinned(a);
+        const bPinned = isEntryPinned(b);
+        if (aPinned !== bPinned) return aPinned ? -1 : 1;
+        return compareNewestThenTicker(a, b);
+      });
+    }
+
+    case "longest":
+      return copy.sort((a, b) => {
+        const lenDiff =
+          (b.note ?? "").trim().length - (a.note ?? "").trim().length;
+        if (lenDiff !== 0) return lenDiff;
+        return compareNewestThenTicker(a, b);
+      });
+
+    case "newest":
+    default:
+      return copy.sort(compareNewestThenTicker);
+  }
+}
+
+function sortNotesDescending(
+  notes: readonly TickerNoteEntry[],
+): TickerNoteEntry[] {
+  return sortPrivateNotebookEntries(notes, "newest", EMPTY_PINNED_SET);
 }
 
 function escapeMarkdownTableCell(value: string): string {
@@ -116,6 +192,11 @@ function applyNotebookTemplatePrefix(current: string, prefix: string): string {
   return `${prefix}${trimmedStart}`.slice(0, TICKER_NOTE_MAX_LENGTH);
 }
 
+export interface PrivateNotebookMarkdownOptions {
+  /** Preserve the caller's entry order instead of re-sorting newest-descending. */
+  preserveOrder?: boolean;
+}
+
 /**
  * Pure Markdown exporter producing a Notion / Obsidian / Apple Notes-ready
  * summary of all saved private per-ticker investment thesis notes.
@@ -123,9 +204,12 @@ function applyNotebookTemplatePrefix(current: string, prefix: string): string {
 export function buildPrivateNotebookMarkdown(
   notes: readonly TickerNoteEntry[],
   now?: Date,
+  options?: PrivateNotebookMarkdownOptions,
 ): string {
   const isoDate = resolveIsoDate(now);
-  const sorted = sortNotesDescending(notes);
+  const sorted = options?.preserveOrder
+    ? [...notes]
+    : sortNotesDescending(notes);
 
   const lines: string[] = [
     `# MarketPulse Private Investment Notebook (${isoDate})`,
@@ -162,6 +246,7 @@ export function buildPrivateNotebookMarkdown(
 export function downloadPrivateNotebookMarkdown(
   notes: readonly TickerNoteEntry[],
   now?: Date,
+  options?: PrivateNotebookMarkdownOptions,
 ): boolean {
   if (
     typeof window === "undefined" ||
@@ -173,7 +258,7 @@ export function downloadPrivateNotebookMarkdown(
     return false;
   }
 
-  const markdown = buildPrivateNotebookMarkdown(notes, now);
+  const markdown = buildPrivateNotebookMarkdown(notes, now, options);
   const filename = `marketpulse-notebook-${resolveIsoDate(now)}.md`;
   const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -205,6 +290,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   const [addText, setAddText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [marketFilter, setMarketFilter] = useState<NotebookMarketFilter>("all");
+  const [sortMode, setSortMode] = useState<NotebookSortMode>("newest");
   const [editingTicker, setEditingTicker] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [copiedNotebook, setCopiedNotebook] = useState(false);
@@ -311,6 +397,11 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
           ? "all"
           : marketFilter;
 
+  const sortedNotes = useMemo(
+    () => sortPrivateNotebookEntries(notes, sortMode, pinnedTickerSet),
+    [notes, sortMode, pinnedTickerSet],
+  );
+
   const filteredNotes = useMemo(() => {
     const byMarket =
       effectiveMarketFilter === "all"
@@ -330,30 +421,38 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               );
 
     const rawQuery = searchQuery.trim();
-    if (!rawQuery || notes.length < 2) return byMarket;
-    const qLower = rawQuery.toLowerCase();
-    const normalizedQueryTicker = normalizeNoteTicker(rawQuery).toLowerCase();
+    const matched =
+      !rawQuery || notes.length < 2
+        ? byMarket
+        : (() => {
+            const qLower = rawQuery.toLowerCase();
+            const normalizedQueryTicker =
+              normalizeNoteTicker(rawQuery).toLowerCase();
 
-    return byMarket.filter((entry) => {
-      const tickerLower = entry.ticker.toLowerCase();
-      const noteLower = entry.note.toLowerCase();
-      if (tickerLower.includes(qLower) || noteLower.includes(qLower)) {
-        return true;
-      }
-      if (
-        normalizedQueryTicker &&
-        tickerLower.includes(normalizedQueryTicker)
-      ) {
-        return true;
-      }
-      return false;
-    });
+            return byMarket.filter((entry) => {
+              const tickerLower = entry.ticker.toLowerCase();
+              const noteLower = entry.note.toLowerCase();
+              if (tickerLower.includes(qLower) || noteLower.includes(qLower)) {
+                return true;
+              }
+              if (
+                normalizedQueryTicker &&
+                tickerLower.includes(normalizedQueryTicker)
+              ) {
+                return true;
+              }
+              return false;
+            });
+          })();
+
+    return sortPrivateNotebookEntries(matched, sortMode, pinnedTickerSet);
   }, [
     notes,
     effectiveMarketFilter,
     ownedTickerSet,
     pinnedTickerSet,
     searchQuery,
+    sortMode,
   ]);
 
   const visibleNoteTickers = useMemo(() => {
@@ -393,8 +492,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
   );
 
   const handleCopyNotebook = useCallback(async () => {
-    if (notes.length === 0) return;
-    const markdown = buildPrivateNotebookMarkdown(notes, now);
+    if (sortedNotes.length === 0) return;
+    const markdown = buildPrivateNotebookMarkdown(sortedNotes, now, {
+      preserveOrder: true,
+    });
     await copyTextToClipboard(markdown);
     playDeskSound("tick");
 
@@ -412,11 +513,13 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         copyTimerRef.current = null;
       }, 2000);
     }
-  }, [notes, now]);
+  }, [sortedNotes, now]);
 
   const handleDownloadNotebook = useCallback(() => {
-    if (notes.length === 0) return;
-    const ok = downloadPrivateNotebookMarkdown(notes, now);
+    if (sortedNotes.length === 0) return;
+    const ok = downloadPrivateNotebookMarkdown(sortedNotes, now, {
+      preserveOrder: true,
+    });
     if (!ok) return;
     playDeskSound("tick");
 
@@ -434,7 +537,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         downloadTimerRef.current = null;
       }, 2000);
     }
-  }, [notes, now]);
+  }, [sortedNotes, now]);
 
   const handleApplyTemplate = useCallback((prefix: string) => {
     setAddText((prev) => applyNotebookTemplatePrefix(prev, prefix));
@@ -448,6 +551,15 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
       playDeskSound("tick");
     },
     [],
+  );
+
+  const handleSelectSortMode = useCallback(
+    (next: NotebookSortMode) => {
+      if (next === sortMode) return;
+      setSortMode(next);
+      playDeskSound("tick");
+    },
+    [sortMode],
   );
 
   const handleClearAllClick = useCallback(() => {
@@ -493,6 +605,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
     setEditDraft("");
     setSearchQuery("");
     setMarketFilter("all");
+    setSortMode("newest");
     setBlitzTicker(null);
     setBlitzQueue(null);
   }, [confirmingClear, notes.length]);
@@ -947,6 +1060,38 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   <span>Pinned ({pinnedNoteCount})</span>
                 </button>
               ) : null}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Sort private ticker notes"
+              data-testid="notebook-sort-bar"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              <span className="shrink-0 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                Sort
+              </span>
+              {NOTEBOOK_SORT_OPTIONS.map((opt) => {
+                const isActive = sortMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`notebook-sort-${opt.id}`}
+                    aria-pressed={isActive}
+                    data-active={isActive ? "true" : "false"}
+                    onClick={() => handleSelectSortMode(opt.id)}
+                    className={cn(
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="al-print-hide print:hidden relative flex min-w-0 max-w-full items-center">
