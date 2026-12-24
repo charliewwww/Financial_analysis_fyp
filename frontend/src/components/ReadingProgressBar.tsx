@@ -72,8 +72,9 @@ export function ReadingProgressBar({
       }
     };
 
-    // Sync initial position on mount (e.g., anchor jump or restored scroll).
-    commitProgress();
+    // Sync initial position on mount (e.g., anchor jump or restored scroll)
+    // via rAF scheduling so React 19 never triggers synchronous setState in effect.
+    scheduleUpdate();
 
     window.addEventListener("scroll", scheduleUpdate, { passive: true });
     window.addEventListener("resize", scheduleUpdate, { passive: true });
@@ -108,7 +109,7 @@ export function ReadingProgressBar({
     >
       <div
         data-testid="reading-progress-fill"
-        className="h-full w-full origin-left"
+        className="h-full w-full origin-left transition-opacity duration-150"
         style={{
           background:
             "linear-gradient(90deg, var(--al-gold), var(--al-gold-light))",
