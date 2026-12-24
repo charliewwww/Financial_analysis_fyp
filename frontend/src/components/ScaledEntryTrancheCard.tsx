@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  BookOpen,
   Check,
   Copy,
   Eye,
@@ -40,6 +41,12 @@ import {
   saveTickerNote,
   TICKER_NOTE_MAX_LENGTH,
 } from "@/lib/ticker-notes-store";
+import {
+  addTradeJournalEntry,
+  type TradeJournalCurrencyPrefix,
+  type TradeJournalDirection,
+  type TradeJournalStatus,
+} from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 
 export type ScaledTranchePreset =
@@ -264,6 +271,7 @@ export interface PartialFillOutcome {
 
 export interface ScaledEntryTrancheCardProps {
   ticker: string;
+  companyName?: string | null;
   currencyPrefix: string;
   entryPrice: number;
   stopPrice: number;
@@ -275,6 +283,21 @@ export interface ScaledEntryTrancheCardProps {
   direction?: ScaledEntryDirection;
   preferredBroker?: PreferredBroker | string;
   snapHkexTicks?: boolean;
+}
+
+export interface TrancheJournalPayloadParams {
+  ticker: string;
+  companyName?: string | null;
+  currencyPrefix: "$" | "HK$";
+  presetLabel: string;
+  blendedEntry: number;
+  stopPrice: number;
+  targetPrice: number;
+  totalShares: number;
+  riskPct: number;
+  filledLegCount: number;
+  totalLegCount: number;
+  totalLots?: number | null;
 }
 
 const DEFAULT_HKEX_BOARD_LOT = 100;
@@ -1046,8 +1069,118 @@ function buildScaledEntryNoteSummary(input: {
   return compactFull.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
 }
 
+/**
+ * Pure builder for logging an active scaled-entry ladder or simulated partial fill
+ * into the personal Trade Journal store with a privacy-safe (zero-dollar) note.
+ */
+export function buildTrancheJournalPayload(
+  params: TrancheJournalPayloadParams,
+): Parameters<typeof addTradeJournalEntry>[0] | null {
+  const normalizedTicker = params.ticker.trim().toUpperCase();
+  if (
+    !normalizedTicker ||
+    !Number.isFinite(params.blendedEntry) ||
+    params.blendedEntry <= 0 ||
+    !Number.isFinite(params.stopPrice) ||
+    params.stopPrice <= 0 ||
+    !Number.isFinite(params.totalShares) ||
+    params.totalShares <= 0
+  ) {
+    return null;
+  }
+
+  const shares = Math.round(params.totalShares);
+  const entryPrice = round2(params.blendedEntry);
+  const stopPrice = round2(params.stopPrice);
+  if (shares <= 0 || entryPrice <= 0 || stopPrice <= 0) {
+    return null;
+  }
+
+  const targetPrice =
+    Number.isFinite(params.targetPrice) && params.targetPrice > 0
+      ? round2(params.targetPrice)
+      : null;
+
+  const direction: TradeJournalDirection =
+    stopPrice > entryPrice ? "SHORT" : "LONG";
+  const stance = direction === "SHORT" ? "BEARISH" : "BULLISH";
+  const currencyPrefix: TradeJournalCurrencyPrefix =
+    params.currencyPrefix === "HK$" || normalizedTicker.endsWith(".HK")
+      ? "HK$"
+      : "$";
+
+  const riskPerShare =
+    direction === "SHORT"
+      ? Math.max(0, stopPrice - entryPrice)
+      : Math.max(0, entryPrice - stopPrice);
+  const rewardPerShare =
+    targetPrice != null
+      ? direction === "SHORT"
+        ? Math.max(0, entryPrice - targetPrice)
+        : Math.max(0, targetPrice - entryPrice)
+      : 0;
+  const plannedRr =
+    riskPerShare > 0 && rewardPerShare > 0
+      ? round2(rewardPerShare / riskPerShare)
+      : null;
+
+  const notional = round2(shares * entryPrice);
+  const riskAmount = round2(shares * riskPerShare);
+  const riskPct =
+    Number.isFinite(params.riskPct) && params.riskPct >= 0
+      ? round2(params.riskPct)
+      : 0;
+
+  const safeTotalLegs =
+    Number.isFinite(params.totalLegCount) && params.totalLegCount >= 1
+      ? Math.round(params.totalLegCount)
+      : 1;
+  const safeFilledLegs =
+    Number.isFinite(params.filledLegCount) && params.filledLegCount >= 1
+      ? Math.min(safeTotalLegs, Math.round(params.filledLegCount))
+      : safeTotalLegs;
+  const status: TradeJournalStatus =
+    safeFilledLegs < safeTotalLegs ? "open" : "planned";
+
+  const lots =
+    params.totalLots != null &&
+    Number.isFinite(params.totalLots) &&
+    params.totalLots > 0
+      ? Math.round(params.totalLots)
+      : null;
+  const lotSize =
+    lots != null && lots > 0 ? Math.max(1, Math.round(shares / lots)) : null;
+
+  const cleanPreset = params.presetLabel.trim() || "Scaled Entry";
+  const cleanCompany = params.companyName?.trim() || "";
+  const lotSegment = lots != null ? `${formatLotsLabel(lots)} · ` : "";
+  const shareSegment = `${shares.toLocaleString("en-US")} sh`;
+  const summary = `Scaled ${cleanPreset} (${safeFilledLegs}/${safeTotalLegs} tranches · ${lotSegment}${shareSegment})`;
+  const note = cleanCompany ? `${cleanCompany} · ${summary}` : summary;
+
+  return {
+    ticker: normalizedTicker,
+    currencyPrefix,
+    direction,
+    stance,
+    entryPrice,
+    stopPrice,
+    targetPrice,
+    plannedRr,
+    shares,
+    lots,
+    lotSize,
+    notional,
+    riskAmount,
+    riskPct,
+    note,
+    status,
+  };
+}
+
 export function ScaledEntryTrancheCard({
   ticker,
+  companyName,
   currencyPrefix,
   entryPrice,
   stopPrice,
@@ -1075,9 +1208,11 @@ export function ScaledEntryTrancheCard({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedLadderKey, setCopiedLadderKey] = useState<string | null>(null);
   const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
+  const [loggedKey, setLoggedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLadderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const logTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -1095,6 +1230,10 @@ export function ScaledEntryTrancheCard({
       if (saveNoteTimerRef.current) {
         clearTimeout(saveNoteTimerRef.current);
         saveNoteTimerRef.current = null;
+      }
+      if (logTimerRef.current) {
+        clearTimeout(logTimerRef.current);
+        logTimerRef.current = null;
       }
     };
   }, []);
@@ -1163,6 +1302,8 @@ export function ScaledEntryTrancheCard({
 
   const activeNoteKey = `${activeCopyKey}|${isPartialFillActive ? effectiveFilledCount : "all"}`;
   const isNoteSaved = savedNoteKey === activeNoteKey;
+  const activeLogKey = `${normalizedTicker}|${preset}|${plan.direction}|${plan.blendedEntryPrice}|${plan.stopPrice}|${plan.targetPrice}|${plan.totalShares}|${isPartialFillActive ? effectiveFilledCount : "all"}`;
+  const isLogged = loggedKey === activeLogKey;
 
   const pullbackTranche =
     plan.totalShares > 0
@@ -1229,12 +1370,22 @@ export function ScaledEntryTrancheCard({
     setCopiedKey(null);
     setCopiedLadderKey(null);
     setSavedNoteKey(null);
+    setLoggedKey(null);
+    if (logTimerRef.current) {
+      clearTimeout(logTimerRef.current);
+      logTimerRef.current = null;
+    }
     playDeskSound("tick");
   }
 
   function handleSelectPartialFill(nextFilledCount: number | null) {
     setPartialFillSelection({ preset, filledCount: nextFilledCount });
     setSavedNoteKey(null);
+    setLoggedKey(null);
+    if (logTimerRef.current) {
+      clearTimeout(logTimerRef.current);
+      logTimerRef.current = null;
+    }
     playDeskSound("tick");
   }
 
@@ -1243,6 +1394,73 @@ export function ScaledEntryTrancheCard({
     setCopiedKey(null);
     setCopiedLadderKey(null);
     playDeskSound("tick");
+  }
+
+  function handleLogTrancheToJournal() {
+    if (!plan || plan.totalShares <= 0) return;
+
+    const usePartial = Boolean(isPartialFillActive && partialFillOutcome);
+    const activeShares = usePartial
+      ? partialFillOutcome!.filledShares
+      : plan.totalShares;
+    const activeBlendedEntry = usePartial
+      ? partialFillOutcome!.filledAvgEntry
+      : plan.blendedEntryPrice;
+    const activeMaxLoss = usePartial
+      ? partialFillOutcome!.filledMaxLoss
+      : plan.totalMaxLoss;
+    const activeTotalLots = usePartial
+      ? partialFillOutcome!.filledLots
+      : plan.totalLots;
+    const activeFilledLegs = usePartial
+      ? partialFillOutcome!.filledCount
+      : activeTranches.length;
+    const activeTotalLegs = usePartial
+      ? partialFillOutcome!.totalActiveCount
+      : activeTranches.length;
+
+    const accountBasis =
+      plan.maxPositionDollars > 0
+        ? plan.maxPositionDollars
+        : plan.isHkex
+          ? riskProfile.hkAccountHkd
+          : riskProfile.usAccountUsd;
+    const activeRiskPct =
+      accountBasis > 0 && activeMaxLoss > 0
+        ? round2((activeMaxLoss / accountBasis) * 100)
+        : 0;
+
+    const payload = buildTrancheJournalPayload({
+      ticker: normalizedTicker,
+      companyName,
+      currencyPrefix:
+        resolvedCurrencyPrefix === "HK$" || normalizedTicker.endsWith(".HK")
+          ? "HK$"
+          : "$",
+      presetLabel: plan.presetLabel,
+      blendedEntry: activeBlendedEntry,
+      stopPrice: plan.stopPrice,
+      targetPrice: plan.targetPrice,
+      totalShares: activeShares,
+      riskPct: activeRiskPct,
+      filledLegCount: activeFilledLegs,
+      totalLegCount: activeTotalLegs,
+      totalLots: activeTotalLots,
+    });
+    if (!payload || !mountedRef.current) return;
+
+    addTradeJournalEntry(payload);
+    playDeskSound("complete");
+    setLoggedKey(activeLogKey);
+    if (logTimerRef.current) {
+      clearTimeout(logTimerRef.current);
+    }
+    logTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setLoggedKey(null);
+      }
+      logTimerRef.current = null;
+    }, 2000);
   }
 
   function handleSaveLadderToNote() {
@@ -2121,6 +2339,41 @@ export function ScaledEntryTrancheCard({
                   )}
                 </button>
               ) : null}
+
+              <button
+                type="button"
+                data-testid="tranche-log-journal-btn"
+                data-logged={isLogged ? "true" : "false"}
+                disabled={plan.totalShares <= 0}
+                onClick={handleLogTrancheToJournal}
+                title={
+                  isPartialFillActive
+                    ? `Log ${normalizedTicker} partial fill (${effectiveFilledCount}/${activeTranches.length} tranches) to Trade Journal`
+                    : `Log ${normalizedTicker} ${plan.presetLabel} scaled plan to Trade Journal`
+                }
+                className={cn(
+                  "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
+                  isLogged
+                    ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                )}
+              >
+                {isLogged ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Logged</span>
+                  </>
+                ) : (
+                  <>
+                    <BookOpen
+                      className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                      aria-hidden="true"
+                    />
+                    <span>{isPartialFillActive ? "Log Fill" : "Log Plan"}</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"

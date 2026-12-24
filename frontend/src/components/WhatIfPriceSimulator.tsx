@@ -769,6 +769,131 @@ export function buildWhatIfNoteText(input: BuildWhatIfNoteInput): string {
   return core.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
 }
 
+export interface ParseWhatIfDirectPriceOptions {
+  minPrice: number;
+  maxPrice: number;
+  isHk: boolean;
+}
+
+/**
+ * Parses a user-typed direct simulated target price (stripping optional
+ * `HK$`, `US$`, `$`, commas, and whitespace), clamps strictly into
+ * `[minPrice, maxPrice]`, and snaps cleanly onto the official HKEX Rule 501
+ * spread tick (when `isHk` is true) or 2 decimal places (US equities).
+ *
+ * Returns `null` for blank, non-numeric, `NaN`, non-finite, or `<= 0` inputs.
+ */
+export function parseWhatIfDirectPrice(
+  raw: string,
+  opts: ParseWhatIfDirectPriceOptions,
+): number | null {
+  if (typeof raw !== "string") return null;
+  if (
+    !Number.isFinite(opts.minPrice) ||
+    !Number.isFinite(opts.maxPrice) ||
+    opts.minPrice < 0 ||
+    opts.maxPrice <= 0 ||
+    opts.maxPrice < opts.minPrice
+  ) {
+    return null;
+  }
+
+  const cleaned = raw
+    .trim()
+    .replace(/^(?:HK|US)\s*\$/i, "")
+    .replace(/\$/g, "")
+    .replace(/,/g, "")
+    .replace(/\s+/g, "");
+
+  if (!cleaned || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(cleaned)) {
+    return null;
+  }
+
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return null;
+  }
+
+  const clamped = clamp(parsed, opts.minPrice, opts.maxPrice);
+  if (opts.isHk) {
+    const snapped = roundToHkexTick(clamped, "nearest");
+    return normalizeZero(clamp(snapped, opts.minPrice, opts.maxPrice));
+  }
+
+  const rounded = Math.round((clamped + Number.EPSILON) * 100) / 100;
+  return normalizeZero(clamp(rounded, opts.minPrice, opts.maxPrice));
+}
+
+function resolveNetBreakEvenTargetPrice(params: {
+  ticker: string;
+  entryPrice: number;
+  stopPrice: number;
+  shares: number;
+  direction: WhatIfDirection;
+  accountSize: number;
+  broker: BrokerFeeProfileId;
+  bounds: Pick<WhatIfBoundsResult, "minPrice" | "maxPrice">;
+  isHkex: boolean;
+  initialBreakEvenPrice: number;
+}): number {
+  const {
+    ticker,
+    entryPrice,
+    stopPrice,
+    shares,
+    direction,
+    accountSize,
+    broker,
+    bounds,
+    isHkex,
+    initialBreakEvenPrice,
+  } = params;
+
+  const snapCandidate = (raw: number): number => {
+    const clamped = clamp(raw, bounds.minPrice, bounds.maxPrice);
+    if (isHkex) {
+      const snapped = roundToHkexTick(
+        clamped,
+        direction === "SHORT" ? "down" : "up",
+      );
+      return normalizeZero(clamp(snapped, bounds.minPrice, bounds.maxPrice));
+    }
+    return normalizeZero(
+      clamp(round2(clamped), bounds.minPrice, bounds.maxPrice),
+    );
+  };
+
+  let candidate = snapCandidate(initialBreakEvenPrice);
+
+  for (let i = 0; i < 2; i += 1) {
+    const evalAtCandidate = evaluateWhatIfPrice({
+      simulatedPrice: candidate,
+      entryPrice,
+      stopPrice,
+      shares,
+      direction,
+      accountSize,
+    });
+    const feeAtCandidate = evaluateWhatIfWithFees({
+      ticker,
+      entryPrice,
+      simulatedPrice: evalAtCandidate.simulatedPrice,
+      shares,
+      direction,
+      accountSize,
+      evaluation: evalAtCandidate,
+      broker,
+    });
+    const nextCandidate = snapCandidate(feeAtCandidate.feeAdjustedBreakEvenPrice);
+    if (Math.abs(nextCandidate - candidate) < 1e-6) {
+      break;
+    }
+    candidate = nextCandidate;
+  }
+
+  return candidate;
+}
+
 export function WhatIfPriceSimulator({
   ticker,
   currencyPrefix,
@@ -806,12 +931,17 @@ export function WhatIfPriceSimulator({
     anchorKey: string;
     price: number;
   } | null>(null);
+  const [directPriceDraftState, setDirectPriceDraftState] = useState<{
+    anchorKey: string;
+    value: string;
+  } | null>(null);
   const [includeFees, setIncludeFees] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipNextDirectBlurRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -859,6 +989,33 @@ export function WhatIfPriceSimulator({
         broker: brokerProfile,
       })
     : null;
+
+  const directPriceDraft =
+    directPriceDraftState && directPriceDraftState.anchorKey === anchorKey
+      ? directPriceDraftState.value
+      : "";
+
+  const netBeTargetPrice =
+    includeFees &&
+    feeImpact != null &&
+    Number.isFinite(feeImpact.feeAdjustedBreakEvenPrice)
+      ? resolveNetBreakEvenTargetPrice({
+          ticker: normalizedTicker,
+          entryPrice,
+          stopPrice,
+          shares,
+          direction,
+          accountSize,
+          broker: brokerProfile,
+          bounds,
+          isHkex,
+          initialBreakEvenPrice: feeImpact.feeAdjustedBreakEvenPrice,
+        })
+      : null;
+
+  const isNetBeActive =
+    netBeTargetPrice != null &&
+    Math.abs(simulatedPrice - netBeTargetPrice) < 0.005;
 
   const alertSpec = buildWhatIfAlertSpec({
     ticker: normalizedTicker,
@@ -955,12 +1112,67 @@ export function WhatIfPriceSimulator({
 
   const formattedReadout = `${fmtPrice(evaluation.simulatedPrice, currencyPrefix)} (${formatSignedPct(evaluation.pctFromEntry)})`;
 
+  function setDirectPriceDraft(value: string) {
+    setDirectPriceDraftState(value ? { anchorKey, value } : null);
+  }
+
   function handlePriceUpdate(nextPrice: number) {
     if (!Number.isFinite(nextPrice)) return;
     setSelection({
       anchorKey,
       price: clamp(round2(nextPrice), bounds!.minPrice, bounds!.maxPrice),
     });
+  }
+
+  function commitDirectPrice(rawDraft: string) {
+    const parsed = parseWhatIfDirectPrice(rawDraft, {
+      minPrice: bounds!.minPrice,
+      maxPrice: bounds!.maxPrice,
+      isHk: isHkex,
+    });
+    setDirectPriceDraft("");
+    if (parsed == null) return;
+    setSelection({
+      anchorKey,
+      price: parsed,
+    });
+    playDeskSound("tick");
+  }
+
+  function handleDirectPriceKeyDown(
+    event: React.KeyboardEvent<HTMLInputElement>,
+  ) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      skipNextDirectBlurRef.current = true;
+      commitDirectPrice(directPriceDraft);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      skipNextDirectBlurRef.current = true;
+      setDirectPriceDraft("");
+    }
+  }
+
+  function handleDirectPriceBlur() {
+    if (skipNextDirectBlurRef.current) {
+      skipNextDirectBlurRef.current = false;
+      return;
+    }
+    if (!directPriceDraft) return;
+    commitDirectPrice(directPriceDraft);
+  }
+
+  function handleJumpToNetBreakEven() {
+    if (netBeTargetPrice == null) return;
+    setSelection({
+      anchorKey,
+      price: netBeTargetPrice,
+    });
+    setDirectPriceDraft("");
+    playDeskSound("tick");
   }
 
   function handleStepPrice(delta: -1 | 1) {
@@ -1149,6 +1361,24 @@ export function WhatIfPriceSimulator({
               <Plus className="size-3 shrink-0" aria-hidden="true" />
             </button>
           </div>
+          <input
+            type="text"
+            data-testid="what-if-direct-price-input"
+            aria-label="Exact simulated target price"
+            inputMode="decimal"
+            placeholder="Exact price"
+            autoComplete="off"
+            spellCheck={false}
+            value={directPriceDraft}
+            onChange={(event) => {
+              skipNextDirectBlurRef.current = false;
+              setDirectPriceDraft(event.target.value);
+            }}
+            onKeyDown={handleDirectPriceKeyDown}
+            onBlur={handleDirectPriceBlur}
+            title={`Type exact target price (${fmtPrice(bounds.minPrice, resolvedCurrencyPrefix)}–${fmtPrice(bounds.maxPrice, resolvedCurrencyPrefix)}) and press Enter`}
+            className="al-print-hide print:hidden h-6 w-24 min-w-0 max-w-full rounded-md border border-[var(--al-outline)] bg-white px-2 font-mono text-[11px] font-medium tabular-nums text-foreground placeholder:text-slate-400 transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-500"
+          />
           <button
             type="button"
             data-testid="whatif-fee-toggle"
@@ -1209,7 +1439,10 @@ export function WhatIfPriceSimulator({
             <button
               type="button"
               data-testid="what-if-reset-btn"
-              onClick={() => setSelection(null)}
+              onClick={() => {
+                setSelection(null);
+                setDirectPriceDraft("");
+              }}
               title={`Reset simulator to +1R (${fmtPrice(bounds.defaultPrice, currencyPrefix)})`}
               className="al-chip-btn print:hidden shrink-0 px-2 py-0.5 text-[10px]"
             >
@@ -1493,7 +1726,7 @@ export function WhatIfPriceSimulator({
         </div>
       </div>
 
-      {/* 6 Instant Scenario Snap Chips */}
+      {/* 6 Instant Scenario Snap Chips + Conditional Fee-Adjusted Net BE Pill */}
       <div
         role="group"
         aria-label="What-if price scenarios"
@@ -1516,6 +1749,24 @@ export function WhatIfPriceSimulator({
             </button>
           );
         })}
+        {netBeTargetPrice != null ? (
+          <button
+            type="button"
+            data-testid="what-if-preset-net_be"
+            aria-pressed={isNetBeActive}
+            data-active={isNetBeActive ? "true" : "false"}
+            title={`Snap to fee-adjusted Net Break-Even (${fmtPrice(netBeTargetPrice, resolvedCurrencyPrefix)})`}
+            onClick={handleJumpToNetBreakEven}
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              isNetBeActive
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-200",
+            )}
+          >
+            Net BE
+          </button>
+        ) : null}
       </div>
 
       {/* Execution Trigger Action Bar */}
