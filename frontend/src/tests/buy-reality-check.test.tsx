@@ -30,6 +30,7 @@ import {
   mergeBuyCheckNoteSnippet,
   PORTFOLIO_HOLDINGS_STORAGE_KEY,
 } from "@/components/BuyRealityCheckModal";
+import { computeTradeFeeEstimate } from "@/lib/broker-fees";
 import * as deskAudio from "@/lib/desk-audio";
 import * as levelAlertsStore from "@/lib/level-alerts-store";
 import {
@@ -1991,5 +1992,651 @@ describe("Cycle 104A: Save Verdict to Note, Copy Verdict (.md) & Dark Mode Nudge
     expect(modal.innerHTML).not.toContain("al-glass");
     expect(modal.className).not.toContain("backdrop-blur");
     expect(modal.innerHTML).not.toContain("backdrop-blur");
+  });
+});
+
+// ── 6. Cycle 125A: Hide $ Privacy Mask & Live Broker Fee Reality Preview ─────
+
+describe("Cycle 125A: Hide $ Privacy Mask & Live Broker Fee Reality Preview", () => {
+  beforeEach(() => {
+    clearPortfolioState();
+    resetPersonalRiskProfile();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+    resetPersonalRiskProfile();
+  });
+
+  it("buildBuyCheckVerdictMarkdown masks budget, deployed/buffer, fee estimate, and covered idle cash to [Hidden] when hideMoney is true while staying backward-compatible when omitted", () => {
+    const res = evaluateBuyRealityCheck({
+      ticker: "0700.HK",
+      budget: 50_000,
+      spot: 356,
+      sma20: 341,
+      sma50: 325,
+      stop: 318,
+      target: 394,
+      consensusSignal: "BULLISH",
+      evidencePct: 86,
+      daysToEarnings: 35,
+    });
+    const feeEst = computeTradeFeeEstimate({
+      market: "HKEX",
+      notional: 34_100,
+      shares: 100,
+      broker: "futu",
+      sideCount: 2,
+    });
+    const impact = {
+      isOwned: true,
+      existingShares: 200,
+      sectorLabel: "China Internet & Platform",
+      isTechClusterTicker: true,
+      currentWeightPct: 50,
+      postWeightPct: 60.2,
+      exceedsSingleNameCap: true,
+      maxSingleNameCapPct: 30,
+      currentTechClusterPct: 50,
+      postTechClusterPct: 60.2,
+      elevatesTechClusterWarning: false,
+      idleCashLocal: 40_000,
+      buyCapitalLocal: 34_100,
+      cashCovered: true,
+      cashShortfallLocal: 0,
+    };
+
+    const maskedMd = buildBuyCheckVerdictMarkdown({
+      result: res,
+      companyName: "Tencent 騰訊",
+      budget: 50_000,
+      activeLimitPrice: 341,
+      activeLimitBasis: "20d SMA pullback",
+      activePullbackRr: 2.3,
+      portfolioImpact: impact,
+      feeEstimate: feeEst,
+      feeBrokerLabel: "Futu / Moomoo HK",
+      hideMoney: true,
+    });
+
+    // Personal dollar figures replaced with [Hidden]
+    expect(maskedMd).toContain("- **Ticket Budget:** [Hidden] (100 sh · 1 lot)");
+    expect(maskedMd).toContain(
+      `- **Est. Round-Trip Fees (Futu / Moomoo HK):** [Hidden] (${feeEst.roundTripPct.toFixed(2)}% drag · incl. 0.10% HKEX Stamp Duty)`,
+    );
+    expect(maskedMd).toContain("Deploys [Hidden] · [Hidden] buffer");
+    expect(maskedMd).toContain(
+      "- **Idle Cash (HKD):** Covered ([Hidden] idle vs [Hidden] ticket)",
+    );
+
+    // Zero dollar budget / deployed / buffer / fee / cash leaks
+    expect(maskedMd).not.toContain("HK$50,000");
+    expect(maskedMd).not.toContain("HK$35,600");
+    expect(maskedMd).not.toContain("HK$14,400");
+    expect(maskedMd).not.toContain("HK$40,000");
+    expect(maskedMd).not.toContain("HK$34,100");
+    expect(maskedMd).not.toContain(`HK$${feeEst.roundTripCost.toFixed(2)}`);
+
+    // Public price levels, shares/lots, R:R, 5 checks, fee drag %, and weight shifts preserved
+    expect(maskedMd).toContain(
+      "Spot HK$356.00 · Pullback Limit HK$341.00 (20d SMA pullback) · Stop HK$318.00 · Target HK$394.00",
+    );
+    expect(maskedMd).toContain("- **Reward-to-Risk:** Spot 1.0:1 → Pullback 2.3:1");
+    expect(maskedMd).toContain("## 5 Institutional Checks");
+    expect(maskedMd).toContain("| HKEX Board-Lot Sizing | 100 sh (1 lot) | PASS |");
+    expect(maskedMd).toContain("In Book · 200 sh (50.0% → 60.2%)");
+
+    // Backward-compatible default (hideMoney omitted -> unmasked dollars)
+    const defaultMd = buildBuyCheckVerdictMarkdown({
+      result: res,
+      companyName: "Tencent 騰訊",
+      budget: 50_000,
+      activeLimitPrice: 341,
+      activeLimitBasis: "20d SMA pullback",
+      activePullbackRr: 2.3,
+      portfolioImpact: impact,
+    });
+    expect(defaultMd).toContain("- **Ticket Budget:** HK$50,000 (100 sh · 1 lot)");
+    expect(defaultMd).toContain("Covered (HK$40,000 idle vs HK$34,100 ticket)");
+    expect(defaultMd).not.toContain("[Hidden]");
+  });
+
+  it("buildBuyCheckVerdictMarkdown masks cash shortfall and HKEX min-lot failure dollar figures to [Hidden] when hideMoney is true", () => {
+    const failedLot = evaluateBuyRealityCheck({
+      ticker: "0700.HK",
+      budget: 20_000,
+      spot: 341,
+      sma20: 336,
+      sma50: 320,
+      stop: 320,
+      target: 390,
+      consensusSignal: "BULLISH",
+      evidencePct: 88,
+      daysToEarnings: 45,
+    });
+    const shortfallImpact = {
+      isOwned: true,
+      existingShares: 100,
+      sectorLabel: "China Internet & Platform",
+      isTechClusterTicker: true,
+      currentWeightPct: 40,
+      postWeightPct: 55.5,
+      exceedsSingleNameCap: true,
+      maxSingleNameCapPct: 30,
+      currentTechClusterPct: 40,
+      postTechClusterPct: 55.5,
+      elevatesTechClusterWarning: false,
+      idleCashLocal: 12_000,
+      buyCapitalLocal: 34_100,
+      cashCovered: false,
+      cashShortfallLocal: 22_100,
+    };
+
+    const md = buildBuyCheckVerdictMarkdown({
+      result: failedLot,
+      budget: 20_000,
+      portfolioImpact: shortfallImpact,
+      hideMoney: true,
+    });
+
+    expect(md).toContain("- **Ticket Budget:** [Hidden]");
+    expect(md).toContain("Need [Hidden] for 1 min lot (100 sh)");
+    expect(md).toContain(
+      "- **Idle Cash (HKD):** Shortfall [Hidden] ([Hidden] idle vs [Hidden] ticket)",
+    );
+    expect(md).not.toContain("HK$20,000");
+    expect(md).not.toContain("HK$34,100");
+    expect(md).not.toContain("HK$22,100");
+    expect(md).not.toContain("HK$12,000");
+    expect(md).toContain("40.0% → 55.5%");
+  });
+
+  it("buy-check-privacy-btn toggles to brushed-gold Show $ with playDeskSound('tick'), masks on-screen HKEX dollar totals to ••••, and restores cleanly on toggle-off", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350 });
+    upsertPortfolioHolding({ ticker: "1299.HK", shares: 1000, avgCost: 70 });
+    setPortfolioIdleCash({ idleCashHkd: 40_000 });
+
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+
+    const privacyBtn = screen.getByTestId("buy-check-privacy-btn");
+    const pinBtn = screen.getByTestId("buy-check-pin-btn");
+    expect(privacyBtn.parentElement).toBe(pinBtn.parentElement);
+    expect(privacyBtn).toHaveClass("print:hidden");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+
+    // Baseline unmasked values visible before toggle
+    expect(screen.getByTestId("buy-check-budget-input")).toHaveValue(50000);
+    expect(screen.getByTestId("buy-check-min-lot-summary")).toHaveTextContent(
+      "1 lot = 100 sh (HK$34,100)",
+    );
+    expect(screen.getByTestId("buy-check-row-lot")).toHaveTextContent(
+      "Deploys HK$34,100 · HK$15,900 buffer",
+    );
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent(
+      "HK$107.72",
+    );
+    expect(screen.getByTestId("buy-check-impact-ticket")).toHaveTextContent(
+      "HK$33,600 ticket",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Covered (HK$40,000)",
+    );
+
+    // Toggle Hide $ ON
+    fireEvent.click(privacyBtn);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "true");
+    expect(privacyBtn).toHaveTextContent("Show $");
+    expect(privacyBtn.textContent).not.toContain("✓");
+    for (const cls of [
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    ]) {
+      expect(privacyBtn.className).toContain(cls);
+    }
+
+    // Personal dollar readouts masked to ••••
+    expect(screen.getByTestId("buy-check-budget-input")).toHaveValue("••••");
+    expect(screen.getByTestId("buy-check-min-lot-summary")).toHaveTextContent(
+      "1 lot = 100 sh (••••)",
+    );
+    expect(screen.getByTestId("buy-check-row-lot")).toHaveTextContent(
+      "Deploys •••• · •••• buffer",
+    );
+    expect(screen.getByTestId("buy-check-row-lot")).not.toHaveTextContent(
+      "HK$34,100",
+    );
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent("••••");
+    expect(screen.getByTestId("buy-check-impact-ticket")).toHaveTextContent(
+      "· •••• ticket",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Covered (••••)",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash")).toHaveTextContent(
+      "Covered by idle cash · •••• left",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash")).not.toHaveTextContent(
+      "HK$40,000",
+    );
+
+    // Public price levels, share/lot counts, 5/5 verdict checks, fee drag %, and weight shifts remain visible
+    expect(screen.getByTestId("buy-check-pullback-strip")).toHaveTextContent(
+      "Spot HK$341.00",
+    );
+    expect(screen.getByTestId("buy-check-active-limit-price")).toHaveTextContent(
+      "HK$336.00",
+    );
+    expect(screen.getByTestId("buy-check-pullback-strip")).toHaveTextContent(
+      "Stop HK$320.00 · Target HK$390.00",
+    );
+    expect(screen.getByTestId("buy-check-row-lot")).toHaveTextContent(
+      "100 sh (1 lot)",
+    );
+    expect(screen.getByTestId("buy-check-verdict")).toHaveTextContent(
+      "4/5 pass · 1 caution",
+    );
+    expect(screen.getByTestId("buy-check-rr-upgrade-copy")).toHaveTextContent(
+      "Waiting for HK$336.00 upgrades R:R from 2.3:1 → 3.4:1",
+    );
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.32% drag",
+    );
+    expect(screen.getByTestId("buy-check-impact-weight")).toHaveTextContent(
+      "In Book · 200 sh (50.0% →",
+    );
+
+    // Toggle Hide $ OFF -> restores cleanly
+    fireEvent.click(privacyBtn);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(playSpy).toHaveBeenLastCalledWith("tick");
+    expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+    expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+    expect(privacyBtn).toHaveTextContent("Hide $");
+    expect(screen.getByTestId("buy-check-budget-input")).toHaveValue(50000);
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent(
+      "HK$107.72",
+    );
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Covered (HK$40,000)",
+    );
+    expect(screen.getByTestId("buy-check-row-lot")).toHaveTextContent(
+      "Deploys HK$34,100 · HK$15,900 buffer",
+    );
+  });
+
+  it("Hide $ masks Your Book Impact shortfall dollar readouts to •••• while keeping cap & cluster % warnings visible", () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 40, avgCost: 100 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 20, avgCost: 300 });
+    upsertPortfolioHolding({ ticker: "JPM", shares: 50, avgCost: 200 });
+    setPortfolioIdleCash({ idleCashUsd: 6_000 });
+
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("buy-check-preset-10000"));
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Shortfall $3,891.01",
+    );
+
+    fireEvent.click(screen.getByTestId("buy-check-privacy-btn"));
+
+    const cashTile = screen.getByTestId("buy-check-impact-cash");
+    expect(screen.getByTestId("buy-check-impact-cash-status")).toHaveTextContent(
+      "Shortfall ••••",
+    );
+    expect(cashTile).toHaveTextContent("Idle •••• vs •••• ticket");
+    expect(cashTile).not.toHaveTextContent("$3,891.01");
+    expect(cashTile).not.toHaveTextContent("$6,000");
+    expect(cashTile).not.toHaveTextContent("$9,891.01");
+
+    // Concentration % warnings stay 100% visible
+    expect(screen.getByTestId("buy-check-impact-cap-warning")).toHaveTextContent(
+      "> 30% cap",
+    );
+    expect(
+      screen.getByTestId("buy-check-impact-tech-warning"),
+    ).toHaveTextContent(">65% cluster");
+    expect(screen.getByTestId("buy-check-impact-post-tech")).toHaveTextContent(
+      "66.5%",
+    );
+  });
+
+  it("Copy Verdict emits [Hidden] without leaking dollar budget, deployed/buffer, fee, or idle cash totals while Hide $ is active", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350 });
+    upsertPortfolioHolding({ ticker: "1299.HK", shares: 1000, avgCost: 70 });
+    setPortfolioIdleCash({ idleCashHkd: 40_000 });
+
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("buy-check-privacy-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("buy-check-copy-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0][0];
+
+    expect(copiedMarkdown).toContain(
+      "- **Ticket Budget:** [Hidden] (100 sh · 1 lot)",
+    );
+    expect(copiedMarkdown).toContain(
+      "- **Est. Round-Trip Fees (Futu / Moomoo HK):** [Hidden] (0.32% drag · incl. 0.10% HKEX Stamp Duty)",
+    );
+    expect(copiedMarkdown).toContain("Deploys [Hidden] · [Hidden] buffer");
+    expect(copiedMarkdown).toContain(
+      "- **Idle Cash (HKD):** Covered ([Hidden] idle vs [Hidden] ticket)",
+    );
+
+    // Zero dollar budget / cash / fee leaks
+    expect(copiedMarkdown).not.toContain("HK$50,000");
+    expect(copiedMarkdown).not.toContain("HK$34,100");
+    expect(copiedMarkdown).not.toContain("HK$15,900");
+    expect(copiedMarkdown).not.toContain("HK$40,000");
+    expect(copiedMarkdown).not.toContain("HK$33,600");
+    expect(copiedMarkdown).not.toContain("HK$107.72");
+
+    // Prices, R:R, and % weights preserved
+    expect(copiedMarkdown).toContain("Spot HK$341.00");
+    expect(copiedMarkdown).toContain("Pullback Limit HK$336.00");
+    expect(copiedMarkdown).toContain("Stop HK$320.00");
+    expect(copiedMarkdown).toContain("Target HK$390.00");
+    expect(copiedMarkdown).toContain("50.0% →");
+  });
+
+  it("buy-check-fee-reality renders HKEX (0700.HK) round-trip fees with 0.10% HKEX Stamp Duty, reacts live to budget presets, and hides when 0 lots are affordable", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+
+    // Default HK$50k -> 1 lot = 100 sh @ HK$336 (notional HK$33,600)
+    const feeStrip = screen.getByTestId("buy-check-fee-reality");
+    expect(feeStrip).toHaveAttribute("data-market", "HKEX");
+    expect(feeStrip).toHaveAttribute("data-broker", "futu");
+    expect(screen.getByTestId("buy-check-fee-broker")).toHaveTextContent(
+      "Futu / Moomoo HK",
+    );
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent(
+      "HK$107.72",
+    );
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.32% drag",
+    );
+    expect(feeStrip).toHaveTextContent(
+      "incl. 0.10% HKEX Stamp Duty (HK$34/side)",
+    );
+    expect(feeStrip).toHaveTextContent("100 sh");
+
+    // Insufficient budget HK$20k -> 0 lots affordable -> strip hidden cleanly
+    fireEvent.click(screen.getByTestId("buy-check-preset-20000"));
+    expect(
+      screen.queryByTestId("buy-check-fee-reality"),
+    ).not.toBeInTheDocument();
+
+    // Scale up to HK$100k -> 2 lots = 200 sh @ HK$336 (notional HK$67,200) -> HK$181.42 / 0.27% drag
+    fireEvent.click(screen.getByTestId("buy-check-preset-100000"));
+    const scaledStrip = screen.getByTestId("buy-check-fee-reality");
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent(
+      "HK$181.42",
+    );
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.27% drag",
+    );
+    expect(scaledStrip).toHaveTextContent(
+      "incl. 0.10% HKEX Stamp Duty (HK$68/side)",
+    );
+    expect(scaledStrip).toHaveTextContent("200 sh");
+  });
+
+  it("buy-check-fee-reality renders US (NVDA) round-trip fees without HKEX Stamp Duty and reacts live to preferredBroker & budget changes", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    // Default $5k -> 35 sh @ $139.31 (Futu US: $4.00 RT, 0.08% drag)
+    const feeStrip = screen.getByTestId("buy-check-fee-reality");
+    expect(feeStrip).toHaveAttribute("data-market", "US");
+    expect(feeStrip).toHaveAttribute("data-broker", "futu");
+    expect(screen.getByTestId("buy-check-fee-broker")).toHaveTextContent(
+      "Futu / Moomoo US",
+    );
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent("$4.00");
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.08% drag",
+    );
+    expect(feeStrip).not.toHaveTextContent("HKEX Stamp Duty");
+
+    // Switch preferredBroker in Personal Risk Profile to IBKR -> live recompute ($2.02 RT, 0.04% drag)
+    act(() => {
+      savePersonalRiskProfile({ preferredBroker: "IBKR" });
+    });
+    expect(screen.getByTestId("buy-check-fee-reality")).toHaveAttribute(
+      "data-broker",
+      "ibkr",
+    );
+    expect(screen.getByTestId("buy-check-fee-broker")).toHaveTextContent(
+      "IBKR US",
+    );
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent("$2.02");
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.04% drag",
+    );
+
+    // Scale budget to $25k -> 179 sh @ $139.31 (IBKR US: $2.06 RT, 0.01% drag)
+    fireEvent.click(screen.getByTestId("buy-check-preset-25000"));
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent("$2.06");
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.01% drag",
+    );
+  });
+
+  it("masks buy-check-fee-reality dollar fee and HKEX stamp duty amount to •••• when Hide $ is toggled while keeping broker label, 0.10% HKEX Stamp Duty, share count, and live % drag visible", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("buy-check-privacy-btn"));
+
+    const feeStrip = screen.getByTestId("buy-check-fee-reality");
+    expect(screen.getByTestId("buy-check-fee-broker")).toHaveTextContent(
+      "Futu / Moomoo HK",
+    );
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent("••••");
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.32% drag",
+    );
+    expect(feeStrip).toHaveTextContent("incl. 0.10% HKEX Stamp Duty (••••)");
+    expect(feeStrip).toHaveTextContent("100 sh");
+    expect(feeStrip).not.toHaveTextContent("HK$107.72");
+    expect(feeStrip).not.toHaveTextContent("HK$34");
+
+    // Live budget preset switch updates % drag & shares while dollar fee stays masked
+    fireEvent.click(screen.getByTestId("buy-check-preset-100000"));
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent("••••");
+    expect(screen.getByTestId("buy-check-fee-drag-pct")).toHaveTextContent(
+      "0.27% drag",
+    );
+    expect(feeStrip).toHaveTextContent("200 sh");
+    expect(feeStrip).not.toHaveTextContent("HK$181.42");
+    expect(feeStrip).not.toHaveTextContent("HK$68");
+  });
+
+  it("keeps zero .al-glass, zero backdrop-blur, mobile-safe min-w-0/max-w-full layout, and resets Hide $ cleanly when reopening the modal", () => {
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 350 });
+    setPortfolioIdleCash({ idleCashHkd: 40_000 });
+
+    const { rerender } = render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("buy-check-privacy-btn"));
+    expect(screen.getByTestId("buy-check-privacy-btn")).toHaveAttribute(
+      "data-hidden",
+      "true",
+    );
+
+    const feeStrip = screen.getByTestId("buy-check-fee-reality");
+    expect(feeStrip.className).toContain("min-w-0");
+    expect(feeStrip.className).toContain("max-w-full");
+
+    const modal = screen.getByTestId("buy-reality-check-modal");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.innerHTML).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.innerHTML).not.toContain("backdrop-blur");
+
+    // Close and reopen -> Hide $ resets cleanly to false
+    rerender(
+      <BuyRealityCheckModal
+        open={false}
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+    rerender(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={40}
+      />,
+    );
+
+    const reopenedBtn = screen.getByTestId("buy-check-privacy-btn");
+    expect(reopenedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(reopenedBtn).toHaveAttribute("data-hidden", "false");
+    expect(reopenedBtn).toHaveTextContent("Hide $");
+    expect(screen.getByTestId("buy-check-fee-amount")).toHaveTextContent(
+      "HK$107.72",
+    );
   });
 });

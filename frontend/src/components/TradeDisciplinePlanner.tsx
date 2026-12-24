@@ -15,7 +15,10 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   ImageDown,
+  NotebookPen,
   Receipt,
   ShieldAlert,
   ShieldCheck,
@@ -62,6 +65,10 @@ import {
   shareCardFilename,
 } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   useTradeJournal,
@@ -260,6 +267,8 @@ const STORAGE_KEY = "marketpulse-trade-sizer";
 const DEFAULT_USD_ACCOUNT = 25_000;
 const DEFAULT_HKD_ACCOUNT = 250_000;
 const DEFAULT_RISK_PCT: TradeRiskPct = 1;
+const PLANNER_MASKED_MONEY = "••••";
+const PLANNER_HIDDEN_TICKET_MONEY = "[Hidden]";
 
 const US_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
   { label: "$10k", value: 10_000 },
@@ -777,6 +786,7 @@ function fmtWholeCash(value: number, prefix: "$" | "HK$"): string {
 function formatPlannerFxEquiv(
   plan: ComputedTradePlan,
   fxRate: number | null,
+  maskedMoneyText?: string | null,
 ): string | null {
   if (
     fxRate == null ||
@@ -787,11 +797,17 @@ function formatPlannerFxEquiv(
     return null;
   }
   if (plan.currencyPrefix === "$") {
+    if (maskedMoneyText) {
+      return `HKD Equiv ≈ ${maskedMoneyText} position · ${maskedMoneyText} max loss (@ ${fxRate.toFixed(2)} USD/HKD)`;
+    }
     const posHkd = plan.positionCost * fxRate;
     const lossHkd = plan.actualMaxLoss * fxRate;
     return `HKD Equiv ≈ ${fmtWholeCash(posHkd, "HK$")} position · ${fmtWholeCash(lossHkd, "HK$")} max loss (@ ${fxRate.toFixed(2)} USD/HKD)`;
   }
   if (plan.currencyPrefix === "HK$") {
+    if (maskedMoneyText) {
+      return `USD Equiv ≈ ${maskedMoneyText} position · ${maskedMoneyText} max loss (@ ${fxRate.toFixed(2)} USD/HKD)`;
+    }
     const posUsd = plan.positionCost / fxRate;
     const lossUsd = plan.actualMaxLoss / fxRate;
     return `USD Equiv ≈ ${fmtWholeCash(posUsd, "$")} position · ${fmtWholeCash(lossUsd, "$")} max loss (@ ${fxRate.toFixed(2)} USD/HKD)`;
@@ -1599,6 +1615,60 @@ export function computeSingleTradeGapStress(
   };
 }
 
+export interface TradePlanNoteSummaryInput {
+  ticker: string;
+  direction: "LONG" | "SHORT";
+  currencyPrefix: string;
+  anchorLabel: string;
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number;
+  rrBase: number;
+  shares: number;
+  boardLots?: number | null;
+  isEntryInvalid?: boolean;
+}
+
+export function buildTradePlanNoteSummary(
+  params: TradePlanNoteSummaryInput,
+): string {
+  const symbol = params.ticker.trim().toUpperCase() || "TICKER";
+  const direction: "LONG" | "SHORT" =
+    params.direction === "SHORT" ? "SHORT" : "LONG";
+  const isHk = params.currencyPrefix === "HK$" || symbol.endsWith(".HK");
+  const prefix = params.currencyPrefix.trim() || (isHk ? "HK$" : "$");
+  const anchor =
+    params.anchorLabel.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim() ||
+    "Spot";
+  const safeShares =
+    Number.isFinite(params.shares) && params.shares > 0
+      ? Math.round(params.shares)
+      : 0;
+  const sizeText =
+    params.boardLots != null &&
+    Number.isFinite(params.boardLots) &&
+    params.boardLots >= 0
+      ? `${safeShares.toLocaleString("en-US")} sh (${formatLotsLabel(Math.round(params.boardLots))})`
+      : `${safeShares.toLocaleString("en-US")} sh`;
+  const entryStr = fmtPrice(params.entryPrice, prefix);
+  const stopStr = fmtPrice(params.stopPrice, prefix);
+  const targetStr = fmtPrice(params.targetPrice, prefix);
+  const rrSegment =
+    Number.isFinite(params.rrBase) && params.rrBase >= 0
+      ? ` (${params.rrBase.toFixed(1)}:1 R)`
+      : "";
+
+  const raw = params.isEntryInvalid
+    ? `[Trade Plan · ${direction}] ${symbol} · Entry ${entryStr} (${anchor}) ≤ Stop ${stopStr} · Wait for structure`
+    : `[Trade Plan · ${direction}] ${symbol} · ${sizeText} @ ${entryStr} (${anchor}) · Stop ${stopStr} · Base ${targetStr}${rrSegment}`;
+
+  const normalized = raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (normalized.length <= TICKER_NOTE_MAX_LENGTH) {
+    return normalized;
+  }
+  return `${normalized.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`;
+}
+
 export interface SingleTradeTicketInput {
   ticker: string;
   consensusSignal: TradeConsensusSignal;
@@ -1613,6 +1683,8 @@ export interface SingleTradeTicketInput {
     estimate: TradeFeeEstimate;
     adjusted: FeeAdjustedPlanMetrics;
   } | null;
+  /** When true, masks personal dollar sizing, account balance, risk $, reward $, gap stress $, and fee $ with `[Hidden]`. */
+  hideMoney?: boolean;
 }
 
 function formatStanceTitle(signal: TradeConsensusSignal): string {
@@ -1626,6 +1698,7 @@ export function buildSingleTradeTicketMarkdown(
   input: SingleTradeTicketInput,
 ): string {
   const { plan, flightCheck } = input;
+  const maskMoney = Boolean(input.hideMoney);
   const symbol = input.ticker.trim().toUpperCase() || "TICKER";
   const side: "LONG" | "SHORT" =
     input.direction ?? (input.consensusSignal === "BEARISH" ? "SHORT" : "LONG");
@@ -1643,8 +1716,12 @@ export function buildSingleTradeTicketMarkdown(
     plan.boardLotSize != null && plan.boardLots != null
       ? `${plan.shares.toLocaleString("en-US")} shares (${formatLotsLabel(plan.boardLots)} · ${plan.boardLotSize.toLocaleString("en-US")} sh/lot)`
       : `${plan.shares.toLocaleString("en-US")} shares`;
-  const notionalText = `${fmtCash(plan.positionCost, p)} (${plan.allocationPct.toFixed(1)}% of ${fmtCash(plan.accountSize, p)})`;
-  const riskText = `-${fmtCash(plan.actualMaxLoss, p)} (${plan.actualRiskPct.toFixed(1)}% of account · ${formatRiskPctText(plan.riskPct)}% cap)`;
+  const notionalText = maskMoney
+    ? `${PLANNER_HIDDEN_TICKET_MONEY} (${plan.allocationPct.toFixed(1)}% of ${PLANNER_HIDDEN_TICKET_MONEY})`
+    : `${fmtCash(plan.positionCost, p)} (${plan.allocationPct.toFixed(1)}% of ${fmtCash(plan.accountSize, p)})`;
+  const riskText = maskMoney
+    ? `${PLANNER_HIDDEN_TICKET_MONEY} (${plan.actualRiskPct.toFixed(1)}% of account · ${formatRiskPctText(plan.riskPct)}% cap)`
+    : `-${fmtCash(plan.actualMaxLoss, p)} (${plan.actualRiskPct.toFixed(1)}% of account · ${formatRiskPctText(plan.riskPct)}% cap)`;
 
   const flightBase =
     flightCheck.verdict === "clear"
@@ -1670,9 +1747,10 @@ export function buildSingleTradeTicketMarkdown(
 
   if (input.profitLadder && input.profitLadder.length > 0) {
     const ladderSummary = input.profitLadder
-      .map(
-        (rung) =>
-          `${rung.label}: ${p}${rung.targetPrice.toFixed(2)} (+${p}${Math.round(rung.profitAmount).toLocaleString("en-US")})`,
+      .map((rung) =>
+        maskMoney
+          ? `${rung.label}: ${p}${rung.targetPrice.toFixed(2)} (${PLANNER_HIDDEN_TICKET_MONEY})`
+          : `${rung.label}: ${p}${rung.targetPrice.toFixed(2)} (+${p}${Math.round(rung.profitAmount).toLocaleString("en-US")})`,
       )
       .join(" · ");
     lines.push(`| Scale-Out Ladder | ${ladderSummary} |`);
@@ -1702,14 +1780,20 @@ export function buildSingleTradeTicketMarkdown(
 
   if (resolvedGapStress != null) {
     lines.push(
-      `| Overnight Gap Stress | -3% Gap: -${fmtCash(resolvedGapStress.loss3, p)} (-${resolvedGapStress.pct3.toFixed(1)}%) · -5% Gap: -${fmtCash(resolvedGapStress.loss5, p)} (-${resolvedGapStress.pct5.toFixed(1)}%) |`,
+      maskMoney
+        ? `| Overnight Gap Stress | -3% Gap: ${PLANNER_HIDDEN_TICKET_MONEY} (-${resolvedGapStress.pct3.toFixed(1)}%) · -5% Gap: ${PLANNER_HIDDEN_TICKET_MONEY} (-${resolvedGapStress.pct5.toFixed(1)}%) |`
+        : `| Overnight Gap Stress | -3% Gap: -${fmtCash(resolvedGapStress.loss3, p)} (-${resolvedGapStress.pct3.toFixed(1)}%) · -5% Gap: -${fmtCash(resolvedGapStress.loss5, p)} (-${resolvedGapStress.pct5.toFixed(1)}%) |`,
     );
   }
 
   lines.push(`| Pre-Trade Flight Check | ${flightSummary} |`);
 
   const fxRate = input.fxRate ?? null;
-  const fxEquivText = formatPlannerFxEquiv(plan, fxRate);
+  const fxEquivText = formatPlannerFxEquiv(
+    plan,
+    fxRate,
+    maskMoney ? PLANNER_HIDDEN_TICKET_MONEY : null,
+  );
   if (fxEquivText) {
     lines.push(`| FX Reference | ${fxEquivText} |`);
   } else if (fxRate != null && isPositiveFinite(fxRate)) {
@@ -1826,7 +1910,9 @@ export function buildSingleTradeTicketMarkdown(
       emittedBulletSection = true;
     }
     lines.push(
-      `- Est. Fees (${brokerLabel}): ${fmtPrice(estimate.roundTripCost, p)} (${estimate.roundTripPct.toFixed(2)}% round-trip) | True Break-Even: ${fmtPrice(adjusted.trueBreakEvenPrice, p)} | Net Max Loss: -${fmtPrice(adjusted.netMaxLoss, p)}${netRrSegment}`,
+      maskMoney
+        ? `- Est. Fees (${brokerLabel}): ${PLANNER_HIDDEN_TICKET_MONEY} (${estimate.roundTripPct.toFixed(2)}% round-trip) | True Break-Even: ${fmtPrice(adjusted.trueBreakEvenPrice, p)} | Net Max Loss: ${PLANNER_HIDDEN_TICKET_MONEY}${netRrSegment}`
+        : `- Est. Fees (${brokerLabel}): ${fmtPrice(estimate.roundTripCost, p)} (${estimate.roundTripPct.toFixed(2)}% round-trip) | True Break-Even: ${fmtPrice(adjusted.trueBreakEvenPrice, p)} | Net Max Loss: -${fmtPrice(adjusted.netMaxLoss, p)}${netRrSegment}`,
     );
   }
 
@@ -1930,6 +2016,7 @@ export function TradeDisciplinePlanner({
   const profileSyncKey = `${riskProfile.usAccountUsd}|${riskProfile.hkAccountHkd}|${riskProfile.defaultRiskPct}|${riskProfile.customized ? 1 : 0}`;
 
   const [expanded, setExpanded] = useState(true);
+  const [hideMoney, setHideMoney] = useState(false);
   const [includeEstFees, setIncludeEstFees] = useState<boolean>(() =>
     readIncludeFeesPref(),
   );
@@ -1969,6 +2056,8 @@ export function TradeDisciplinePlanner({
   const journalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savedAsDefault, setSavedAsDefault] = useState(false);
   const saveDefaultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedToNote, setSavedToNote] = useState(false);
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const [catalystState, setCatalystState] = useState<{
     ticker: string;
@@ -2010,6 +2099,7 @@ export function TradeDisciplinePlanner({
       if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
       if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
       if (saveDefaultTimerRef.current) clearTimeout(saveDefaultTimerRef.current);
+      if (saveNoteTimerRef.current) clearTimeout(saveNoteTimerRef.current);
     };
   }, []);
 
@@ -2472,7 +2562,11 @@ export function TradeDisciplinePlanner({
   const hkexTickSize =
     plan.isHk && plan.entryPrice > 0 ? getHkexTickSize(plan.entryPrice) : null;
 
-  const fxEquivCaption = formatPlannerFxEquiv(plan, fxRate);
+  const fxEquivCaption = formatPlannerFxEquiv(
+    plan,
+    fxRate,
+    hideMoney ? PLANNER_MASKED_MONEY : null,
+  );
   const ladderAlertDirection: LevelAlertDirection =
     effectiveDirection === "SHORT" ? "below" : "above";
   const ladderRungStates = ladderRungs.map((rung) => {
@@ -2615,6 +2709,11 @@ export function TradeDisciplinePlanner({
     playDeskSound("tick");
   }
 
+  function handleToggleHideMoney() {
+    setHideMoney((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   function handleToggleLevelAlerts() {
     if (!plan) return;
     if (hasArmedAlerts) {
@@ -2688,6 +2787,7 @@ export function TradeDisciplinePlanner({
               adjusted: feeAdjustedMetrics,
             }
           : null,
+      hideMoney,
     });
     const ok = await copyTextToClipboard(text);
     if (!ok || !mountedRef.current) return;
@@ -2817,6 +2917,49 @@ export function TradeDisciplinePlanner({
     }, 2500);
   }
 
+  function handleSavePlanToNote() {
+    if (!plan || plan.isEntryInvalid) return;
+    const effectiveStop =
+      effectiveDirection === "SHORT"
+        ? round2(plan.entryPrice + plan.riskPerShare)
+        : plan.stopPrice;
+    const effectiveTarget =
+      effectiveDirection === "SHORT"
+        ? round2(
+            Math.max(
+              0.01,
+              plan.entryPrice - (plan.baseTarget - plan.entryPrice),
+            ),
+          )
+        : plan.baseTarget;
+    const summary = buildTradePlanNoteSummary({
+      ticker: normalizedTicker || ticker,
+      direction: effectiveDirection,
+      currencyPrefix: plan.currencyPrefix,
+      anchorLabel: plan.anchorLabel,
+      entryPrice: plan.entryPrice,
+      stopPrice: effectiveStop,
+      targetPrice: effectiveTarget,
+      rrBase: plan.rrBase,
+      shares: plan.shares,
+      boardLots: plan.boardLots,
+      isEntryInvalid: plan.isEntryInvalid,
+    });
+    const saved = saveTickerNote(normalizedTicker || ticker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    setSavedToNote(true);
+    if (saveNoteTimerRef.current) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedToNote(false);
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <section
       id="trade-discipline-planner"
@@ -2896,6 +3039,42 @@ export function TradeDisciplinePlanner({
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <button
             type="button"
+            data-testid="planner-privacy-toggle-btn"
+            aria-pressed={hideMoney}
+            data-hidden={hideMoney ? "true" : "false"}
+            aria-label={
+              hideMoney
+                ? "Show personal dollar amounts"
+                : "Mask personal dollar amounts"
+            }
+            onClick={handleToggleHideMoney}
+            title={
+              hideMoney
+                ? "Show personal dollar sizing & account amounts"
+                : "Mask personal dollar amounts while keeping prices, shares/lots, % & R:R visible"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-foreground",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="planner-fee-toggle"
             aria-pressed={includeEstFees}
             data-active={includeEstFees}
@@ -2970,7 +3149,9 @@ export function TradeDisciplinePlanner({
             Stop {fmtPrice(plan.stopPrice, plan.currencyPrefix)} · Base{" "}
             {plan.isEntryInvalid ? "—" : `${plan.rrBase.toFixed(1)}:1 R`} · Max Loss{" "}
             <span style={{ color: "var(--al-red-fg)" }}>
-              -{fmtCash(plan.actualMaxLoss, plan.currencyPrefix)}
+              {hideMoney
+                ? PLANNER_MASKED_MONEY
+                : `-${fmtCash(plan.actualMaxLoss, plan.currencyPrefix)}`}
             </span>
           </span>
         </div>
@@ -2983,15 +3164,20 @@ export function TradeDisciplinePlanner({
               <div className="flex items-center justify-between gap-2">
                 <span className="al-eyebrow">Account Size ({plan.currencyPrefix})</span>
                 <span
+                  data-testid="planner-account-size-readout"
                   className="font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  <AnimatedNumber
-                    value={plan.accountSize}
-                    format={(v) =>
-                      formatAnimatedCash(plan.accountSize, v, plan.currencyPrefix)
-                    }
-                  />
+                  {hideMoney ? (
+                    PLANNER_MASKED_MONEY
+                  ) : (
+                    <AnimatedNumber
+                      value={plan.accountSize}
+                      format={(v) =>
+                        formatAnimatedCash(plan.accountSize, v, plan.currencyPrefix)
+                      }
+                    />
+                  )}
                 </span>
               </div>
               <div
@@ -3014,29 +3200,39 @@ export function TradeDisciplinePlanner({
                     </button>
                   );
                 })}
-                <div className="relative inline-flex items-center">
+                {hideMoney ? (
                   <span
-                    className="pointer-events-none absolute left-2.5 font-mono text-[11px] font-semibold"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                    aria-hidden="true"
+                    data-testid="planner-custom-account-masked"
+                    aria-label="Custom account size hidden"
+                    className="inline-flex h-7 min-w-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 font-mono text-[11px] font-bold tracking-widest text-[var(--al-on-surface-muted)]"
                   >
-                    {plan.currencyPrefix}
+                    {PLANNER_MASKED_MONEY}
                   </span>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    step="1000"
-                    aria-label="Custom account size"
-                    value={inputDisplayValue}
-                    onChange={(event) => handleCustomAccountChange(event.target.value)}
-                    onBlur={handleCustomAccountBlur}
-                    className={cn(
-                      "h-7 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
-                      isHk ? "w-32 pl-10" : "w-28 pl-6",
-                    )}
-                  />
-                </div>
+                ) : (
+                  <div className="relative inline-flex items-center">
+                    <span
+                      className="pointer-events-none absolute left-2.5 font-mono text-[11px] font-semibold"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                      aria-hidden="true"
+                    >
+                      {plan.currencyPrefix}
+                    </span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="1000"
+                      aria-label="Custom account size"
+                      value={inputDisplayValue}
+                      onChange={(event) => handleCustomAccountChange(event.target.value)}
+                      onBlur={handleCustomAccountBlur}
+                      className={cn(
+                        "h-7 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                        isHk ? "w-32 pl-10" : "w-28 pl-6",
+                      )}
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3045,6 +3241,7 @@ export function TradeDisciplinePlanner({
               <div className="flex items-center justify-between gap-2">
                 <span className="al-eyebrow">Max Risk / Trade</span>
                 <span
+                  data-testid="planner-max-risk-readout"
                   className="font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
@@ -3053,16 +3250,20 @@ export function TradeDisciplinePlanner({
                     : isCustomRiskPill
                       ? `${formatRiskPctText(prefs.riskPct)}% · `
                       : ""}
-                  <AnimatedNumber
-                    value={plan.maxRiskDollars}
-                    format={(v) =>
-                      formatAnimatedCash(
-                        plan.maxRiskDollars,
-                        v,
-                        plan.currencyPrefix,
-                      )
-                    }
-                  />{" "}
+                  {hideMoney ? (
+                    PLANNER_MASKED_MONEY
+                  ) : (
+                    <AnimatedNumber
+                      value={plan.maxRiskDollars}
+                      format={(v) =>
+                        formatAnimatedCash(
+                          plan.maxRiskDollars,
+                          v,
+                          plan.currencyPrefix,
+                        )
+                      }
+                    />
+                  )}{" "}
                   cap
                 </span>
               </div>
@@ -3210,7 +3411,7 @@ export function TradeDisciplinePlanner({
                     >
                       {savedAsDefault
                         ? `Default updated for ${isHk ? "HKEX" : "US"} · ${riskProfile.preferredBroker}`
-                        : `Saved default: ${fmtCash(savedAccountForMarket, plan.currencyPrefix)} · ${formatRiskPctText(riskProfile.defaultRiskPct)}%`}
+                        : `Saved default: ${hideMoney ? PLANNER_MASKED_MONEY : fmtCash(savedAccountForMarket, plan.currencyPrefix)} · ${formatRiskPctText(riskProfile.defaultRiskPct)}%`}
                     </span>
                     <button
                       type="button"
@@ -3315,8 +3516,8 @@ export function TradeDisciplinePlanner({
               <div className="min-w-0 flex-1 space-y-2">
                 <p className="min-w-0">
                   {plan.oneLotRisk > plan.maxRiskDollars
-                    ? `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh) risks ${fmtCash(plan.oneLotRisk, plan.currencyPrefix)} — exceeds ${plan.riskPct}% budget on this account; increase capital or wait for a tighter entry.`
-                    : `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh, ${fmtCash(plan.lotCost ?? 0, plan.currencyPrefix)}) exceeds available capital on this account — increase capital or wait for a tighter entry.`}
+                    ? `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh) risks ${hideMoney ? PLANNER_MASKED_MONEY : fmtCash(plan.oneLotRisk, plan.currencyPrefix)} — exceeds ${plan.riskPct}% budget on this account; increase capital or wait for a tighter entry.`
+                    : `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh, ${hideMoney ? PLANNER_MASKED_MONEY : fmtCash(plan.lotCost ?? 0, plan.currencyPrefix)}) exceeds available capital on this account — increase capital or wait for a tighter entry.`}
                 </p>
                 {hkexRecoveryActions.length > 0 ? (
                   <div
@@ -3442,16 +3643,20 @@ export function TradeDisciplinePlanner({
                   <span>{renderAnimatedPositionSize(plan)}</span>
                   <span>
                     Capital:{" "}
-                    <AnimatedNumber
-                      value={plan.positionCost}
-                      format={(v) =>
-                        formatAnimatedCash(
-                          plan.positionCost,
-                          v,
-                          plan.currencyPrefix,
-                        )
-                      }
-                    />
+                    {hideMoney ? (
+                      PLANNER_MASKED_MONEY
+                    ) : (
+                      <AnimatedNumber
+                        value={plan.positionCost}
+                        format={(v) =>
+                          formatAnimatedCash(
+                            plan.positionCost,
+                            v,
+                            plan.currencyPrefix,
+                          )
+                        }
+                      />
+                    )}
                   </span>
                 </div>
                 <div
@@ -3487,17 +3692,24 @@ export function TradeDisciplinePlanner({
                     className="font-mono font-bold tabular-nums"
                     style={{ color: "var(--al-red-fg)" }}
                   >
-                    Max Loss: -
-                    <AnimatedNumber
-                      value={plan.actualMaxLoss}
-                      format={(v) =>
-                        formatAnimatedCash(
-                          plan.actualMaxLoss,
-                          v,
-                          plan.currencyPrefix,
-                        )
-                      }
-                    />{" "}
+                    Max Loss:{" "}
+                    {hideMoney ? (
+                      PLANNER_MASKED_MONEY
+                    ) : (
+                      <>
+                        -
+                        <AnimatedNumber
+                          value={plan.actualMaxLoss}
+                          format={(v) =>
+                            formatAnimatedCash(
+                              plan.actualMaxLoss,
+                              v,
+                              plan.currencyPrefix,
+                            )
+                          }
+                        />
+                      </>
+                    )}{" "}
                     (-
                     <AnimatedNumber
                       value={plan.actualRiskPct}
@@ -3547,17 +3759,23 @@ export function TradeDisciplinePlanner({
                       "—"
                     ) : (
                       <>
-                        +
-                        <AnimatedNumber
-                          value={plan.rewardBase}
-                          format={(v) =>
-                            formatAnimatedCash(
-                              plan.rewardBase,
-                              v,
-                              plan.currencyPrefix,
-                            )
-                          }
-                        />{" "}
+                        {hideMoney ? (
+                          PLANNER_MASKED_MONEY
+                        ) : (
+                          <>
+                            +
+                            <AnimatedNumber
+                              value={plan.rewardBase}
+                              format={(v) =>
+                                formatAnimatedCash(
+                                  plan.rewardBase,
+                                  v,
+                                  plan.currencyPrefix,
+                                )
+                              }
+                            />
+                          </>
+                        )}{" "}
                         (
                         <AnimatedNumber
                           value={plan.rrBase}
@@ -3607,17 +3825,23 @@ export function TradeDisciplinePlanner({
                       "—"
                     ) : (
                       <>
-                        +
-                        <AnimatedNumber
-                          value={plan.rewardBull}
-                          format={(v) =>
-                            formatAnimatedCash(
-                              plan.rewardBull,
-                              v,
-                              plan.currencyPrefix,
-                            )
-                          }
-                        />{" "}
+                        {hideMoney ? (
+                          PLANNER_MASKED_MONEY
+                        ) : (
+                          <>
+                            +
+                            <AnimatedNumber
+                              value={plan.rewardBull}
+                              format={(v) =>
+                                formatAnimatedCash(
+                                  plan.rewardBull,
+                                  v,
+                                  plan.currencyPrefix,
+                                )
+                              }
+                            />
+                          </>
+                        )}{" "}
                         (
                         <AnimatedNumber
                           value={plan.rrBull}
@@ -3675,16 +3899,20 @@ export function TradeDisciplinePlanner({
                     </td>
                     <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
                       Capital:{" "}
-                      <AnimatedNumber
-                        value={plan.positionCost}
-                        format={(v) =>
-                          formatAnimatedCash(
-                            plan.positionCost,
-                            v,
-                            plan.currencyPrefix,
-                          )
-                        }
-                      />
+                      {hideMoney ? (
+                        PLANNER_MASKED_MONEY
+                      ) : (
+                        <AnimatedNumber
+                          value={plan.positionCost}
+                          format={(v) =>
+                            formatAnimatedCash(
+                              plan.positionCost,
+                              v,
+                              plan.currencyPrefix,
+                            )
+                          }
+                        />
+                      )}
                     </td>
                     <td
                       className="px-4 py-3 leading-5"
@@ -3717,17 +3945,24 @@ export function TradeDisciplinePlanner({
                       className="px-3 py-3 font-mono font-bold tabular-nums"
                       style={{ color: "var(--al-red-fg)" }}
                     >
-                      Max Loss: -
-                      <AnimatedNumber
-                        value={plan.actualMaxLoss}
-                        format={(v) =>
-                          formatAnimatedCash(
-                            plan.actualMaxLoss,
-                            v,
-                            plan.currencyPrefix,
-                          )
-                        }
-                      />{" "}
+                      Max Loss:{" "}
+                      {hideMoney ? (
+                        PLANNER_MASKED_MONEY
+                      ) : (
+                        <>
+                          -
+                          <AnimatedNumber
+                            value={plan.actualMaxLoss}
+                            format={(v) =>
+                              formatAnimatedCash(
+                                plan.actualMaxLoss,
+                                v,
+                                plan.currencyPrefix,
+                              )
+                            }
+                          />
+                        </>
+                      )}{" "}
                       (-
                       <AnimatedNumber
                         value={plan.actualRiskPct}
@@ -3772,17 +4007,23 @@ export function TradeDisciplinePlanner({
                         "—"
                       ) : (
                         <>
-                          +
-                          <AnimatedNumber
-                            value={plan.rewardBase}
-                            format={(v) =>
-                              formatAnimatedCash(
-                                plan.rewardBase,
-                                v,
-                                plan.currencyPrefix,
-                              )
-                            }
-                          />{" "}
+                          {hideMoney ? (
+                            PLANNER_MASKED_MONEY
+                          ) : (
+                            <>
+                              +
+                              <AnimatedNumber
+                                value={plan.rewardBase}
+                                format={(v) =>
+                                  formatAnimatedCash(
+                                    plan.rewardBase,
+                                    v,
+                                    plan.currencyPrefix,
+                                  )
+                                }
+                              />
+                            </>
+                          )}{" "}
                           (
                           <AnimatedNumber
                             value={plan.rrBase}
@@ -3829,17 +4070,23 @@ export function TradeDisciplinePlanner({
                         "—"
                       ) : (
                         <>
-                          +
-                          <AnimatedNumber
-                            value={plan.rewardBull}
-                            format={(v) =>
-                              formatAnimatedCash(
-                                plan.rewardBull,
-                                v,
-                                plan.currencyPrefix,
-                              )
-                            }
-                          />{" "}
+                          {hideMoney ? (
+                            PLANNER_MASKED_MONEY
+                          ) : (
+                            <>
+                              +
+                              <AnimatedNumber
+                                value={plan.rewardBull}
+                                format={(v) =>
+                                  formatAnimatedCash(
+                                    plan.rewardBull,
+                                    v,
+                                    plan.currencyPrefix,
+                                  )
+                                }
+                              />
+                            </>
+                          )}{" "}
                           (
                           <AnimatedNumber
                             value={plan.rrBull}
@@ -3926,10 +4173,14 @@ export function TradeDisciplinePlanner({
                     Round-Trip Fees
                   </div>
                   <div className="mt-1 font-mono text-sm font-bold tabular-nums text-foreground">
-                    <AnimatedNumber
-                      value={feeEstimate.roundTripCost}
-                      format={(v) => fmtPrice(v, plan.currencyPrefix)}
-                    />
+                    {hideMoney ? (
+                      PLANNER_MASKED_MONEY
+                    ) : (
+                      <AnimatedNumber
+                        value={feeEstimate.roundTripCost}
+                        format={(v) => fmtPrice(v, plan.currencyPrefix)}
+                      />
+                    )}
                   </div>
                   <div
                     className="mt-0.5 truncate font-mono text-[11px] tabular-nums"
@@ -3977,16 +4228,22 @@ export function TradeDisciplinePlanner({
                     className="mt-1 font-mono text-sm font-bold tabular-nums"
                     style={{ color: "var(--al-red-fg)" }}
                   >
-                    <AnimatedNumber
-                      value={feeAdjustedMetrics.netMaxLoss}
-                      format={(v) => `-${fmtPrice(v, plan.currencyPrefix)}`}
-                    />
+                    {hideMoney ? (
+                      PLANNER_MASKED_MONEY
+                    ) : (
+                      <AnimatedNumber
+                        value={feeAdjustedMetrics.netMaxLoss}
+                        format={(v) => `-${fmtPrice(v, plan.currencyPrefix)}`}
+                      />
+                    )}
                   </div>
                   <div
                     className="mt-0.5 truncate font-mono text-[11px] tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {`+${fmtPrice(feeEstimate.roundTripCost, plan.currencyPrefix)} fee (+${feeAdjustedMetrics.feeDragPctOfRisk.toFixed(1)}% vs planned risk)`}
+                    {hideMoney
+                      ? `${PLANNER_MASKED_MONEY} fee (+${feeAdjustedMetrics.feeDragPctOfRisk.toFixed(1)}% vs planned risk)`
+                      : `+${fmtPrice(feeEstimate.roundTripCost, plan.currencyPrefix)} fee (+${feeAdjustedMetrics.feeDragPctOfRisk.toFixed(1)}% vs planned risk)`}
                   </div>
                 </div>
 
@@ -4024,7 +4281,9 @@ export function TradeDisciplinePlanner({
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     {feeAdjustedMetrics.netProfitAtTarget != null
-                      ? `Net ${feeAdjustedMetrics.netProfitAtTarget >= 0 ? "+" : "-"}${fmtPrice(Math.abs(feeAdjustedMetrics.netProfitAtTarget), plan.currencyPrefix)} at Target 1`
+                      ? hideMoney
+                        ? `Net ${PLANNER_MASKED_MONEY} at Target 1`
+                        : `Net ${feeAdjustedMetrics.netProfitAtTarget >= 0 ? "+" : "-"}${fmtPrice(Math.abs(feeAdjustedMetrics.netProfitAtTarget), plan.currencyPrefix)} at Target 1`
                       : "After 2-way fee drag"}
                   </div>
                 </div>
@@ -4200,7 +4459,9 @@ export function TradeDisciplinePlanner({
                           className="shrink-0 font-bold"
                           style={{ color: "var(--al-green-fg)" }}
                         >
-                          {`+${plan.currencyPrefix}${Math.round(rung.profitAmount).toLocaleString("en-US")}`}
+                          {hideMoney
+                            ? PLANNER_MASKED_MONEY
+                            : `+${plan.currencyPrefix}${Math.round(rung.profitAmount).toLocaleString("en-US")}`}
                         </span>
                       </div>
                       {netProfitInfo != null ? (
@@ -4224,7 +4485,9 @@ export function TradeDisciplinePlanner({
                                   : "var(--al-on-surface-muted)",
                           }}
                         >
-                          {`Net ${netProfitInfo.netProfit > 0 ? "+" : netProfitInfo.netProfit < 0 ? "-" : ""}${fmtCash(netProfitInfo.netProfit, plan.currencyPrefix)} (${netProfitInfo.roundTripFees > 0 ? `fees -${fmtCash(netProfitInfo.roundTripFees, plan.currencyPrefix)}` : `fees ${plan.currencyPrefix}0`})`}
+                          {hideMoney
+                            ? `Net ${PLANNER_MASKED_MONEY} (fees ${PLANNER_MASKED_MONEY})`
+                            : `Net ${netProfitInfo.netProfit > 0 ? "+" : netProfitInfo.netProfit < 0 ? "-" : ""}${fmtCash(netProfitInfo.netProfit, plan.currencyPrefix)} (${netProfitInfo.roundTripFees > 0 ? `fees -${fmtCash(netProfitInfo.roundTripFees, plan.currencyPrefix)}` : `fees ${plan.currencyPrefix}0`})`}
                         </div>
                       ) : null}
                     </div>
@@ -4305,16 +4568,18 @@ export function TradeDisciplinePlanner({
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 font-mono font-semibold tabular-nums">
                 <span
                   data-testid="planner-gap-stress-3pct"
-                  title={`Gap fill ~${fmtPrice(gapStress.gap3Price, plan.currencyPrefix)} (+${fmtCash(gapStress.slippage3, plan.currencyPrefix)} slippage beyond stop)`}
+                  title={`Gap fill ~${fmtPrice(gapStress.gap3Price, plan.currencyPrefix)} (+${hideMoney ? PLANNER_MASKED_MONEY : fmtCash(gapStress.slippage3, plan.currencyPrefix)} slippage beyond stop)`}
                   className="min-w-0 break-words"
                   style={{ color: "var(--al-on-surface)" }}
                 >
-                  {`-3% Gap: -${fmtCash(gapStress.loss3, plan.currencyPrefix)} (-${gapStress.pct3.toFixed(1)}%)`}
+                  {hideMoney
+                    ? `-3% Gap: ${PLANNER_MASKED_MONEY} (-${gapStress.pct3.toFixed(1)}%)`
+                    : `-3% Gap: -${fmtCash(gapStress.loss3, plan.currencyPrefix)} (-${gapStress.pct3.toFixed(1)}%)`}
                 </span>
                 <span
                   data-testid="planner-gap-stress-5pct"
                   data-elevated={gapStress.elevated ? "true" : "false"}
-                  title={`Gap fill ~${fmtPrice(gapStress.gap5Price, plan.currencyPrefix)} (+${fmtCash(gapStress.slippage5, plan.currencyPrefix)} slippage beyond stop)`}
+                  title={`Gap fill ~${fmtPrice(gapStress.gap5Price, plan.currencyPrefix)} (+${hideMoney ? PLANNER_MASKED_MONEY : fmtCash(gapStress.slippage5, plan.currencyPrefix)} slippage beyond stop)`}
                   className="min-w-0 break-words"
                   style={{
                     color: gapStress.elevated
@@ -4322,7 +4587,9 @@ export function TradeDisciplinePlanner({
                       : "var(--al-on-surface)",
                   }}
                 >
-                  {`-5% Gap: -${fmtCash(gapStress.loss5, plan.currencyPrefix)} (-${gapStress.pct5.toFixed(1)}%)`}
+                  {hideMoney
+                    ? `-5% Gap: ${PLANNER_MASKED_MONEY} (-${gapStress.pct5.toFixed(1)}%)`
+                    : `-5% Gap: -${fmtCash(gapStress.loss5, plan.currencyPrefix)} (-${gapStress.pct5.toFixed(1)}%)`}
                 </span>
               </div>
             </div>
@@ -4469,6 +4736,49 @@ export function TradeDisciplinePlanner({
                   <>
                     <Bell className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Arm Level Alerts</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="planner-save-note-btn"
+                data-saved={savedToNote ? "true" : "false"}
+                disabled={plan.isEntryInvalid}
+                onClick={handleSavePlanToNote}
+                title={
+                  plan.isEntryInvalid
+                    ? "Pick a valid entry above stop to save plan summary"
+                    : `Save ${normalizedTicker || ticker} trade plan summary to private ticker note`
+                }
+                className={cn(
+                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  plan.isEntryInvalid && "cursor-not-allowed opacity-50",
+                )}
+                style={
+                  savedToNote
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {savedToNote ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Saved</span>
+                  </>
+                ) : (
+                  <>
+                    <NotebookPen
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Save Note</span>
                   </>
                 )}
               </button>

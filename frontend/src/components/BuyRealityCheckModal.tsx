@@ -14,7 +14,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   ImageDown,
+  Receipt,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -30,6 +33,12 @@ import {
   type PortfolioSectorName,
 } from "@/components/PortfolioSectorBalanceStrip";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
+import {
+  computeTradeFeeEstimate,
+  getBrokerFeeProfileLabel,
+  resolveBrokerFeeProfile,
+  type TradeFeeEstimate,
+} from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
@@ -194,6 +203,9 @@ export interface BuyCheckVerdictMarkdownInput {
   activePullbackRr?: number | null;
   portfolioImpact?: PreBuyPortfolioImpact | null;
   preferredBroker?: string | null;
+  hideMoney?: boolean;
+  feeEstimate?: TradeFeeEstimate | null;
+  feeBrokerLabel?: string | null;
 }
 
 const TECH_CLUSTER_SECTOR_SET = new Set<PortfolioSectorName>(
@@ -218,6 +230,8 @@ const DEFAULT_US_BUDGET = 5_000;
 const DEFAULT_HK_BUDGET = 50_000;
 const USD_HKD_WEIGHT_APPROX = 7.8;
 const FLOAT_EPSILON = 1e-9;
+const MONEY_MASK = "••••";
+const REPORT_HIDDEN_MONEY = "[Hidden]";
 
 const emptySubscribe = () => () => {};
 
@@ -962,6 +976,39 @@ function escapeMarkdownTableCell(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim().replaceAll("|", "\\|");
 }
 
+function formatCriterionDetail(
+  criterion: BuyCheckCriterion,
+  result: BuyRealityCheckResult,
+  hideMoney: boolean,
+  maskToken: string,
+): string {
+  if (!hideMoney || criterion.id !== "lot") {
+    return criterion.detail;
+  }
+  if (criterion.status === "pass") {
+    return `Deploys ${maskToken} · ${maskToken} buffer`;
+  }
+  if (result.isHk && result.lotSize != null && result.minLotCost != null) {
+    return `Need ${maskToken} for 1 min lot (${result.lotSize.toLocaleString("en-US")} sh)`;
+  }
+  return criterion.detail;
+}
+
+function formatVerdictSummaryDisplay(
+  result: BuyRealityCheckResult,
+  hideMoney: boolean,
+  maskToken: string,
+): string {
+  if (!hideMoney) return result.summary;
+  if (result.verdict === "PASS" && result.isHk && result.minLotCost != null) {
+    return result.summary.replace(
+      fmtCash(result.minLotCost, "HK$"),
+      maskToken,
+    );
+  }
+  return result.summary;
+}
+
 /**
  * Pure helper building a crisp single-line personal ticker note snippet
  * (`<= TICKER_NOTE_MAX_LENGTH`) from the current Anti-FOMO Buy Check verdict.
@@ -1125,6 +1172,9 @@ export function buildBuyCheckVerdictMarkdown({
   activePullbackRr,
   portfolioImpact,
   preferredBroker,
+  hideMoney = false,
+  feeEstimate = null,
+  feeBrokerLabel = null,
 }: BuyCheckVerdictMarkdownInput): string {
   const prefix = result.currencyPrefix;
   const resolvedLimit = isPositiveFinite(activeLimitPrice)
@@ -1146,7 +1196,9 @@ export function buildBuyCheckVerdictMarkdown({
   }
   lines.push(`- **Verdict:** ${result.verdictLabel}`);
   lines.push(`- **Score:** ${scoreParts.join(" · ")}`);
-  lines.push(`- **Summary:** ${result.summary}`);
+  lines.push(
+    `- **Summary:** ${formatVerdictSummaryDisplay(result, hideMoney, REPORT_HIDDEN_MONEY)}`,
+  );
 
   if (isPositiveFinite(budget)) {
     const lotSuffix =
@@ -1155,11 +1207,31 @@ export function buildBuyCheckVerdictMarkdown({
         : result.affordableShares > 0
           ? ` (${result.affordableShares.toLocaleString("en-US")} sh)`
           : "";
-    lines.push(`- **Ticket Budget:** ${fmtCash(budget, prefix)}${lotSuffix}`);
+    const budgetText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : fmtCash(budget, prefix);
+    lines.push(`- **Ticket Budget:** ${budgetText}${lotSuffix}`);
   }
 
   if (preferredBroker && preferredBroker.trim() && preferredBroker !== "Generic") {
     lines.push(`- **Order Venue:** Limit Order · ${preferredBroker.trim()}`);
+  }
+
+  if (feeEstimate && feeEstimate.roundTripCost > 0) {
+    const brokerName =
+      feeBrokerLabel && feeBrokerLabel.trim()
+        ? feeBrokerLabel.trim()
+        : `${getBrokerFeeProfileLabel(feeEstimate.broker)} ${feeEstimate.market === "HKEX" ? "HK" : "US"}`;
+    const feeCostText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : fmtPrice(feeEstimate.roundTripCost, prefix);
+    const stampNote =
+      feeEstimate.market === "HKEX"
+        ? " · incl. 0.10% HKEX Stamp Duty"
+        : "";
+    lines.push(
+      `- **Est. Round-Trip Fees (${brokerName}):** ${feeCostText} (${feeEstimate.roundTripPct.toFixed(2)}% drag${stampNote})`,
+    );
   }
 
   const levelParts: string[] = [];
@@ -1196,8 +1268,14 @@ export function buildBuyCheckVerdictMarkdown({
   lines.push("| Check | Reading | Status | Detail |");
   lines.push("| --- | --- | --- | --- |");
   for (const criterion of result.criteria) {
+    const detailText = formatCriterionDetail(
+      criterion,
+      result,
+      hideMoney,
+      REPORT_HIDDEN_MONEY,
+    );
     lines.push(
-      `| ${escapeMarkdownTableCell(criterion.label)} | ${escapeMarkdownTableCell(criterion.metric)} | ${statusBadgeLabel(criterion.status)} | ${escapeMarkdownTableCell(criterion.detail)} |`,
+      `| ${escapeMarkdownTableCell(criterion.label)} | ${escapeMarkdownTableCell(criterion.metric)} | ${statusBadgeLabel(criterion.status)} | ${escapeMarkdownTableCell(detailText)} |`,
     );
   }
 
@@ -1221,9 +1299,18 @@ export function buildBuyCheckVerdictMarkdown({
     );
 
     const cashCurrency = result.isHk ? "HKD" : "USD";
+    const idleCashText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : fmtCash(portfolioImpact.idleCashLocal, prefix);
+    const ticketCapitalText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : fmtCash(portfolioImpact.buyCapitalLocal, prefix);
+    const shortfallText = hideMoney
+      ? REPORT_HIDDEN_MONEY
+      : fmtCash(portfolioImpact.cashShortfallLocal, prefix);
     const cashLine = portfolioImpact.cashCovered
-      ? `Covered (${fmtCash(portfolioImpact.idleCashLocal, prefix)} idle vs ${fmtCash(portfolioImpact.buyCapitalLocal, prefix)} ticket)`
-      : `Shortfall ${fmtCash(portfolioImpact.cashShortfallLocal, prefix)} (${fmtCash(portfolioImpact.idleCashLocal, prefix)} idle vs ${fmtCash(portfolioImpact.buyCapitalLocal, prefix)} ticket)`;
+      ? `Covered (${idleCashText} idle vs ${ticketCapitalText} ticket)`
+      : `Shortfall ${shortfallText} (${idleCashText} idle vs ${ticketCapitalText} ticket)`;
     lines.push(`- **Idle Cash (${cashCurrency}):** ${cashLine}`);
   }
 
@@ -1459,6 +1546,7 @@ export function BuyRealityCheckModal({
   const [savedShareCard, setSavedShareCard] = React.useState(false);
   const [savedNote, setSavedNote] = React.useState(false);
   const [copiedVerdict, setCopiedVerdict] = React.useState(false);
+  const [hideMoney, setHideMoney] = React.useState(false);
   const [limitPreset, setLimitPreset] =
     React.useState<PullbackLimitPresetId>("recommended");
   const [prevOpen, setPrevOpen] = React.useState(open);
@@ -1485,6 +1573,7 @@ export function BuyRealityCheckModal({
       setSavedShareCard(false);
       setSavedNote(false);
       setCopiedVerdict(false);
+      setHideMoney(false);
       setLimitPreset("recommended");
       if (isPositiveFinite(initialBudget)) {
         setCustomBudgets((prev) => ({
@@ -1843,6 +1932,39 @@ export function BuyRealityCheckModal({
         ? result.deployedCapital
         : activeBudget;
 
+  const brokerFeeProfile = resolveBrokerFeeProfile(riskProfile.preferredBroker);
+  const feeBrokerDisplayLabel = `${getBrokerFeeProfileLabel(brokerFeeProfile)} ${isHk ? "HK" : "US"}`;
+
+  const feeEntryPrice =
+    activePullbackSizing.shares > 0 &&
+    activeLimitPrice != null &&
+    activeLimitPrice > 0
+      ? activeLimitPrice
+      : result.affordableShares > 0 && result.spot != null && result.spot > 0
+        ? result.spot
+        : null;
+  const feeShares =
+    activePullbackSizing.shares > 0 &&
+    activeLimitPrice != null &&
+    activeLimitPrice > 0
+      ? activePullbackSizing.shares
+      : result.affordableShares > 0 && result.spot != null && result.spot > 0
+        ? result.affordableShares
+        : 0;
+
+  const feeEstimate = React.useMemo(() => {
+    if (feeShares <= 0 || feeEntryPrice == null || !(feeEntryPrice > 0)) {
+      return null;
+    }
+    return computeTradeFeeEstimate({
+      market: isHk ? "HKEX" : "US",
+      notional: round2(feeShares * feeEntryPrice),
+      shares: feeShares,
+      broker: brokerFeeProfile,
+      sideCount: 2,
+    });
+  }, [feeShares, feeEntryPrice, isHk, brokerFeeProfile]);
+
   const portfolioImpact = React.useMemo(
     () =>
       computePreBuyPortfolioImpact({
@@ -1875,6 +1997,11 @@ export function BuyRealityCheckModal({
   function handleTogglePin() {
     if (!pinnedSymbol) return;
     togglePinnedTicker(pinnedSymbol);
+    playDeskSound("tick");
+  }
+
+  function handleTogglePrivacyMask() {
+    setHideMoney((prev) => !prev);
     playDeskSound("tick");
   }
 
@@ -2086,6 +2213,9 @@ export function BuyRealityCheckModal({
         riskProfile.customized && riskProfile.preferredBroker !== "Generic"
           ? riskProfile.preferredBroker
           : null,
+      hideMoney,
+      feeEstimate,
+      feeBrokerLabel: feeBrokerDisplayLabel,
     });
     let copied = false;
     try {
@@ -2148,7 +2278,7 @@ export function BuyRealityCheckModal({
         />
 
         {/* Header */}
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 pb-3 pt-4 dark:border-slate-700 dark:bg-[#161e2e] sm:px-5">
+        <div className="flex min-w-0 shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 pb-3 pt-4 dark:border-slate-700 dark:bg-[#161e2e] sm:flex-nowrap sm:px-5">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <ShieldCheck
@@ -2181,7 +2311,38 @@ export function BuyRealityCheckModal({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+            <button
+              type="button"
+              data-testid="buy-check-privacy-btn"
+              aria-pressed={hideMoney}
+              data-hidden={hideMoney ? "true" : "false"}
+              onClick={handleTogglePrivacyMask}
+              title={
+                hideMoney
+                  ? "Show personal dollar totals on screen and in copied verdicts"
+                  : "Mask personal dollar totals with •••• on screen and [Hidden] in copied verdicts"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-bold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                hideMoney
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+              )}
+            >
+              {hideMoney ? (
+                <>
+                  <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Show $</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Hide $</span>
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               data-testid="buy-check-pin-btn"
@@ -2273,7 +2434,7 @@ export function BuyRealityCheckModal({
                 bannerTone.accentText,
               )}
             >
-              {result.summary}
+              {formatVerdictSummaryDisplay(result, hideMoney, MONEY_MASK)}
             </p>
 
             {/* Spot vs Disciplined Pullback Limit Comparison Strip */}
@@ -2409,10 +2570,13 @@ export function BuyRealityCheckModal({
                 Intended Ticket Budget ({isHk ? "HKD" : "USD"})
               </label>
               {result.lotSize != null ? (
-                <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                <span
+                  data-testid="buy-check-min-lot-summary"
+                  className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+                >
                   {`1 lot = ${result.lotSize.toLocaleString("en-US")} sh`}
                   {result.minLotCost != null
-                    ? ` (${fmtCash(result.minLotCost, "HK$")})`
+                    ? ` (${hideMoney ? MONEY_MASK : fmtCash(result.minLotCost, "HK$")})`
                     : ""}
                 </span>
               ) : null}
@@ -2447,28 +2611,106 @@ export function BuyRealityCheckModal({
               </div>
 
               <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[165px] sm:ml-auto">
-                <span className="pointer-events-none absolute left-2.5 font-mono text-xs font-bold text-[var(--al-on-surface-muted)]">
-                  {currencyPrefix}
-                </span>
+                {!hideMoney ? (
+                  <span className="pointer-events-none absolute left-2.5 font-mono text-xs font-bold text-[var(--al-on-surface-muted)]">
+                    {currencyPrefix}
+                  </span>
+                ) : null}
                 <input
                   id="buy-check-budget-input"
                   data-testid="buy-check-budget-input"
-                  type="number"
-                  min={0}
-                  step={isHk ? 1000 : 100}
-                  value={inputDisplayValue}
-                  onChange={(event) =>
-                    handleBudgetInputChange(event.target.value)
-                  }
+                  type={hideMoney ? "text" : "number"}
+                  min={hideMoney ? undefined : 0}
+                  step={hideMoney ? undefined : isHk ? 1000 : 100}
+                  readOnly={hideMoney}
+                  value={hideMoney ? MONEY_MASK : inputDisplayValue}
+                  onChange={(event) => {
+                    if (!hideMoney) {
+                      handleBudgetInputChange(event.target.value);
+                    }
+                  }}
                   onBlur={() => setBudgetDraft(null)}
                   aria-label="Custom ticket budget"
                   className={cn(
                     "h-8 w-full min-w-0 rounded-lg border border-slate-200 bg-white pr-2.5 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] outline-none focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:border-slate-700 dark:bg-[#161e2e]",
-                    isHk ? "pl-10" : "pl-6",
+                    hideMoney
+                      ? "pl-2.5 text-[var(--al-on-surface-muted)]"
+                      : isHk
+                        ? "pl-10"
+                        : "pl-6",
                   )}
                 />
               </div>
             </div>
+
+            {/* Live Broker Fee Reality Preview Strip */}
+            {feeEstimate != null ? (
+              <div
+                data-testid="buy-check-fee-reality"
+                data-market={isHk ? "HKEX" : "US"}
+                data-broker={brokerFeeProfile}
+                className="flex min-w-0 max-w-full flex-col gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 dark:border-slate-700 dark:bg-[#161e2e]"
+              >
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <Receipt
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="al-eyebrow text-[10px]">
+                      Broker Fee Reality
+                    </span>
+                    <span
+                      data-testid="buy-check-fee-broker"
+                      className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]"
+                    >
+                      {feeBrokerDisplayLabel}
+                    </span>
+                  </div>
+
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
+                    <span className="text-[11px] text-[var(--al-on-surface-muted)]">
+                      Round-trip est.
+                    </span>
+                    <span
+                      data-testid="buy-check-fee-amount"
+                      className="font-bold text-[var(--al-on-surface)]"
+                    >
+                      {hideMoney
+                        ? MONEY_MASK
+                        : fmtPrice(feeEstimate.roundTripCost, currencyPrefix)}
+                    </span>
+                    <span
+                      data-testid="buy-check-fee-drag-pct"
+                      className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    >
+                      {`${feeEstimate.roundTripPct.toFixed(2)}% drag`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="min-w-0 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                  {isHk ? (
+                    <>
+                      <span>
+                        {`incl. 0.10% HKEX Stamp Duty (${hideMoney ? MONEY_MASK : `${fmtCash(feeEstimate.stampDutyOneWay, "HK$")}/side`}) + SFC/HKEX/CCASS levies`}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {` · ${feeShares.toLocaleString("en-US")} sh`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>2-way broker commission + regulatory fees</span>
+                      <span className="font-mono tabular-nums">
+                        {` · ${feeShares.toLocaleString("en-US")} sh`}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           {/* Your Book Impact — Live Pre-Buy Portfolio Guard Strip */}
@@ -2488,8 +2730,11 @@ export function BuyRealityCheckModal({
                   <span className="al-eyebrow text-[10px]">
                     Your Book Impact
                   </span>
-                  <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
-                    {`· ${fmtCash(portfolioImpact.buyCapitalLocal, currencyPrefix)} ticket`}
+                  <span
+                    data-testid="buy-check-impact-ticket"
+                    className="font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+                  >
+                    {`· ${hideMoney ? MONEY_MASK : fmtCash(portfolioImpact.buyCapitalLocal, currencyPrefix)} ticket`}
                   </span>
                 </div>
 
@@ -2655,7 +2900,7 @@ export function BuyRealityCheckModal({
                           aria-hidden="true"
                         />
                         <span>
-                          {`Covered (${fmtCash(portfolioImpact.idleCashLocal, currencyPrefix)})`}
+                          {`Covered (${hideMoney ? MONEY_MASK : fmtCash(portfolioImpact.idleCashLocal, currencyPrefix)})`}
                         </span>
                       </>
                     ) : (
@@ -2665,7 +2910,7 @@ export function BuyRealityCheckModal({
                           aria-hidden="true"
                         />
                         <span>
-                          {`Shortfall ${fmtCash(portfolioImpact.cashShortfallLocal, currencyPrefix)}`}
+                          {`Shortfall ${hideMoney ? MONEY_MASK : fmtCash(portfolioImpact.cashShortfallLocal, currencyPrefix)}`}
                         </span>
                       </>
                     )}
@@ -2673,8 +2918,8 @@ export function BuyRealityCheckModal({
 
                   <div className="min-w-0 break-words font-mono text-[10px] tabular-nums leading-tight text-[var(--al-on-surface-muted)]">
                     {portfolioImpact.cashCovered
-                      ? `Covered by idle cash · ${fmtCash(Math.max(0, round2(portfolioImpact.idleCashLocal - portfolioImpact.buyCapitalLocal)), currencyPrefix)} left`
-                      : `Idle ${fmtCash(portfolioImpact.idleCashLocal, currencyPrefix)} vs ${fmtCash(portfolioImpact.buyCapitalLocal, currencyPrefix)} ticket`}
+                      ? `Covered by idle cash · ${hideMoney ? MONEY_MASK : fmtCash(Math.max(0, round2(portfolioImpact.idleCashLocal - portfolioImpact.buyCapitalLocal)), currencyPrefix)} left`
+                      : `Idle ${hideMoney ? MONEY_MASK : fmtCash(portfolioImpact.idleCashLocal, currencyPrefix)} vs ${hideMoney ? MONEY_MASK : fmtCash(portfolioImpact.buyCapitalLocal, currencyPrefix)} ticket`}
                   </div>
                 </div>
               </div>
@@ -2734,7 +2979,12 @@ export function BuyRealityCheckModal({
                       {criterion.metric}
                     </span>
                     <span className="min-w-0 break-words text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
-                      {criterion.detail}
+                      {formatCriterionDetail(
+                        criterion,
+                        result,
+                        hideMoney,
+                        MONEY_MASK,
+                      )}
                     </span>
                   </div>
                 </div>

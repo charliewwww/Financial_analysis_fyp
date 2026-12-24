@@ -33,6 +33,7 @@ import {
   buildBrokerBracketTicket,
   buildBrokerOrderPlanText,
   buildSingleTradeTicketMarkdown,
+  buildTradePlanNoteSummary,
   clearPlannerCatalystCache,
   clearPlannerRegimeCache,
   clearTradePlannerFxCache,
@@ -47,6 +48,10 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import type { MarketCatalystItem, MarketRegimeResponse } from "@/lib/api";
+import {
+  computeFeeAdjustedPlan,
+  computeTradeFeeEstimate,
+} from "@/lib/broker-fees";
 import * as deskAudio from "@/lib/desk-audio";
 import { isValidHkexTick } from "@/lib/hkex-ticks";
 import {
@@ -58,6 +63,11 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -111,6 +121,7 @@ function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
 beforeEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearTickerNotes();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -119,6 +130,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearAllLevelAlerts();
+  clearTickerNotes();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -3032,6 +3044,683 @@ describe("TradeDisciplinePlanner", () => {
     } finally {
       resetPersonalRiskProfile();
     }
+  });
+
+  // ── Cycle 125 Track 125B: Hide $ Privacy Mask & 1-Click Save Plan to Note ──
+
+  it("builds privacy-safe trade plan note summaries via buildTradePlanNoteSummary for US LONG, HKEX board lots (1 & 2 lots), SHORT direction, and invalid entry", () => {
+    // 1. US LONG
+    const usSummary = buildTradePlanNoteSummary({
+      ticker: "nvda",
+      direction: "LONG",
+      currencyPrefix: "$",
+      anchorLabel: "Spot",
+      entryPrice: 195,
+      stopPrice: 186,
+      targetPrice: 215,
+      rrBase: 2.22,
+      shares: 42,
+    });
+    expect(usSummary).toBe(
+      "[Trade Plan · LONG] NVDA · 42 sh @ $195.00 (Spot) · Stop $186.00 · Base $215.00 (2.2:1 R)",
+    );
+    expect(usSummary.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // 2. HKEX LONG with multiple board lots
+    const hkMultiLots = buildTradePlanNoteSummary({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      anchorLabel: "Spot",
+      entryPrice: 400,
+      stopPrice: 380,
+      targetPrice: 450,
+      rrBase: 2.5,
+      shares: 200,
+      boardLots: 2,
+    });
+    expect(hkMultiLots).toBe(
+      "[Trade Plan · LONG] 0700.HK · 200 sh (2 lots) @ HK$400.00 (Spot) · Stop HK$380.00 · Base HK$450.00 (2.5:1 R)",
+    );
+
+    // 3. HKEX LONG with single board lot (singular "1 lot")
+    const hkOneLot = buildTradePlanNoteSummary({
+      ticker: "0005.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      anchorLabel: "20d SMA",
+      entryPrice: 73,
+      stopPrice: 70,
+      targetPrice: 85,
+      rrBase: 4,
+      shares: 400,
+      boardLots: 1,
+    });
+    expect(hkOneLot).toBe(
+      "[Trade Plan · LONG] 0005.HK · 400 sh (1 lot) @ HK$73.00 (20d SMA) · Stop HK$70.00 · Base HK$85.00 (4.0:1 R)",
+    );
+
+    // 4. SHORT direction
+    const shortSummary = buildTradePlanNoteSummary({
+      ticker: "TSLA",
+      direction: "SHORT",
+      currencyPrefix: "$",
+      anchorLabel: "20d SMA",
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      rrBase: 2,
+      shares: 25,
+    });
+    expect(shortSummary).toBe(
+      "[Trade Plan · SHORT] TSLA · 25 sh @ $200.00 (20d SMA) · Stop $210.00 · Base $180.00 (2.0:1 R)",
+    );
+
+    // 5. Invalid entry fallback never emits NaN or Infinity
+    const invalidSummary = buildTradePlanNoteSummary({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      anchorLabel: "50d SMA",
+      entryPrice: 185,
+      stopPrice: 185,
+      targetPrice: 220,
+      rrBase: Number.NaN,
+      shares: 0,
+      isEntryInvalid: true,
+    });
+    expect(invalidSummary).toContain("[Trade Plan · LONG] NVDA");
+    expect(invalidSummary).toContain("≤ Stop $185.00");
+    expect(invalidSummary).not.toMatch(/NaN|Infinity/);
+  });
+
+  it("strictly caps buildTradePlanNoteSummary at TICKER_NOTE_MAX_LENGTH (200 chars) with clean … truncation", () => {
+    const oversizedAnchor =
+      "Extended multi-timeframe institutional VWAP pullback anchor level with extra desk context ".repeat(
+        4,
+      );
+    const truncated = buildTradePlanNoteSummary({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      anchorLabel: `${oversizedAnchor}\nwith newline`,
+      entryPrice: 195,
+      stopPrice: 186,
+      targetPrice: 215,
+      rrBase: 2.22,
+      shares: 42,
+    });
+
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).not.toContain("\n");
+    expect(truncated.startsWith("[Trade Plan · LONG] NVDA · 42 sh")).toBe(true);
+  });
+
+  it("saves live plan summary via planner-save-note-btn to ticker-notes-store, plays complete sound, renders emerald <Check /> Saved (zero duplicate checkmarks), reverts after 2s, and cleans up timer on unmount", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { container, unmount } = renderPlanner();
+
+      const saveBtn = screen.getByTestId("planner-save-note-btn");
+      expect(saveBtn).toHaveAttribute("type", "button");
+      expect(saveBtn).toHaveClass("al-print-hide", "print:hidden");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).not.toBeDisabled();
+      expect(saveBtn).toHaveTextContent("Save Note");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      vi.useFakeTimers();
+
+      fireEvent.click(saveBtn);
+
+      // Saved exact privacy-safe summary to ticker-notes-store (no $25,000 account balance leaked)
+      const storedNote = getTickerNote("NVDA");
+      expect(storedNote).not.toBeNull();
+      expect(storedNote!.note).toBe(
+        "[Trade Plan · LONG] NVDA · 25 sh @ $200.00 (Spot) · Stop $190.00 · Base $220.00 (2.0:1 R)",
+      );
+      expect(storedNote!.note).not.toContain("$25,000");
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      // Solid emerald feedback with SVG <Check /> + "Saved" and ZERO duplicate "✓"
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn).toHaveTextContent("Saved");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+      expect(saveBtn).toHaveStyle({
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+      });
+
+      // Holds for 2000ms then reverts cleanly
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(saveBtn).toHaveTextContent("Saved");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveBtn).toHaveTextContent("Save Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // Re-click and unmount mid-timer -> cleans up timeout cleanly without throwing
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveTextContent("Saved");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("reflects Entry Anchor & Risk % changes and HKEX board lots in planner-save-note-btn and disables button when entry <= stop", () => {
+    // 1. Live US anchor (Spot -> 20d SMA) & risk (1.0% -> 2.0%) updates saved note summary
+    const usView = renderPlanner();
+    const riskGroup = screen.getByRole("group", { name: /max risk per trade/i });
+    const anchorGroup = screen.getByRole("group", { name: /entry anchor/i });
+
+    fireEvent.click(within(riskGroup).getByRole("button", { name: /2\.0%/i }));
+    fireEvent.click(within(anchorGroup).getByRole("button", { name: "20d SMA" }));
+    // $25k * 2% = $500 / ($195 - $190 = $5) = 100 shares, R:R = ($220 - $195) / $5 = 5.0:1
+    fireEvent.click(screen.getByTestId("planner-save-note-btn"));
+    expect(getTickerNote("NVDA")?.note).toBe(
+      "[Trade Plan · LONG] NVDA · 100 sh @ $195.00 (20d SMA) · Stop $190.00 · Base $220.00 (5.0:1 R)",
+    );
+    usView.unmount();
+
+    // 2. HKEX 0700.HK saves whole board-lot summary with HK$ prefix
+    window.localStorage.clear();
+    clearTickerNotes();
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 58,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+    fireEvent.click(screen.getByTestId("planner-save-note-btn"));
+    expect(getTickerNote("0700.HK")?.note).toBe(
+      "[Trade Plan · LONG] 0700.HK · 100 sh (1 lot) @ HK$520.00 (Spot) · Stop HK$495.00 · Base HK$570.00 (2.0:1 R)",
+    );
+    hkView.unmount();
+
+    // 3. Invalid entry (entry <= stop) disables planner-save-note-btn cleanly
+    clearTickerNotes();
+    renderPlanner({
+      spot: 200,
+      sma20: 195,
+      sma50: 185,
+      support: 190,
+      resistance: 220,
+    });
+    const invalidAnchorGroup = screen.getByRole("group", {
+      name: /entry anchor/i,
+    });
+    fireEvent.click(
+      within(invalidAnchorGroup).getByRole("button", { name: "50d SMA" }),
+    );
+
+    const disabledBtn = screen.getByTestId("planner-save-note-btn");
+    expect(disabledBtn).toBeDisabled();
+    fireEvent.click(disabledBtn);
+    expect(getTickerNote("NVDA")).toBeNull();
+  });
+
+  it("masks personal dollar figures with [Hidden] in buildSingleTradeTicketMarkdown when hideMoney: true while preserving prices, shares/lots, % metrics, R:R, flight check, and HKEX tick precision", () => {
+    const hkPlan = computeTradePlan({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 56,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+      accountSize: 250_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    const hkFlight = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: hkPlan.stopPct,
+      rr: hkPlan.rrBase,
+      daysToEarnings: 42,
+      regime: "risk_on",
+      vixLevel: 16.5,
+    });
+    const hkLadder = computeProfitLadder({
+      entry: hkPlan.entryPrice,
+      stop: hkPlan.stopPrice,
+      shares: hkPlan.shares,
+      direction: "LONG",
+    });
+    const hkGapStress = computeSingleTradeGapStress({
+      entryPrice: hkPlan.entryPrice,
+      stopPrice: hkPlan.stopPrice,
+      shares: hkPlan.shares,
+      direction: "LONG",
+      accountSize: hkPlan.accountSize,
+    });
+    const hkFeeEst = computeTradeFeeEstimate({
+      market: "HKEX",
+      notional: hkPlan.positionCost,
+      shares: hkPlan.shares,
+      broker: "futu",
+      sideCount: 2,
+    });
+    const hkFeeAdj = computeFeeAdjustedPlan({
+      entryPrice: hkPlan.entryPrice,
+      stopPrice: hkPlan.stopPrice,
+      targetPrice: hkPlan.baseTarget,
+      shares: hkPlan.shares,
+      direction: "LONG",
+      roundTripCost: hkFeeEst.roundTripCost,
+    });
+
+    const maskedMd = buildSingleTradeTicketMarkdown({
+      ticker: "0700.HK",
+      consensusSignal: "BULLISH",
+      plan: hkPlan,
+      flightCheck: hkFlight,
+      fxRate: 7.78,
+      profitLadder: hkLadder,
+      gapStress: hkGapStress,
+      feeSummary: {
+        brokerLabel: "Futu",
+        estimate: hkFeeEst,
+        adjusted: hkFeeAdj,
+      },
+      hideMoney: true,
+    });
+
+    // Preserved geometry, ticker, direction, shares/lots, %, R:R, flight check, HKEX tick
+    expect(maskedMd).toContain(
+      "# MarketPulse Trade Ticket — 0700.HK (LONG · Bullish)",
+    );
+    expect(maskedMd).toContain("| Entry Price | HK$520.00 (Spot) |");
+    expect(maskedMd).toContain(
+      "| Hard Stop | HK$495.00 (-4.8% · 50d SMA floor) |",
+    );
+    expect(maskedMd).toContain("| Target 1 | HK$570.00 (+9.6% · 2.0:1 R:R) |");
+    expect(maskedMd).toContain(
+      "| Position Size | 100 shares (1 lot · 100 sh/lot) |",
+    );
+    expect(maskedMd).toContain("| Pre-Trade Flight Check | 4/4 Clear |");
+    expect(maskedMd).toContain(
+      "- **Broker Bracket (GTC):** LIMIT BUY 100 sh (1 lot) @ HK$520.00 · STOP HK$495.00 · Scale-Out 1R/2R/3R",
+    );
+    expect(maskedMd).toContain("- HKEX Tick Precision: HK$0.50");
+
+    // Masked personal dollar fields
+    expect(maskedMd).toContain(
+      "| Scale-Out Ladder | 1R: HK$545.00 ([Hidden]) · 2R: HK$570.00 ([Hidden]) · 3R: HK$595.00 ([Hidden]) |",
+    );
+    expect(maskedMd).toContain(
+      "| Position Notional | [Hidden] (20.8% of [Hidden]) |",
+    );
+    expect(maskedMd).toContain(
+      "| Max Risk | [Hidden] (1.0% of account · 1.0% cap) |",
+    );
+    expect(maskedMd).toContain(
+      "| Overnight Gap Stress | -3% Gap: [Hidden] (-1.6%) · -5% Gap: [Hidden] (-2.0%) |",
+    );
+    expect(maskedMd).toContain(
+      "| FX Reference | USD Equiv ≈ [Hidden] position · [Hidden] max loss (@ 7.78 USD/HKD) |",
+    );
+    expect(maskedMd).toContain(
+      `- Est. Fees (Futu): [Hidden] (${hkFeeEst.roundTripPct.toFixed(2)}% round-trip) | True Break-Even: HK$${hkFeeAdj.trueBreakEvenPrice.toFixed(2)} | Net Max Loss: [Hidden]`,
+    );
+
+    // Zero personal dollar figures leaked
+    expect(maskedMd).not.toContain("HK$250,000");
+    expect(maskedMd).not.toContain("HK$52,000");
+    expect(maskedMd).not.toContain("HK$2,500");
+    expect(maskedMd).not.toContain("HK$5,000");
+    expect(maskedMd).not.toContain("HK$7,500");
+    expect(maskedMd).not.toContain("HK$3,985");
+    expect(maskedMd).not.toContain("HK$4,975");
+    expect(maskedMd).not.toContain("$6,684");
+    expect(maskedMd).not.toContain("$321");
+  });
+
+  it("preserves full backward compatibility in buildSingleTradeTicketMarkdown when hideMoney is omitted or false", () => {
+    const usPlan = computeTradePlan({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      rsi14: 54,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 25_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    const flight = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: usPlan.stopPct,
+      rr: usPlan.rrBase,
+      daysToEarnings: 40,
+      regime: "risk_on",
+      vixLevel: 16.5,
+    });
+    const ladder = computeProfitLadder({
+      entry: usPlan.entryPrice,
+      stop: usPlan.stopPrice,
+      shares: usPlan.shares,
+      direction: "LONG",
+    });
+
+    const omittedMd = buildSingleTradeTicketMarkdown({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      plan: usPlan,
+      flightCheck: flight,
+      profitLadder: ladder,
+    });
+    const falseMd = buildSingleTradeTicketMarkdown({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      plan: usPlan,
+      flightCheck: flight,
+      profitLadder: ladder,
+      hideMoney: false,
+    });
+
+    expect(omittedMd).toBe(falseMd);
+    expect(omittedMd).not.toContain("[Hidden]");
+    expect(omittedMd).toContain("| Position Notional | $5,000 (20.0% of $25,000) |");
+    expect(omittedMd).toContain("| Max Risk | -$250 (1.0% of account · 1.0% cap) |");
+    expect(omittedMd).toContain(
+      "| Scale-Out Ladder | 1R: $210.00 (+$250) · 2R: $220.00 (+$500) · 3R: $230.00 (+$750) |",
+    );
+    expect(omittedMd).toContain(
+      "| Overnight Gap Stress | -3% Gap: -$392.50 (-1.6%) · -5% Gap: -$487.50 (-1.9%) |",
+    );
+  });
+
+  it("toggles brushed-gold Hide $ / Show $ privacy mask via planner-privacy-toggle-btn, plays tick sound, masks all on-screen personal dollar amounts to •••• while preserving prices/shares/HKEX lots/%/R:R/verdict, and restores numeric state cleanly", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 1 / 7.78,
+      as_of: "2026-12-20T12:00:00Z",
+      source: "yfinance",
+      cached: false,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { container } = renderPlanner({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        spot: 520,
+        sma20: 510,
+        sma50: 495,
+        support: 495,
+        resistance: 570,
+        rsi14: 58,
+        consensusSignal: "BULLISH",
+        evidenceScorePct: 90,
+      });
+
+      await screen.findByTestId("planner-fx-equiv");
+
+      // Turn Est. Fees ON so we verify fee reality strip & net ladder profit masking too
+      fireEvent.click(screen.getByTestId("planner-fee-toggle"));
+      expect(screen.getByTestId("planner-fee-reality-strip")).toBeInTheDocument();
+
+      const privacyBtn = screen.getByTestId("planner-privacy-toggle-btn");
+      expect(privacyBtn).toHaveAttribute("type", "button");
+      expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+      expect(privacyBtn).toHaveTextContent("Hide $");
+      expect(privacyBtn).toHaveClass("al-print-hide", "print:hidden");
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      // Enter custom account size (300000) to confirm toggle never alters stored numeric state
+      const customInput = screen.getByLabelText(
+        "Custom account size",
+      ) as HTMLInputElement;
+      fireEvent.change(customInput, { target: { value: "300000" } });
+      fireEvent.blur(customInput);
+      expect(screen.getByTestId("planner-account-size-readout")).toHaveTextContent(
+        "HK$300,000",
+      );
+
+      soundSpy.mockClear();
+
+      // Toggle Hide $ ON
+      fireEvent.click(privacyBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(privacyBtn).toHaveAttribute("aria-pressed", "true");
+      expect(privacyBtn).toHaveAttribute("data-hidden", "true");
+      expect(privacyBtn).toHaveTextContent("Show $");
+      expect(privacyBtn.className).toContain("border-[var(--al-gold)]");
+      expect(privacyBtn.className).toContain("bg-[#fef9eb]");
+      expect(privacyBtn.className).toContain("text-[#7c5a00]");
+      expect(privacyBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(privacyBtn.className).toContain("dark:text-[#f5d57a]");
+
+      // Masked on-screen dollar figures -> ••••
+      expect(screen.getByTestId("planner-account-size-readout")).toHaveTextContent(
+        "••••",
+      );
+      expect(screen.queryByLabelText("Custom account size")).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("planner-custom-account-masked"),
+      ).toHaveTextContent("••••");
+      expect(screen.getByTestId("planner-max-risk-readout")).toHaveTextContent(
+        "•••• cap",
+      );
+
+      // Order legs (Desktop & Mobile): Capital, Max Loss $, Reward Base/Bull $ masked; prices, lots, %, R:R preserved
+      const entryRow = screen.getByTestId("order-leg-entry");
+      expect(entryRow).toHaveTextContent("HK$520.00");
+      expect(entryRow).toHaveTextContent("100 sh (1 lot) · 17.3%");
+      expect(entryRow).toHaveTextContent("Capital: ••••");
+      expect(entryRow).not.toHaveTextContent("HK$52,000");
+
+      const stopRow = screen.getByTestId("order-leg-stop");
+      expect(stopRow).toHaveTextContent("HK$495.00");
+      expect(stopRow).toHaveTextContent("(-4.8%)");
+      expect(stopRow).toHaveTextContent("Max Loss: •••• (-0.8%)");
+      expect(stopRow).not.toHaveTextContent("HK$2,500");
+
+      const target1Row = screen.getByTestId("order-leg-target1");
+      expect(target1Row).toHaveTextContent("HK$570.00");
+      expect(target1Row).toHaveTextContent("•••• (2.0:1 R)");
+      expect(target1Row).not.toHaveTextContent("HK$5,000");
+
+      const target2Row = screen.getByTestId("order-leg-target2");
+      expect(target2Row).toHaveTextContent("HK$612.75");
+      expect(target2Row).toHaveTextContent("•••• (3.7:1 R)");
+
+      expect(screen.getByTestId("mobile-order-leg-entry")).toHaveTextContent(
+        "Capital: ••••",
+      );
+      expect(screen.getByTestId("mobile-order-leg-stop")).toHaveTextContent(
+        "Max Loss: •••• (-0.8%)",
+      );
+      expect(screen.getByTestId("mobile-order-leg-target1")).toHaveTextContent(
+        "•••• (2.0:1 R)",
+      );
+
+      // FX caption masks cash amounts while preserving live USD/HKD rate
+      expect(screen.getByTestId("planner-fx-equiv")).toHaveTextContent(
+        "USD Equiv ≈ •••• position · •••• max loss (@ 7.78 USD/HKD)",
+      );
+
+      // Fee Reality Strip masks dollar fees & net loss/profit while preserving %, break-even price & Net R:R
+      expect(screen.getByTestId("planner-fee-roundtrip")).toHaveTextContent(
+        "••••",
+      );
+      expect(screen.getByTestId("planner-fee-roundtrip")).toHaveTextContent(
+        "% drag",
+      );
+      expect(screen.getByTestId("planner-fee-breakeven")).toHaveTextContent(
+        "HK$521.",
+      );
+      expect(screen.getByTestId("planner-fee-net-loss")).toHaveTextContent(
+        "••••",
+      );
+      expect(screen.getByTestId("planner-fee-net-rr")).toHaveTextContent(
+        "Net •••• at Target 1",
+      );
+
+      // Profit Ladder keeps 1R/2R/3R prices visible, masks gross & net dollar profit
+      const rung1 = screen.getByTestId("planner-r-ladder-1r");
+      expect(rung1).toHaveTextContent("HK$545.00");
+      expect(rung1).toHaveTextContent("••••");
+      expect(rung1).not.toHaveTextContent("+HK$2,500");
+      expect(screen.getByTestId("planner-r-ladder-net-1r")).toHaveTextContent(
+        "Net •••• (fees ••••)",
+      );
+
+      // Gap Stress keeps % visible, masks dollar loss and tooltip slippage
+      const gap3 = screen.getByTestId("planner-gap-stress-3pct");
+      const gap5 = screen.getByTestId("planner-gap-stress-5pct");
+      expect(gap3).toHaveTextContent("-3% Gap: •••• (-1.3%)");
+      expect(gap3).toHaveAttribute(
+        "title",
+        expect.stringContaining("+•••• slippage beyond stop"),
+      );
+      expect(gap5).toHaveTextContent("-5% Gap: •••• (-1.7%)");
+      expect(gap5).toHaveAttribute(
+        "title",
+        expect.stringContaining("+•••• slippage beyond stop"),
+      );
+
+      // Non-personal badges & checks remain 100% visible
+      expect(screen.getByTestId("planner-hkex-tick-badge")).toHaveTextContent(
+        "HKEX Tick: HK$0.50",
+      );
+      expect(screen.getByTestId("planner-flight-check")).toBeInTheDocument();
+      expect(screen.getByTestId("trade-planner-verdict")).toHaveTextContent(
+        "4/4 Ready to Stage",
+      );
+
+      // Toggle Show $ back OFF -> restores all values & exact stored custom 300000 input
+      fireEvent.click(privacyBtn);
+      expect(soundSpy).toHaveBeenCalledTimes(2);
+      expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
+      expect(privacyBtn).toHaveAttribute("data-hidden", "false");
+      expect(privacyBtn).toHaveTextContent("Hide $");
+      expect(screen.getByTestId("planner-account-size-readout")).toHaveTextContent(
+        "HK$300,000",
+      );
+      expect(
+        (screen.getByLabelText("Custom account size") as HTMLInputElement).value,
+      ).toBe("300000");
+      expect(screen.getByTestId("order-leg-entry")).toHaveTextContent(
+        "Capital: HK$52,000",
+      );
+      expect(screen.getByTestId("order-leg-stop")).toHaveTextContent(
+        "Max Loss: -HK$2,500 (-0.8%)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-1r")).toHaveTextContent(
+        "+HK$2,500",
+      );
+      expect(screen.getByTestId("planner-gap-stress-3pct")).toHaveTextContent(
+        "-3% Gap: -HK$3,985 (-1.3%)",
+      );
+    } finally {
+      soundSpy.mockRestore();
+      vi.mocked(api.fetchMarketFx).mockReset();
+    }
+  });
+
+  it("masks collapsed summary Max Loss dollar readout to •••• when Hide $ is active while keeping shares, entry/stop prices, and R:R visible", () => {
+    renderPlanner();
+
+    // Turn Hide $ ON, then collapse planner via Hide button
+    fireEvent.click(screen.getByTestId("planner-privacy-toggle-btn"));
+    fireEvent.click(screen.getByRole("button", { name: /hide/i }));
+
+    const collapsed = screen.getByTestId("trade-planner-collapsed-summary");
+    expect(collapsed).toHaveTextContent("25 shares @ $200.00 (Spot)");
+    expect(collapsed).toHaveTextContent("Stop $190.00");
+    expect(collapsed).toHaveTextContent("Base 2.0:1 R");
+    expect(collapsed).toHaveTextContent("Max Loss ••••");
+    expect(collapsed).not.toHaveTextContent("-$250");
+
+    // Toggle Show $ back while collapsed -> reveals -$250 immediately
+    fireEvent.click(screen.getByTestId("planner-privacy-toggle-btn"));
+    expect(collapsed).toHaveTextContent("Max Loss -$250");
+  });
+
+  it("wires planner-privacy-toggle-btn into Copy Ticket clipboard output, emitting [Hidden] while masked and full dollar figures when unmasked", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderPlanner();
+
+    // Enable Est. Fees AND Hide $ privacy mask
+    fireEvent.click(screen.getByTestId("planner-fee-toggle"));
+    fireEvent.click(screen.getByTestId("planner-privacy-toggle-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const maskedTicket = writeText.mock.calls[0][0] as string;
+    expect(maskedTicket).toContain("| Entry Price | $200.00 (Spot) |");
+    expect(maskedTicket).toContain("| Hard Stop | $190.00 (-5.0% · Technical support) |");
+    expect(maskedTicket).toContain("| Target 1 | $220.00 (+10.0% · 2.0:1 R:R) |");
+    expect(maskedTicket).toContain("| Position Size | 25 shares |");
+    expect(maskedTicket).toContain(
+      "| Position Notional | [Hidden] (20.0% of [Hidden]) |",
+    );
+    expect(maskedTicket).toContain(
+      "| Max Risk | [Hidden] (1.0% of account · 1.0% cap) |",
+    );
+    expect(maskedTicket).toContain(
+      "| Scale-Out Ladder | 1R: $210.00 ([Hidden]) · 2R: $220.00 ([Hidden]) · 3R: $230.00 ([Hidden]) |",
+    );
+    expect(maskedTicket).toContain(
+      "| Overnight Gap Stress | -3% Gap: [Hidden] (-1.6%) · -5% Gap: [Hidden] (-1.9%) |",
+    );
+    expect(maskedTicket).toContain("- Est. Fees (Futu / Moomoo): [Hidden]");
+    expect(maskedTicket).toContain("| Net Max Loss: [Hidden]");
+    expect(maskedTicket).not.toContain("$25,000");
+    expect(maskedTicket).not.toContain("$5,000");
+    expect(maskedTicket).not.toContain("-$250");
+    expect(maskedTicket).not.toContain("+$250");
+    expect(maskedTicket).not.toContain("$392.50");
+
+    // Toggle Hide $ OFF and copy again -> full dollar figures restored
+    fireEvent.click(screen.getByTestId("planner-privacy-toggle-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const unmaskedTicket = writeText.mock.calls[1][0] as string;
+    expect(unmaskedTicket).not.toContain("[Hidden]");
+    expect(unmaskedTicket).toContain("| Position Notional | $5,000 (20.0% of $25,000) |");
+    expect(unmaskedTicket).toContain("| Max Risk | -$250 (1.0% of account · 1.0% cap) |");
   });
 });
 
