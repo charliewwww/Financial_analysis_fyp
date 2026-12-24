@@ -41,10 +41,10 @@ export function resolveCitationEntry(
     return { label: cleanLabel, sourceId: null, url: null, verified: false };
   }
 
-  // 1. Exact numeric index match (`[1]`, `1`, `S1`)
-  const numMatch = cleanLabel.match(/^S?(\d+)$/i);
+  // 1. Exact numeric index match (`[1]`, `1`, `S1`, `[S1]`)
+  const numMatch = cleanLabel.match(/^(?:\[S?(\d+)\]|S?(\d+))$/i);
   if (numMatch) {
-    const idx = Number(numMatch[1]) - 1;
+    const idx = Number(numMatch[1] ?? numMatch[2]) - 1;
     if (idx >= 0 && idx < list.length) {
       const target = list[idx];
       return {
@@ -54,6 +54,19 @@ export function resolveCitationEntry(
         verified: target.verified !== false,
       };
     }
+    const exactId = cleanLabel.replace(/^\[|\]$/g, "").toLowerCase();
+    for (let idx = 0; idx < list.length; idx += 1) {
+      const entry = list[idx];
+      if (asText(entry.id).toLowerCase() === exactId) {
+        return {
+          label: cleanLabel,
+          sourceId: asText(entry.id) || `src-${idx}`,
+          url: asText(entry.url) || asText(entry.link) || null,
+          verified: entry.verified !== false,
+        };
+      }
+    }
+    return { label: cleanLabel, sourceId: null, url: null, verified: false };
   }
 
   const needle = cleanLabel.toLowerCase();
@@ -181,7 +194,7 @@ export function stripCitationTags(text: string | null | undefined): string {
   if (!text) return "";
   return text
     .replace(/\s*\[SOURCE:\s*[^\]]+\]/gi, "")
-    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -297,14 +310,13 @@ export function normalizeSupplyChainRipple(
     .replace(/\s{2,}/g, " ")
     .trim();
 
+  const cleanedReason = stripInlineMarkupAndSourceTags(item.reason);
   const rawReason =
-    item.reason && item.reason.trim().length > 0
-      ? item.reason
-      : (item.detail ?? "");
+    cleanedReason.length > 0
+      ? cleanedReason
+      : stripInlineMarkupAndSourceTags(item.detail);
 
-  let reason = stripInlineMarkupAndSourceTags(rawReason)
-    .replace(/^[\s—–\-:·•|▼▲◆]+/, "")
-    .trim();
+  let reason = rawReason.replace(/^[\s—–\-:·•|▼▲◆]+/, "").trim();
 
   if (ticker.toUpperCase() === "SK" && /^Hynix\b/i.test(reason)) {
     ticker = "SK Hynix";

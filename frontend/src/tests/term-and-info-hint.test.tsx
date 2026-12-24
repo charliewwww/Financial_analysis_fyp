@@ -1,0 +1,347 @@
+/**
+ * Track 154A — Unit & component tests for `Term`, `resolveTermHref`, and `InfoHint`:
+ * - `resolveTermHref`: US ticker deep-linking, lowercase HKEX normalization,
+ *   product href preservation, and concept null handling
+ * - `Term`: US & HKEX ticker deep-links (`Open 0700.HK Desk`), product link (`Explore`),
+ *   `noLink` button mode, concept tooltips, case-insensitive lookups, unknown-term
+ *   plain `<span>`, unique React `useId()` `aria-describedby` bindings, and custom `children`
+ * - `InfoHint`: default/custom `srLabel`, unique `useId()` `aria-describedby` bindings,
+ *   `print:hidden` wrapper, and crisp solid Light/Dark editorial tooltip surface
+ * - Static source + rendered DOM zero `.al-glass` and zero `backdrop-blur` guards
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { InfoHint } from "@/components/primitives/InfoHint";
+import { Term, resolveTermHref } from "@/components/primitives/Term";
+import { TERMS, type TermDefinition } from "@/lib/terms";
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    children,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+afterEach(() => {
+  cleanup();
+});
+
+function stripTsxComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1");
+}
+
+function assertDomHasZeroGlassOrBackdropBlur(container: HTMLElement): void {
+  expect(container.querySelector(".al-glass")).toBeNull();
+  const elements = [container, ...Array.from(container.querySelectorAll("*"))];
+  for (const el of elements) {
+    const cls = el.getAttribute("class") ?? "";
+    expect(cls, `Element <${el.tagName.toLowerCase()}> must have zero .al-glass`).not.toMatch(
+      /\bal-glass\b/,
+    );
+    expect(
+      cls,
+      `Element <${el.tagName.toLowerCase()}> must have zero backdrop-blur`,
+    ).not.toMatch(/\bbackdrop-blur(?:-[a-z0-9[\]().]+)?(?![a-z0-9_-])/i);
+  }
+}
+
+// ── 1. resolveTermHref ───────────────────────────────────────────────────────
+
+describe("resolveTermHref", () => {
+  it("deep-links US ticker terms pointing at /tickers to /tickers?ticker=<SYMBOL>", () => {
+    expect(resolveTermHref("NVDA", TERMS.NVDA)).toBe("/tickers?ticker=NVDA");
+    expect(resolveTermHref("  nvda  ", TERMS.NVDA)).toBe("/tickers?ticker=NVDA");
+  });
+
+  it("normalizes lowercase HKEX ticker symbols and URL-encodes special ticker characters", () => {
+    expect(resolveTermHref("0700.hk", TERMS["0700.HK"])).toBe("/tickers?ticker=0700.HK");
+    expect(resolveTermHref("  9988.hk ", TERMS["9988.HK"])).toBe("/tickers?ticker=9988.HK");
+
+    const slashTicker: TermDefinition = {
+      definition: "Berkshire Hathaway Class B.",
+      kind: "ticker",
+      href: "/tickers",
+    };
+    expect(resolveTermHref("brk/b", slashTicker)).toBe("/tickers?ticker=BRK%2FB");
+  });
+
+  it("preserves non-ticker product links unchanged (including /supply-chain and /tickers)", () => {
+    expect(resolveTermHref("Supply Chain Map", TERMS["Supply Chain Map"])).toBe(
+      "/supply-chain",
+    );
+    expect(resolveTermHref("Decision Desk", TERMS["Decision Desk"])).toBe("/tickers");
+    expect(resolveTermHref("Track Record", TERMS["Track Record"])).toBe("/accuracy");
+  });
+
+  it("returns null for concept terms without an href", () => {
+    expect(resolveTermHref("signal", TERMS.signal)).toBeNull();
+    expect(resolveTermHref("Rule 501", TERMS["Rule 501"])).toBeNull();
+  });
+});
+
+// ── 2. Term ──────────────────────────────────────────────────────────────────
+
+describe("Term", () => {
+  it("renders US and HKEX ticker deep-links with al-term-ticker styling and contextual Open <TICKER> Desk CTA", () => {
+    const { unmount } = render(<Term name="NVDA" />);
+
+    const nvdaLink = screen.getByRole("link", { name: /NVDA:/i });
+    expect(nvdaLink).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaLink).toHaveClass("al-term", "al-term-ticker");
+    expect(nvdaLink).toHaveTextContent("NVDA");
+
+    const nvdaTooltip = screen.getByRole("tooltip");
+    expect(nvdaTooltip).toHaveTextContent("Nvidia");
+    expect(nvdaTooltip).toHaveTextContent("Open NVDA Desk");
+    expect(nvdaTooltip).not.toHaveTextContent("Explore");
+    unmount();
+
+    render(<Term name="0700.HK" />);
+    const tencentLink = screen.getByRole("link", { name: /0700\.HK:/i });
+    expect(tencentLink).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(tencentLink).toHaveClass("al-term", "al-term-ticker");
+
+    const tencentTooltip = screen.getByRole("tooltip");
+    expect(tencentTooltip).toHaveTextContent("Tencent");
+    expect(tencentTooltip).toHaveTextContent("Open 0700.HK Desk");
+  });
+
+  it("renders non-ticker product links with their original href and generic Explore CTA", () => {
+    render(<Term name="Supply Chain Map" />);
+
+    const link = screen.getByRole("link", { name: /Supply Chain Map:/i });
+    expect(link).toHaveAttribute("href", "/supply-chain");
+    expect(link).toHaveClass("al-term");
+    expect(link).not.toHaveClass("al-term-ticker");
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Explore");
+    expect(tooltip).not.toHaveTextContent("Desk");
+  });
+
+  it("renders a keyboard-accessible <button> with no <a> tag and no CTA when noLink is true", () => {
+    render(<Term name="NVDA" noLink />);
+
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: /NVDA:/i });
+    expect(button).toHaveAttribute("type", "button");
+    expect(button).toHaveClass("al-term", "al-term-ticker");
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Nvidia");
+    expect(tooltip).not.toHaveTextContent("Open NVDA Desk");
+    expect(tooltip).not.toHaveTextContent("Explore");
+  });
+
+  it("renders concept terms as <button> with role='tooltip' and supports case-insensitive lookups ('rule 501', '0700.hk')", () => {
+    const { unmount } = render(<Term name="rule 501" />);
+
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    const conceptButton = screen.getByRole("button", { name: /rule 501:/i });
+    expect(conceptButton).toHaveClass("al-term");
+    expect(conceptButton).not.toHaveClass("al-term-ticker");
+
+    const conceptTooltip = screen.getByRole("tooltip");
+    expect(conceptTooltip).toHaveTextContent("Official HKEX spread table");
+    unmount();
+
+    render(<Term name="0700.hk" />);
+    const hkLink = screen.getByRole("link", { name: /0700\.hk:/i });
+    expect(hkLink).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(hkLink).toHaveClass("al-term", "al-term-ticker");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Open 0700.HK Desk");
+  });
+
+  it("renders unknown terms as a plain <span> with zero tooltip, zero button, and zero link", () => {
+    const { container } = render(
+      <Term name="UNKNOWN_GLOSSARY_TERM" className="custom-plain" />,
+    );
+
+    const plainSpan = screen.getByText("UNKNOWN_GLOSSARY_TERM");
+    expect(plainSpan.tagName).toBe("SPAN");
+    expect(plainSpan).toHaveClass("custom-plain");
+    expect(plainSpan).not.toHaveClass("al-term");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(container.querySelector("[aria-describedby]")).toBeNull();
+  });
+
+  it("binds unique React useId() aria-describedby to each role='tooltip' id across simultaneous instances", () => {
+    render(
+      <div>
+        <Term name="NVDA" />
+        <Term name="0700.HK" />
+        <Term name="Rule 501" />
+      </div>,
+    );
+
+    const nvdaLink = screen.getByRole("link", { name: /NVDA:/i });
+    const hkLink = screen.getByRole("link", { name: /0700\.HK:/i });
+    const ruleButton = screen.getByRole("button", { name: /Rule 501:/i });
+    const tooltips = screen.getAllByRole("tooltip");
+
+    expect(tooltips).toHaveLength(3);
+
+    const triggers = [nvdaLink, hkLink, ruleButton];
+    const ids = triggers.map((trigger, index) => {
+      const describedBy = trigger.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(tooltips[index]).toHaveAttribute("id", describedBy);
+      return describedBy;
+    });
+
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("supports custom children override while preserving deep-link, classes, and solid Light/Dark print:hidden tooltip surface", () => {
+    render(
+      <Term name="0700.HK" className="tracking-wide">
+        Tencent Holdings
+      </Term>,
+    );
+
+    const link = screen.getByRole("link", { name: /0700\.HK:/i });
+    expect(link).toHaveTextContent("Tencent Holdings");
+    expect(link).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(link).toHaveClass("al-term", "al-term-ticker", "tracking-wide");
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveClass(
+      "border-[var(--al-outline)]",
+      "bg-white",
+      "text-[var(--al-on-surface-muted)]",
+      "dark:bg-[#161e2e]",
+      "print:hidden",
+    );
+    expect(tooltip).toHaveTextContent("Open 0700.HK Desk");
+  });
+});
+
+// ── 3. InfoHint ──────────────────────────────────────────────────────────────
+
+describe("InfoHint", () => {
+  it("renders default srLabel ('More information') and supports custom srLabel and className", () => {
+    const { unmount } = render(<InfoHint label="Verified against primary SEC filings." />);
+
+    const defaultBtn = screen.getByRole("button", { name: "More information" });
+    expect(defaultBtn).toHaveAttribute("type", "button");
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Verified against primary SEC filings.",
+    );
+    unmount();
+
+    const { container } = render(
+      <InfoHint
+        label="HKEX minimum tradable share block."
+        srLabel="What board lot means"
+        className="ml-1.5"
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "What board lot means" }),
+    ).toBeInTheDocument();
+    expect(container.firstElementChild).toHaveClass("ml-1.5");
+  });
+
+  it("connects unique useId() aria-describedby to role='tooltip' id across simultaneous instances", () => {
+    render(
+      <div>
+        <InfoHint label="First explanation." srLabel="First hint" />
+        <InfoHint label="Second explanation." srLabel="Second hint" />
+        <InfoHint label="Third explanation." srLabel="Third hint" />
+      </div>,
+    );
+
+    const buttons = screen.getAllByRole("button");
+    const tooltips = screen.getAllByRole("tooltip");
+    expect(buttons).toHaveLength(3);
+    expect(tooltips).toHaveLength(3);
+
+    const ids = buttons.map((button, index) => {
+      const describedBy = button.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(tooltips[index]).toHaveAttribute("id", describedBy);
+      return describedBy;
+    });
+
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("applies print:hidden on the outer wrapper and crisp solid Light/Dark editorial styling on the tooltip", () => {
+    const { container } = render(
+      <InfoHint label="Checked against live closing prices 7 days later." />,
+    );
+
+    const wrapper = container.firstElementChild;
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveClass("print:hidden");
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveClass(
+      "border-[var(--al-outline)]",
+      "bg-white",
+      "text-[var(--al-on-surface-muted)]",
+      "dark:bg-[#161e2e]",
+    );
+  });
+});
+
+// ── 4. Static & DOM Zero-.al-glass / Zero-backdrop-blur Guards ───────────────
+
+describe("Static and DOM zero .al-glass and zero backdrop-blur guards", () => {
+  it("enforces zero .al-glass and zero backdrop-blur tokens in Term.tsx and InfoHint.tsx sources", () => {
+    const primitiveFiles = [
+      "../components/primitives/Term.tsx",
+      "../components/primitives/InfoHint.tsx",
+    ] as const;
+
+    for (const relPath of primitiveFiles) {
+      const raw = fs.readFileSync(path.resolve(__dirname, relPath), "utf8");
+      const codeOnly = stripTsxComments(raw);
+
+      expect(codeOnly, `${relPath} must have zero .al-glass`).not.toMatch(/\bal-glass\b/);
+      expect(codeOnly, `${relPath} must have zero backdrop-blur`).not.toMatch(
+        /\bbackdrop-blur(?:-[a-z0-9[\]().]+)?(?![a-z0-9_-])/i,
+      );
+      expect(codeOnly, `${relPath} must use crisp solid editorial surface`).toContain(
+        "border-[var(--al-outline)] bg-white",
+      );
+      expect(codeOnly, `${relPath} must use solid dark tooltip surface`).toContain(
+        "dark:bg-[#161e2e]",
+      );
+      expect(codeOnly, `${relPath} must wire React useId()`).toContain("useId()");
+      expect(codeOnly, `${relPath} must wire aria-describedby`).toContain(
+        "aria-describedby",
+      );
+    }
+  });
+
+  it("renders zero .al-glass and zero backdrop-blur classes anywhere in the DOM for Term and InfoHint variants", () => {
+    const { container } = render(
+      <div>
+        <Term name="NVDA" />
+        <Term name="0700.HK" />
+        <Term name="NVDA" noLink />
+        <Term name="Supply Chain Map" />
+        <Term name="Rule 501" />
+        <Term name="UNKNOWN_PLAIN_TEXT" />
+        <InfoHint label="Solid editorial info hint." />
+      </div>,
+    );
+
+    assertDomHasZeroGlassOrBackdropBlur(container);
+  });
+});

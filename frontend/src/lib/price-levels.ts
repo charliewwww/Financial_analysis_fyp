@@ -19,38 +19,65 @@ export interface ExtractedPriceLevels {
   week52High: number | null;
 }
 
-const SPOT_PRICE_RE =
-  /(?:spot|current)\s+price\s*[:=]?\s*(?:(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+// Matches `$196.40`, `HK$388.40`, `US$1,260.50` while blocking backtracking into
+// truncated prefixes of market-cap/revenue figures like `$450B`, `$120M`,
+// `$2.4 trillion`, or `HK$3.5T`.
+const PRICE_VALUE_SRC =
+  "(?:HK|US)?\\$((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?!\\d|,\\d|\\.\\d)(?!(?:\\s*(?:billion|million|trillion|thousand|bn|mn|tn|mm|bln|mln)\\b)|[KMBTkmbt]\\b)";
 
-const SMA20_AFTER_RE =
-  /(?:20[-\s]?(?:day\s+|d\s+)?(?:SMA|MA|moving\s+average)|SMA\s*-?20)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+const SPOT_PRICE_RE = new RegExp(
+  `(?:spot|current)\\s+price\\s*[:=]?\\s*(?:(?:at|of|is|near|around)\\s+)?\\(?${PRICE_VALUE_SRC}\\)?`,
+  "i",
+);
 
-const SMA20_BEFORE_RE =
-  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+(?:20[-\s]?(?:day\s+|d\s+)?(?:SMA|MA|moving\s+average)|SMA\s*-?20)\b/i;
+const SMA20_AFTER_RE = new RegExp(
+  `\\b(?:20[-\\s]?(?:day\\s+|d\\s+)?(?:SMA|MA|moving\\s+average)|SMA\\s*-?20)\\b\\s*(?:\\(|[:=]\\s*|(?:at|of|is|near|around)\\s+)?${PRICE_VALUE_SRC}`,
+  "i",
+);
 
-const SMA50_AFTER_RE =
-  /(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+const SMA20_BEFORE_RE = new RegExp(
+  `${PRICE_VALUE_SRC}\\s+(?:20[-\\s]?(?:day\\s+|d\\s+)?(?:SMA|MA|moving\\s+average)|SMA\\s*-?20)\\b`,
+  "i",
+);
 
-const SMA50_BEFORE_RE =
-  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\b/i;
+const SMA50_AFTER_RE = new RegExp(
+  `\\b(?:50[-\\s]?(?:day\\s+|d\\s+)?(?:SMA|MA|moving\\s+average)|SMA\\s*-?50)\\b\\s*(?:\\(|[:=]\\s*|(?:at|of|is|near|around)\\s+)?${PRICE_VALUE_SRC}`,
+  "i",
+);
 
-const SINGLE_PRICE_SCAN_RE =
-  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/gi;
+const SMA50_BEFORE_RE = new RegExp(
+  `${PRICE_VALUE_SRC}\\s+(?:50[-\\s]?(?:day\\s+|d\\s+)?(?:SMA|MA|moving\\s+average)|SMA\\s*-?50)\\b`,
+  "i",
+);
 
-const INVALIDATION_BELOW_RE =
-  /(?:\bbelow|\bunder|\bbreak(?:s|ing)?\s+below|\bdrop(?:s|ping)?\s+below|\bclose(?:s|d)?\s+below|\bloss\s+of|\blos(?:e|es|ing)\s+support\s+(?:at|near))\s+(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
+const SINGLE_PRICE_SCAN_RE = new RegExp(PRICE_VALUE_SRC, "gi");
 
-const INVALIDATION_ABOVE_RE =
-  /(?:\babove|\bover|\bbreakout\s+above|\breclaim(?:s|ing)?(?:\s+of)?|\bmove(?:s|ing)?\s+above|\bclose(?:s|d)?\s+above|\brall(?:y|ies|ying)\s+above|\bsurge(?:s|ing)?\s+above)\s+(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
+const INVALIDATION_BELOW_RE = new RegExp(
+  `(?:\\bbelow|\\bunder|\\bbreak(?:s|ing)?\\s+below|\\bdrop(?:s|ping)?\\s+below|\\bclose(?:s|d)?\\s+below|\\bloss\\s+of|\\blos(?:e|es|ing)\\s+support\\s+(?:at|near))\\s+(?:(?!above\\b|over\\b)[\\w-]+\\s+){0,3}\\(?${PRICE_VALUE_SRC}\\)?`,
+  "i",
+);
 
-const SUPPORT_TEXT_RE =
-  /(?:(?:\bsupport\s+(?:at|near|around|level(?:\s+of)?)\s+|\bbreakdown\s+below\s+|\bbreak(?:s|ing)?\s+below\s+|\bclose(?:s|d)?\s+below\s+|\bloss\s+of\s+|\bbelow\s+|\bunder\s+)(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?|(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+support\b)/gi;
+const INVALIDATION_ABOVE_RE = new RegExp(
+  `(?:\\babove|\\bover|\\bbreakout\\s+above|\\breclaim(?:s|ing)?(?:\\s+of)?|\\bmove(?:s|ing)?\\s+above|\\bclose(?:s|d)?\\s+above|\\brall(?:y|ies|ying)\\s+above|\\bsurge(?:s|ing)?\\s+above)\\s+(?:(?!below\\b|under\\b)[\\w-]+\\s+){0,3}\\(?${PRICE_VALUE_SRC}\\)?`,
+  "i",
+);
 
-const RESISTANCE_TEXT_RE =
-  /(?:(?:\bresistance\s+(?:at|near|around|level(?:\s+of)?)\s+|\bbreakout\s+above\s+|\breclaim(?:s|ing)?(?:\s+of)?\s+|\bclose(?:s|d)?\s+above\s+|\bmove(?:s|ing)?\s+above\s+|\brall(?:y|ies|ying)\s+above\s+|\bsurge(?:s|ing)?\s+above\s+|\babove\s+|\bover\s+)(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?|(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+resistance\b)/gi;
+const SUPPORT_TEXT_RE = new RegExp(
+  `(?:(?:\\bsupport\\s+(?:at|near|around|level(?:\\s+of)?)\\s+|\\bbreakdown\\s+below\\s+|\\bbreak(?:s|ing)?\\s+below\\s+|\\bclose(?:s|d)?\\s+below\\s+|\\bloss\\s+of\\s+|\\bbelow\\s+|\\bunder\\s+)(?:(?!above\\b|over\\b)[\\w-]+\\s+){0,3}\\(?${PRICE_VALUE_SRC}\\)?|${PRICE_VALUE_SRC}\\s+support\\b)`,
+  "gi",
+);
+
+const RESISTANCE_TEXT_RE = new RegExp(
+  `(?:(?:\\bresistance\\s+(?:at|near|around|level(?:\\s+of)?)\\s+|\\bbreakout\\s+above\\s+|\\breclaim(?:s|ing)?(?:\\s+of)?\\s+|\\bclose(?:s|d)?\\s+above\\s+|\\bmove(?:s|ing)?\\s+above\\s+|\\brall(?:y|ies|ying)\\s+above\\s+|\\bsurge(?:s|ing)?\\s+above\\s+|\\babove\\s+|\\bover\\s+)(?:(?!below\\b|under\\b)[\\w-]+\\s+){0,3}\\(?${PRICE_VALUE_SRC}\\)?|${PRICE_VALUE_SRC}\\s+resistance\\b)`,
+  "gi",
+);
 
 const SMA_PHRASE_RE =
-  /(?:20|50|200)[-\s]?(?:day|d)?\s*(?:SMA|MA|moving\s+average)|SMA\s*-?(?:20|50|200)\b/i;
+  /\b(?:(?:20|50|200)[-\s]?(?:day|d)?\s*(?:SMA|MA|moving\s+average)|SMA\s*-?(?:20|50|200))\b/i;
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -58,13 +85,16 @@ function asText(value: unknown): string {
 
 function parsePositiveNumber(value: unknown): number | null {
   if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? value : null;
+    return isPositiveFinite(value) ? value : null;
   }
   if (typeof value === "string") {
-    const cleaned = value.trim().replaceAll(",", "");
+    const cleaned = value
+      .trim()
+      .replace(/^(?:HK|US)?\$\s*/i, "")
+      .replaceAll(",", "");
     if (!cleaned) return null;
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    return isPositiveFinite(parsed) ? parsed : null;
   }
   return null;
 }
@@ -73,7 +103,9 @@ function findMatchingSnapshotRow(
   rows: SnapshotRow[],
   targetTicker: string,
 ): SnapshotRow | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
   for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
     const rowTicker = (asText(row.ticker) || asText(row.symbol)).toUpperCase();
     if (rowTicker && rowTicker === targetTicker) {
       return row;
@@ -81,7 +113,7 @@ function findMatchingSnapshotRow(
   }
   if (rows.length === 1) {
     const row = rows[0];
-    if (!asText(row.ticker) && !asText(row.symbol)) {
+    if (row && typeof row === "object" && !asText(row.ticker) && !asText(row.symbol)) {
       return row;
     }
   }
@@ -90,12 +122,20 @@ function findMatchingSnapshotRow(
 
 function stripInlineCitations(rawText: string | null | undefined): string {
   return asText(rawText)
-    .replace(/\[SOURCE:\s*[^\]]+\]/gi, "")
-    .replace(/\[\d+\]/g, "")
+    .replace(/\[SOURCE:\s*[^\]]+\]/gi, " ")
+    .replace(/\[\d+\]/g, " ")
+    .replace(/\s{2,}/g, " ")
     .trim();
 }
 
-function parseSma20FromText(text: string): number | null {
+function buildTickerMatcher(ticker: string): RegExp | null {
+  if (!ticker) return null;
+  const escaped = ticker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Z0-9])${escaped}(?![A-Z0-9])`, "i");
+}
+
+function parseSma20FromText(rawText: string | null | undefined): number | null {
+  const text = stripInlineCitations(rawText);
   if (!text) return null;
   const afterMatch = text.match(SMA20_AFTER_RE);
   if (afterMatch) {
@@ -110,7 +150,8 @@ function parseSma20FromText(text: string): number | null {
   return null;
 }
 
-function parseSma50FromText(text: string): number | null {
+function parseSma50FromText(rawText: string | null | undefined): number | null {
+  const text = stripInlineCitations(rawText);
   if (!text) return null;
   const afterMatch = text.match(SMA50_AFTER_RE);
   if (afterMatch) {
@@ -234,24 +275,37 @@ export function extractPriceLevels(
 
   const targetTicker = asText(card.ticker).toUpperCase();
   const extended = card as SignalCardWithSnapshotAliases;
-  const priceRows = card.price_snapshot?.length
-    ? card.price_snapshot
-    : (extended.prices_snapshot ?? []);
-  const technicalRows = card.technical_snapshot?.length
-    ? card.technical_snapshot
-    : (extended.technicals_snapshot ?? []);
+  const priceRows =
+    Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0
+      ? card.price_snapshot
+      : Array.isArray(extended.prices_snapshot)
+        ? extended.prices_snapshot
+        : [];
+  const technicalRows =
+    Array.isArray(card.technical_snapshot) && card.technical_snapshot.length > 0
+      ? card.technical_snapshot
+      : Array.isArray(extended.technicals_snapshot)
+        ? extended.technicals_snapshot
+        : [];
 
   const priceRow = findMatchingSnapshotRow(priceRows, targetTicker);
   const techRow = findMatchingSnapshotRow(technicalRows, targetTicker);
 
-  const rawCurrency = asText(priceRow?.currency).toUpperCase();
+  const rawCurrency = (
+    asText(priceRow?.currency) || asText(techRow?.currency)
+  ).toUpperCase();
   const currency: "USD" | "HKD" =
-    rawCurrency === "HKD" || targetTicker.endsWith(".HK") ? "HKD" : "USD";
+    rawCurrency === "HKD" ||
+    rawCurrency === "HK$" ||
+    targetTicker.endsWith(".HK")
+      ? "HKD"
+      : "USD";
 
   // Prioritize numerical claims explicitly mentioning this card's ticker.
+  const tickerMatcher = buildTickerMatcher(targetTicker);
   const orderedClaims = [...(card.numerical_claims ?? [])].sort((a, b) => {
-    const aHas = targetTicker && asText(a.claim).toUpperCase().includes(targetTicker) ? 1 : 0;
-    const bHas = targetTicker && asText(b.claim).toUpperCase().includes(targetTicker) ? 1 : 0;
+    const aHas = tickerMatcher && tickerMatcher.test(asText(a?.claim)) ? 1 : 0;
+    const bHas = tickerMatcher && tickerMatcher.test(asText(b?.claim)) ? 1 : 0;
     return bHas - aHas;
   });
 
@@ -264,7 +318,7 @@ export function extractPriceLevels(
 
   if (spotPrice == null) {
     for (const item of orderedClaims) {
-      const claim = asText(item.claim);
+      const claim = stripInlineCitations(item?.claim);
       if (!claim) continue;
       const match = claim.match(SPOT_PRICE_RE);
       const parsed = match ? parsePositiveNumber(match[1]) : null;
@@ -281,7 +335,7 @@ export function extractPriceLevels(
     parsePositiveNumber(techRow?.sma20);
   if (sma20 == null) {
     const sma20Candidates = [
-      ...orderedClaims.map((item) => item.claim),
+      ...orderedClaims.map((item) => item?.claim),
       card.key_risk,
       card.horizons?.short?.invalidated_if,
       card.horizons?.short?.why,
@@ -307,7 +361,7 @@ export function extractPriceLevels(
     parsePositiveNumber(techRow?.sma50);
   if (sma50 == null) {
     for (const item of orderedClaims) {
-      const claim = asText(item.claim);
+      const claim = asText(item?.claim);
       if (!claim) continue;
       const parsed = parseSma50FromText(claim);
       if (
@@ -399,17 +453,17 @@ export function extractPriceLevels(
 export function hasRenderablePriceLevels(
   levels: ExtractedPriceLevels | null | undefined,
 ): boolean {
-  if (!levels || levels.spotPrice == null || !Number.isFinite(levels.spotPrice) || levels.spotPrice <= 0) {
+  if (!levels || !isPositiveFinite(levels.spotPrice)) {
     return false;
   }
   return Boolean(
-    levels.sma20 != null ||
-      levels.sma50 != null ||
-      levels.invalidationPrice != null ||
-      levels.supportPrice != null ||
-      levels.resistancePrice != null ||
-      (levels.week52Low != null &&
-        levels.week52High != null &&
+    isPositiveFinite(levels.sma20) ||
+      isPositiveFinite(levels.sma50) ||
+      isPositiveFinite(levels.invalidationPrice) ||
+      isPositiveFinite(levels.supportPrice) ||
+      isPositiveFinite(levels.resistancePrice) ||
+      (isPositiveFinite(levels.week52Low) &&
+        isPositiveFinite(levels.week52High) &&
         levels.week52High > levels.week52Low),
   );
 }
