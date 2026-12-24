@@ -32,6 +32,7 @@ import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildPaydayDcaMarkdown,
+  computeAnnualizedPaydayPace,
   computeBlendedPaydayUpdates,
   computePaydayDcaPlan,
   PAYDAY_UNDO_DURATION_MS,
@@ -1437,5 +1438,593 @@ describe("Cycle 103A: computeBlendedPaydayUpdates & Record Payday Fill + Undo", 
     // Zero .al-glass anywhere in the card DOM
     expect(container.querySelector(".al-glass")).toBeNull();
     expect(container.innerHTML).not.toContain("al-glass");
+  });
+});
+
+// ── 6. Cycle 121B: 12-Month Payday Pace Strip & 1-Click Hide $ Privacy Mask ──
+
+describe("Cycle 121B: 12-Month Payday Pace Strip & 1-Click Hide $ Privacy Mask", () => {
+  const mixedHoldings: PaydayDcaHoldingInput[] = [
+    {
+      ticker: "0700.HK",
+      shares: 100,
+      spotPrice: 390,
+      currency: "HKD",
+      boardLot: 100,
+      signal: "BULLISH",
+      conviction: 4,
+    },
+    {
+      ticker: "1299.HK",
+      shares: 400,
+      spotPrice: 70,
+      currency: "HKD",
+      boardLot: 200,
+      signal: "BULLISH",
+      conviction: 4,
+    },
+    {
+      ticker: "NVDA",
+      shares: 15,
+      spotPrice: 150,
+      currency: "USD",
+      signal: "BULLISH",
+      conviction: 5,
+    },
+    {
+      ticker: "INTC",
+      shares: 40,
+      spotPrice: 25,
+      currency: "USD",
+      signal: "BEARISH",
+      conviction: 2,
+    },
+  ];
+
+  it("computeAnnualizedPaydayPace computes exact 12-month totals and buy cadence across HKD, USD, and 0-deposit edge cases", () => {
+    // 1. HKD cross-currency plan: HK$25,000/mo -> HK$300,000/yr deposit, 2 buys/mo -> 24 buys/yr
+    const hkdPlan = computePaydayDcaPlan({
+      holdings: [
+        { ticker: "1299.HK", shares: 200, spotPrice: 70, currency: "HKD" },
+        { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" },
+      ],
+      depositDisplay: 25_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "nontech",
+      maxSingleNameCapPct: 80,
+    });
+    const hkdPace = computeAnnualizedPaydayPace(hkdPlan);
+    expect(hkdPace).toEqual({
+      annualDepositDisplay: 300_000,
+      annualDeployedDisplay: 238_200, // 19,850 * 12
+      annualCarryOverDisplay: 61_800, // 5,150 * 12
+      deploymentPct: hkdPlan.deploymentPct,
+      buyOrdersPerMonth: 2,
+      projectedAnnualOrders: 24,
+    });
+
+    // 2. USD plan: $1,500/mo -> $18,000/yr deposit, 2 buys/mo -> 24 buys/yr
+    const usdPlan = computePaydayDcaPlan({
+      holdings: [
+        { ticker: "NVDA", shares: 10, spotPrice: 100, currency: "USD" },
+        { ticker: "MSFT", shares: 10, spotPrice: 200, currency: "USD" },
+        { ticker: "JPM", shares: 35, spotPrice: 200, currency: "USD" },
+      ],
+      depositDisplay: 1_500,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 50,
+    });
+    const usdPace = computeAnnualizedPaydayPace(usdPlan);
+    expect(usdPace).toEqual({
+      annualDepositDisplay: 18_000,
+      annualDeployedDisplay: 16_800, // 1,400 * 12
+      annualCarryOverDisplay: 1_200, // 100 * 12
+      deploymentPct: 93.3,
+      buyOrdersPerMonth: 2,
+      projectedAnnualOrders: 24,
+    });
+
+    // 3. Zero-deposit edge case -> all zeroes, zero NaN
+    const zeroPlan = computePaydayDcaPlan({
+      holdings: mixedHoldings,
+      depositDisplay: 0,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 50,
+    });
+    const zeroPace = computeAnnualizedPaydayPace(zeroPlan);
+    expect(zeroPace).toEqual({
+      annualDepositDisplay: 0,
+      annualDeployedDisplay: 0,
+      annualCarryOverDisplay: 0,
+      deploymentPct: 0,
+      buyOrdersPerMonth: 0,
+      projectedAnnualOrders: 0,
+    });
+  });
+
+  it("renders payday-annual-pace-strip directly above payday-fee-footer, reacts live to HK$5K -> HK$25K presets & currency switch, and hides when deposit is 0", () => {
+    const { rerender } = render(
+      <PortfolioPaydayDcaCard
+        holdings={mixedHoldings}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        maxSingleNameCapPct={50}
+      />,
+    );
+
+    const paceStrip = screen.getByTestId("payday-annual-pace-strip");
+    const feeFooter = screen.getByTestId("payday-fee-footer");
+
+    // Positioned directly above payday-fee-footer
+    expect(
+      paceStrip.compareDocumentPosition(feeFooter) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(paceStrip.nextElementSibling).toBe(feeFooter);
+
+    // Solid surface classes + 12-Mo Payday Pace label
+    expect(paceStrip.className).toContain("bg-slate-50");
+    expect(paceStrip.className).toContain("dark:bg-[#1e293b]");
+    expect(paceStrip.className).toContain("border-[var(--al-outline)]");
+    expect(paceStrip.className).toContain("rounded-xl");
+    expect(paceStrip.className).toContain("px-3.5");
+    expect(paceStrip.className).toContain("py-2.5");
+    expect(paceStrip).toHaveTextContent("12-Mo Payday Pace");
+
+    // Default HK$10K -> HK$120,000/yr deposit
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "HK$120,000",
+    );
+
+    // Switch to HK$5K preset -> HK$60,000/yr deposit
+    fireEvent.click(screen.getByTestId("payday-preset-5000"));
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "HK$60,000",
+    );
+    const plan5k = computePaydayDcaPlan({
+      holdings: mixedHoldings,
+      depositDisplay: 5_000,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 50,
+    });
+    const pace5k = computeAnnualizedPaydayPace(plan5k);
+    expect(screen.getByTestId("payday-annual-deployed")).toHaveTextContent(
+      `HK$${Math.round(pace5k.annualDeployedDisplay).toLocaleString("en-US")}`,
+    );
+    expect(paceStrip).toHaveTextContent(`${pace5k.deploymentPct.toFixed(1)}%`);
+    expect(paceStrip).toHaveTextContent(`${pace5k.projectedAnnualOrders} buys/yr`);
+
+    // Switch to HK$25K preset -> HK$300,000/yr deposit
+    fireEvent.click(screen.getByTestId("payday-preset-25000"));
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "HK$300,000",
+    );
+    const plan25k = computePaydayDcaPlan({
+      holdings: mixedHoldings,
+      depositDisplay: 25_000,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 50,
+    });
+    const pace25k = computeAnnualizedPaydayPace(plan25k);
+    expect(screen.getByTestId("payday-annual-deployed")).toHaveTextContent(
+      `HK$${Math.round(pace25k.annualDeployedDisplay).toLocaleString("en-US")}`,
+    );
+    expect(paceStrip).toHaveTextContent(`${pace25k.deploymentPct.toFixed(1)}%`);
+    expect(paceStrip).toHaveTextContent(`${pace25k.projectedAnnualOrders} buys/yr`);
+
+    // Switch display currency to USD -> defaults to $1,500/mo -> $18,000/yr deposit
+    rerender(
+      <PortfolioPaydayDcaCard
+        holdings={mixedHoldings}
+        displayCurrency="USD"
+        fxRate={7.78}
+        maxSingleNameCapPct={50}
+      />,
+    );
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "$18,000",
+    );
+
+    // Clear deposit to 0 -> strip hides cleanly
+    fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+      target: { value: "0" },
+    });
+    expect(
+      screen.queryByTestId("payday-annual-pace-strip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("toggles 1-click Hide $ privacy mask with brushed-gold active styling, tick audio, calm •••• masking across KPIs/rows/pace/fees, while preserving % and share/lot counts", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={mixedHoldings}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        maxSingleNameCapPct={60}
+      />,
+    );
+
+    // Select HK$35K + Non-Tech so we have HKEX buy (1299.HK: 1 lot), US cross-currency buy (NVDA), and HKEX save_for_lot (0700.HK)
+    fireEvent.change(screen.getByTestId("payday-deposit-input"), {
+      target: { value: "35000" },
+    });
+    fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+    soundSpy.mockClear();
+
+    const toggleBtn = screen.getByTestId("payday-privacy-toggle-btn");
+    const copyBtn = screen.getByTestId("payday-copy-btn");
+
+    // Placed right beside Copy Payday Plan + print:hidden + inactive solid neutral surface
+    expect(toggleBtn.nextElementSibling).toBe(copyBtn);
+    expect(toggleBtn.className).toContain("al-print-hide");
+    expect(toggleBtn.className).toContain("print:hidden");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveTextContent("Hide $");
+    expect(toggleBtn.className).toContain("border-[var(--al-outline)]");
+    expect(toggleBtn.className).toContain("bg-slate-50");
+    expect(toggleBtn.className).toContain("dark:bg-[#1e293b]");
+
+    // Capture expected percentages & counts before masking
+    const expectedPlan = computePaydayDcaPlan({
+      holdings: mixedHoldings,
+      depositDisplay: 35_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "nontech",
+      maxSingleNameCapPct: 60,
+    });
+    const expectedPace = computeAnnualizedPaydayPace(expectedPlan);
+    const nvdaRowData = expectedPlan.rows.find((r) => r.ticker === "NVDA")!;
+    const aiaRowData = expectedPlan.rows.find((r) => r.ticker === "1299.HK")!;
+    const tencentRowData = expectedPlan.rows.find(
+      (r) => r.ticker === "0700.HK",
+    )!;
+    expect(nvdaRowData.status).toBe("buy");
+    expect(aiaRowData.status).toBe("buy");
+    expect(tencentRowData.status).toBe("save_for_lot");
+
+    // Toggle Hide $ ON
+    fireEvent.click(toggleBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(toggleBtn).toHaveAttribute("data-active", "true");
+    expect(toggleBtn).toHaveTextContent("Show $");
+    expect(toggleBtn.className).toContain("border-[var(--al-gold)]");
+    expect(toggleBtn.className).toContain("bg-[#fef9eb]");
+    expect(toggleBtn.className).toContain("text-[#7c5a00]");
+    expect(toggleBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(toggleBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // KPIs masked to ••••, Cap Guard % preserved
+    expect(screen.getByTestId("payday-kpi-allocated")).toHaveTextContent("••••");
+    expect(screen.getByTestId("payday-kpi-unallocated")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("payday-kpi-cap")).toHaveTextContent("≤60%");
+    expect(screen.getByTestId("payday-kpi-grid")).toHaveTextContent(
+      `${expectedPlan.deploymentPct.toFixed(1)}% deployed`,
+    );
+
+    // 12-Mo Payday Pace dollar totals masked to ••••, % & buys/yr preserved
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("payday-annual-deployed")).toHaveTextContent(
+      "••••",
+    );
+    const paceStrip = screen.getByTestId("payday-annual-pace-strip");
+    expect(paceStrip).toHaveTextContent(
+      `(${expectedPace.deploymentPct.toFixed(1)}%)`,
+    );
+    expect(paceStrip).toHaveTextContent(
+      `${expectedPace.projectedAnnualOrders} buys/yr`,
+    );
+
+    // Per-row spend amounts (local & display) masked to •••• while share/lot counts & weights remain visible
+    const nvdaRowEl = screen.getByTestId("payday-row-NVDA");
+    expect(nvdaRowEl).toHaveTextContent("••••");
+    expect(nvdaRowEl).toHaveTextContent("≈ ••••");
+    expect(nvdaRowEl).toHaveTextContent(
+      `+${nvdaRowData.suggestedShares} ${nvdaRowData.suggestedShares === 1 ? "share" : "shares"}`,
+    );
+    expect(nvdaRowEl).toHaveTextContent(
+      `${nvdaRowData.currentWeightPct.toFixed(1)}% → ${nvdaRowData.postBuyWeightPct.toFixed(1)}%`,
+    );
+    expect(nvdaRowEl.textContent).not.toMatch(/(?:HK\$|\$)\s?[\d,]+/);
+
+    const aiaRowEl = screen.getByTestId("payday-row-1299.HK");
+    expect(aiaRowEl).toHaveTextContent("••••");
+    expect(aiaRowEl).toHaveTextContent(
+      `+${aiaRowData.suggestedLots} ${aiaRowData.suggestedLots === 1 ? "lot" : "lots"} (${aiaRowData.suggestedShares} sh)`,
+    );
+    expect(aiaRowEl).toHaveTextContent(
+      `${aiaRowData.currentWeightPct.toFixed(1)}% → ${aiaRowData.postBuyWeightPct.toFixed(1)}%`,
+    );
+    expect(aiaRowEl.textContent).not.toMatch(/(?:HK\$|\$)\s?[\d,]+/);
+
+    const tencentRowEl = screen.getByTestId("payday-row-0700.HK");
+    expect(tencentRowEl).toHaveTextContent(
+      `Save for 1 lot (${tencentRowData.lotProgressPct}%)`,
+    );
+
+    // Fee footer masks dollar fee to •••• while preserving % drag & broker
+    const feeFooter = screen.getByTestId("payday-fee-footer");
+    expect(feeFooter).toHaveTextContent("1-way buy fees: ••••");
+    expect(feeFooter).toHaveTextContent("% drag");
+    expect(feeFooter.textContent).not.toMatch(/(?:HK\$|\$)\s?[\d,]+/);
+
+    // Toggle Hide $ OFF -> restores dollar amounts & plays tick
+    soundSpy.mockClear();
+    fireEvent.click(toggleBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveTextContent("Hide $");
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "HK$420,000",
+    );
+    expect(screen.getByTestId("payday-kpi-allocated").textContent).toMatch(
+      /HK\$[\d,]+/,
+    );
+    expect(screen.getByTestId("payday-fee-footer").textContent).toMatch(
+      /HK\$[\d,]+\.\d{2}/,
+    );
+  });
+
+  it("extends buildPaydayDcaMarkdown with hideMoney: true ([Hidden], zero raw dollar figures leaked) across both input-object and positional-options signatures", () => {
+    const plan = computePaydayDcaPlan({
+      holdings: mixedHoldings,
+      depositDisplay: 35_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "nontech",
+      maxSingleNameCapPct: 60,
+    });
+    const fixedDate = new Date("2026-12-24T08:00:00Z");
+
+    // Default (hideMoney omitted / false) -> contains real figures & zero [Hidden]
+    const visibleMd = buildPaydayDcaMarkdown({
+      plan,
+      displayPrefix: "HK$",
+      brokerLabel: "IBKR",
+      now: fixedDate,
+      estimatedFeesDisplay: 42.5,
+      feeDragPct: 0.21,
+    });
+    expect(visibleMd).toContain("HK$35,000");
+    expect(visibleMd).toContain("HK$420,000");
+    expect(visibleMd).toContain("HK$42.50");
+    expect(visibleMd).not.toContain("[Hidden]");
+
+    // Object input with hideMoney: true -> replaces every dollar figure with [Hidden]
+    const maskedObjMd = buildPaydayDcaMarkdown({
+      plan,
+      displayPrefix: "HK$",
+      brokerLabel: "IBKR",
+      now: fixedDate,
+      hideMoney: true,
+      estimatedFeesDisplay: 42.5,
+      feeDragPct: 0.21,
+    });
+    expect(maskedObjMd).toContain("# MarketPulse Monthly Payday DCA Plan (2026-12-24)");
+    expect(maskedObjMd).toContain("Strategy: **Balance Non-Tech**");
+    expect(maskedObjMd).toContain("Cap Guard: **≤60%**");
+    expect(maskedObjMd).toContain("Broker: **IBKR**");
+    expect(maskedObjMd).toContain(
+      `Deposit: **[Hidden]** · Deployable Now: **[Hidden]** (${plan.deploymentPct.toFixed(1)}%) · Carry-Over Cash: **[Hidden]**`,
+    );
+    expect(maskedObjMd).toContain("Privacy Mask: **Enabled ([Hidden])**");
+    expect(maskedObjMd).toContain(
+      `12-Mo Payday Pace: **[Hidden]**/yr deposit · **[Hidden]**/yr deployed (${plan.deploymentPct.toFixed(1)}%)`,
+    );
+    expect(maskedObjMd).toContain(
+      "Est. 1-Way Fees (IBKR): **[Hidden]** (0.21% drag)",
+    );
+    expect(maskedObjMd).toContain("| [Hidden] |");
+    // Share/lot counts and percentages preserved
+    expect(maskedObjMd).toContain("1 lot (200 sh)");
+    expect(maskedObjMd).toContain("sh |");
+    expect(maskedObjMd).toContain("SAVE FOR LOT");
+
+    // Strict zero-leak check: ZERO raw currency figures anywhere in masked Markdown!
+    expect(maskedObjMd).not.toMatch(/(?:HK\$|US\$|\$)\s?[\d,]+/);
+    expect(maskedObjMd).not.toContain("35,000");
+    expect(maskedObjMd).not.toContain("420,000");
+    expect(maskedObjMd).not.toContain("14,000");
+    expect(maskedObjMd).not.toContain("42.50");
+
+    // Positional signature with trailing options object { hideMoney: true } also matches
+    const maskedPosMd = buildPaydayDcaMarkdown(
+      plan,
+      "HK$",
+      "IBKR",
+      fixedDate,
+      { hideMoney: true, estimatedFeesDisplay: 42.5, feeDragPct: 0.21 },
+    );
+    expect(maskedPosMd).toBe(maskedObjMd);
+  });
+
+  it("wires active Hide $ state into Copy Payday Plan clipboard Markdown without leaking dollar amounts", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={mixedHoldings}
+        displayCurrency="HKD"
+        fxRate={7.8}
+        maxSingleNameCapPct={60}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("payday-preset-25000"));
+    fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+    fireEvent.click(screen.getByTestId("payday-privacy-toggle-btn"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("payday-copy-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMasked = copySpy.mock.calls[0][0];
+    expect(copiedMasked).toContain("[Hidden]");
+    expect(copiedMasked).toContain("Balance Non-Tech");
+    expect(copiedMasked).toContain("12-Mo Payday Pace");
+    expect(copiedMasked).not.toMatch(/(?:HK\$|US\$|\$)\s?[\d,]+/);
+    expect(copiedMasked).not.toContain("25,000");
+    expect(copiedMasked).not.toContain("300,000");
+
+    // Toggle Hide $ OFF and copy again -> unmasked dollar amounts return
+    fireEvent.click(screen.getByTestId("payday-privacy-toggle-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("payday-copy-btn"));
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(2);
+    const copiedVisible = copySpy.mock.calls[1][0];
+    expect(copiedVisible).not.toContain("[Hidden]");
+    expect(copiedVisible).toContain("HK$25,000");
+    expect(copiedVisible).toContain("HK$300,000");
+  });
+
+  it("integrates 12-Mo Payday Pace strip and Hide $ privacy mask cleanly inside PortfolioCopilotPanel across HK$/US$ toggle", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("payday-annual-pace-strip")).toBeInTheDocument();
+    });
+
+    // HKD default: HK$10K/mo -> HK$120,000/yr
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "HK$120,000",
+    );
+
+    // Toggle panel display currency to US$ -> $1,500/mo -> $18,000/yr
+    fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "$18,000",
+    );
+
+    // Toggle Hide $ inside PortfolioCopilotPanel -> masks pace & KPIs cleanly
+    fireEvent.click(screen.getByTestId("payday-privacy-toggle-btn"));
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("payday-annual-deployed")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("payday-kpi-allocated")).toHaveTextContent("••••");
+  });
+
+  it("enforces hard craft invariants: zero .al-glass / backdrop-blur, print:hidden controls, mobile overflow guards, and zero duplicate checkmarks", () => {
+    const { container } = render(
+      <PortfolioPaydayDcaCard
+        holdings={mixedHoldings}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        maxSingleNameCapPct={50}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-payday-dca-card");
+    const paceStrip = screen.getByTestId("payday-annual-pace-strip");
+    const privacyBtn = screen.getByTestId("payday-privacy-toggle-btn");
+
+    // Zero .al-glass or backdrop-blur anywhere in the rendered card
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    // Print hygiene on privacy toggle and action buttons
+    expect(privacyBtn.className).toContain("al-print-hide");
+    expect(privacyBtn.className).toContain("print:hidden");
+
+    // Responsive 390px horizontal-overflow safety on new strip & card
+    expect(paceStrip.className).toContain("min-w-0");
+    expect(paceStrip.className).toContain("max-w-full");
+    expect(paceStrip.className).toContain("flex-wrap");
+
+    // Zero duplicate checkmarks in idle or privacy-masked state
+    expect(card.textContent).not.toContain("✓✓");
+    expect(card.textContent).not.toContain("✔");
+    fireEvent.click(privacyBtn);
+    expect(card.textContent).not.toContain("✓✓");
+    expect(card.textContent).not.toContain("✔");
+  });
+
+  it("handles 0-buy save_for_lot plans cleanly in payday-annual-pace-strip and empty-row masked Markdown", () => {
+    const lotConstrained: PaydayDcaHoldingInput[] = [
+      {
+        ticker: "0700.HK",
+        shares: 100,
+        spotPrice: 390,
+        currency: "HKD",
+        boardLot: 100,
+      },
+    ];
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={lotConstrained}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        maxSingleNameCapPct={100}
+      />,
+    );
+
+    // HK$10K/mo < 1 lot of 0700.HK -> 0 buys/yr, 0.0%, HK$120,000/yr deposit, HK$0/yr deployed
+    const paceStrip = screen.getByTestId("payday-annual-pace-strip");
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "HK$120,000",
+    );
+    expect(screen.getByTestId("payday-annual-deployed")).toHaveTextContent(
+      "HK$0",
+    );
+    expect(paceStrip).toHaveTextContent("(0.0%)");
+    expect(paceStrip).toHaveTextContent("0 buys/yr");
+
+    // Masking still preserves 0.0% and 0 buys/yr while hiding both dollar totals
+    fireEvent.click(screen.getByTestId("payday-privacy-toggle-btn"));
+    expect(screen.getByTestId("payday-annual-deposit")).toHaveTextContent(
+      "••••",
+    );
+    expect(screen.getByTestId("payday-annual-deployed")).toHaveTextContent(
+      "••••",
+    );
+    expect(paceStrip).toHaveTextContent("(0.0%)");
+    expect(paceStrip).toHaveTextContent("0 buys/yr");
+
+    // Empty-holdings masked Markdown via positional 4th-arg options object stays leak-free
+    const emptyPlan = computePaydayDcaPlan({
+      holdings: [],
+      depositDisplay: 10_000,
+      displayCurrency: "HKD",
+      strategy: "underweight",
+    });
+    const emptyMaskedMd = buildPaydayDcaMarkdown(
+      emptyPlan,
+      "HK$",
+      "Futu / Moomoo",
+      { hideMoney: true, now: new Date("2026-12-24T00:00:00Z") },
+    );
+    expect(emptyMaskedMd).toContain("Privacy Mask: **Enabled ([Hidden])**");
+    expect(emptyMaskedMd).toContain(
+      "_No portfolio holdings available for payday allocation._",
+    );
+    expect(emptyMaskedMd).not.toMatch(/(?:HK\$|US\$|\$)\s?[\d,]+/);
   });
 });

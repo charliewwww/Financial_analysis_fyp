@@ -25,6 +25,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Star,
   Zap,
 } from "lucide-react";
 
@@ -44,6 +45,11 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
+import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
 import {
   DEFAULT_USD_HKD_FX,
   evaluatePortfolioPrescriptions,
@@ -1258,6 +1264,20 @@ function getSuggestedStopPrice(row: HoldingPrescriptionRow): number | null {
   return null;
 }
 
+function canonicalPinnedTickerKey(ticker: string): string {
+  const sym = normalizePinnedTicker(ticker);
+  if (!sym) return "";
+  const hkMatch = sym.match(/^0*(\d{1,5})(?:\.HK)?$/);
+  if (hkMatch) {
+    const num = Number.parseInt(hkMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return sym;
+}
+
 // ── Main Component ───────────────────────────────────────────────────────────
 
 export function DailyActionQueuePanel({
@@ -1301,6 +1321,7 @@ export function DailyActionQueuePanel({
   const journalEntries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
   const riskProfile = usePersonalRiskProfile();
+  const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
   const noteCount = Object.keys(tickerNotes).length;
 
@@ -1328,6 +1349,7 @@ export function DailyActionQueuePanel({
   });
 
   const [collapsed, setCollapsed] = useState(false);
+  const [setupIndex, setSetupIndex] = useState(0);
   const [copiedBroker, setCopiedBroker] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [justArmedStopsCount, setJustArmedStopsCount] = useState<number | null>(
@@ -1418,7 +1440,25 @@ export function DailyActionQueuePanel({
     () => rankTopSetupCandidates(cards, activeMarket).slice(0, 3),
     [cards, activeMarket],
   );
-  const topSetup = topSetupList[0];
+  const activeSetupIndex =
+    topSetupList.length > 0 ? setupIndex % topSetupList.length : 0;
+  const topSetup = topSetupList[activeSetupIndex];
+
+  const topSetupCanonicalPinKey = useMemo(
+    () => canonicalPinnedTickerKey(topSetup.ticker),
+    [topSetup.ticker],
+  );
+
+  const matchedPinnedSymbol = useMemo(() => {
+    if (!topSetupCanonicalPinKey) return null;
+    return (
+      pinnedTickers.find(
+        (symbol) => canonicalPinnedTickerKey(symbol) === topSetupCanonicalPinKey,
+      ) ?? null
+    );
+  }, [pinnedTickers, topSetupCanonicalPinKey]);
+
+  const isTopSetupPinned = matchedPinnedSymbol !== null;
 
   const brokerItems = useMemo(
     () => buildBrokerChecklistItems(journalEntries, levelAlerts),
@@ -1578,6 +1618,19 @@ export function DailyActionQueuePanel({
     const nextCount = countCompletedStepsForState(next, activeIds);
     recordDailyDisciplineProgress(key, nextCount);
     playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
+  }
+
+  function handleCycleTopSetup() {
+    if (topSetupList.length < 2) return;
+    setSetupIndex((prev) => (prev + 1) % topSetupList.length);
+    playDeskSound("tick");
+  }
+
+  function handleTogglePinTopSetup() {
+    const targetTicker = matchedPinnedSymbol ?? topSetup.ticker;
+    if (!normalizePinnedTicker(targetTicker)) return;
+    togglePinnedTicker(targetTicker);
+    playDeskSound("tick");
   }
 
   function handleToggleBrokerItem(itemId: string) {
@@ -2053,7 +2106,7 @@ export function DailyActionQueuePanel({
               )}
             >
               <div className="min-w-0 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <span
                       className={cn(
@@ -2073,10 +2126,26 @@ export function DailyActionQueuePanel({
                       Act or Pass on Top Setup
                     </h3>
                   </div>
-                  <Zap
-                    className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
-                    aria-hidden
-                  />
+                  {topSetupList.length >= 2 ? (
+                    <button
+                      type="button"
+                      data-testid="action-queue-next-setup-btn"
+                      aria-label="Cycle to next top setup"
+                      onClick={handleCycleTopSetup}
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/25 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                    >
+                      <span>{`${activeSetupIndex + 1}/${topSetupList.length} · Next`}</span>
+                      <ArrowRight
+                        className="size-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ) : (
+                    <Zap
+                      className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
+                      aria-hidden
+                    />
+                  )}
                 </div>
 
                 <div className="min-w-0 space-y-1.5">
@@ -2124,37 +2193,66 @@ export function DailyActionQueuePanel({
                 </div>
               </div>
 
-              <div className="al-print-hide print:hidden flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
-                {onQuickBrief && topSetup.hasCards ? (
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                  {onQuickBrief && topSetup.hasCards ? (
+                    <button
+                      type="button"
+                      data-testid="action-queue-step2-brief-btn"
+                      onClick={() => onQuickBrief(topSetup.ticker)}
+                      aria-label={`30s Read for ${topSetup.ticker}`}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    >
+                      <Zap
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      <span>30s Read</span>
+                    </button>
+                  ) : (
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(topSetup.ticker)}`}
+                      data-testid="action-queue-step2-brief-btn"
+                      aria-label={`30s Read for ${topSetup.ticker}`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    >
+                      <Zap
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      <span>30s Read</span>
+                    </Link>
+                  )}
+
                   <button
                     type="button"
-                    data-testid="action-queue-step2-brief-btn"
-                    onClick={() => onQuickBrief(topSetup.ticker)}
-                    aria-label={`30s Read for ${topSetup.ticker}`}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    data-testid="action-queue-pin-top-btn"
+                    aria-pressed={isTopSetupPinned}
+                    aria-label={
+                      isTopSetupPinned
+                        ? `Unpin ${topSetup.ticker}`
+                        : `Pin ${topSetup.ticker}`
+                    }
+                    onClick={handleTogglePinTopSetup}
+                    className={cn(
+                      "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isTopSetupPinned
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                    )}
                   >
-                    <Zap
-                      className="size-3 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
-                      aria-hidden
+                    <Star
+                      className={cn(
+                        "size-3 shrink-0",
+                        isTopSetupPinned && "fill-current",
+                      )}
+                      aria-hidden="true"
                     />
-                    <span>30s Read</span>
+                    <span>{isTopSetupPinned ? "Pinned" : "Pin"}</span>
                   </button>
-                ) : (
-                  <Link
-                    href={`/tickers?ticker=${encodeURIComponent(topSetup.ticker)}`}
-                    data-testid="action-queue-step2-brief-btn"
-                    aria-label={`30s Read for ${topSetup.ticker}`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                  >
-                    <Zap
-                      className="size-3 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
-                      aria-hidden
-                    />
-                    <span>30s Read</span>
-                  </Link>
-                )}
+                </div>
 
                 <button
                   type="button"

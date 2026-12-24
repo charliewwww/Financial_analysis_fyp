@@ -7,10 +7,13 @@ import {
   CalendarCheck2,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Plus,
   Receipt,
   RotateCcw,
   ShieldCheck,
+  TrendingUp,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -80,6 +83,29 @@ export interface PaydayDcaPlan {
   deploymentPct: number;
   maxSingleNameCapPct: number;
   rows: PaydayDcaRow[];
+}
+
+export interface AnnualizedPaydayPace {
+  annualDepositDisplay: number;
+  annualDeployedDisplay: number;
+  annualCarryOverDisplay: number;
+  deploymentPct: number;
+  buyOrdersPerMonth: number;
+  projectedAnnualOrders: number;
+}
+
+export interface BuildPaydayDcaMarkdownOptions {
+  hideMoney?: boolean;
+  now?: Date;
+  estimatedFeesDisplay?: number;
+  feeDragPct?: number;
+}
+
+export interface BuildPaydayDcaMarkdownInput
+  extends BuildPaydayDcaMarkdownOptions {
+  plan: PaydayDcaPlan;
+  displayPrefix: string;
+  brokerLabel: string;
 }
 
 export interface ComputePaydayDcaPlanInput {
@@ -182,6 +208,8 @@ const TECH_CLUSTER_SET = new Set<PortfolioSectorName>(TECH_CLUSTER_SECTORS);
 const FLOAT_EPSILON = 1e-6;
 const DEFAULT_MAX_SINGLE_NAME_CAP_PCT = 30;
 const DEFAULT_CONVICTION = 2.5;
+const MONEY_MASK = "••••";
+const BRIEF_HIDDEN_MONEY = "[Hidden]";
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -242,6 +270,10 @@ function formatIsoDate(now?: Date): string {
 
 function escapeMarkdownCell(text: string): string {
   return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function maskNoteDollarAmounts(note: string, replacement: string): string {
+  return note.replace(/(?:HK\$|US\$|\$)\s?[\d,]+(?:\.\d+)?/g, replacement);
 }
 
 interface NormalizedHoldingItem {
@@ -671,27 +703,212 @@ export function computePaydayDcaPlan({
 }
 
 /**
+ * Pure 12-month annualized payday pace projection derived from a single monthly
+ * `PaydayDcaPlan` snapshot.
+ */
+export function computeAnnualizedPaydayPace(
+  plan: PaydayDcaPlan,
+): AnnualizedPaydayPace {
+  const safeDeposit =
+    typeof plan.depositDisplay === "number" &&
+    Number.isFinite(plan.depositDisplay) &&
+    plan.depositDisplay > 0
+      ? plan.depositDisplay
+      : 0;
+  const safeAllocated =
+    typeof plan.allocatedDisplay === "number" &&
+    Number.isFinite(plan.allocatedDisplay) &&
+    plan.allocatedDisplay > 0
+      ? plan.allocatedDisplay
+      : 0;
+  const safeUnallocated =
+    typeof plan.unallocatedDisplay === "number" &&
+    Number.isFinite(plan.unallocatedDisplay) &&
+    plan.unallocatedDisplay > 0
+      ? plan.unallocatedDisplay
+      : 0;
+  const deploymentPct =
+    typeof plan.deploymentPct === "number" &&
+    Number.isFinite(plan.deploymentPct) &&
+    plan.deploymentPct > 0
+      ? plan.deploymentPct
+      : 0;
+  const buyOrdersPerMonth = Array.isArray(plan.rows)
+    ? plan.rows.filter((r) => r.status === "buy").length
+    : 0;
+
+  return {
+    annualDepositDisplay: round2(safeDeposit * 12),
+    annualDeployedDisplay: round2(safeAllocated * 12),
+    annualCarryOverDisplay: round2(safeUnallocated * 12),
+    deploymentPct,
+    buyOrdersPerMonth,
+    projectedAnnualOrders: buyOrdersPerMonth * 12,
+  };
+}
+
+function isBuildPaydayDcaMarkdownInput(
+  value: PaydayDcaPlan | BuildPaydayDcaMarkdownInput,
+): value is BuildPaydayDcaMarkdownInput {
+  return "plan" in value && value.plan != null && typeof value.plan === "object";
+}
+
+/**
  * Exports the Monthly Payday DCA Plan as a clean Markdown table ready for
  * pasting into Notion, Obsidian, or broker execution checklists.
+ * Supports both the original positional signature and an input/options object
+ * with optional `hideMoney` privacy masking (`[Hidden]`).
  */
+export function buildPaydayDcaMarkdown(
+  input: BuildPaydayDcaMarkdownInput,
+): string;
 export function buildPaydayDcaMarkdown(
   plan: PaydayDcaPlan,
   displayPrefix: string,
   brokerLabel: string,
-  now?: Date,
+  nowOrOptions?: Date | BuildPaydayDcaMarkdownOptions,
+  options?: BuildPaydayDcaMarkdownOptions,
+): string;
+export function buildPaydayDcaMarkdown(
+  planOrInput: PaydayDcaPlan | BuildPaydayDcaMarkdownInput,
+  displayPrefix?: string,
+  brokerLabel?: string,
+  nowOrOptions?: Date | BuildPaydayDcaMarkdownOptions,
+  options?: BuildPaydayDcaMarkdownOptions,
 ): string {
-  const isoDate = formatIsoDate(now);
-  const prefix = displayPrefix || "$";
+  let plan: PaydayDcaPlan;
+  let resolvedPrefix: string;
+  let resolvedBroker: string;
+  let resolvedNow: Date | undefined;
+  let hideMoney = false;
+  let providedFeesDisplay: number | undefined;
+  let providedFeeDragPct: number | undefined;
+
+  if (isBuildPaydayDcaMarkdownInput(planOrInput)) {
+    plan = planOrInput.plan;
+    resolvedPrefix = planOrInput.displayPrefix;
+    resolvedBroker = planOrInput.brokerLabel;
+    resolvedNow = planOrInput.now;
+    hideMoney = Boolean(planOrInput.hideMoney);
+    providedFeesDisplay = planOrInput.estimatedFeesDisplay;
+    providedFeeDragPct = planOrInput.feeDragPct;
+  } else {
+    plan = planOrInput;
+    resolvedPrefix = displayPrefix ?? "$";
+    resolvedBroker = brokerLabel ?? "Futu / Moomoo";
+    if (nowOrOptions instanceof Date) {
+      resolvedNow = nowOrOptions;
+      hideMoney = Boolean(options?.hideMoney);
+      providedFeesDisplay = options?.estimatedFeesDisplay;
+      providedFeeDragPct = options?.feeDragPct;
+    } else if (nowOrOptions && typeof nowOrOptions === "object") {
+      resolvedNow = nowOrOptions.now;
+      hideMoney = Boolean(nowOrOptions.hideMoney);
+      providedFeesDisplay = nowOrOptions.estimatedFeesDisplay;
+      providedFeeDragPct = nowOrOptions.feeDragPct;
+    } else {
+      resolvedNow = undefined;
+      hideMoney = Boolean(options?.hideMoney);
+      providedFeesDisplay = options?.estimatedFeesDisplay;
+      providedFeeDragPct = options?.feeDragPct;
+    }
+  }
+
+  const isoDate = formatIsoDate(resolvedNow);
+  const prefix = resolvedPrefix || "$";
   const strategyTitle = STRATEGY_LABELS[plan.strategy];
-  const safeBroker = brokerLabel?.trim() || "Futu / Moomoo";
+  const safeBroker = resolvedBroker?.trim() || "Futu / Moomoo";
+  const annualPace = computeAnnualizedPaydayPace(plan);
+
+  let resolvedFeesDisplay: number | null = null;
+  let resolvedFeeDragPct = 0;
+  if (plan.allocatedDisplay > 0) {
+    if (
+      typeof providedFeesDisplay === "number" &&
+      Number.isFinite(providedFeesDisplay) &&
+      providedFeesDisplay >= 0
+    ) {
+      resolvedFeesDisplay = round2(providedFeesDisplay);
+    } else {
+      const inferredBrokerId = resolveBrokerFeeProfile(safeBroker);
+      const inferredCurrency: PortfolioCurrency =
+        prefix === "HK$" ? "HKD" : "USD";
+      let totalFee = 0;
+      for (const row of plan.rows) {
+        if (
+          row.status !== "buy" ||
+          row.suggestedShares <= 0 ||
+          row.actualSpendLocal <= 0
+        ) {
+          continue;
+        }
+        const est = computeTradeFeeEstimate({
+          market: row.isHkex ? "HKEX" : "US",
+          notional: row.actualSpendLocal,
+          shares: row.suggestedShares,
+          broker: inferredBrokerId,
+          sideCount: 1,
+        });
+        totalFee += localToDisplay(
+          est.oneWayCost,
+          row.currency,
+          inferredCurrency,
+          DEFAULT_USD_HKD_FX,
+        );
+      }
+      resolvedFeesDisplay = round2(totalFee);
+    }
+    resolvedFeeDragPct =
+      typeof providedFeeDragPct === "number" &&
+      Number.isFinite(providedFeeDragPct) &&
+      providedFeeDragPct >= 0
+        ? round2(providedFeeDragPct)
+        : round2((resolvedFeesDisplay / plan.allocatedDisplay) * 100);
+  }
+
+  const depositText = hideMoney
+    ? BRIEF_HIDDEN_MONEY
+    : fmtWholeMoney(plan.depositDisplay, prefix);
+  const allocatedText = hideMoney
+    ? BRIEF_HIDDEN_MONEY
+    : fmtWholeMoney(plan.allocatedDisplay, prefix);
+  const unallocatedText = hideMoney
+    ? BRIEF_HIDDEN_MONEY
+    : fmtWholeMoney(plan.unallocatedDisplay, prefix);
 
   const lines: string[] = [
     `# MarketPulse Monthly Payday DCA Plan (${isoDate})`,
     "",
     `Strategy: **${strategyTitle}** · Cap Guard: **≤${plan.maxSingleNameCapPct}%** · Broker: **${safeBroker}**`,
-    `Deposit: **${fmtWholeMoney(plan.depositDisplay, prefix)}** · Deployable Now: **${fmtWholeMoney(plan.allocatedDisplay, prefix)}** (${plan.deploymentPct.toFixed(1)}%) · Carry-Over Cash: **${fmtWholeMoney(plan.unallocatedDisplay, prefix)}**`,
-    "",
+    `Deposit: **${depositText}** · Deployable Now: **${allocatedText}** (${plan.deploymentPct.toFixed(1)}%) · Carry-Over Cash: **${unallocatedText}**`,
   ];
+
+  if (hideMoney) {
+    lines.push(`Privacy Mask: **Enabled (${BRIEF_HIDDEN_MONEY})**`);
+  }
+
+  if (plan.depositDisplay > 0) {
+    const annualDepositText = hideMoney
+      ? BRIEF_HIDDEN_MONEY
+      : fmtWholeMoney(annualPace.annualDepositDisplay, prefix);
+    const annualDeployedText = hideMoney
+      ? BRIEF_HIDDEN_MONEY
+      : fmtWholeMoney(annualPace.annualDeployedDisplay, prefix);
+    lines.push(
+      `12-Mo Payday Pace: **${annualDepositText}**/yr deposit · **${annualDeployedText}**/yr deployed (${annualPace.deploymentPct.toFixed(1)}%) · **${annualPace.projectedAnnualOrders} buys/yr**`,
+    );
+  }
+
+  if (resolvedFeesDisplay !== null) {
+    const feeText = hideMoney
+      ? BRIEF_HIDDEN_MONEY
+      : fmtPreciseMoney(resolvedFeesDisplay, prefix);
+    lines.push(
+      `Est. 1-Way Fees (${safeBroker}): **${feeText}** (${resolvedFeeDragPct.toFixed(2)}% drag)`,
+    );
+  }
+
+  lines.push("");
 
   if (plan.rows.length === 0) {
     lines.push("_No portfolio holdings available for payday allocation._");
@@ -724,11 +941,17 @@ export function buildPaydayDcaMarkdown(
 
     const spendText =
       row.actualSpendLocal > 0
-        ? fmtWholeMoney(row.actualSpendLocal, row.currencyPrefix)
+        ? hideMoney
+          ? BRIEF_HIDDEN_MONEY
+          : fmtWholeMoney(row.actualSpendLocal, row.currencyPrefix)
         : "—";
 
+    const noteText = hideMoney
+      ? maskNoteDollarAmounts(row.note, BRIEF_HIDDEN_MONEY)
+      : row.note;
+
     lines.push(
-      `| ${escapeMarkdownCell(row.ticker)} | ${escapeMarkdownCell(row.sectorLabel)} | ${actionLabel} | ${escapeMarkdownCell(sizeText)} | ${escapeMarkdownCell(spendText)} | ${row.postBuyWeightPct.toFixed(1)}% | ${escapeMarkdownCell(row.note)} |`,
+      `| ${escapeMarkdownCell(row.ticker)} | ${escapeMarkdownCell(row.sectorLabel)} | ${actionLabel} | ${escapeMarkdownCell(sizeText)} | ${escapeMarkdownCell(spendText)} | ${row.postBuyWeightPct.toFixed(1)}% | ${escapeMarkdownCell(noteText)} |`,
     );
   }
 
@@ -850,6 +1073,7 @@ export function PortfolioPaydayDcaCard({
   const [depositDraftByCurrency, setDepositDraftByCurrency] = useState<
     Partial<Record<PortfolioCurrency, string>>
   >({});
+  const [hideMoney, setHideMoney] = useState(false);
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [undoState, setUndoState] = useState<PaydayFillUndoState | null>(null);
 
@@ -919,6 +1143,11 @@ export function PortfolioPaydayDcaCard({
     ],
   );
 
+  const annualPace = useMemo(
+    () => computeAnnualizedPaydayPace(plan),
+    [plan],
+  );
+
   const estimatedFeesDisplay = useMemo(() => {
     let total = 0;
     for (const row of plan.rows) {
@@ -983,6 +1212,11 @@ export function PortfolioPaydayDcaCard({
 
   function handleStrategySelect(nextStrategy: PaydayDcaStrategy) {
     setStrategy(nextStrategy);
+    playDeskSound("tick");
+  }
+
+  function handleTogglePrivacyMask() {
+    setHideMoney((prev) => !prev);
     playDeskSound("tick");
   }
 
@@ -1067,7 +1301,14 @@ export function PortfolioPaydayDcaCard({
   }
 
   async function handleCopyPaydayPlan() {
-    const markdown = buildPaydayDcaMarkdown(plan, displayPrefix, brokerLabel);
+    const markdown = buildPaydayDcaMarkdown({
+      plan,
+      displayPrefix,
+      brokerLabel,
+      hideMoney,
+      estimatedFeesDisplay,
+      feeDragPct,
+    });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
     playDeskSound("tick");
@@ -1144,6 +1385,37 @@ export function PortfolioPaydayDcaCard({
           >
             <Plus className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Record Payday Fill</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="payday-privacy-toggle-btn"
+            data-active={hideMoney ? "true" : "false"}
+            aria-pressed={hideMoney}
+            onClick={handleTogglePrivacyMask}
+            title={
+              hideMoney
+                ? "Show dollar amounts across this payday plan and exported Markdown"
+                : "Hide dollar amounts across this payday plan and exported Markdown"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b]",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
           </button>
 
           <button
@@ -1340,11 +1612,15 @@ export function PortfolioPaydayDcaCard({
                   : "var(--al-on-surface-muted)",
             }}
           >
-            <AnimatedNumber
-              value={plan.allocatedDisplay}
-              durationMs={160}
-              format={(v) => fmtWholeMoney(v, displayPrefix)}
-            />
+            {hideMoney ? (
+              <span>{MONEY_MASK}</span>
+            ) : (
+              <AnimatedNumber
+                value={plan.allocatedDisplay}
+                durationMs={160}
+                format={(v) => fmtWholeMoney(v, displayPrefix)}
+              />
+            )}
           </div>
           <div
             className="mt-1 font-mono text-[11px] tabular-nums"
@@ -1364,11 +1640,15 @@ export function PortfolioPaydayDcaCard({
             data-testid="payday-kpi-unallocated"
             className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
           >
-            <AnimatedNumber
-              value={plan.unallocatedDisplay}
-              durationMs={160}
-              format={(v) => fmtWholeMoney(v, displayPrefix)}
-            />
+            {hideMoney ? (
+              <span>{MONEY_MASK}</span>
+            ) : (
+              <AnimatedNumber
+                value={plan.unallocatedDisplay}
+                durationMs={160}
+                format={(v) => fmtWholeMoney(v, displayPrefix)}
+              />
+            )}
           </div>
           <div
             className="mt-1 font-mono text-[11px] tabular-nums"
@@ -1493,7 +1773,9 @@ export function PortfolioPaydayDcaCard({
                     className="text-xs leading-snug break-words"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {row.note}
+                    {hideMoney
+                      ? maskNoteDollarAmounts(row.note, MONEY_MASK)
+                      : row.note}
                   </p>
                 )}
               </div>
@@ -1561,7 +1843,9 @@ export function PortfolioPaydayDcaCard({
                 <div className="min-w-[74px] font-mono text-xs tabular-nums">
                   {row.actualSpendLocal > 0 ? (
                     <div className="font-bold text-[var(--al-on-surface)]">
-                      {fmtWholeMoney(row.actualSpendLocal, row.currencyPrefix)}
+                      {hideMoney
+                        ? MONEY_MASK
+                        : fmtWholeMoney(row.actualSpendLocal, row.currencyPrefix)}
                     </div>
                   ) : (
                     <div style={{ color: "var(--al-on-surface-muted)" }}>—</div>
@@ -1572,7 +1856,10 @@ export function PortfolioPaydayDcaCard({
                         className="text-[10px]"
                         style={{ color: "var(--al-on-surface-muted)" }}
                       >
-                        ≈ {fmtWholeMoney(row.actualSpendDisplay, displayPrefix)}
+                        ≈{" "}
+                        {hideMoney
+                          ? MONEY_MASK
+                          : fmtWholeMoney(row.actualSpendDisplay, displayPrefix)}
                       </div>
                     )}
                 </div>
@@ -1592,6 +1879,84 @@ export function PortfolioPaydayDcaCard({
         })}
       </div>
 
+      {/* 12-Month Annualized Payday Pace Strip */}
+      {plan.depositDisplay > 0 && (
+        <div
+          data-testid="payday-annual-pace-strip"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 text-xs"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <TrendingUp
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span className="al-eyebrow whitespace-nowrap">
+              12-Mo Payday Pace
+            </span>
+          </div>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+            <span style={{ color: "var(--al-on-surface-muted)" }}>
+              Deposit:{" "}
+              <strong
+                data-testid="payday-annual-deposit"
+                className="text-[var(--al-on-surface)]"
+              >
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtWholeMoney(
+                      annualPace.annualDepositDisplay,
+                      displayPrefix,
+                    )}
+              </strong>
+              /yr
+            </span>
+
+            <span
+              aria-hidden="true"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              ·
+            </span>
+
+            <span style={{ color: "var(--al-on-surface-muted)" }}>
+              Deployed:{" "}
+              <strong
+                data-testid="payday-annual-deployed"
+                style={{
+                  color:
+                    annualPace.annualDeployedDisplay > 0
+                      ? "var(--al-green-fg)"
+                      : "var(--al-on-surface)",
+                }}
+              >
+                {hideMoney
+                  ? MONEY_MASK
+                  : fmtWholeMoney(
+                      annualPace.annualDeployedDisplay,
+                      displayPrefix,
+                    )}
+              </strong>{" "}
+              ({annualPace.deploymentPct.toFixed(1)}%)
+            </span>
+
+            <span
+              aria-hidden="true"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              ·
+            </span>
+
+            <span style={{ color: "var(--al-on-surface-muted)" }}>
+              <strong className="text-[var(--al-on-surface)]">
+                {annualPace.projectedAnnualOrders} buys/yr
+              </strong>
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* 1-Line Broker Fee Awareness Footer */}
       <div
         data-testid="payday-fee-footer"
@@ -1608,7 +1973,9 @@ export function PortfolioPaydayDcaCard({
             Est. <strong className="text-[var(--al-on-surface)]">{brokerLabel}</strong>{" "}
             1-way buy fees:{" "}
             <strong className="text-[var(--al-on-surface)]">
-              {fmtPreciseMoney(estimatedFeesDisplay, displayPrefix)}
+              {hideMoney
+                ? MONEY_MASK
+                : fmtPreciseMoney(estimatedFeesDisplay, displayPrefix)}
             </strong>{" "}
             ({feeDragPct.toFixed(2)}% drag) · FX {safeFx.toFixed(2)}
           </span>

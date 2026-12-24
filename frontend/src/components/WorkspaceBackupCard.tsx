@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Download,
+  FileText,
   HardDrive,
   Lock,
   ShieldCheck,
@@ -44,6 +45,225 @@ export interface WorkspaceBackupCardProps {
   now?: Date;
 }
 
+export type WorkspaceRestoreDiffDelta =
+  | "increase"
+  | "decrease"
+  | "same"
+  | "changed";
+
+export interface WorkspaceRestoreDiffRow {
+  id: string;
+  label: string;
+  currentLabel: string;
+  incomingLabel: string;
+  delta: WorkspaceRestoreDiffDelta;
+}
+
+export interface WorkspaceRestoreDiffResult {
+  rows: WorkspaceRestoreDiffRow[];
+  hasChanges: boolean;
+}
+
+function sanitizeNonNegativeInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+function formatDayCountLabel(days: number): string {
+  const safe = sanitizeNonNegativeInt(days);
+  return `${safe} ${safe === 1 ? "day" : "days"}`;
+}
+
+function formatItemCountLabel(count: number): string {
+  const safe = sanitizeNonNegativeInt(count);
+  return `${safe} ${safe === 1 ? "item" : "items"}`;
+}
+
+function computeNumericDelta(
+  currentValue: number,
+  incomingValue: number,
+): "increase" | "decrease" | "same" {
+  if (incomingValue > currentValue) return "increase";
+  if (incomingValue < currentValue) return "decrease";
+  return "same";
+}
+
+/**
+ * Pure helper computing store-by-store Current vs Incoming diffs prior to
+ * committing a pasted workspace restore.
+ */
+export function computeWorkspaceRestoreDiff(
+  current: WorkspaceBackupCounts,
+  incoming: WorkspaceBackupCounts,
+): WorkspaceRestoreDiffResult {
+  const currentHoldings = sanitizeNonNegativeInt(current.holdings);
+  const incomingHoldings = sanitizeNonNegativeInt(incoming.holdings);
+  const currentTrades = sanitizeNonNegativeInt(current.trades);
+  const incomingTrades = sanitizeNonNegativeInt(incoming.trades);
+  const currentStreak = sanitizeNonNegativeInt(current.streakDays);
+  const incomingStreak = sanitizeNonNegativeInt(incoming.streakDays);
+  const currentAlerts = sanitizeNonNegativeInt(current.alerts);
+  const incomingAlerts = sanitizeNonNegativeInt(incoming.alerts);
+  const currentPinned = sanitizeNonNegativeInt(current.pinnedTickers);
+  const incomingPinned = sanitizeNonNegativeInt(incoming.pinnedTickers);
+  const currentNotes = sanitizeNonNegativeInt(current.tickerNotes);
+  const incomingNotes = sanitizeNonNegativeInt(incoming.tickerNotes);
+  const currentRisk = Boolean(current.riskCustomized);
+  const incomingRisk = Boolean(incoming.riskCustomized);
+  const currentWeights = Boolean(current.hasCustomDeskWeights);
+  const incomingWeights = Boolean(incoming.hasCustomDeskWeights);
+
+  const rows: WorkspaceRestoreDiffRow[] = [
+    {
+      id: "holdings",
+      label: "Holdings",
+      currentLabel: String(currentHoldings),
+      incomingLabel: String(incomingHoldings),
+      delta: computeNumericDelta(currentHoldings, incomingHoldings),
+    },
+    {
+      id: "trade-journal",
+      label: "Trade Journal",
+      currentLabel: String(currentTrades),
+      incomingLabel: String(incomingTrades),
+      delta: computeNumericDelta(currentTrades, incomingTrades),
+    },
+    {
+      id: "discipline-streak",
+      label: "Discipline Streak",
+      currentLabel: formatDayCountLabel(currentStreak),
+      incomingLabel: formatDayCountLabel(incomingStreak),
+      delta: computeNumericDelta(currentStreak, incomingStreak),
+    },
+    {
+      id: "armed-alerts",
+      label: "Armed Alerts",
+      currentLabel: String(currentAlerts),
+      incomingLabel: String(incomingAlerts),
+      delta: computeNumericDelta(currentAlerts, incomingAlerts),
+    },
+    {
+      id: "pinned-ideas",
+      label: "Pinned Ideas",
+      currentLabel: String(currentPinned),
+      incomingLabel: String(incomingPinned),
+      delta: computeNumericDelta(currentPinned, incomingPinned),
+    },
+    {
+      id: "private-notes",
+      label: "Private Notes",
+      currentLabel: String(currentNotes),
+      incomingLabel: String(incomingNotes),
+      delta: computeNumericDelta(currentNotes, incomingNotes),
+    },
+    {
+      id: "risk-rules",
+      label: "Risk Rules",
+      currentLabel: currentRisk ? "Custom" : "Default",
+      incomingLabel: incomingRisk ? "Custom" : "Default",
+      delta: currentRisk === incomingRisk ? "same" : "changed",
+    },
+    {
+      id: "desk-weights",
+      label: "Desk Weights",
+      currentLabel: currentWeights ? "Custom" : "Default",
+      incomingLabel: incomingWeights ? "Custom" : "Default",
+      delta: currentWeights === incomingWeights ? "same" : "changed",
+    },
+  ];
+
+  return {
+    rows,
+    hasChanges: rows.some((row) => row.delta !== "same"),
+  };
+}
+
+/**
+ * Builds a clean Notion/Obsidian-ready Markdown inventory table across all 9
+ * browser-local MarketPulse stores. Never accesses or includes API keys.
+ */
+export function buildWorkspaceInventoryMarkdown(
+  counts: WorkspaceBackupCounts,
+  lastBackupAt: string | null,
+  commuteReviewedCount: number,
+  now?: Date,
+): string {
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  const snapshotDate = safeDate.toISOString().slice(0, 10);
+  const cleanedLastBackup =
+    typeof lastBackupAt === "string" && lastBackupAt.trim().length > 0
+      ? lastBackupAt.trim()
+      : null;
+  const backupStatus = cleanedLastBackup
+    ? `Last backed up ${cleanedLastBackup.slice(0, 10)} (${cleanedLastBackup})`
+    : "Not backed up yet";
+
+  const rows: ReadonlyArray<readonly [string, string, string]> = [
+    [
+      "Holdings",
+      formatItemCountLabel(counts.holdings),
+      "Portfolio positions & idle cash",
+    ],
+    [
+      "Trade Journal",
+      formatItemCountLabel(counts.trades),
+      "Planned, open & closed setups",
+    ],
+    [
+      "Discipline Streak",
+      formatDayCountLabel(counts.streakDays),
+      "Completed daily review streak",
+    ],
+    [
+      "Price Alerts",
+      formatItemCountLabel(counts.alerts),
+      "Armed entry, stop & target levels",
+    ],
+    [
+      "Risk Rules",
+      counts.riskCustomized ? "Custom" : "Default",
+      "Account size, risk % & broker defaults",
+    ],
+    [
+      "Pinned Ideas",
+      formatItemCountLabel(counts.pinnedTickers),
+      "High-conviction watchlist pins",
+    ],
+    [
+      "Private Notebook",
+      formatItemCountLabel(counts.tickerNotes),
+      "Per-ticker thesis & research notes",
+    ],
+    [
+      "Commute Triage",
+      formatItemCountLabel(commuteReviewedCount),
+      "Session-reviewed commute tickers",
+    ],
+    [
+      "Desk Weights",
+      counts.hasCustomDeskWeights ? "Custom" : "Default",
+      "Specialist analyst weighting preset",
+    ],
+  ];
+
+  const tableLines = rows.map(
+    ([store, status, scope]) => `| ${store} | ${status} | ${scope} |`,
+  );
+
+  return [
+    "# MarketPulse Private Workspace Inventory",
+    "",
+    `- **Snapshot Date:** ${snapshotDate}`,
+    `- **Backup Status:** ${backupStatus}`,
+    "- **Privacy:** 100% browser-local storage · API keys excluded",
+    "",
+    "| Store | Status | Scope |",
+    "| --- | --- | --- |",
+    ...tableLines,
+  ].join("\n");
+}
+
 function readFileAsText(file: File): Promise<string> {
   if (typeof file.text === "function") {
     return file.text();
@@ -76,6 +296,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
 
   const [savedBackup, setSavedBackup] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteJson, setPasteJson] = useState("");
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
@@ -85,6 +306,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const copiedSummaryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -97,6 +319,13 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       if (copiedTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
+      }
+      if (
+        copiedSummaryTimerRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
+        window.clearTimeout(copiedSummaryTimerRef.current);
+        copiedSummaryTimerRef.current = null;
       }
     };
   }, []);
@@ -127,6 +356,44 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const liveSummaryLabel = useMemo(
     () => formatWorkspaceBackupCounts(liveCounts),
     [liveCounts],
+  );
+
+  const trimmedPasteJson = pasteJson.trim();
+  const parsedPastePreview = useMemo(
+    () =>
+      pasteOpen && trimmedPasteJson.length > 0
+        ? validateAndParseWorkspaceBackup(trimmedPasteJson)
+        : null,
+    [pasteOpen, trimmedPasteJson],
+  );
+
+  const pasteDiffPreview = useMemo(() => {
+    if (!parsedPastePreview || !parsedPastePreview.ok) return null;
+    const incomingStores = parsedPastePreview.snapshot.stores;
+    const effectiveIncoming: WorkspaceBackupCounts = {
+      ...parsedPastePreview.summary,
+      pinnedTickers:
+        incomingStores.pinnedTickers === undefined
+          ? liveCounts.pinnedTickers
+          : parsedPastePreview.summary.pinnedTickers,
+      tickerNotes:
+        incomingStores.tickerNotes === undefined
+          ? liveCounts.tickerNotes
+          : parsedPastePreview.summary.tickerNotes,
+      hasCustomDeskWeights:
+        incomingStores.deskWeights === undefined
+          ? liveCounts.hasCustomDeskWeights
+          : parsedPastePreview.summary.hasCustomDeskWeights,
+    };
+    return computeWorkspaceRestoreDiff(liveCounts, effectiveIncoming);
+  }, [parsedPastePreview, liveCounts]);
+
+  const changedPasteDiffRows = useMemo(
+    () =>
+      pasteDiffPreview
+        ? pasteDiffPreview.rows.filter((row) => row.delta !== "same")
+        : [],
+    [pasteDiffPreview],
   );
 
   const storeInventory = useMemo(
@@ -274,6 +541,43 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       }, 2000);
     }
   }, [now]);
+
+  const handleCopySummary = useCallback(async () => {
+    const markdown = buildWorkspaceInventoryMarkdown(
+      liveCounts,
+      lastBackupAt,
+      commuteReviewedCount,
+      now,
+    );
+    const copied = await copyTextToClipboard(markdown);
+
+    if (!copied) {
+      if (!mountedRef.current) return;
+      setRestoreStatus(null);
+      setRestoreError(
+        "Could not copy workspace inventory Markdown to clipboard.",
+      );
+      return;
+    }
+
+    playDeskSound("tick");
+
+    if (!mountedRef.current) return;
+    setRestoreError(null);
+    setCopiedSummary(true);
+
+    if (typeof window !== "undefined") {
+      if (copiedSummaryTimerRef.current !== null) {
+        window.clearTimeout(copiedSummaryTimerRef.current);
+      }
+      copiedSummaryTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedSummary(false);
+        }
+        copiedSummaryTimerRef.current = null;
+      }, 2000);
+    }
+  }, [liveCounts, lastBackupAt, commuteReviewedCount, now]);
 
   const handleTogglePaste = useCallback(() => {
     setPasteOpen((prev) => !prev);
@@ -585,6 +889,33 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
 
           <button
             type="button"
+            data-testid="workspace-copy-summary-btn"
+            onClick={() => void handleCopySummary()}
+            className={
+              copiedSummary
+                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            }
+          >
+            {copiedSummary ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied Summary</span>
+              </>
+            ) : (
+              <>
+                <FileText
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Inventory (.md)</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="workspace-backup-import-btn"
             onClick={handleTriggerImport}
             className="al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
@@ -651,6 +982,79 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
               placeholder="Paste your 9-store MarketPulse workspace JSON here..."
               className="w-full min-w-0 max-w-full resize-y rounded-lg border border-[var(--al-outline)] bg-white p-2.5 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
             />
+
+            {parsedPastePreview ? (
+              parsedPastePreview.ok && pasteDiffPreview ? (
+                <div
+                  data-testid="workspace-paste-diff-preview"
+                  aria-live="polite"
+                  className="min-w-0 max-w-full space-y-2 rounded-lg border border-emerald-500/35 bg-white p-2.5 dark:border-emerald-500/35 dark:bg-[#161e2e]"
+                >
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                      <ShieldCheck
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 break-words">
+                        Schema v{parsedPastePreview.snapshot.schemaVersion}{" "}
+                        verified · Ready to restore
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wide text-[var(--al-on-surface-muted)]">
+                      Current → Incoming
+                    </span>
+                  </div>
+
+                  {pasteDiffPreview.hasChanges ? (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                      {changedPasteDiffRows.map((row) => (
+                        <span
+                          key={row.id}
+                          data-testid={`workspace-paste-diff-row-${row.id}`}
+                          data-diff-delta={row.delta}
+                          className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                            row.delta === "increase"
+                              ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                              : "border-amber-500/40 bg-amber-50 text-amber-900 dark:border-amber-500/35 dark:bg-[#241d0c] dark:text-amber-200"
+                          }`}
+                        >
+                          <span className="min-w-0 break-words">
+                            {row.label}:
+                          </span>
+                          <span className="font-mono font-semibold tabular-nums">
+                            {row.currentLabel} → {row.incomingLabel}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span
+                      data-testid="workspace-paste-diff-no-changes"
+                      className="inline-flex max-w-full items-center rounded-md border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+                    >
+                      No store changes detected
+                    </span>
+                  )}
+                </div>
+              ) : !parsedPastePreview.ok ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="workspace-paste-parse-hint"
+                  className="flex min-w-0 max-w-full items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-50 px-2.5 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-500/35 dark:bg-[#241d0c] dark:text-amber-200"
+                >
+                  <AlertCircle
+                    className="mt-0.5 size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 break-words">
+                    {parsedPastePreview.error}
+                  </span>
+                </div>
+              ) : null
+            ) : null}
+
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
               <span className="min-w-0 break-words text-[11px] text-[var(--al-on-surface-muted)]">
                 Validated atomically before writing — existing data is untouched

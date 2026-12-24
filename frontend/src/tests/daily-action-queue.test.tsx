@@ -41,6 +41,12 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  PINNED_TICKERS_STORAGE_KEY,
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearPortfolioState,
   loadSampleHkUsPortfolio,
   upsertPortfolioHolding,
@@ -151,6 +157,7 @@ beforeEach(() => {
   resetDailyActionQueueMarketCache();
   clearDisciplineHistory();
   clearPortfolioState();
+  clearPinnedTickers();
   resetPersonalRiskProfile();
   clearTradeJournal();
   clearAllLevelAlerts();
@@ -178,6 +185,7 @@ afterEach(() => {
   resetDailyActionQueueMarketCache();
   clearDisciplineHistory();
   clearPortfolioState();
+  clearPinnedTickers();
   resetPersonalRiskProfile();
   clearTradeJournal();
   clearAllLevelAlerts();
@@ -1564,5 +1572,462 @@ describe("Cycle 103 Track 103C — Daily Ritual Brief, Complete Ritual Accelerat
     expect(
       screen.getByTestId("daily-queue-complete-all-btn"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Cycle 121 Track 121A — Step 2 Top Setup Cycler & 1-Click Pin Toggle", () => {
+  it("omits action-queue-next-setup-btn when fewer than 2 setups exist and displays 1/2 -> 2/2 -> 1/2 when 2 setups exist", () => {
+    const fixedNow = new Date("2026-06-15T13:00:00Z");
+
+    // 0 cards (fallback candidate only) -> cycler hidden
+    const emptyView = render(
+      <DailyActionQueuePanel cards={[]} activeMarket="us" now={fixedNow} />,
+    );
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "NVDA",
+    );
+    expect(
+      screen.queryByTestId("action-queue-next-setup-btn"),
+    ).not.toBeInTheDocument();
+    emptyView.unmount();
+
+    // 1 ticker only -> cycler hidden
+    const singleCards = [
+      makeCard("0700.HK", 1, "BULLISH", 5, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+    ];
+    const singleView = render(
+      <DailyActionQueuePanel cards={singleCards} now={fixedNow} />,
+    );
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+    expect(
+      screen.queryByTestId("action-queue-next-setup-btn"),
+    ).not.toBeInTheDocument();
+    singleView.unmount();
+
+    // 2 tickers -> cycler appears with 1/2 -> 2/2 -> wraps to 1/2
+    const twoTickerCards = [
+      ...singleCards,
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("NVDA", 2, "BULLISH", 3, { confidence: 0.82 }),
+    ];
+    render(<DailyActionQueuePanel cards={twoTickerCards} now={fixedNow} />);
+
+    const cyclerBtn = screen.getByTestId("action-queue-next-setup-btn");
+    expect(cyclerBtn).toHaveTextContent("1/2 · Next");
+    expect(cyclerBtn).toHaveAttribute("aria-label", "Cycle to next top setup");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+
+    fireEvent.click(cyclerBtn);
+    expect(cyclerBtn).toHaveTextContent("2/2 · Next");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "NVDA",
+    );
+
+    fireEvent.click(cyclerBtn);
+    expect(cyclerBtn).toHaveTextContent("1/2 · Next");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+  });
+
+  it("cycles through 3 ranked setups (1/3 -> 2/3 -> 3/3 -> 1/3), updating ticker, consensus pill, vote split, thesis preview, and playing tick audio", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    const cards: SignalCard[] = [
+      // #1: 0700.HK (BULLISH, actionable)
+      makeCard("0700.HK", 1, "BULLISH", 5, {
+        confidence: 0.9,
+        one_line: "Tencent margin expansion thesis [SOURCE: 1Q26].",
+      }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 4, { confidence: 0.86 }),
+
+      // #2: NVDA (BEARISH, actionable)
+      makeCard("NVDA", 1, "BEARISH", 4, {
+        confidence: 0.86,
+        one_line: "NVDA channel inventory digestion risk.",
+      }),
+      makeCard("NVDA", 2, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, { confidence: 0.8 }),
+
+      // #3: AAPL (NEUTRAL, watchlist)
+      makeCard("AAPL", 1, "NEUTRAL", 3, {
+        confidence: 0.8,
+        one_line: "AAPL rangebound ahead of hardware cycle.",
+      }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    render(
+      <DailyActionQueuePanel
+        cards={cards}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const step2 = screen.getByTestId("action-queue-step-2");
+    const cyclerBtn = within(step2).getByTestId("action-queue-next-setup-btn");
+
+    // #1: 0700.HK
+    expect(cyclerBtn).toHaveTextContent("1/3 · Next");
+    expect(within(step2).getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+    expect(step2).toHaveTextContent("BULLISH");
+    expect(step2).toHaveTextContent("88% evid.");
+    expect(step2).toHaveTextContent("3B · 1H · 0S · High-conviction setup");
+    expect(step2).toHaveTextContent("Tencent margin expansion thesis.");
+
+    // Cycle to #2: NVDA
+    fireEvent.click(cyclerBtn);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(cyclerBtn).toHaveTextContent("2/3 · Next");
+    expect(within(step2).getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "NVDA",
+    );
+    expect(step2).toHaveTextContent("BEARISH");
+    expect(step2).toHaveTextContent("83% evid.");
+    expect(step2).toHaveTextContent("0B · 1H · 2S · High-conviction setup");
+    expect(step2).toHaveTextContent("NVDA channel inventory digestion risk.");
+
+    // Cycle to #3: AAPL
+    fireEvent.click(cyclerBtn);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(cyclerBtn).toHaveTextContent("3/3 · Next");
+    expect(within(step2).getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "AAPL",
+    );
+    expect(step2).toHaveTextContent("NEUTRAL");
+    expect(step2).toHaveTextContent("80% evid.");
+    expect(step2).toHaveTextContent("0B · 2H · 0S · Watch or pass");
+    expect(step2).toHaveTextContent("AAPL rangebound ahead of hardware cycle.");
+
+    // Wrap back to #1: 0700.HK
+    fireEvent.click(cyclerBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(3);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(cyclerBtn).toHaveTextContent("1/3 · Next");
+    expect(within(step2).getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+    expect(step2).toHaveTextContent("BULLISH");
+  });
+
+  it("routes Step 2 30s Read trigger (both onQuickBrief callback and Link href) to the currently cycled setup ticker", () => {
+    const onQuickBrief = vi.fn();
+    const fixedNow = new Date("2026-06-15T13:00:00Z");
+
+    const callbackView = render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        onQuickBrief={onQuickBrief}
+        now={fixedNow}
+      />,
+    );
+
+    const cyclerBtn = screen.getByTestId("action-queue-next-setup-btn");
+    const briefBtn = screen.getByTestId("action-queue-step2-brief-btn");
+
+    // #1: 0700.HK
+    expect(briefBtn).toHaveAttribute("aria-label", "30s Read for 0700.HK");
+    fireEvent.click(briefBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("0700.HK");
+
+    // #2: NVDA
+    fireEvent.click(cyclerBtn);
+    expect(briefBtn).toHaveAttribute("aria-label", "30s Read for NVDA");
+    fireEvent.click(briefBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("NVDA");
+
+    // #3: AAPL
+    fireEvent.click(cyclerBtn);
+    expect(briefBtn).toHaveAttribute("aria-label", "30s Read for AAPL");
+    fireEvent.click(briefBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("AAPL");
+    expect(onQuickBrief).toHaveBeenCalledTimes(3);
+
+    callbackView.unmount();
+
+    // Without onQuickBrief, 30s Read renders as a Link whose href tracks the cycled ticker
+    render(
+      <DailyActionQueuePanel cards={buildSampleCards()} now={fixedNow} />,
+    );
+    const linkBrief = screen.getByTestId("action-queue-step2-brief-btn");
+    const linkCycler = screen.getByTestId("action-queue-next-setup-btn");
+
+    expect(linkBrief.tagName).toBe("A");
+    expect(linkBrief).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+
+    fireEvent.click(linkCycler);
+    expect(linkBrief).toHaveAttribute("href", "/tickers?ticker=NVDA");
+
+    fireEvent.click(linkCycler);
+    expect(linkBrief).toHaveAttribute("href", "/tickers?ticker=AAPL");
+  });
+
+  it("derives activeSetupIndex safely via modulo when cards shrink across rerenders without crashing", () => {
+    const fixedNow = new Date("2026-06-15T13:00:00Z");
+    const allCards = buildSampleCards();
+    const twoTickerCards = allCards.filter((card) => card.ticker !== "AAPL");
+    const oneTickerCards = allCards.filter((card) => card.ticker === "0700.HK");
+
+    const { rerender } = render(
+      <DailyActionQueuePanel cards={allCards} now={fixedNow} />,
+    );
+
+    const cyclerBtn = screen.getByTestId("action-queue-next-setup-btn");
+    // Advance setupIndex to 2 (3/3: AAPL)
+    fireEvent.click(cyclerBtn);
+    fireEvent.click(cyclerBtn);
+    expect(cyclerBtn).toHaveTextContent("3/3 · Next");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "AAPL",
+    );
+
+    // Shrink to 2 setups -> 2 % 2 = 0 -> 1/2 (0700.HK)
+    rerender(<DailyActionQueuePanel cards={twoTickerCards} now={fixedNow} />);
+    expect(
+      screen.getByTestId("action-queue-next-setup-btn"),
+    ).toHaveTextContent("1/2 · Next");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+
+    // Clicking Next advances cleanly to 2/2 (NVDA)
+    fireEvent.click(screen.getByTestId("action-queue-next-setup-btn"));
+    expect(
+      screen.getByTestId("action-queue-next-setup-btn"),
+    ).toHaveTextContent("2/2 · Next");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "NVDA",
+    );
+
+    // Shrink to 1 setup -> cycler hides cleanly and renders 0700.HK
+    rerender(<DailyActionQueuePanel cards={oneTickerCards} now={fixedNow} />);
+    expect(
+      screen.queryByTestId("action-queue-next-setup-btn"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+  });
+
+  it("toggles 1-click Pin / Pinned on action-queue-pin-top-btn with brushed-gold active styling, pinned-tickers-store persistence, Star fill-current, and tick audio", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const pinBtn = screen.getByTestId("action-queue-pin-top-btn");
+    const starIcon = pinBtn.querySelector("svg");
+    expect(starIcon).not.toBeNull();
+
+    // Unpinned default state
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("aria-label", "Pin 0700.HK");
+    expect(pinBtn).toHaveClass("al-print-hide", "print:hidden");
+    expect(pinBtn.className).toContain("border-[var(--al-outline)]");
+    expect(pinBtn.className).toContain("bg-white");
+    expect(pinBtn.className).toContain("dark:bg-[#161e2e]");
+    expect(starIcon?.getAttribute("class") ?? "").not.toContain("fill-current");
+    expect(readPinnedTickers()).toEqual([]);
+
+    // Click to pin 0700.HK
+    fireEvent.click(pinBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("aria-label", "Unpin 0700.HK");
+    expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+    expect(pinBtn.className).toContain("bg-[#fef9eb]");
+    expect(pinBtn.className).toContain("text-[#7c5a00]");
+    expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(pinBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+      "fill-current",
+    );
+    expect(readPinnedTickers()).toEqual(["0700.HK"]);
+    expect(
+      JSON.parse(
+        window.localStorage.getItem(PINNED_TICKERS_STORAGE_KEY) ?? "[]",
+      ),
+    ).toEqual(["0700.HK"]);
+
+    // Click again to unpin 0700.HK
+    fireEvent.click(pinBtn);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("aria-label", "Pin 0700.HK");
+    expect(readPinnedTickers()).toEqual([]);
+  });
+
+  it("tracks Pin / Pinned state independently across cycled setups and syncs reactively with external pinned-tickers-store changes", () => {
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const cyclerBtn = screen.getByTestId("action-queue-next-setup-btn");
+    const pinBtn = screen.getByTestId("action-queue-pin-top-btn");
+
+    // Pin #1 (0700.HK)
+    fireEvent.click(pinBtn);
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Cycle to #2 (NVDA) -> unpinned independently
+    fireEvent.click(cyclerBtn);
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "NVDA",
+    );
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("aria-label", "Pin NVDA");
+
+    // Pin NVDA as well -> both persisted
+    fireEvent.click(pinBtn);
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(readPinnedTickers()).toEqual(["NVDA", "0700.HK"]);
+
+    // Cycle to #3 (AAPL) -> unpinned
+    fireEvent.click(cyclerBtn);
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "AAPL",
+    );
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+    // External store pin of AAPL updates button live
+    act(() => {
+      togglePinnedTicker("AAPL");
+    });
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("aria-label", "Unpin AAPL");
+
+    // Cycle back to #1 (0700.HK) -> still pinned
+    fireEvent.click(cyclerBtn);
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("matches HKEX ticker aliases cleanly across 700.HK and 0700.HK in pinned-tickers-store", () => {
+    // Pre-seed store using short HKEX alias "700.HK"
+    togglePinnedTicker("700.HK");
+    expect(readPinnedTickers()).toEqual(["700.HK"]);
+
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const pinBtn = screen.getByTestId("action-queue-pin-top-btn");
+    expect(screen.getByTestId("action-queue-top-ticker")).toHaveTextContent(
+      "0700.HK",
+    );
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("aria-label", "Unpin 0700.HK");
+
+    // Clicking Pinned unpins the matched "700.HK" entry cleanly without duplicating
+    fireEvent.click(pinBtn);
+    expect(readPinnedTickers()).toEqual([]);
+    expect(pinBtn).toHaveTextContent("Pin");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveAttribute("aria-label", "Pin 0700.HK");
+  });
+
+  it("enforces Cycle 121A craft invariants: zero .al-glass, zero backdrop-blur, zero setState-in-useEffect for cycling, zero duplicate checkmarks, zero nested buttons, print:hidden, and mobile wrap safety", () => {
+    const sourcePath = path.resolve(
+      __dirname,
+      "../components/DailyActionQueuePanel.tsx",
+    );
+    const source = fs.readFileSync(sourcePath, "utf8");
+    const codeOnly = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1");
+
+    expect(codeOnly).not.toMatch(/\bal-glass\b/);
+    expect(codeOnly).not.toContain("backdrop-blur");
+
+    // Extract every useEffect(...) call body cleanly and ensure zero setSetupIndex calls inside effects
+    const effectMatches = Array.from(codeOnly.matchAll(/\buseEffect\s*\(/g));
+    for (const match of effectMatches) {
+      const start = match.index ?? 0;
+      let depth = 0;
+      let end = start;
+      for (let i = start; i < codeOnly.length; i += 1) {
+        const ch = codeOnly[i];
+        if (ch === "(") depth += 1;
+        else if (ch === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+      expect(codeOnly.slice(start, end)).not.toContain("setSetupIndex");
+    }
+
+    const { container } = render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        onQuickBrief={vi.fn()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    const cyclerBtn = screen.getByTestId("action-queue-next-setup-btn");
+    const pinBtn = screen.getByTestId("action-queue-pin-top-btn");
+    const step2 = screen.getByTestId("action-queue-step-2");
+
+    for (const control of [cyclerBtn, pinBtn]) {
+      expect(control).toHaveClass("al-print-hide", "print:hidden");
+      expect(control.querySelector("button, a")).toBeNull();
+      expect(control.textContent ?? "").not.toContain("✓");
+      expect(control.className).not.toContain("al-glass");
+      expect(control.className).not.toContain("backdrop-blur");
+    }
+
+    // Mobile horizontal-overflow protection on Step 2 header and footer rows
+    expect(cyclerBtn.parentElement?.className).toContain("min-w-0");
+    expect(cyclerBtn.parentElement?.className).toContain("max-w-full");
+    expect(cyclerBtn.parentElement?.className).toContain("flex-wrap");
+
+    expect(pinBtn.parentElement?.className).toContain("min-w-0");
+    expect(pinBtn.parentElement?.className).toContain("max-w-full");
+    expect(pinBtn.parentElement?.className).toContain("flex-wrap");
+
+    // Step 2 completion button remains direct child of print-hidden footer row
+    expect(
+      within(step2).getByTestId("action-queue-step2-btn").parentElement,
+    ).toHaveClass("al-print-hide", "print:hidden");
   });
 });

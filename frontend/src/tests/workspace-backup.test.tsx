@@ -17,7 +17,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { WorkspaceBackupCard } from "@/components/WorkspaceBackupCard";
+import {
+  buildWorkspaceInventoryMarkdown,
+  computeWorkspaceRestoreDiff,
+  WorkspaceBackupCard,
+} from "@/components/WorkspaceBackupCard";
 import * as api from "@/lib/api";
 import {
   COMMUTE_REVIEWED_CHANGED_EVENT,
@@ -1800,6 +1804,513 @@ describe("Cycle 105 Track 105B: 9-Store Live Inventory Grid, Copy JSON & Inline 
 
     const card = screen.getByTestId("workspace-backup-card");
     expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+  });
+});
+
+// ── 7. Cycle 121 Track 121C: Live Pre-Restore Diff Preview & Copy Inventory (.md) ──
+
+describe("Cycle 121 Track 121C: Live Pre-Restore Diff Preview & Copy Inventory (.md)", () => {
+  it("computeWorkspaceRestoreDiff computes exact deltas across increases, decreases, risk/weights toggles, and identical snapshots", () => {
+    const baseline = {
+      holdings: 1,
+      trades: 5,
+      streakDays: 1,
+      alerts: 3,
+      pinnedTickers: 0,
+      tickerNotes: 4,
+      riskCustomized: false,
+      hasCustomDeskWeights: true,
+    };
+
+    // 1. Identical snapshot -> hasChanges: false and every row delta === "same"
+    const identical = computeWorkspaceRestoreDiff(baseline, { ...baseline });
+    expect(identical.hasChanges).toBe(false);
+    expect(identical.rows).toHaveLength(8);
+    expect(identical.rows.every((row) => row.delta === "same")).toBe(true);
+    expect(identical.rows.find((r) => r.id === "discipline-streak")).toEqual({
+      id: "discipline-streak",
+      label: "Discipline Streak",
+      currentLabel: "1 day",
+      incomingLabel: "1 day",
+      delta: "same",
+    });
+    expect(identical.rows.find((r) => r.id === "risk-rules")).toEqual({
+      id: "risk-rules",
+      label: "Risk Rules",
+      currentLabel: "Default",
+      incomingLabel: "Default",
+      delta: "same",
+    });
+    expect(identical.rows.find((r) => r.id === "desk-weights")).toEqual({
+      id: "desk-weights",
+      label: "Desk Weights",
+      currentLabel: "Custom",
+      incomingLabel: "Custom",
+      delta: "same",
+    });
+
+    // 2. Mixed increases, decreases, and boolean toggles -> hasChanges: true
+    const incoming = {
+      holdings: 4,
+      trades: 2,
+      streakDays: 5,
+      alerts: 0,
+      pinnedTickers: 2,
+      tickerNotes: 1,
+      riskCustomized: true,
+      hasCustomDeskWeights: false,
+    };
+    const mixed = computeWorkspaceRestoreDiff(baseline, incoming);
+    expect(mixed.hasChanges).toBe(true);
+    expect(mixed.rows).toEqual([
+      {
+        id: "holdings",
+        label: "Holdings",
+        currentLabel: "1",
+        incomingLabel: "4",
+        delta: "increase",
+      },
+      {
+        id: "trade-journal",
+        label: "Trade Journal",
+        currentLabel: "5",
+        incomingLabel: "2",
+        delta: "decrease",
+      },
+      {
+        id: "discipline-streak",
+        label: "Discipline Streak",
+        currentLabel: "1 day",
+        incomingLabel: "5 days",
+        delta: "increase",
+      },
+      {
+        id: "armed-alerts",
+        label: "Armed Alerts",
+        currentLabel: "3",
+        incomingLabel: "0",
+        delta: "decrease",
+      },
+      {
+        id: "pinned-ideas",
+        label: "Pinned Ideas",
+        currentLabel: "0",
+        incomingLabel: "2",
+        delta: "increase",
+      },
+      {
+        id: "private-notes",
+        label: "Private Notes",
+        currentLabel: "4",
+        incomingLabel: "1",
+        delta: "decrease",
+      },
+      {
+        id: "risk-rules",
+        label: "Risk Rules",
+        currentLabel: "Default",
+        incomingLabel: "Custom",
+        delta: "changed",
+      },
+      {
+        id: "desk-weights",
+        label: "Desk Weights",
+        currentLabel: "Custom",
+        incomingLabel: "Default",
+        delta: "changed",
+      },
+    ]);
+  });
+
+  it("renders live workspace-paste-diff-preview with Current -> Incoming badges BEFORE clicking Restore without mutating live stores", () => {
+    const fixedNow = new Date("2026-12-23T16:00:00.000Z");
+
+    // Prepare an incoming snapshot with 4 holdings, 4 trades, 5 streak days, 2 alerts, 2 pinned, 3 notes, Custom Risk, Default Weights
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const { snapshot: incomingSnapshot } =
+      createWorkspaceBackupSnapshot(fixedNow);
+    const incomingJson = JSON.stringify(incomingSnapshot, null, 2);
+
+    // Reset and seed a DIFFERENT current workspace so we observe BOTH increases and decreases/overwrites
+    resetAllPersonalStores();
+    upsertPortfolioHolding({
+      ticker: "AAPL",
+      shares: 15,
+      avgCost: 220,
+      currency: "USD",
+    });
+    for (let i = 1; i <= 5; i++) {
+      addTradeJournalEntry({
+        id: `current-tj-${i}`,
+        ticker: "AAPL",
+        stance: "BULLISH",
+        entryPrice: 220,
+        stopPrice: 205,
+        targetPrice: 250,
+        plannedRr: 2.0,
+        shares: 10,
+        notional: 2200,
+        riskAmount: 150,
+        riskPct: 1,
+        status: "open",
+      });
+    }
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify({
+        supply_chain: 1.5,
+        momentum: 1.0,
+        value: 1.25,
+        risk: 2.0,
+        preset: "custom",
+      }),
+    );
+    window.dispatchEvent(new Event(DESK_WEIGHTS_CHANGE_EVENT));
+
+    render(<WorkspaceBackupCard now={fixedNow} />);
+
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    expect(screen.queryByTestId("workspace-paste-diff-preview")).toBeNull();
+    expect(screen.queryByTestId("workspace-paste-parse-hint")).toBeNull();
+
+    // Paste valid JSON WITHOUT clicking Restore
+    fireEvent.change(screen.getByTestId("workspace-paste-textarea"), {
+      target: { value: incomingJson },
+    });
+
+    const preview = screen.getByTestId("workspace-paste-diff-preview");
+    const submitBtn = screen.getByTestId("workspace-paste-submit-btn");
+
+    // Preview strip appears directly above the submit button
+    expect(
+      Boolean(
+        preview.compareDocumentPosition(submitBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(preview).toHaveTextContent("Schema v1 verified · Ready to restore");
+    expect(preview.textContent).not.toContain("✓");
+    expect(screen.queryByTestId("workspace-paste-parse-hint")).toBeNull();
+
+    // Increase badge uses emerald solid surface
+    const holdingsDiff = screen.getByTestId(
+      "workspace-paste-diff-row-holdings",
+    );
+    expect(holdingsDiff).toHaveAttribute("data-diff-delta", "increase");
+    expect(holdingsDiff).toHaveTextContent("Holdings:");
+    expect(holdingsDiff).toHaveTextContent("1 → 4");
+    expect(holdingsDiff.className).toContain("bg-emerald-50");
+    expect(holdingsDiff.className).toContain("dark:bg-[#0f2922]");
+
+    // Decrease badge uses amber solid surface
+    const tradesDiff = screen.getByTestId(
+      "workspace-paste-diff-row-trade-journal",
+    );
+    expect(tradesDiff).toHaveAttribute("data-diff-delta", "decrease");
+    expect(tradesDiff).toHaveTextContent("Trade Journal:");
+    expect(tradesDiff).toHaveTextContent("5 → 4");
+    expect(tradesDiff.className).toContain("bg-amber-50");
+    expect(tradesDiff.className).toContain("dark:bg-[#241d0c]");
+
+    // Boolean toggle badges use amber solid surface
+    const riskDiff = screen.getByTestId("workspace-paste-diff-row-risk-rules");
+    expect(riskDiff).toHaveAttribute("data-diff-delta", "changed");
+    expect(riskDiff).toHaveTextContent("Default → Custom");
+    expect(riskDiff.className).toContain("bg-amber-50");
+
+    const weightsDiff = screen.getByTestId(
+      "workspace-paste-diff-row-desk-weights",
+    );
+    expect(weightsDiff).toHaveAttribute("data-diff-delta", "changed");
+    expect(weightsDiff).toHaveTextContent("Custom → Default");
+    expect(weightsDiff.className).toContain("bg-amber-50");
+
+    // Live stores MUST remain completely untouched before clicking Restore
+    expect(getPortfolioState().holdings).toHaveLength(1);
+    expect(getPortfolioState().holdings[0]?.ticker).toBe("AAPL");
+    expect(readTradeJournal()).toHaveLength(5);
+    expect(readStoredDeskWeights()?.preset).toBe("custom");
+  });
+
+  it("renders neutral 'No store changes detected' inside workspace-paste-diff-preview when pasted JSON matches current stores", () => {
+    const fixedNow = new Date("2026-12-23T16:15:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const identicalJson = JSON.stringify(snapshot, null, 2);
+
+    render(<WorkspaceBackupCard now={fixedNow} />);
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    fireEvent.change(screen.getByTestId("workspace-paste-textarea"), {
+      target: { value: identicalJson },
+    });
+
+    const preview = screen.getByTestId("workspace-paste-diff-preview");
+    expect(preview).toHaveTextContent("Schema v1 verified · Ready to restore");
+    expect(
+      screen.getByTestId("workspace-paste-diff-no-changes"),
+    ).toHaveTextContent("No store changes detected");
+    expect(screen.queryByTestId("workspace-paste-diff-row-holdings")).toBeNull();
+  });
+
+  it("renders calm inline workspace-paste-parse-hint on malformed or invalid JSON without mutating live stores", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 12,
+      avgCost: 140,
+      currency: "USD",
+    });
+
+    render(<WorkspaceBackupCard />);
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    const textarea = screen.getByTestId("workspace-paste-textarea");
+
+    // 1. Malformed JSON syntax shows live parse hint cleanly
+    fireEvent.change(textarea, { target: { value: "{broken json" } });
+    const hint = screen.getByTestId("workspace-paste-parse-hint");
+    expect(hint).toHaveTextContent(/malformed json/i);
+    expect(screen.queryByTestId("workspace-paste-diff-preview")).toBeNull();
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(getPortfolioState().holdings).toHaveLength(1);
+    expect(getPortfolioState().holdings[0]?.ticker).toBe("NVDA");
+
+    // 2. Unsupported schemaVersion updates live parse hint
+    fireEvent.change(textarea, {
+      target: {
+        value: JSON.stringify({
+          schemaVersion: 99,
+          app: "MarketPulse",
+          stores: {},
+        }),
+      },
+    });
+    expect(screen.getByTestId("workspace-paste-parse-hint")).toHaveTextContent(
+      /schema version/i,
+    );
+    expect(screen.queryByTestId("workspace-paste-diff-preview")).toBeNull();
+    expect(getPortfolioState().holdings).toHaveLength(1);
+
+    // 3. Clearing textarea removes parse hint
+    fireEvent.change(textarea, { target: { value: "   " } });
+    expect(screen.queryByTestId("workspace-paste-parse-hint")).toBeNull();
+    expect(screen.queryByTestId("workspace-paste-diff-preview")).toBeNull();
+  });
+
+  it("buildWorkspaceInventoryMarkdown outputs a Notion/Obsidian-ready Markdown table across all 9 stores with zero API key leaks", () => {
+    window.localStorage.setItem(
+      LLM_CREDS_STORAGE_KEY,
+      JSON.stringify({
+        apiKey: "sk-secret-inventory-md-must-never-leak",
+        baseUrl: "https://openrouter.ai/api/v1",
+      }),
+    );
+
+    const fixedNow = new Date("2026-12-23T17:00:00.000Z");
+    const populatedMd = buildWorkspaceInventoryMarkdown(
+      {
+        holdings: 4,
+        trades: 1,
+        streakDays: 5,
+        alerts: 2,
+        pinnedTickers: 2,
+        tickerNotes: 3,
+        riskCustomized: true,
+        hasCustomDeskWeights: true,
+      },
+      "2026-12-23T16:45:00.000Z",
+      2,
+      fixedNow,
+    );
+
+    expect(populatedMd).toContain("# MarketPulse Private Workspace Inventory");
+    expect(populatedMd).toContain("**Snapshot Date:** 2026-12-23");
+    expect(populatedMd).toContain(
+      "**Backup Status:** Last backed up 2026-12-23 (2026-12-23T16:45:00.000Z)",
+    );
+    expect(populatedMd).toContain("| Store | Status | Scope |");
+    expect(populatedMd).toContain("| --- | --- | --- |");
+    expect(populatedMd).toContain("| Holdings | 4 items |");
+    expect(populatedMd).toContain("| Trade Journal | 1 item |");
+    expect(populatedMd).toContain("| Discipline Streak | 5 days |");
+    expect(populatedMd).toContain("| Price Alerts | 2 items |");
+    expect(populatedMd).toContain("| Risk Rules | Custom |");
+    expect(populatedMd).toContain("| Pinned Ideas | 2 items |");
+    expect(populatedMd).toContain("| Private Notebook | 3 items |");
+    expect(populatedMd).toContain("| Commute Triage | 2 items |");
+    expect(populatedMd).toContain("| Desk Weights | Custom |");
+    expect(populatedMd).not.toContain("sk-secret-inventory-md-must-never-leak");
+
+    // Empty workspace + null lastBackupAt -> clean defaults & singular day handling
+    const emptyMd = buildWorkspaceInventoryMarkdown(
+      {
+        holdings: 0,
+        trades: 0,
+        streakDays: 1,
+        alerts: 0,
+        pinnedTickers: 0,
+        tickerNotes: 0,
+        riskCustomized: false,
+        hasCustomDeskWeights: false,
+      },
+      null,
+      1,
+      fixedNow,
+    );
+    expect(emptyMd).toContain("**Backup Status:** Not backed up yet");
+    expect(emptyMd).toContain("| Discipline Streak | 1 day |");
+    expect(emptyMd).toContain("| Commute Triage | 1 item |");
+    expect(emptyMd).toContain("| Risk Rules | Default |");
+    expect(emptyMd).toContain("| Desk Weights | Default |");
+  });
+
+  it("Copy Inventory (.md) copies 9-store Markdown, flips to single-check Copied Summary, fires tick sound, resets at 2s, and clears timer on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const fixedNow = new Date("2026-12-23T17:30:00.000Z");
+      seedGuidedHkUsDemoWorkspace(fixedNow);
+      window.localStorage.setItem(
+        getCommuteReviewedStorageKey(),
+        JSON.stringify(["NVDA", "0700.HK"]),
+      );
+      window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+      window.localStorage.setItem(
+        LLM_CREDS_STORAGE_KEY,
+        JSON.stringify({ apiKey: "sk-secret-copy-md-never-leak" }),
+      );
+
+      const { unmount } = render(<WorkspaceBackupCard now={fixedNow} />);
+
+      const copyJsonBtn = screen.getByTestId("workspace-copy-json-btn");
+      const summaryBtn = screen.getByTestId("workspace-copy-summary-btn");
+
+      // Positioned right beside Copy JSON with print:hidden
+      expect(summaryBtn).toHaveTextContent("Copy Inventory (.md)");
+      expect(summaryBtn.className).toContain("print:hidden");
+      expect(copyJsonBtn.nextElementSibling).toBe(summaryBtn);
+
+      await act(async () => {
+        fireEvent.click(summaryBtn);
+      });
+
+      // Copies clean Markdown table covering all 9 stores with zero API keys
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMd = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedMd).toContain("| Holdings | 4 items |");
+      expect(copiedMd).toContain("| Commute Triage | 2 items |");
+      expect(copiedMd).toContain("| Desk Weights | Default |");
+      expect(copiedMd).not.toContain("sk-secret-copy-md-never-leak");
+
+      // Plays tick cue and does NOT falsely mark workspace as JSON-backed-up
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readLastBackupTimestamp()).toBeNull();
+
+      // Solid emerald single-check feedback (Lucide <Check /> ONLY — zero duplicate literal "✓")
+      expect(summaryBtn).toHaveTextContent("Copied Summary");
+      expect(summaryBtn.textContent).not.toContain("✓");
+      expect(summaryBtn.querySelector("svg")).not.toBeNull();
+      expect(summaryBtn.className).toContain("bg-emerald-50");
+      expect(summaryBtn.className).toContain("dark:bg-[#0f2922]");
+
+      // Stays Copied Summary at 1900ms and resets at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(summaryBtn).toHaveTextContent("Copied Summary");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(summaryBtn).toHaveTextContent("Copy Inventory (.md)");
+
+      // Unmount mid-timer cleans up timeout cleanly via clearTimeout with zero React warnings
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(summaryBtn);
+      });
+      expect(summaryBtn).toHaveTextContent("Copied Summary");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("shows an inline error and avoids false Copied Summary state when Copy Inventory (.md) clipboard write fails", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(false);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<WorkspaceBackupCard />);
+
+    const summaryBtn = screen.getByTestId("workspace-copy-summary-btn");
+    await act(async () => {
+      fireEvent.click(summaryBtn);
+    });
+
+    expect(summaryBtn).toHaveTextContent("Copy Inventory (.md)");
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workspace-backup-error")).toHaveTextContent(
+      /clipboard/i,
+    );
+  });
+
+  it("enforces Cycle 121C craft invariants: zero .al-glass / backdrop-blur, print:hidden controls, and mobile-safe overflow classes across preview & hint states", () => {
+    const cardSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/WorkspaceBackupCard.tsx"),
+      "utf8",
+    );
+    expect(cardSource).not.toMatch(/\bal-glass\b/);
+    expect(cardSource).not.toMatch(/\bbackdrop-blur\b/);
+
+    const fixedNow = new Date("2026-12-23T18:00:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const validJson = JSON.stringify(snapshot);
+    resetAllPersonalStores();
+
+    render(<WorkspaceBackupCard now={fixedNow} />);
+
+    expect(
+      screen.getByTestId("workspace-copy-summary-btn").className,
+    ).toContain("print:hidden");
+
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    expect(screen.getByTestId("workspace-paste-panel").className).toContain(
+      "print:hidden",
+    );
+
+    const textarea = screen.getByTestId("workspace-paste-textarea");
+    const card = screen.getByTestId("workspace-backup-card");
+
+    // Valid preview state
+    fireEvent.change(textarea, { target: { value: validJson } });
+    const preview = screen.getByTestId("workspace-paste-diff-preview");
+    expect(preview.className).toContain("min-w-0");
+    expect(preview.className).toContain("max-w-full");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    // Invalid parse-hint state
+    fireEvent.change(textarea, { target: { value: "{bad" } });
+    const hint = screen.getByTestId("workspace-paste-parse-hint");
+    expect(hint.className).toContain("min-w-0");
+    expect(hint.className).toContain("max-w-full");
     expect(card.innerHTML).not.toContain("al-glass");
     expect(card.innerHTML).not.toContain("backdrop-blur");
   });
