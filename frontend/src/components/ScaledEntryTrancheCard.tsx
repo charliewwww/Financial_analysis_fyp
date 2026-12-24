@@ -8,6 +8,8 @@ import {
   BellRing,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Layers,
   NotebookPen,
   ShieldCheck,
@@ -237,6 +239,13 @@ export interface ScaledEntryBrokerSheetInput {
   plan: ScaledEntryPlanResult;
   stopPrice?: number;
   targetPrice?: number;
+  /** When true, masks personal dollar totals (Capital, Max Loss, Risk Cap, per-tranche dollar capital/risk) with `[Hidden]`. */
+  hideMoney?: boolean;
+}
+
+export interface ScaledTrancheBrokerLadderOptions {
+  /** When true, masks personal dollar totals (Max Loss) with `[Hidden]` while preserving prices, HKEX ticks, and shares/lots. */
+  hideMoney?: boolean;
 }
 
 export interface PartialFillOutcome {
@@ -269,6 +278,8 @@ export interface ScaledEntryTrancheCardProps {
 }
 
 const DEFAULT_HKEX_BOARD_LOT = 100;
+const TRANCHE_MASKED_MONEY = "••••";
+const TRANCHE_HIDDEN_TEXT_MONEY = "[Hidden]";
 
 function isPositiveFinite(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -655,6 +666,7 @@ export function buildScaledEntryBrokerSheet(
   input: ScaledEntryBrokerSheetInput,
 ): string {
   const { ticker, currencyPrefix, brokerLabel, plan } = input;
+  const maskMoney = Boolean(input.hideMoney);
   const symbol = ticker.trim().toUpperCase() || "TICKER";
   const prefix = currencyPrefix || (plan.isHkex ? "HK$" : "$");
   const broker = brokerLabel?.trim() || "Futu / IBKR";
@@ -675,9 +687,19 @@ export function buildScaledEntryBrokerSheet(
       : `${plan.totalShares.toLocaleString("en-US")} sh`;
 
   const rrBoostSign = plan.rrBoostVsSingle >= 0 ? "+" : "";
+  const riskCapDisplay = maskMoney
+    ? TRANCHE_HIDDEN_TEXT_MONEY
+    : fmtCash(plan.maxRiskDollars, prefix);
+  const totalMaxLossDisplay = maskMoney
+    ? TRANCHE_HIDDEN_TEXT_MONEY
+    : `-${fmtCash(plan.totalMaxLoss, prefix)}`;
+  const totalCapitalDisplay = maskMoney
+    ? TRANCHE_HIDDEN_TEXT_MONEY
+    : fmtCash(plan.totalCapital, prefix);
+
   const lines: string[] = [
     `MARKETPULSE SCALED ENTRY ORDER SHEET — ${symbol} (${plan.direction} · ${broker})`,
-    `Preset: ${plan.presetLabel} | Max Risk Cap: ${fmtCash(plan.maxRiskDollars, prefix)} | Planned Max Loss: -${fmtCash(plan.totalMaxLoss, prefix)} (≤ Cap)`,
+    `Preset: ${plan.presetLabel} | Max Risk Cap: ${riskCapDisplay} | Planned Max Loss: ${totalMaxLossDisplay} (≤ Cap)`,
   ];
 
   const hkexTick = plan.isHkex
@@ -710,8 +732,14 @@ export function buildScaledEntryBrokerSheet(
         plan.isHkex && !isValidHkexTick(leg.limitPrice)
           ? ` [HKEX Tick: ${fmtHkexPrice(leg.hkexSnappedLimitPrice, prefix)}]`
           : "";
+      const legCapitalDisplay = maskMoney
+        ? TRANCHE_HIDDEN_TEXT_MONEY
+        : fmtCash(leg.capital, prefix);
+      const legRiskDisplay = maskMoney
+        ? TRANCHE_HIDDEN_TEXT_MONEY
+        : `-${fmtCash(leg.maxLoss, prefix)}`;
       lines.push(
-        `[ ] ${tag} ${entryVerb} ${qtyText} @ ${limitDisplay} (GTC)${hkexTickSuffix} | Capital: ${fmtCash(leg.capital, prefix)} | Risk: -${fmtCash(leg.maxLoss, prefix)}`,
+        `[ ] ${tag} ${entryVerb} ${qtyText} @ ${limitDisplay} (GTC)${hkexTickSuffix} | Capital: ${legCapitalDisplay} | Risk: ${legRiskDisplay}`,
       );
     }
   }
@@ -727,10 +755,10 @@ export function buildScaledEntryBrokerSheet(
 
   lines.push(
     "------------------------------------------------------------",
-    `[ ] HARD STOP (GTC)      ${stopVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedStop, prefix)}${stopTickSuffix} | 100% Exit | Worst-Case Loss: -${fmtCash(plan.totalMaxLoss, prefix)}`,
+    `[ ] HARD STOP (GTC)      ${stopVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedStop, prefix)}${stopTickSuffix} | 100% Exit | Worst-Case Loss: ${totalMaxLossDisplay}`,
     `[ ] TARGET 1 (GTC)       ${targetVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedTarget, prefix)}${targetTickSuffix} | Blended Entry: ${fmtPrice(plan.blendedEntryPrice, prefix)} | R:R ${plan.blendedRewardRisk.toFixed(2)}:1 (${rrBoostSign}${plan.rrBoostVsSingle.toFixed(2)}R vs All-In)`,
     "------------------------------------------------------------",
-    `Combined Size: ${combinedSizeLabel} | Total Capital: ${fmtCash(plan.totalCapital, prefix)} | Broker: ${broker}`,
+    `Combined Size: ${combinedSizeLabel} | Total Capital: ${totalCapitalDisplay} | Broker: ${broker}`,
   );
 
   if (plan.isHkex && hkexTick != null) {
@@ -764,7 +792,12 @@ export function buildScaledTrancheBrokerLadder(
   direction?: ScaledEntryDirection,
   stopPrice?: number,
   brokerLabel?: string | null,
+  hideMoneyOrOptions?: boolean | ScaledTrancheBrokerLadderOptions,
 ): string {
+  const maskMoney =
+    typeof hideMoneyOrOptions === "boolean"
+      ? hideMoneyOrOptions
+      : Boolean(hideMoneyOrOptions?.hideMoney);
   const symbol = ticker.trim().toUpperCase() || "TICKER";
   const resolvedDirection: ScaledEntryDirection = direction ?? plan.direction;
   const isHk = plan.isHkex;
@@ -845,8 +878,11 @@ export function buildScaledTrancheBrokerLadder(
         : plan.totalMaxLoss
       : plan.maxRiskDollars;
 
+  const maxLossDisplay = maskMoney
+    ? TRANCHE_HIDDEN_TEXT_MONEY
+    : fmtCash(maxLossValue, prefix);
   const headerLine = `SCALED LIMIT LADDER · ${verb} ${symbol} (${plan.presetLabel}) · ${broker}`;
-  const summaryLine = `BLENDED ENTRY: ${formatOrderPrice(blendedEntry)} · SHARED HARD STOP: ${formatOrderPrice(resolvedStop)} · MAX LOSS ≤ ${fmtCash(maxLossValue, prefix)}`;
+  const summaryLine = `BLENDED ENTRY: ${formatOrderPrice(blendedEntry)} · SHARED HARD STOP: ${formatOrderPrice(resolvedStop)} · MAX LOSS ≤ ${maxLossDisplay}`;
 
   return [headerLine, ...legLines, summaryLine].join("\n");
 }
@@ -1031,6 +1067,7 @@ export function ScaledEntryTrancheCard({
     riskProfile.preferredBroker;
 
   const [preset, setPreset] = useState<ScaledTranchePreset>("single");
+  const [hideMoney, setHideMoney] = useState(false);
   const [partialFillSelection, setPartialFillSelection] = useState<{
     preset: ScaledTranchePreset;
     filledCount: number | null;
@@ -1097,7 +1134,7 @@ export function ScaledEntryTrancheCard({
   const resolvedCurrencyPrefix =
     currencyPrefix.trim() ||
     (plan.isHkex || normalizedTicker.endsWith(".HK") ? "HK$" : "$");
-  const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}`;
+  const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}|${hideMoney ? "hidden" : "visible"}`;
   const isCopied = copiedKey === activeCopyKey;
   const isLadderCopied = copiedLadderKey === activeCopyKey;
 
@@ -1201,6 +1238,13 @@ export function ScaledEntryTrancheCard({
     playDeskSound("tick");
   }
 
+  function handleToggleHideMoney() {
+    setHideMoney((prev) => !prev);
+    setCopiedKey(null);
+    setCopiedLadderKey(null);
+    playDeskSound("tick");
+  }
+
   function handleSaveLadderToNote() {
     if (!plan || plan.totalShares <= 0) return;
     const noteText = buildScaledEntryNoteSummary({
@@ -1284,6 +1328,7 @@ export function ScaledEntryTrancheCard({
       plan.direction,
       plan.stopPrice,
       effectiveBroker,
+      hideMoney,
     );
     const ok = await copyTextToClipboard(text);
     if (!ok || !mountedRef.current) return;
@@ -1310,6 +1355,7 @@ export function ScaledEntryTrancheCard({
       plan,
       stopPrice: plan.stopPrice,
       targetPrice: plan.targetPrice,
+      hideMoney,
     });
     const ok = await copyTextToClipboard(text);
     if (!ok || !mountedRef.current) return;
@@ -1361,33 +1407,71 @@ export function ScaledEntryTrancheCard({
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {isExpanded
-              ? `${plan.presetLabel} · Risk-capped ≤ ${fmtCash(plan.maxRiskDollars, currencyPrefix)}`
+              ? `${plan.presetLabel} · Risk-capped ≤ ${hideMoney ? TRANCHE_MASKED_MONEY : fmtCash(plan.maxRiskDollars, currencyPrefix)}`
               : "Split into 2–3 limit tranches without exceeding max risk"}
           </span>
         </div>
 
-        <div
-          role="group"
-          aria-label="Scaled entry tranche presets"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-        >
-          {SCALED_TRANCHE_PRESETS.map((item) => {
-            const active = preset === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`scaled-entry-preset-${item.id}`}
-                aria-pressed={active}
-                data-active={active ? "true" : "false"}
-                title={item.description}
-                onClick={() => handleSelectPreset(item.id)}
-                className="al-chip-btn shrink-0 px-2.5 py-1 font-mono text-[11px] tabular-nums"
-              >
-                {item.label}
-              </button>
-            );
-          })}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Scaled entry tranche presets"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {SCALED_TRANCHE_PRESETS.map((item) => {
+              const active = preset === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`scaled-entry-preset-${item.id}`}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  title={item.description}
+                  onClick={() => handleSelectPreset(item.id)}
+                  className="al-chip-btn shrink-0 px-2.5 py-1 font-mono text-[11px] tabular-nums"
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="tranche-privacy-toggle-btn"
+            aria-pressed={hideMoney}
+            data-hidden={hideMoney ? "true" : "false"}
+            aria-label={
+              hideMoney
+                ? "Show personal dollar capital and risk figures"
+                : "Mask personal dollar capital and risk figures"
+            }
+            onClick={handleToggleHideMoney}
+            title={
+              hideMoney
+                ? "Show personal dollar capital and risk amounts"
+                : "Mask personal dollar capital and risk amounts with •••• on screen and [Hidden] in copied sheets"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              hideMoney
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+            )}
+          >
+            {hideMoney ? (
+              <>
+                <Eye className="size-3 shrink-0" aria-hidden="true" />
+                <span>Show $</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="size-3 shrink-0" aria-hidden="true" />
+                <span>Hide $</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -1518,12 +1602,16 @@ export function ScaledEntryTrancheCard({
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
                 Capital{" "}
-                <AnimatedNumber
-                  value={plan.totalCapital}
-                  format={(v) =>
-                    formatAnimatedCash(plan.totalCapital, v, currencyPrefix)
-                  }
-                />
+                {hideMoney ? (
+                  TRANCHE_MASKED_MONEY
+                ) : (
+                  <AnimatedNumber
+                    value={plan.totalCapital}
+                    format={(v) =>
+                      formatAnimatedCash(plan.totalCapital, v, currencyPrefix)
+                    }
+                  />
+                )}
                 {plan.isCapitalCapped ? " · Capped" : ""}
               </div>
             </div>
@@ -1549,12 +1637,16 @@ export function ScaledEntryTrancheCard({
                 style={{ color: "var(--al-red-fg)" }}
               >
                 -
-                <AnimatedNumber
-                  value={plan.totalMaxLoss}
-                  format={(v) =>
-                    formatAnimatedCash(plan.totalMaxLoss, v, currencyPrefix)
-                  }
-                />
+                {hideMoney ? (
+                  TRANCHE_MASKED_MONEY
+                ) : (
+                  <AnimatedNumber
+                    value={plan.totalMaxLoss}
+                    format={(v) =>
+                      formatAnimatedCash(plan.totalMaxLoss, v, currencyPrefix)
+                    }
+                  />
+                )}
               </div>
               <div
                 className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate font-mono text-[10px] font-semibold tabular-nums"
@@ -1562,7 +1654,7 @@ export function ScaledEntryTrancheCard({
               >
                 <ShieldCheck className="size-2.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">
-                  {`≤ ${fmtCash(plan.maxRiskDollars, currencyPrefix)} cap`}
+                  {`≤ ${hideMoney ? TRANCHE_MASKED_MONEY : fmtCash(plan.maxRiskDollars, currencyPrefix)} cap`}
                 </span>
               </div>
             </div>
@@ -1714,10 +1806,12 @@ export function ScaledEntryTrancheCard({
                       Deployed Capital
                     </div>
                     <div className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-foreground">
-                      {fmtCash(
-                        partialFillOutcome.filledCapital,
-                        resolvedCurrencyPrefix,
-                      )}
+                      {hideMoney
+                        ? TRANCHE_MASKED_MONEY
+                        : fmtCash(
+                            partialFillOutcome.filledCapital,
+                            resolvedCurrencyPrefix,
+                          )}
                     </div>
                     <div
                       className="truncate font-mono text-[10px] font-medium tabular-nums"
@@ -1738,7 +1832,9 @@ export function ScaledEntryTrancheCard({
                       className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums"
                       style={{ color: "var(--al-red-fg)" }}
                     >
-                      {`-${fmtCash(partialFillOutcome.filledMaxLoss, resolvedCurrencyPrefix)}`}
+                      {hideMoney
+                        ? `-${TRANCHE_MASKED_MONEY}`
+                        : `-${fmtCash(partialFillOutcome.filledMaxLoss, resolvedCurrencyPrefix)}`}
                     </div>
                   </div>
 
@@ -1904,18 +2000,20 @@ export function ScaledEntryTrancheCard({
                         style={{ color: "var(--al-on-surface-muted)" }}
                       >
                         <span className="sm:hidden">Cap </span>
-                        {fmtCash(leg.capital, currencyPrefix)}
+                        {hideMoney
+                          ? TRANCHE_MASKED_MONEY
+                          : fmtCash(leg.capital, currencyPrefix)}
                       </div>
                       <div
                         className="min-w-0 font-bold sm:text-right"
                         style={{ color: "var(--al-red-fg)" }}
                       >
-                        -{fmtCash(leg.maxLoss, currencyPrefix)}
+                        -{hideMoney ? TRANCHE_MASKED_MONEY : fmtCash(leg.maxLoss, currencyPrefix)}
                         <span
                           className="ml-1 text-[10px] font-normal"
                           style={{ color: "var(--al-on-surface-muted)" }}
                         >
-                          /{fmtCash(leg.allocatedRiskBudget, currencyPrefix)}
+                          /{hideMoney ? TRANCHE_MASKED_MONEY : fmtCash(leg.allocatedRiskBudget, currencyPrefix)}
                         </span>
                       </div>
                     </div>

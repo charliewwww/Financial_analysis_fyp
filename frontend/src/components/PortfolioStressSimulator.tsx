@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  Bell,
   Check,
   ChevronDown,
   ChevronUp,
@@ -18,12 +19,15 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  StickyNote,
   Zap,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill } from "@/components/primitives";
 import { playDeskSound } from "@/lib/desk-audio";
+import { roundToHkexTick } from "@/lib/hkex-ticks";
+import { upsertSingleLevelAlert } from "@/lib/level-alerts-store";
 import {
   DEFAULT_USD_HKD_FX,
   type PortfolioCurrency,
@@ -33,6 +37,10 @@ import {
   type PortfolioStressShareCardHolding,
 } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export interface PortfolioStressRowInput {
@@ -166,6 +174,7 @@ export interface PortfolioStressMarkdownInput {
   simulatedFxRate: number;
   activeScenario?: Pick<MacroStressScenario, "id" | "label" | "subtitle"> | null;
   now?: Date;
+  hideMoney?: boolean;
 }
 
 const MIN_FX = 7.75;
@@ -295,6 +304,7 @@ export function buildPortfolioStressMarkdown(
     simulatedFxRate,
     activeScenario,
     now,
+    hideMoney = false,
   } = input;
 
   const isoDate = formatIsoDate(now);
@@ -344,10 +354,10 @@ export function buildPortfolioStressMarkdown(
     "## Stressed Equity & Drawdown Delta",
     "| Metric | Value |",
     "| --- | ---: |",
-    `| Base Equity | ${fmtWholeMoney(result.baseEquityDisplay, displayPrefix)} |`,
-    `| Stressed Equity | ${fmtWholeMoney(result.stressedEquityDisplay, displayPrefix)} |`,
-    `| Equity Delta | ${fmtSignedWholeMoney(result.deltaDisplay, displayPrefix)} (${fmtSignedPct(result.deltaPct)}) |`,
-    `| Stressed Unrealized P&L | ${fmtSignedMoney(result.stressedUnrealizedPnlDisplay, displayPrefix)} (${fmtSignedPct(result.stressedUnrealizedPnlPct)}) |`,
+    `| Base Equity | ${hideMoney ? "[Hidden]" : fmtWholeMoney(result.baseEquityDisplay, displayPrefix)} |`,
+    `| Stressed Equity | ${hideMoney ? "[Hidden]" : fmtWholeMoney(result.stressedEquityDisplay, displayPrefix)} |`,
+    `| Equity Delta | ${hideMoney ? `[Hidden] (${fmtSignedPct(result.deltaPct)})` : `${fmtSignedWholeMoney(result.deltaDisplay, displayPrefix)} (${fmtSignedPct(result.deltaPct)})`} |`,
+    `| Stressed Unrealized P&L | ${hideMoney ? `[Hidden] (${fmtSignedPct(result.stressedUnrealizedPnlPct)})` : `${fmtSignedMoney(result.stressedUnrealizedPnlDisplay, displayPrefix)} (${fmtSignedPct(result.stressedUnrealizedPnlPct)})`} |`,
     `| Stops Breached | ${result.breachedStops.length} / ${result.totalWithStops} |`,
     "",
     "## Breached Stops",
@@ -639,6 +649,83 @@ export function buildHoldingStressBreakdown({
   return breakdown;
 }
 
+export interface PortfolioStressNoteSummaryInput {
+  scenarioLabel: string;
+  worstHit: HoldingStressBreakdownRow;
+  usShockPct: number;
+  hkShockPct: number;
+  simulatedFxRate: number;
+  hideMoney?: boolean;
+  displayPrefix?: "$" | "HK$";
+}
+
+/**
+ * Pure 1-line stress summary builder for saving the worst-hit holding's active
+ * scenario impact into the private per-ticker notebook (`ticker-notes-store`).
+ * Strictly capped at `TICKER_NOTE_MAX_LENGTH` (200 chars) with clean `…` truncation.
+ */
+export function buildPortfolioStressNoteSummary(
+  params: PortfolioStressNoteSummaryInput,
+): string {
+  const {
+    scenarioLabel,
+    worstHit,
+    usShockPct,
+    hkShockPct,
+    simulatedFxRate,
+    hideMoney = false,
+    displayPrefix,
+  } = params;
+
+  const cleanScenario =
+    typeof scenarioLabel === "string" && scenarioLabel.trim()
+      ? scenarioLabel.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim()
+      : "Custom Shock";
+
+  const ticker = worstHit.ticker.trim().toUpperCase();
+  const shockPct = Number.isFinite(worstHit.shockPct)
+    ? worstHit.shockPct
+    : worstHit.market === "hk"
+      ? Number.isFinite(hkShockPct)
+        ? hkShockPct
+        : 0
+      : Number.isFinite(usShockPct)
+        ? usShockPct
+        : 0;
+  const safeFx =
+    Number.isFinite(simulatedFxRate) && simulatedFxRate > 0
+      ? simulatedFxRate
+      : DEFAULT_USD_HKD_FX;
+
+  const stopStatusLabel =
+    worstHit.stopStatus === "breached"
+      ? "Stop Breached"
+      : worstHit.stopStatus === "safe"
+        ? "Stop Safe"
+        : "No Stop";
+
+  const priceMove = `${fmtPrice(worstHit.baseSpot, worstHit.localPrefix)} → ${fmtPrice(worstHit.stressedSpot, worstHit.localPrefix)} (${fmtSignedPct(shockPct)})`;
+
+  const segments: string[] = [
+    `[Stress · ${cleanScenario}] ${ticker}`,
+    priceMove,
+  ];
+
+  if (!hideMoney && displayPrefix) {
+    segments.push(
+      `Impact ${fmtSignedWholeMoney(worstHit.deltaDisplay, displayPrefix)}`,
+    );
+  }
+
+  segments.push(`${stopStatusLabel} (FX ${safeFx.toFixed(2)})`);
+
+  const rawSummary = segments.join(" · ").replace(/\s+/g, " ").trim();
+  if (rawSummary.length <= TICKER_NOTE_MAX_LENGTH) {
+    return rawSummary;
+  }
+  return `${rawSummary.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`;
+}
+
 export function PortfolioStressSimulator({
   rows,
   idleCashUsd,
@@ -657,9 +744,17 @@ export function PortfolioStressSimulator({
   const [maskBalances, setMaskBalances] = useState<boolean>(true);
   const [savedShareCard, setSavedShareCard] = useState<boolean>(false);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
+  const [armedUnprotectedCount, setArmedUnprotectedCount] = useState<
+    number | null
+  >(null);
+  const [savedNoteTicker, setSavedNoteTicker] = useState<string | null>(null);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armUnprotectedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const saveNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -673,6 +768,14 @@ export function PortfolioStressSimulator({
       if (shareTimerRef.current !== null) {
         clearTimeout(shareTimerRef.current);
         shareTimerRef.current = null;
+      }
+      if (armUnprotectedTimerRef.current !== null) {
+        clearTimeout(armUnprotectedTimerRef.current);
+        armUnprotectedTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current !== null) {
+        clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -743,6 +846,16 @@ export function PortfolioStressSimulator({
     Math.abs(effectiveHkShock) > FLOAT_EPSILON ||
     Math.abs(simulatedFx - defaultFx) > 0.004;
 
+  const activeScenarioLabel = activeMacroScenario
+    ? activeMacroScenario.label
+    : splitMode
+      ? "Custom Split Shock"
+      : isModified
+        ? "Custom Shock"
+        : "Baseline (0.0%)";
+
+  const worstHitRow = breakdownRows[0] ?? null;
+
   const showResetButton =
     isModified ||
     stress.breachedStops.length > 0 ||
@@ -796,6 +909,7 @@ export function PortfolioStressSimulator({
       liveFxRate: defaultFx,
       simulatedFxRate: simulatedFx,
       activeScenario: activeMacroScenario,
+      hideMoney: maskBalances,
     });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
@@ -812,6 +926,91 @@ export function PortfolioStressSimulator({
     }, 2000);
   }
 
+  function handleArmUnprotectedStops() {
+    if (stress.noStopHoldings.length === 0) return;
+
+    const seen = new Set<string>();
+    let armedCount = 0;
+
+    for (const item of stress.noStopHoldings) {
+      const sym = item.ticker.trim().toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+
+      const matchingRow = rows.find(
+        (row) =>
+          row.ticker.trim().toUpperCase() === sym &&
+          Number.isFinite(row.shares) &&
+          row.shares > 0 &&
+          Number.isFinite(row.spotPrice) &&
+          row.spotPrice > 0,
+      );
+      if (!matchingRow) continue;
+
+      const baseSpot = matchingRow.spotPrice;
+      const rawStop = baseSpot * 0.94;
+      const isHk = sym.endsWith(".HK") || matchingRow.currency === "HKD";
+      const stopPrice = isHk
+        ? roundToHkexTick(rawStop, "down")
+        : round2(rawStop);
+      if (!(stopPrice > 0)) continue;
+
+      const created = upsertSingleLevelAlert({
+        id: `${sym}:stop`,
+        ticker: sym,
+        kind: "stop",
+        label: "Hard Stop (-6%)",
+        price: stopPrice,
+        direction: "below",
+        currencyPrefix: isHk ? "HK$" : "$",
+        armedSpot: round2(baseSpot),
+      });
+      if (created) {
+        armedCount += 1;
+      }
+    }
+
+    if (armedCount === 0 || !mountedRef.current) return;
+    playDeskSound("arm");
+    setArmedUnprotectedCount(armedCount);
+    if (armUnprotectedTimerRef.current !== null) {
+      clearTimeout(armUnprotectedTimerRef.current);
+    }
+    armUnprotectedTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setArmedUnprotectedCount(null);
+      }
+      armUnprotectedTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleSaveStressNote() {
+    if (!worstHitRow) return;
+    const summary = buildPortfolioStressNoteSummary({
+      scenarioLabel: activeScenarioLabel,
+      worstHit: worstHitRow,
+      usShockPct: effectiveUsShock,
+      hkShockPct: effectiveHkShock,
+      simulatedFxRate: simulatedFx,
+      hideMoney: maskBalances,
+      displayPrefix,
+    });
+    const saved = saveTickerNote(worstHitRow.ticker, summary);
+    if (!saved || !mountedRef.current) return;
+
+    playDeskSound("complete");
+    setSavedNoteTicker(worstHitRow.ticker);
+    if (saveNoteTimerRef.current !== null) {
+      clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteTicker(null);
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
+  }
+
   function handleToggleShareMask() {
     setMaskBalances((prev) => !prev);
     playDeskSound("tick");
@@ -823,13 +1022,7 @@ export function PortfolioStressSimulator({
   }
 
   async function handleExportShareCard() {
-    const scenarioLabel = activeMacroScenario
-      ? activeMacroScenario.label
-      : splitMode
-        ? "Custom Split Shock"
-        : isModified
-          ? "Custom Shock"
-          : "Baseline (0.0%)";
+    const scenarioLabel = activeScenarioLabel;
     const scenarioSlug = activeMacroScenario
       ? activeMacroScenario.id
       : splitMode
@@ -1007,8 +1200,8 @@ export function PortfolioStressSimulator({
             onClick={handleToggleShareMask}
             title={
               maskBalances
-                ? "Privacy mask ON — exact dollar balances hidden in Per-Holding Breakdown & exported Stress Card PNG"
-                : "Privacy mask OFF — exact dollar balances shown in Per-Holding Breakdown & exported Stress Card PNG"
+                ? "Privacy mask ON — exact dollar balances hidden in Markdown Report, Per-Holding Breakdown, Saved Notes & Stress Card PNG"
+                : "Privacy mask OFF — exact dollar balances shown in Markdown Report, Per-Holding Breakdown, Saved Notes & Stress Card PNG"
             }
             aria-label={
               maskBalances
@@ -1459,10 +1652,12 @@ export function PortfolioStressSimulator({
       </div>
 
       {/* Breached / Unprotected Ticker Chips */}
-      {(stress.breachedStops.length > 0 || stress.noStopHoldings.length > 0) && (
+      {(stress.breachedStops.length > 0 ||
+        stress.noStopHoldings.length > 0 ||
+        armedUnprotectedCount !== null) && (
         <div
           data-testid="portfolio-stress-stop-chips"
-          className="flex flex-wrap items-center gap-2 pt-0.5"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2 pt-0.5"
         >
           {stress.breachedStops.map((item) => (
             <span
@@ -1500,6 +1695,51 @@ export function PortfolioStressSimulator({
               <span>{item.ticker} — no stop set</span>
             </span>
           ))}
+
+          {(stress.noStopHoldings.length > 0 ||
+            armedUnprotectedCount !== null) && (
+            <button
+              type="button"
+              data-testid="stress-arm-unprotected-btn"
+              onClick={handleArmUnprotectedStops}
+              title="Arm protective -6% hard-stop alerts for all holdings without a stop-loss"
+              aria-label={
+                armedUnprotectedCount !== null
+                  ? `Armed ${armedUnprotectedCount} protective hard-stop ${armedUnprotectedCount === 1 ? "alert" : "alerts"}`
+                  : `Arm ${stress.noStopHoldings.length} missing protective ${stress.noStopHoldings.length === 1 ? "stop" : "stops"} at -6%`
+              }
+              className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                armedUnprotectedCount !== null
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {armedUnprotectedCount !== null ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Armed {armedUnprotectedCount}</span>
+                </>
+              ) : (
+                <>
+                  <Bell
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Arm {stress.noStopHoldings.length} Missing{" "}
+                    {stress.noStopHoldings.length === 1 ? "Stop" : "Stops"}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -1507,27 +1747,69 @@ export function PortfolioStressSimulator({
       {breakdownRows.length > 0 && (
         <div className="al-print-hide print:hidden min-w-0 max-w-full space-y-2.5 pt-0.5">
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              data-testid="stress-holding-breakdown-toggle"
-              aria-expanded={showBreakdown}
-              aria-controls="stress-holding-breakdown-table"
-              onClick={handleToggleBreakdown}
-              className={cn(
-                "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                showBreakdown
-                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="stress-holding-breakdown-toggle"
+                aria-expanded={showBreakdown}
+                aria-controls="stress-holding-breakdown-table"
+                onClick={handleToggleBreakdown}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  showBreakdown
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                )}
+              >
+                <Layers className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Per-Holding Impact ({breakdownRows.length})</span>
+                {showBreakdown ? (
+                  <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+
+              {worstHitRow && (
+                <button
+                  type="button"
+                  data-testid="stress-save-note-btn"
+                  onClick={handleSaveStressNote}
+                  title={`Save worst-hit stress summary for ${worstHitRow.ticker} to private ticker notebook`}
+                  aria-label={
+                    savedNoteTicker !== null
+                      ? `Saved stress note for ${savedNoteTicker}`
+                      : `Save worst-hit stress summary for ${worstHitRow.ticker} to private ticker note`
+                  }
+                  className="al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  style={
+                    savedNoteTicker !== null
+                      ? {
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                        }
+                      : undefined
+                  }
+                >
+                  {savedNoteTicker !== null ? (
+                    <>
+                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Saved {savedNoteTicker}</span>
+                    </>
+                  ) : (
+                    <>
+                      <StickyNote
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Save {worstHitRow.ticker} Note</span>
+                    </>
+                  )}
+                </button>
               )}
-            >
-              <Layers className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Per-Holding Impact ({breakdownRows.length})</span>
-              {showBreakdown ? (
-                <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-              )}
-            </button>
+            </div>
 
             {showBreakdown && (
               <span

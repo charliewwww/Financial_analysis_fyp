@@ -20,6 +20,7 @@ import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   buildHoldingStressBreakdown,
   buildPortfolioStressMarkdown,
+  buildPortfolioStressNoteSummary,
   computePortfolioStress,
   MACRO_STRESS_SCENARIOS,
   PortfolioStressSimulator,
@@ -28,6 +29,7 @@ import {
 } from "@/components/PortfolioStressSimulator";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
+import { isValidHkexTick } from "@/lib/hkex-ticks";
 import * as shareCardExport from "@/lib/share-card-export";
 import * as tearSheet from "@/lib/tear-sheet";
 import {
@@ -35,6 +37,11 @@ import {
   LEVEL_ALERTS_STORAGE_KEY,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   buildPortfolioCsv,
   buildPortfolioHoldingsCsv,
@@ -118,6 +125,7 @@ beforeEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
   clearAllLevelAlerts();
+  clearTickerNotes();
 
   vi.mocked(api.fetchSignals).mockResolvedValue({
     items: [
@@ -237,6 +245,7 @@ afterEach(() => {
   window.localStorage.clear();
   clearPortfolioState();
   clearAllLevelAlerts();
+  clearTickerNotes();
   vi.restoreAllMocks();
 });
 
@@ -2312,5 +2321,593 @@ describe("Cycle 115B: Per-Holding Stress Impact Breakdown", () => {
       expect(row.className).toContain("max-w-full");
       expect(row.className).toContain("grid-cols-1");
     }
+  });
+});
+
+// ── 8. Cycle 127B: 1-Click Arm Missing Stops, Save Worst-Hit Note & Privacy-Safe Markdown ─
+
+describe("Cycle 127B: Arm Unprotected Stops, Save Worst-Hit Note & Privacy-Safe Stress Markdown", () => {
+  const unprotectedMixedRows: PortfolioStressRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 200,
+      avgCost: 360,
+      spotPrice: 381, // -6% raw = 358.14 -> HKEX Rule 501 tick (0.20) down = 358.00
+      stopPrice: null,
+    },
+    {
+      ticker: "1299.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 500,
+      avgCost: 70,
+      spotPrice: 74.75, // -6% raw = 70.265 -> HKEX Rule 501 tick (0.05) down = 70.25
+      stopPrice: null,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 50,
+      avgCost: 130,
+      spotPrice: 137.33, // -6% raw = 129.0902 -> round2 = 129.09
+      stopPrice: null,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 10,
+      avgCost: 420,
+      spotPrice: 440, // already protected
+      stopPrice: 410,
+    },
+  ];
+
+  const scenarioTestRows: PortfolioStressRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 200,
+      avgCost: 350,
+      spotPrice: 380, // -10% -> 342.00 <= 350 (breached); base value HK$76,000 -> delta -HK$7,600
+      stopPrice: 350,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 100,
+      avgCost: 130,
+      spotPrice: 140, // unprotected; US AI -12% -> worst-hit in HKD
+      stopPrice: null,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 10,
+      avgCost: 420,
+      spotPrice: 440,
+      stopPrice: 410,
+    },
+  ];
+
+  it("hides stress-arm-unprotected-btn when all holdings already have stops configured", () => {
+    const allProtectedRows: PortfolioStressRowInput[] = [
+      {
+        ticker: "0700.HK",
+        currency: "HKD",
+        currencyPrefix: "HK$",
+        shares: 200,
+        avgCost: 340,
+        spotPrice: 350,
+        stopPrice: 318,
+      },
+      {
+        ticker: "MSFT",
+        currency: "USD",
+        currencyPrefix: "$",
+        shares: 10,
+        avgCost: 420,
+        spotPrice: 440,
+        stopPrice: 410,
+      },
+    ];
+
+    render(
+      <PortfolioStressSimulator
+        rows={allProtectedRows}
+        idleCashUsd={5000}
+        idleCashHkd={20000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("stress-arm-unprotected-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders singular/plural Arm Missing Stop label inside portfolio-stress-stop-chips with print:hidden and zero al-glass", () => {
+    const { container, rerender } = render(
+      <PortfolioStressSimulator
+        rows={scenarioTestRows}
+        idleCashUsd={5000}
+        idleCashHkd={20000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    const chipsBar = screen.getByTestId("portfolio-stress-stop-chips");
+    const armBtn = screen.getByTestId("stress-arm-unprotected-btn");
+    expect(chipsBar).toContainElement(armBtn);
+    expect(armBtn).toHaveTextContent("Arm 1 Missing Stop");
+    expect(armBtn.textContent).not.toContain("Stops");
+    expect(armBtn.className).toContain("al-print-hide");
+    expect(armBtn.className).toContain("print:hidden");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b|backdrop-blur/);
+
+    rerender(
+      <PortfolioStressSimulator
+        rows={unprotectedMixedRows}
+        idleCashUsd={5000}
+        idleCashHkd={20000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    expect(screen.getByTestId("stress-arm-unprotected-btn")).toHaveTextContent(
+      "Arm 3 Missing Stops",
+    );
+  });
+
+  it("arms -6% stops into level-alerts-store from original baseSpot with HKEX Rule 501 tick snapping for .HK and round2 for US, plays arm audio, and shows emerald Armed N feedback", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioStressSimulator
+        rows={unprotectedMixedRows}
+        idleCashUsd={5000}
+        idleCashHkd={20000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    // Shock portfolio to -10% first to prove stops still compute -6% off ORIGINAL baseSpot (not crashed spot!)
+    fireEvent.click(screen.getByTestId("portfolio-shock-preset--10"));
+    soundSpy.mockClear();
+
+    vi.useFakeTimers();
+    const armBtn = screen.getByTestId("stress-arm-unprotected-btn");
+    fireEvent.click(armBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("arm");
+    expect(armBtn).toHaveTextContent("Armed 3");
+    // Solid emerald feedback with SVG <Check /> and ZERO duplicate literal "✓"
+    expect(armBtn.textContent).not.toContain("✓");
+    expect(armBtn.querySelector("svg")).not.toBeNull();
+    expect(armBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(armBtn.style.color).toBe("var(--al-green-fg)");
+
+    const storedAlerts = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) || "[]",
+    ) as LevelAlertRule[];
+
+    expect(storedAlerts).toHaveLength(3);
+
+    const tencentAlert = storedAlerts.find((r) => r.ticker === "0700.HK");
+    const aiaAlert = storedAlerts.find((r) => r.ticker === "1299.HK");
+    const nvdaAlert = storedAlerts.find((r) => r.ticker === "NVDA");
+    const msftAlert = storedAlerts.find((r) => r.ticker === "MSFT");
+
+    // Protected MSFT must not be touched
+    expect(msftAlert).toBeUndefined();
+
+    // 0700.HK: 381 * 0.94 = 358.14 -> HKEX tick (0.20) down = 358.00
+    expect(tencentAlert).toMatchObject({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      direction: "below",
+      price: 358,
+      currencyPrefix: "HK$",
+      armedSpot: 381,
+    });
+    expect(isValidHkexTick(tencentAlert!.price)).toBe(true);
+
+    // 1299.HK: 74.75 * 0.94 = 70.265 -> HKEX tick (0.05) down = 70.25
+    expect(aiaAlert).toMatchObject({
+      id: "1299.HK:stop",
+      ticker: "1299.HK",
+      kind: "stop",
+      direction: "below",
+      price: 70.25,
+      currencyPrefix: "HK$",
+      armedSpot: 74.75,
+    });
+    expect(isValidHkexTick(aiaAlert!.price)).toBe(true);
+
+    // NVDA: 137.33 * 0.94 = 129.0902 -> round2 = 129.09
+    expect(nvdaAlert).toMatchObject({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      direction: "below",
+      price: 129.09,
+      currencyPrefix: "$",
+      armedSpot: 137.33,
+    });
+
+    // Reverts cleanly after 2000ms
+    await act(async () => {
+      vi.advanceTimersByTime(2050);
+    });
+    expect(armBtn).toHaveTextContent("Arm 3 Missing Stops");
+    expect(armBtn.style.backgroundColor).toBe("");
+  });
+
+  it("keeps emerald Armed N feedback visible for 2000ms after parent updates rows with stops and cleans up timer on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    const { rerender, unmount } = render(
+      <PortfolioStressSimulator
+        rows={scenarioTestRows}
+        idleCashUsd={5000}
+        idleCashHkd={20000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("stress-arm-unprotected-btn"));
+    expect(screen.getByTestId("stress-arm-unprotected-btn")).toHaveTextContent(
+      "Armed 1",
+    );
+
+    // Simulate parent re-rendering once NVDA now has a stopPrice set
+    const nowProtectedRows = scenarioTestRows.map((row) =>
+      row.ticker === "NVDA" ? { ...row, stopPrice: 131.6 } : row,
+    );
+    rerender(
+      <PortfolioStressSimulator
+        rows={nowProtectedRows}
+        idleCashUsd={5000}
+        idleCashHkd={20000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    // Brief feedback remains mounted while timer is active
+    expect(screen.getByTestId("stress-arm-unprotected-btn")).toHaveTextContent(
+      "Armed 1",
+    );
+    // Drain any 0ms React scheduler task so only the 2000ms feedback timer remains pending
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+  });
+
+  it("buildPortfolioStressNoteSummary formats scenario, worst-hit ticker, spot move, % shock, stop status, FX, privacy hideMoney, and <=200 char … truncation", () => {
+    const worstHitHk: HoldingStressBreakdownRow = {
+      ticker: "0700.HK",
+      market: "hk",
+      localPrefix: "HK$",
+      shares: 200,
+      baseSpot: 380,
+      stressedSpot: 342,
+      shockPct: -10,
+      baseValueDisplay: 76000,
+      stressedValueDisplay: 68400,
+      deltaDisplay: -7600,
+      stopPrice: 350,
+      stopStatus: "breached",
+    };
+
+    // Privacy-safe mode (hideMoney: true) omits dollar delta while preserving market prices, %, stop & FX
+    const maskedNote = buildPortfolioStressNoteSummary({
+      scenarioLabel: "HK Tech Selloff",
+      worstHit: worstHitHk,
+      usShockPct: -3,
+      hkShockPct: -10,
+      simulatedFxRate: 7.84,
+      hideMoney: true,
+      displayPrefix: "HK$",
+    });
+    expect(maskedNote).toBe(
+      "[Stress · HK Tech Selloff] 0700.HK · HK$380.00 → HK$342.00 (-10.0%) · Stop Breached (FX 7.84)",
+    );
+    expect(maskedNote).not.toContain("7,600");
+    expect(maskedNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // Unmasked mode (hideMoney: false + displayPrefix) includes dollar delta
+    const unmaskedNote = buildPortfolioStressNoteSummary({
+      scenarioLabel: "HK Tech Selloff",
+      worstHit: worstHitHk,
+      usShockPct: -3,
+      hkShockPct: -10,
+      simulatedFxRate: 7.84,
+      hideMoney: false,
+      displayPrefix: "HK$",
+    });
+    expect(unmaskedNote).toContain("[Stress · HK Tech Selloff] 0700.HK");
+    expect(unmaskedNote).toContain("HK$380.00 → HK$342.00 (-10.0%)");
+    expect(unmaskedNote).toContain("-HK$7,600");
+    expect(unmaskedNote).toContain("Stop Breached (FX 7.84)");
+    expect(unmaskedNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+    // Safe & No Stop labels
+    const noStopNote = buildPortfolioStressNoteSummary({
+      scenarioLabel: "US AI Correction",
+      worstHit: {
+        ...worstHitHk,
+        ticker: "NVDA",
+        market: "us",
+        localPrefix: "$",
+        baseSpot: 140,
+        stressedSpot: 123.2,
+        shockPct: -12,
+        stopPrice: null,
+        stopStatus: "no_stop",
+      },
+      usShockPct: -12,
+      hkShockPct: -4,
+      simulatedFxRate: 7.8,
+      hideMoney: true,
+    });
+    expect(noStopNote).toContain("NVDA · $140.00 → $123.20 (-12.0%)");
+    expect(noStopNote).toContain("No Stop (FX 7.80)");
+
+    const safeNote = buildPortfolioStressNoteSummary({
+      scenarioLabel: "Baseline (0.0%)",
+      worstHit: {
+        ...worstHitHk,
+        stressedSpot: 380,
+        shockPct: 0,
+        deltaDisplay: 0,
+        stopStatus: "safe",
+      },
+      usShockPct: 0,
+      hkShockPct: 0,
+      simulatedFxRate: 7.78,
+      hideMoney: true,
+    });
+    expect(safeNote).toContain("Stop Safe (FX 7.78)");
+
+    // Strict <= 200 char cap with clean "…" ellipsis truncation
+    const overlongNote = buildPortfolioStressNoteSummary({
+      scenarioLabel: "Extreme Multi-Factor Macro Contagion ".repeat(8),
+      worstHit: worstHitHk,
+      usShockPct: -12,
+      hkShockPct: -15,
+      simulatedFxRate: 7.85,
+      hideMoney: false,
+      displayPrefix: "HK$",
+    });
+    expect(overlongNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(overlongNote.endsWith("…")).toBe(true);
+  });
+
+  it("stress-save-note-btn persists worst-hit stress note to ticker-notes-store, reacts to scenario switches, fires complete audio, and shows emerald Saved {ticker}", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    const { container } = render(
+      <PortfolioStressSimulator
+        rows={scenarioTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const saveNoteBtn = screen.getByTestId("stress-save-note-btn");
+    expect(saveNoteBtn).toBeInTheDocument();
+    expect(saveNoteBtn.className).toContain("al-print-hide");
+    expect(saveNoteBtn.className).toContain("print:hidden");
+
+    // 1. Click HK Tech Selloff -> 0700.HK is worst-hit! (Hide $ is ON by default -> omits dollar impact)
+    fireEvent.click(screen.getByTestId("stress-scenario-hk-tech"));
+    expect(saveNoteBtn).toHaveTextContent("Save 0700.HK Note");
+    soundSpy.mockClear();
+
+    vi.useFakeTimers();
+    fireEvent.click(saveNoteBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(saveNoteBtn).toHaveTextContent("Saved 0700.HK");
+    expect(saveNoteBtn.textContent).not.toContain("✓");
+    expect(saveNoteBtn.querySelector("svg")).not.toBeNull();
+    expect(saveNoteBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+    const savedHkNote = getTickerNote("0700.HK");
+    expect(savedHkNote).not.toBeNull();
+    expect(savedHkNote?.note).toBe(
+      "[Stress · HK Tech Selloff] 0700.HK · HK$380.00 → HK$342.00 (-10.0%) · Stop Breached (FX 7.84)",
+    );
+    expect(savedHkNote?.note).not.toContain("7,600");
+
+    // Reverts cleanly after 2000ms
+    await act(async () => {
+      vi.advanceTimersByTime(2050);
+    });
+    expect(saveNoteBtn).toHaveTextContent("Save 0700.HK Note");
+    expect(saveNoteBtn.style.backgroundColor).toBe("");
+
+    // 2. Switch to US AI Correction & disable Hide $ -> worst-hit flips to NVDA and includes dollar impact!
+    fireEvent.click(screen.getByTestId("stress-scenario-us-ai"));
+    fireEvent.click(screen.getByTestId("stress-share-mask-toggle"));
+    expect(saveNoteBtn).toHaveTextContent("Save NVDA Note");
+    soundSpy.mockClear();
+
+    fireEvent.click(saveNoteBtn);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(saveNoteBtn).toHaveTextContent("Saved NVDA");
+
+    const savedUsNote = getTickerNote("NVDA");
+    expect(savedUsNote).not.toBeNull();
+    expect(savedUsNote?.note).toContain("[Stress · US AI Correction] NVDA");
+    expect(savedUsNote?.note).toContain("$140.00 → $123.20 (-12.0%)");
+    expect(savedUsNote?.note).toContain("-HK$12,824");
+    expect(savedUsNote?.note).toContain("No Stop (FX 7.80)");
+    expect(savedUsNote!.note.length).toBeLessThanOrEqual(
+      TICKER_NOTE_MAX_LENGTH,
+    );
+  });
+
+  it("cleans up pending Save Worst-Hit Note timeout cleanly on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    const { unmount } = render(
+      <PortfolioStressSimulator
+        rows={scenarioTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("stress-save-note-btn"));
+    expect(screen.getByTestId("stress-save-note-btn")).toHaveTextContent(
+      "Saved 0700.HK",
+    );
+    // Drain any 0ms React scheduler task so only the 2000ms feedback timer remains pending
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+  });
+
+  it("buildPortfolioStressMarkdown with hideMoney: true masks dollar equity/delta/P&L with [Hidden] while preserving %, scenario, FX, and stops, and stays backward-compatible when omitted", () => {
+    const result = computePortfolioStress({
+      rows: scenarioTestRows,
+      idleCashUsd: 10000,
+      idleCashHkd: 50000,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      usShockPct: -3,
+      hkShockPct: -10,
+    });
+
+    const maskedMd = buildPortfolioStressMarkdown({
+      result,
+      displayCurrency: "HKD",
+      usShockPct: -3,
+      hkShockPct: -10,
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      now: new Date("2026-12-24T00:00:00Z"),
+      hideMoney: true,
+    });
+
+    // Dollar equity/delta/P&L replaced by [Hidden], % impacts preserved
+    expect(maskedMd).toContain("| Base Equity | [Hidden] |");
+    expect(maskedMd).toContain("| Stressed Equity | [Hidden] |");
+    expect(maskedMd).toMatch(/\| Equity Delta \| \[Hidden\] \([-+]?\d+\.\d%\) \|/);
+    expect(maskedMd).toMatch(
+      /\| Stressed Unrealized P&L \| \[Hidden\] \([-+]?\d+\.\d%\) \|/,
+    );
+    expect(maskedMd).not.toContain(
+      `HK$${Math.round(result.baseEquityDisplay).toLocaleString("en-US")}`,
+    );
+    expect(maskedMd).not.toContain(
+      `HK$${Math.round(result.stressedEquityDisplay).toLocaleString("en-US")}`,
+    );
+
+    // Scenario, shocks, FX, and stop sections remain completely intact
+    expect(maskedMd).toContain("**Scenario:** HK Tech Selloff");
+    expect(maskedMd).toContain("**US Equity Shock:** -3.0%");
+    expect(maskedMd).toContain("**HKEX Equity Shock:** -10.0%");
+    expect(maskedMd).toContain("**USD/HKD Rate:** 7.84 (live 7.78)");
+    expect(maskedMd).toContain("| Stops Breached | 1 / 2 |");
+    expect(maskedMd).toContain("| 0700.HK | HK$350.00 | HK$342.00 | -10.0% |");
+    expect(maskedMd).toContain("- **NVDA** — Stressed Spot $135.80 (no stop set)");
+
+    // Backward-compatible default (hideMoney omitted -> exact dollar amounts emitted)
+    const defaultMd = buildPortfolioStressMarkdown({
+      result,
+      displayCurrency: "HKD",
+      usShockPct: -3,
+      hkShockPct: -10,
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.84,
+      now: new Date("2026-12-24T00:00:00Z"),
+    });
+    expect(defaultMd).not.toContain("[Hidden]");
+    expect(defaultMd).toContain(
+      `| Base Equity | HK$${Math.round(result.baseEquityDisplay).toLocaleString("en-US")} |`,
+    );
+  });
+
+  it("stress-copy-report-btn honors the Hide $ privacy mask toggle (masked default ON -> [Hidden], toggled OFF -> exact dollars)", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    render(
+      <PortfolioStressSimulator
+        rows={scenarioTestRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("stress-scenario-hk-tech"));
+
+    // Default Hide $ is ON -> copied Markdown masks dollar equity/delta/P&L with [Hidden]
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("stress-copy-report-btn"));
+      await Promise.resolve();
+    });
+    const maskedCopied = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(maskedCopied).toContain("| Base Equity | [Hidden] |");
+    expect(maskedCopied).toContain("| Stressed Equity | [Hidden] |");
+    expect(maskedCopied).toContain("**Scenario:** HK Tech Selloff");
+
+    // Toggle Hide $ OFF -> copied Markdown includes exact dollar figures
+    fireEvent.click(screen.getByTestId("stress-share-mask-toggle"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("stress-copy-report-btn"));
+      await Promise.resolve();
+    });
+    const unmaskedCopied = copySpy.mock.calls[1]?.[0] ?? "";
+    expect(unmaskedCopied).not.toContain("[Hidden]");
+    expect(unmaskedCopied).toMatch(/\| Base Equity \| HK\$[\d,]+ \|/);
   });
 });

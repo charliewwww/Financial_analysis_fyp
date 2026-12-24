@@ -2710,3 +2710,965 @@ describe("Cycle 89B: Alerts Proximity Gauge, Inline Price Edit, Re-Arm ±2% & St
     }
   });
 });
+
+describe("Cycle 127C: Alerts Hub Clear Triggered & Dual-Market Scope Filter", () => {
+  const BRUSHED_GOLD_ACTIVE_CLASS =
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+
+  function mockDualMarketQuotes(params: {
+    usRows?: Array<{ ticker: string; price: number }>;
+    hkRows?: Array<{ ticker: string; price: number }>;
+  }) {
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        const rows = (params.hkRows ?? []).map((row) => ({
+          ticker: row.ticker,
+          sectors: ["hk_china_tech"],
+          price: row.price,
+          change_1d_pct: -0.5,
+          change_1w_pct: 0.8,
+          volume: 15_000_000,
+          error: null,
+        }));
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1_700_000_100,
+          count: rows.length,
+          rows,
+        };
+      }
+      const rows = (params.usRows ?? []).map((row) => ({
+        ticker: row.ticker,
+        sectors: ["us_technology"],
+        price: row.price,
+        change_1d_pct: -0.7,
+        change_1w_pct: 1.2,
+        volume: 35_000_000,
+        error: null,
+      }));
+      return {
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1_700_000_100,
+        count: rows.length,
+        rows,
+      };
+    });
+  }
+
+  it("hides nav-alerts-clear-triggered-btn at 0 triggered, shows exact count across US+HKEX triggered alerts, removes ONLY triggered alerts while preserving watching/approaching stops & targets, and plays tick audio", async () => {
+    const audio = installAlertAudioMock();
+    try {
+      setDeskSoundEnabled(true);
+
+      // Phase 1: 0 triggered alerts -> button hidden
+      mockDualMarketQuotes({
+        usRows: [{ ticker: "NVDA", price: 200 }],
+        hkRows: [{ ticker: "0700.HK", price: 525 }],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+      armTickerPlanAlerts({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        entryPrice: 510,
+        stopPrice: 495,
+        targetPrice: 570,
+        armedSpot: 525,
+      });
+
+      const { unmount } = render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const quietPopover = screen.getByTestId("nav-alerts-popover");
+      await waitFor(() => {
+        expect(
+          within(quietPopover).getAllByText(/Spot \$200\.00/i),
+        ).toHaveLength(3);
+      });
+      expect(
+        within(quietPopover).queryByTestId("nav-alerts-clear-triggered-btn"),
+      ).not.toBeInTheDocument();
+      unmount();
+
+      // Phase 2: 2 triggered (NVDA:entry, 0700.HK:entry), 2 approaching (NVDA:stop, 0700.HK:stop), 2 watching (targets)
+      mockDualMarketQuotes({
+        usRows: [{ ticker: "NVDA", price: 193 }], // <= 195 entry (triggered), 1.58% above 190 stop (approaching)
+        hkRows: [{ ticker: "0700.HK", price: 503 }], // <= 510 entry (triggered), 1.62% above 495 stop (approaching)
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+        ).toHaveTextContent("Clear Triggered (2)");
+      });
+
+      expect(audio.oscillators).toHaveLength(0);
+      fireEvent.click(
+        within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Plays tick sound (880Hz)
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+
+      // Only triggered alerts removed; approaching stops and watching targets remain untouched
+      expect(
+        within(popover).queryByTestId("nav-alerts-clear-triggered-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-NVDA:entry"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-0700.HK:entry"),
+      ).not.toBeInTheDocument();
+
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:stop"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:target"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-0700.HK:stop"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-0700.HK:target"),
+      ).toBeInTheDocument();
+
+      const remaining = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(new Set(remaining.map((r) => r.id))).toEqual(
+        new Set([
+          "NVDA:stop",
+          "NVDA:target",
+          "0700.HK:stop",
+          "0700.HK:target",
+        ]),
+      );
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("clears editingAlertId when Clear Triggered removes the edited alert, resets ✓ Copied, and preserves inline edits on non-triggered alerts", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      mockDualMarketQuotes({
+        usRows: [{ ticker: "NVDA", price: 193 }], // entry 195 triggered, stop 190 approaching, target 220 watching
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+
+      const { unmount } = render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+        ).toHaveTextContent("Clear Triggered (1)");
+      });
+
+      // 1. Copy Alerts -> ✓ Copied, then open inline edit on triggered NVDA:entry
+      const copyBtn = within(popover).getByTestId("nav-alerts-copy-btn");
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(copyBtn).toHaveTextContent("✓ Copied");
+      });
+
+      fireEvent.click(
+        within(popover).getByTestId("nav-alert-edit-btn-NVDA:entry"),
+      );
+      expect(
+        within(popover).getByTestId("nav-alert-edit-input-NVDA:entry"),
+      ).toBeInTheDocument();
+
+      // Click Clear Triggered (1) -> closes edited triggered alert & resets Copy Alerts state
+      fireEvent.click(
+        within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(
+        within(popover).queryByTestId("nav-alert-edit-input-NVDA:entry"),
+      ).not.toBeInTheDocument();
+      expect(copyBtn).toHaveTextContent("Copy Alerts");
+      unmount();
+
+      // 2. Re-arm and open inline edit on NON-triggered NVDA:target -> Clear Triggered keeps that edit intact
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover2 = screen.getByTestId("nav-alerts-popover");
+      await waitFor(() => {
+        expect(
+          within(popover2).getByTestId("nav-alerts-clear-triggered-btn"),
+        ).toHaveTextContent("Clear Triggered (1)");
+      });
+
+      fireEvent.click(
+        within(popover2).getByTestId("nav-alert-edit-btn-NVDA:target"),
+      );
+      expect(
+        within(popover2).getByTestId("nav-alert-edit-input-NVDA:target"),
+      ).toBeInTheDocument();
+
+      fireEvent.click(
+        within(popover2).getByTestId("nav-alerts-clear-triggered-btn"),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(
+        within(popover2).getByTestId("nav-alert-edit-input-NVDA:target"),
+      ).toBeInTheDocument();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it("hides nav-alerts-market-filter when alerts are single-market (US-only or HKEX-only)", async () => {
+    mockDualMarketQuotes({
+      usRows: [
+        { ticker: "NVDA", price: 200 },
+        { ticker: "MSFT", price: 420 },
+      ],
+      hkRows: [
+        { ticker: "0700.HK", price: 520 },
+        { ticker: "9988.HK", price: 98 },
+      ],
+    });
+
+    // 1. US-only multi-ticker alerts -> market filter stays hidden
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 195,
+      stopPrice: 190,
+      targetPrice: 220,
+      armedSpot: 200,
+    });
+    armTickerPlanAlerts({
+      ticker: "MSFT",
+      currencyPrefix: "$",
+      entryPrice: 410,
+      stopPrice: 395,
+      targetPrice: 450,
+      armedSpot: 420,
+    });
+
+    const { unmount } = render(<AppNav />);
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const usPopover = screen.getByTestId("nav-alerts-popover");
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+    expect(
+      within(usPopover).queryByTestId("nav-alerts-market-filter"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // 2. HKEX-only multi-ticker alerts -> market filter stays hidden
+    clearAllLevelAlerts();
+    armTickerPlanAlerts({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      entryPrice: 510,
+      stopPrice: 495,
+      targetPrice: 570,
+      armedSpot: 520,
+    });
+    armTickerPlanAlerts({
+      ticker: "9988.HK",
+      currencyPrefix: "HK$",
+      entryPrice: 95,
+      stopPrice: 88,
+      targetPrice: 112,
+      armedSpot: 98,
+    });
+
+    render(<AppNav />);
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const hkPopover = screen.getByTestId("nav-alerts-popover");
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+    });
+    expect(
+      within(hkPopover).queryByTestId("nav-alerts-market-filter"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders nav-alerts-market-filter with accurate All/HKEX/US counts when US + HKEX alerts coexist, toggles filters with brushed-gold active pill styling, and plays tick audio", async () => {
+    const audio = installAlertAudioMock();
+    try {
+      setDeskSoundEnabled(true);
+      mockDualMarketQuotes({
+        usRows: [{ ticker: "NVDA", price: 200 }],
+        hkRows: [{ ticker: "0700.HK", price: 520 }],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+      upsertSingleLevelAlert({
+        id: "0700.HK:entry",
+        ticker: "0700.HK",
+        kind: "entry",
+        label: "Limit Entry",
+        price: 510,
+        direction: "below",
+        currencyPrefix: "HK$",
+        armedSpot: 520,
+      });
+      upsertSingleLevelAlert({
+        id: "0700.HK:target",
+        ticker: "0700.HK",
+        kind: "target",
+        label: "Base Target",
+        price: 560,
+        direction: "above",
+        currencyPrefix: "HK$",
+        armedSpot: 520,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+      });
+
+      const marketBar = within(popover).getByTestId("nav-alerts-market-filter");
+      const allChip = within(marketBar).getByTestId("nav-alerts-market-all");
+      const hkChip = within(marketBar).getByTestId("nav-alerts-market-hk");
+      const usChip = within(marketBar).getByTestId("nav-alerts-market-us");
+
+      expect(allChip).toHaveTextContent("All (5)");
+      expect(hkChip).toHaveTextContent("HKEX (2)");
+      expect(usChip).toHaveTextContent("US (3)");
+
+      // Default active chip is All with brushed-gold styling
+      expect(allChip).toHaveAttribute("aria-pressed", "true");
+      expect(allChip.className).toContain(BRUSHED_GOLD_ACTIVE_CLASS);
+      expect(hkChip).toHaveAttribute("aria-pressed", "false");
+      expect(usChip).toHaveAttribute("aria-pressed", "false");
+
+      // Re-clicking already active All does not fire extra tick audio
+      fireEvent.click(allChip);
+      expect(audio.oscillators).toHaveLength(0);
+
+      // Switch to HKEX -> shows ONLY .HK rows, applies brushed-gold styling, fires tick
+      fireEvent.click(hkChip);
+      expect(hkChip).toHaveAttribute("aria-pressed", "true");
+      expect(hkChip.className).toContain(BRUSHED_GOLD_ACTIVE_CLASS);
+      expect(allChip).toHaveAttribute("aria-pressed", "false");
+      expect(allChip.className).not.toContain("bg-[#fef9eb]");
+      expect(
+        within(popover).getByTestId("nav-alert-row-0700.HK:entry"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-0700.HK:target"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-NVDA:entry"),
+      ).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.0,
+      );
+
+      // Switch to US -> shows ONLY US rows, applies brushed-gold styling, fires tick
+      fireEvent.click(usChip);
+      expect(usChip).toHaveAttribute("aria-pressed", "true");
+      expect(usChip.className).toContain(BRUSHED_GOLD_ACTIVE_CLASS);
+      expect(hkChip).toHaveAttribute("aria-pressed", "false");
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:stop"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).getByTestId("nav-alert-row-NVDA:target"),
+      ).toBeInTheDocument();
+      expect(
+        within(popover).queryByTestId("nav-alert-row-0700.HK:entry"),
+      ).not.toBeInTheDocument();
+      expect(audio.oscillators).toHaveLength(2);
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("composes Market filter (HKEX/US) seamlessly with Status filter (Triggered/Approaching) and auto-falls back when a market lacks the active status", async () => {
+    mockDualMarketQuotes({
+      usRows: [{ ticker: "NVDA", price: 193 }], // entry 195 triggered, stop 190 approaching (1.58%), target 220 watching
+      hkRows: [{ ticker: "0700.HK", price: 505 }], // entry 510 triggered, stop 480 watching, target 570 watching (0 approaching)
+    });
+
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 195,
+      stopPrice: 190,
+      targetPrice: 220,
+      armedSpot: 200,
+    });
+    armTickerPlanAlerts({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      entryPrice: 510,
+      stopPrice: 480,
+      targetPrice: 570,
+      armedSpot: 520,
+    });
+
+    render(<AppNav />);
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const popover = screen.getByTestId("nav-alerts-popover");
+
+    await waitFor(() => {
+      expect(
+        within(popover).getByTestId("nav-alerts-filter-triggered"),
+      ).toHaveTextContent("Triggered (2)");
+    });
+
+    // Global status counts under All (6)
+    expect(
+      within(popover).getByTestId("nav-alerts-filter-all"),
+    ).toHaveTextContent("All (6)");
+    expect(
+      within(popover).getByTestId("nav-alerts-filter-approaching"),
+    ).toHaveTextContent("Approaching (1)");
+
+    // Filter Market=HKEX -> Status bar updates to All (3) & Triggered (1), omits Approaching (0 in HKEX)
+    fireEvent.click(within(popover).getByTestId("nav-alerts-market-hk"));
+    expect(
+      within(popover).getByTestId("nav-alerts-filter-all"),
+    ).toHaveTextContent("All (3)");
+    expect(
+      within(popover).getByTestId("nav-alerts-filter-triggered"),
+    ).toHaveTextContent("Triggered (1)");
+    expect(
+      within(popover).queryByTestId("nav-alerts-filter-approaching"),
+    ).not.toBeInTheDocument();
+
+    // Compose HKEX + Triggered -> ONLY 0700.HK:entry renders
+    fireEvent.click(within(popover).getByTestId("nav-alerts-filter-triggered"));
+    expect(
+      within(popover).getByTestId("nav-alert-row-0700.HK:entry"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("nav-alert-row-0700.HK:stop"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("nav-alert-row-NVDA:entry"),
+    ).not.toBeInTheDocument();
+
+    // Switch Market=US while Triggered is active -> keeps Triggered and shows ONLY NVDA:entry
+    fireEvent.click(within(popover).getByTestId("nav-alerts-market-us"));
+    expect(
+      within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("nav-alert-row-0700.HK:entry"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("nav-alert-row-NVDA:stop"),
+    ).not.toBeInTheDocument();
+
+    // Switch Status=Approaching under US -> shows ONLY NVDA:stop
+    fireEvent.click(
+      within(popover).getByTestId("nav-alerts-filter-approaching"),
+    );
+    expect(
+      within(popover).getByTestId("nav-alert-row-NVDA:stop"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).queryByTestId("nav-alert-row-NVDA:entry"),
+    ).not.toBeInTheDocument();
+
+    // Switch Market=HKEX while Approaching is active (HKEX has 0 approaching) -> auto-falls back to All (3) so list is never empty
+    fireEvent.click(within(popover).getByTestId("nav-alerts-market-hk"));
+    expect(
+      within(popover).getByTestId("nav-alerts-filter-all"),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      within(popover).getByTestId("nav-alert-row-0700.HK:entry"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("nav-alert-row-0700.HK:stop"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("nav-alert-row-0700.HK:target"),
+    ).toBeInTheDocument();
+  });
+
+  it("scopes Copy Alerts Markdown cleanly to the active market (and composed market+status) filter while keeping default All behavior intact", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      mockDualMarketQuotes({
+        usRows: [{ ticker: "NVDA", price: 193 }], // entry 195 triggered, target 220 watching
+        hkRows: [{ ticker: "0700.HK", price: 505 }], // entry 510 triggered, target 570 watching
+      });
+
+      upsertSingleLevelAlert({
+        id: "NVDA:entry",
+        ticker: "NVDA",
+        kind: "entry",
+        label: "Limit Entry",
+        price: 195,
+        direction: "below",
+        currencyPrefix: "$",
+        armedSpot: 200,
+      });
+      upsertSingleLevelAlert({
+        id: "NVDA:target",
+        ticker: "NVDA",
+        kind: "target",
+        label: "Base Target",
+        price: 220,
+        direction: "above",
+        currencyPrefix: "$",
+        armedSpot: 200,
+      });
+      upsertSingleLevelAlert({
+        id: "0700.HK:entry",
+        ticker: "0700.HK",
+        kind: "entry",
+        label: "Limit Entry",
+        price: 510,
+        direction: "below",
+        currencyPrefix: "HK$",
+        armedSpot: 520,
+      });
+      upsertSingleLevelAlert({
+        id: "0700.HK:target",
+        ticker: "0700.HK",
+        kind: "target",
+        label: "Base Target",
+        price: 570,
+        direction: "above",
+        currencyPrefix: "HK$",
+        armedSpot: 520,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+        ).toHaveTextContent("Clear Triggered (2)");
+      });
+
+      const copyBtn = within(popover).getByTestId("nav-alerts-copy-btn");
+
+      // 1. Default All -> copies all 4 alerts (both US and HKEX)
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+        expect(copyBtn).toHaveTextContent("✓ Copied");
+      });
+      const allMd = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(allMd).toContain("(4 active · 2 triggered)");
+      expect(allMd).toContain("| NVDA |");
+      expect(allMd).toContain("| 0700.HK |");
+
+      // 2. Switch to HKEX -> resets ✓ Copied and copies ONLY HKEX alerts
+      fireEvent.click(within(popover).getByTestId("nav-alerts-market-hk"));
+      expect(copyBtn).toHaveTextContent("Copy Alerts");
+
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+      });
+      const hkMd = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(hkMd).toContain("(2 active · 1 triggered)");
+      expect(hkMd).toContain("| 0700.HK | Limit Entry | <= HK$510.00 | HK$505.00 | TRIGGERED |");
+      expect(hkMd).toContain("| 0700.HK | Base Target | >= HK$570.00 |");
+      expect(hkMd).not.toContain("| NVDA |");
+
+      // 3. Compose HKEX + Triggered -> copies ONLY the triggered HKEX row
+      fireEvent.click(within(popover).getByTestId("nav-alerts-filter-triggered"));
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(3);
+      });
+      const hkTriggeredMd = String(writeText.mock.calls[2]?.[0] ?? "");
+      expect(hkTriggeredMd).toContain("(1 active · 1 triggered)");
+      expect(hkTriggeredMd).toContain("| 0700.HK | Limit Entry |");
+      expect(hkTriggeredMd).not.toContain("| 0700.HK | Base Target |");
+      expect(hkTriggeredMd).not.toContain("| NVDA |");
+
+      // 4. Switch to US + All status -> copies ONLY US alerts
+      fireEvent.click(within(popover).getByTestId("nav-alerts-market-us"));
+      fireEvent.click(within(popover).getByTestId("nav-alerts-filter-all"));
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(4);
+      });
+      const usMd = String(writeText.mock.calls[3]?.[0] ?? "");
+      expect(usMd).toContain("(2 active · 1 triggered)");
+      expect(usMd).toContain("| NVDA | Limit Entry | <= $195.00 | $193.00 | TRIGGERED |");
+      expect(usMd).toContain("| NVDA | Base Target | >= $220.00 |");
+      expect(usMd).not.toContain("| 0700.HK |");
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it("auto-resets market filter cleanly with zero stale state when all HKEX or US alerts are removed via popover dismiss or external store removal", async () => {
+    mockDualMarketQuotes({
+      usRows: [{ ticker: "NVDA", price: 200 }],
+      hkRows: [{ ticker: "0700.HK", price: 520 }],
+    });
+
+    upsertSingleLevelAlert({
+      id: "NVDA:entry",
+      ticker: "NVDA",
+      kind: "entry",
+      label: "Limit Entry",
+      price: 195,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+    upsertSingleLevelAlert({
+      id: "0700.HK:entry",
+      ticker: "0700.HK",
+      kind: "entry",
+      label: "Limit Entry",
+      price: 510,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 520,
+    });
+
+    render(<AppNav />);
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const popover = screen.getByTestId("nav-alerts-popover");
+
+    await waitFor(() => {
+      expect(
+        within(popover).getByTestId("nav-alerts-market-filter"),
+      ).toBeInTheDocument();
+      expect(within(popover).getByText(/Spot \$200\.00/i)).toBeInTheDocument();
+    });
+
+    // 1. Select HKEX, then dismiss the only HKEX alert inside popover -> filter bar hides and NVDA immediately reappears
+    fireEvent.click(within(popover).getByTestId("nav-alerts-market-hk"));
+    expect(
+      within(popover).queryByTestId("nav-alert-row-NVDA:entry"),
+    ).not.toBeInTheDocument();
+
+    const callsBeforeDismiss = vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+    fireEvent.click(within(popover).getByTestId("nav-alert-dismiss-0700.HK:entry"));
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(callsBeforeDismiss + 1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      within(popover).queryByTestId("nav-alerts-market-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+    ).toBeInTheDocument();
+
+    // Re-adding a HKEX alert starts cleanly on All (not stuck on stale HKEX filter)
+    const callsBeforeReadd = vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "9988.HK:entry",
+        ticker: "9988.HK",
+        kind: "entry",
+        label: "Limit Entry",
+        price: 92,
+        direction: "below",
+        currencyPrefix: "HK$",
+        armedSpot: 98,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        vi.mocked(api.fetchMarketQuotes).mock.calls.length,
+      ).toBeGreaterThanOrEqual(callsBeforeReadd + 2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const marketBarAgain = within(popover).getByTestId(
+      "nav-alerts-market-filter",
+    );
+    expect(
+      within(marketBarAgain).getByTestId("nav-alerts-market-all"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(popover).getByTestId("nav-alert-row-NVDA:entry"),
+    ).toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("nav-alert-row-9988.HK:entry"),
+    ).toBeInTheDocument();
+
+    // 2. Select US, then remove NVDA externally via store -> filter bar hides and 9988.HK immediately appears via derived effectiveMarketFilter
+    fireEvent.click(within(marketBarAgain).getByTestId("nav-alerts-market-us"));
+    expect(
+      within(popover).queryByTestId("nav-alert-row-9988.HK:entry"),
+    ).not.toBeInTheDocument();
+
+    const callsBeforeExternalRemove =
+      vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+    act(() => {
+      removeLevelAlert("NVDA:entry");
+    });
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(
+        callsBeforeExternalRemove + 1,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      within(popover).queryByTestId("nav-alerts-market-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(popover).getByTestId("nav-alert-row-9988.HK:entry"),
+    ).toBeInTheDocument();
+  });
+
+  it("resets marketFilter back to All when closing and reopening nav-alerts-popover", async () => {
+    mockDualMarketQuotes({
+      usRows: [{ ticker: "NVDA", price: 200 }],
+      hkRows: [{ ticker: "0700.HK", price: 520 }],
+    });
+
+    upsertSingleLevelAlert({
+      id: "NVDA:entry",
+      ticker: "NVDA",
+      kind: "entry",
+      label: "Limit Entry",
+      price: 195,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+    upsertSingleLevelAlert({
+      id: "0700.HK:entry",
+      ticker: "0700.HK",
+      kind: "entry",
+      label: "Limit Entry",
+      price: 510,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 520,
+    });
+
+    render(<AppNav />);
+    const bell = screen.getByTestId("nav-alerts-bell");
+    fireEvent.click(bell);
+    const popover = screen.getByTestId("nav-alerts-popover");
+
+    await waitFor(() => {
+      expect(
+        within(popover).getByTestId("nav-alerts-market-filter"),
+      ).toBeInTheDocument();
+      expect(within(popover).getByText(/Spot \$200\.00/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(popover).getByTestId("nav-alerts-market-hk"));
+    expect(
+      within(popover).getByTestId("nav-alerts-market-hk"),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Close popover with Escape, then reopen -> market filter resets to All
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("nav-alerts-popover")).not.toBeInTheDocument();
+
+    const callsBeforeReopen = vi.mocked(api.fetchMarketQuotes).mock.calls.length;
+    fireEvent.click(bell);
+    const reopened = screen.getByTestId("nav-alerts-popover");
+    await waitFor(() => {
+      expect(
+        vi.mocked(api.fetchMarketQuotes).mock.calls.length,
+      ).toBeGreaterThanOrEqual(callsBeforeReopen + 2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      within(reopened).getByTestId("nav-alerts-market-all"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(reopened).getByTestId("nav-alert-row-NVDA:entry"),
+    ).toBeInTheDocument();
+    expect(
+      within(reopened).getByTestId("nav-alert-row-0700.HK:entry"),
+    ).toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, zero al-surface-card, mobile min-w-0/max-w-full safety, and zero duplicate checkmarks across dual-market toolbar & chips", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      mockDualMarketQuotes({
+        usRows: [{ ticker: "NVDA", price: 193 }],
+        hkRows: [{ ticker: "0700.HK", price: 505 }],
+      });
+
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 195,
+        stopPrice: 190,
+        targetPrice: 220,
+        armedSpot: 200,
+      });
+      armTickerPlanAlerts({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        entryPrice: 510,
+        stopPrice: 495,
+        targetPrice: 570,
+        armedSpot: 520,
+      });
+
+      render(<AppNav />);
+      fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+      const popover = screen.getByTestId("nav-alerts-popover");
+
+      await waitFor(() => {
+        expect(
+          within(popover).getByTestId("nav-alerts-clear-triggered-btn"),
+        ).toBeInTheDocument();
+      });
+
+      // Zero glass / blur / translucent card classes anywhere in the popover
+      expect(popover.className).toContain("bg-white");
+      expect(popover.className).toContain("dark:bg-[#161e2e]");
+      expect(popover.className).toContain("max-w-full");
+      expect(popover.innerHTML).not.toContain("al-glass");
+      expect(popover.innerHTML).not.toContain("backdrop-blur");
+      expect(popover.innerHTML).not.toContain("al-surface-card");
+
+      // Mobile 390px safety classes on market filter group, chips, and clear-triggered button
+      const marketBar = within(popover).getByTestId("nav-alerts-market-filter");
+      expect(marketBar.className).toContain("min-w-0");
+      expect(marketBar.className).toContain("max-w-full");
+      expect(marketBar.className).toContain("flex-wrap");
+      for (const id of [
+        "nav-alerts-market-all",
+        "nav-alerts-market-hk",
+        "nav-alerts-market-us",
+      ]) {
+        const chip = within(marketBar).getByTestId(id);
+        expect(chip.className).toContain("min-w-0");
+        expect(chip.className).toContain("max-w-full");
+      }
+
+      const clearTriggeredBtn = within(popover).getByTestId(
+        "nav-alerts-clear-triggered-btn",
+      );
+      expect(clearTriggeredBtn.className).toContain("min-w-0");
+      expect(clearTriggeredBtn.className).toContain("max-w-full");
+
+      // Zero duplicate checkmarks when Copy Alerts flips to ✓ Copied
+      const copyBtn = within(popover).getByTestId("nav-alerts-copy-btn");
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(copyBtn).toHaveTextContent("✓ Copied");
+      });
+      const checkmarkCount = (copyBtn.textContent ?? "").match(/✓/g)?.length ?? 0;
+      expect(checkmarkCount).toBe(1);
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+});

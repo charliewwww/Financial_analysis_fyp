@@ -2173,3 +2173,739 @@ describe("Cycle 119 Track 119A: Partial-Fill Tranche Simulator & Save Ladder to 
     expect(source).not.toMatch(/backdrop-blur/);
   });
 });
+
+describe("Cycle 127 Track 127A: 1-Click Hide $ Privacy Mask", () => {
+  it("masks US LONG & SHORT dollar totals in buildScaledEntryBrokerSheet with [Hidden] when hideMoney is true while preserving prices, shares, R:R, and backward compatibility", () => {
+    const usLongPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+
+    const defaultSheet = buildScaledEntryBrokerSheet({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      brokerLabel: "IBKR",
+      plan: usLongPlan,
+      stopPrice: 190,
+      targetPrice: 220,
+    });
+    const explicitFalseSheet = buildScaledEntryBrokerSheet({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      brokerLabel: "IBKR",
+      plan: usLongPlan,
+      stopPrice: 190,
+      targetPrice: 220,
+      hideMoney: false,
+    });
+    expect(explicitFalseSheet).toBe(defaultSheet);
+
+    const hiddenSheet = buildScaledEntryBrokerSheet({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      brokerLabel: "IBKR",
+      plan: usLongPlan,
+      stopPrice: 190,
+      targetPrice: 220,
+      hideMoney: true,
+    });
+
+    // Masks all personal dollar totals with [Hidden]
+    expect(hiddenSheet).toContain(
+      "Max Risk Cap: [Hidden] | Planned Max Loss: [Hidden] (≤ Cap)",
+    );
+    expect(hiddenSheet).toContain("Capital: [Hidden] | Risk: [Hidden]");
+    expect(hiddenSheet).toContain("Worst-Case Loss: [Hidden]");
+    expect(hiddenSheet).toContain("Total Capital: [Hidden] | Broker: IBKR");
+    expect(hiddenSheet).not.toContain("-[Hidden]");
+
+    // Zero raw dollar totals leak
+    for (const leaked of [
+      "$250",
+      "$244",
+      "$7,274",
+      "$2,000",
+      "$2,364",
+      "$2,910",
+      "-$100",
+      "-$84",
+      "-$60",
+    ]) {
+      expect(hiddenSheet).not.toContain(leaked);
+    }
+
+    // Preserves ticker, direction, broker, limit prices, shares, stop/target, blended entry, and R:R
+    expect(hiddenSheet).toContain(
+      "MARKETPULSE SCALED ENTRY ORDER SHEET — NVDA (LONG · IBKR)",
+    );
+    expect(hiddenSheet).toContain("LIMIT BUY 10 sh @ $200.00 (GTC)");
+    expect(hiddenSheet).toContain("LIMIT BUY 12 sh @ $197.00 (GTC)");
+    expect(hiddenSheet).toContain("LIMIT BUY 15 sh @ $194.00 (GTC)");
+    expect(hiddenSheet).toContain("SELL STOP 37 sh @ $190.00");
+    expect(hiddenSheet).toContain("LIMIT SELL 37 sh @ $220.00");
+    expect(hiddenSheet).toContain(
+      "Blended Entry: $196.59 | R:R 3.55:1 (+1.55R vs All-In)",
+    );
+
+    // US SHORT masking check
+    const shortPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "split_50_50",
+      direction: "SHORT",
+    })!;
+    const hiddenShortSheet = buildScaledEntryBrokerSheet({
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      brokerLabel: "SoFi / Saxo",
+      plan: shortPlan,
+      stopPrice: 210,
+      targetPrice: 180,
+      hideMoney: true,
+    });
+    expect(hiddenShortSheet).toContain("TSLA (SHORT · SoFi / Saxo)");
+    expect(hiddenShortSheet).toContain("LIMIT SELL 12 sh @ $200.00 (GTC)");
+    expect(hiddenShortSheet).toContain("LIMIT SELL 19 sh @ $203.50 (GTC)");
+    expect(hiddenShortSheet).toContain("BUY STOP 31 sh @ $210.00");
+    expect(hiddenShortSheet).toContain("Total Capital: [Hidden]");
+    expect(hiddenShortSheet).not.toContain("$243.50");
+    expect(hiddenShortSheet).not.toContain("$250");
+  });
+
+  it("masks HKEX .HK dollar totals in buildScaledEntryBrokerSheet with [Hidden] while preserving board lots, Rule 501 tick precision, skipped legs, and prices", () => {
+    const hkPlan = computeScaledEntryPlan({
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      maxRiskDollars: 2_500,
+      maxPositionDollars: 250_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "dip_25_35_40",
+      direction: "LONG",
+    })!;
+
+    const hiddenHkSheet = buildScaledEntryBrokerSheet({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      brokerLabel: "Futu / Moomoo",
+      plan: hkPlan,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      hideMoney: true,
+    });
+
+    expect(hiddenHkSheet).toContain("0700.HK (LONG · Futu / Moomoo)");
+    expect(hiddenHkSheet).toContain(
+      "HKEX Board Lot: 100 sh/lot | HKEX Tick: HK$0.20 | Combined: 400 sh (4 lots)",
+    );
+    expect(hiddenHkSheet).toContain("SKIPPED @ HK$341.00");
+    expect(hiddenHkSheet).toContain(
+      "LIMIT BUY 100 sh (1 lot) @ HK$339.02 (GTC) [HKEX Tick: HK$339.00] | Capital: [Hidden] | Risk: [Hidden]",
+    );
+    expect(hiddenHkSheet).toContain(
+      "LIMIT BUY 300 sh (3 lots) @ HK$337.04 (GTC) [HKEX Tick: HK$337.00] | Capital: [Hidden] | Risk: [Hidden]",
+    );
+    expect(hiddenHkSheet).toContain(
+      "Max Risk Cap: [Hidden] | Planned Max Loss: [Hidden] (≤ Cap)",
+    );
+    expect(hiddenHkSheet).toContain("Worst-Case Loss: [Hidden]");
+    expect(hiddenHkSheet).toContain("Total Capital: [Hidden]");
+    expect(hiddenHkSheet).toContain("HKEX Tick Precision (Rule 501): HK$0.20");
+
+    for (const leaked of [
+      "HK$2,500",
+      "HK$1,354",
+      "HK$33,902",
+      "HK$101,112",
+      "HK$135,014",
+      "HK$462",
+      "HK$892",
+    ]) {
+      expect(hiddenHkSheet).not.toContain(leaked);
+    }
+  });
+
+  it("masks MAX LOSS in buildScaledTrancheBrokerLadder with [Hidden] for boolean and options forms across US & HKEX while staying backward-compatible when omitted", () => {
+    const usPlan = computeScaledEntryPlan({
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      maxRiskDollars: 250,
+      maxPositionDollars: 25_000,
+      isHkex: false,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+
+    const defaultLadder = buildScaledTrancheBrokerLadder(
+      usPlan,
+      "NVDA",
+      "LONG",
+      190,
+      "IBKR",
+    );
+    expect(
+      buildScaledTrancheBrokerLadder(usPlan, "NVDA", "LONG", 190, "IBKR", false),
+    ).toBe(defaultLadder);
+    expect(
+      buildScaledTrancheBrokerLadder(usPlan, "NVDA", "LONG", 190, "IBKR", {
+        hideMoney: false,
+      }),
+    ).toBe(defaultLadder);
+
+    const hiddenBoolLadder = buildScaledTrancheBrokerLadder(
+      usPlan,
+      "NVDA",
+      "LONG",
+      190,
+      "IBKR",
+      true,
+    );
+    const hiddenObjLadder = buildScaledTrancheBrokerLadder(
+      usPlan,
+      "NVDA",
+      "LONG",
+      190,
+      "IBKR",
+      { hideMoney: true },
+    );
+    expect(hiddenObjLadder).toBe(hiddenBoolLadder);
+    expect(hiddenBoolLadder.split("\n")).toEqual([
+      "SCALED LIMIT LADDER · BUY NVDA (40 / 35 / 25 Pyramid) · IBKR",
+      "T1 Starter: 10 sh @ $200.00",
+      "T2 Pullback: 12 sh @ $197.00",
+      "T3 Deep Dip: 15 sh @ $194.00",
+      "BLENDED ENTRY: $196.59 · SHARED HARD STOP: $190.00 · MAX LOSS ≤ [Hidden]",
+    ]);
+    expect(hiddenBoolLadder).not.toContain("$244");
+    expect(hiddenBoolLadder).not.toContain("$250");
+
+    // HKEX 0700.HK crossing HK$500 spread band preserves board lots & Rule 501 ticks
+    const hkPlan = computeScaledEntryPlan({
+      entryPrice: 508,
+      stopPrice: 485,
+      targetPrice: 550,
+      maxRiskDollars: 6_000,
+      maxPositionDollars: 500_000,
+      isHkex: true,
+      boardLot: 100,
+      preset: "pyramid_40_35_25",
+      direction: "LONG",
+    })!;
+    const hiddenHkLadder = buildScaledTrancheBrokerLadder(
+      hkPlan,
+      "0700.HK",
+      "LONG",
+      485,
+      "Futu / Moomoo",
+      true,
+    );
+    expect(hiddenHkLadder.split("\n")).toEqual([
+      "SCALED LIMIT LADDER · BUY 0700.HK (40 / 35 / 25 Pyramid) · Futu / Moomoo",
+      "T1 Starter: 100 sh (1 lot) @ HK$508.00 (HKEX tick HK$0.50)",
+      "T2 Pullback: 100 sh (1 lot) @ HK$501.00 (HKEX tick HK$0.50)",
+      "T3 Deep Dip: 100 sh (1 lot) @ HK$494.20 (HKEX tick HK$0.20)",
+      "BLENDED ENTRY: HK$501.07 · SHARED HARD STOP: HK$485.00 · MAX LOSS ≤ [Hidden]",
+    ]);
+    expect(hiddenHkLadder).not.toContain("HK$4,820");
+    expect(hiddenHkLadder).not.toContain("HK$6,000");
+  });
+
+  it("renders tranche-privacy-toggle-btn in header toolbar with default Hide $, toggles to brushed-gold Show $ with tick sound, single icon, print:hidden, and zero .al-glass", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { container } = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    const toggleBtn = screen.getByTestId("tranche-privacy-toggle-btn");
+    expect(toggleBtn).toBeInTheDocument();
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveAttribute("data-hidden", "false");
+    expect(toggleBtn).toHaveClass("al-print-hide", "print:hidden", "max-w-full");
+    expect(toggleBtn).not.toHaveClass("al-chip-btn");
+    expect(toggleBtn.textContent).toBe("Hide $");
+    expect(toggleBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(toggleBtn.className).not.toContain("bg-[#fef9eb]");
+
+    // Toggle ON -> brushed-gold active pill, Show $, plays tick
+    fireEvent.click(toggleBtn);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(toggleBtn).toHaveAttribute("data-hidden", "true");
+    expect(toggleBtn.textContent).toBe("Show $");
+    expect(toggleBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(toggleBtn).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+
+    // Toggle OFF -> reverts cleanly and plays tick
+    playSpy.mockClear();
+    fireEvent.click(toggleBtn);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveAttribute("data-hidden", "false");
+    expect(toggleBtn.textContent).toBe("Hide $");
+
+    // Zero .al-glass or backdrop-blur anywhere
+    expect(container.querySelector(".al-glass")).toBeNull();
+    for (const el of Array.from(container.querySelectorAll("*"))) {
+      expect(el.getAttribute("class") ?? "").not.toMatch(
+        /al-glass|backdrop-blur/,
+      );
+    }
+  });
+
+  it("masks US summary capital (preserving · Capped), max loss, risk cap, header subtitle, and per-tranche capital/risk to •••• while keeping Blended Entry, R:R Boost, shares, limit prices, and % weights visible", () => {
+    const view = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    const card = screen.getByTestId("scaled-entry-tranche-card");
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+
+    // Masked summary tiles & header subtitle
+    expect(card).toHaveTextContent("Risk-capped ≤ ••••");
+    expect(screen.getByTestId("scaled-entry-total-capital")).toHaveTextContent(
+      "Capital ••••",
+    );
+    expect(screen.getByTestId("scaled-entry-max-loss")).toHaveTextContent(
+      "-••••",
+    );
+    expect(card).toHaveTextContent("≤ •••• cap");
+
+    // Masked per-tranche capital & max risk/budget columns
+    for (const idx of [1, 2, 3]) {
+      const row = screen.getByTestId(`scaled-entry-tranche-${idx}`);
+      expect(row).toHaveTextContent("••••");
+      expect(row).toHaveTextContent("-••••/••••");
+    }
+
+    // Zero personal dollar amounts leak anywhere in the card
+    for (const leaked of [
+      "$7,274",
+      "$244",
+      "$250",
+      "$2,000",
+      "$2,364",
+      "$2,910",
+      "-$100",
+      "-$84",
+      "-$60",
+      "/$100",
+      "/$87.50",
+      "/$62.50",
+    ]) {
+      expect(card.textContent).not.toContain(leaked);
+    }
+
+    // Market prices, R:R Boost, shares, and split % weights remain visible
+    expect(screen.getByTestId("scaled-entry-blended-price")).toHaveTextContent(
+      "$196.59",
+    );
+    expect(screen.getByTestId("scaled-entry-rr-boost")).toHaveTextContent(
+      "3.55:1",
+    );
+    expect(card).toHaveTextContent("+1.55R vs All-In");
+    expect(screen.getByTestId("scaled-entry-total-size")).toHaveTextContent(
+      "37 sh",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveTextContent(
+      "$200.00",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveTextContent(
+      "40%",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-2")).toHaveTextContent(
+      "$197.00",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-2")).toHaveTextContent(
+      "35%",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveTextContent(
+      "$194.00",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveTextContent(
+      "25%",
+    );
+    expect(
+      screen.getByTestId("scaled-entry-broker-caption"),
+    ).toHaveTextContent("Stop $190.00 · Target $220.00");
+    view.unmount();
+
+    // Capital-capped setup preserves `· Capped` suffix next to `Capital ••••`
+    render(
+      <ScaledEntryTrancheCard
+        ticker="AAPL"
+        currencyPrefix="$"
+        entryPrice={100}
+        stopPrice={99.5}
+        targetPrice={103}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+    expect(screen.getByTestId("scaled-entry-total-capital")).toHaveTextContent(
+      "Capital •••• · Capped",
+    );
+    expect(
+      screen.getByTestId("scaled-entry-total-capital").textContent,
+    ).not.toMatch(/\$\d/);
+  });
+
+  it("masks Partial-Fill What-If readout Deployed Capital (••••) and Filled Max Risk (-••••) while keeping % of ladder, Filled Size, Filled Avg Entry, and Actual R:R visible", () => {
+    render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-1"));
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+
+    const readout1 = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout1).toHaveTextContent("10 sh");
+    expect(readout1).toHaveTextContent("$200.00");
+    expect(readout1).toHaveTextContent("••••");
+    expect(readout1).toHaveTextContent("27.5% of ladder");
+    expect(readout1).toHaveTextContent("-••••");
+    expect(readout1).toHaveTextContent("2.00R");
+    expect(readout1.textContent).not.toContain("$2,000");
+    expect(readout1.textContent).not.toContain("-$100");
+
+    // Switching to T1+T2 while Hide $ stays active preserves masking
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-2"));
+    const readout2 = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout2).toHaveTextContent("22 sh");
+    expect(readout2).toHaveTextContent("$198.36");
+    expect(readout2).toHaveTextContent("••••");
+    expect(readout2).toHaveTextContent("60% of ladder");
+    expect(readout2).toHaveTextContent("-••••");
+    expect(readout2).toHaveTextContent("2.59R");
+    expect(readout2.textContent).not.toContain("$4,364");
+    expect(readout2.textContent).not.toContain("-$184");
+  });
+
+  it("masks HKEX .HK dollar figures across summary, partial-fill, and tranche rows while keeping board lots, Rule 501 tick badge/prices, limit prices, and R:R visible", () => {
+    render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={341}
+        stopPrice={334.4}
+        targetPrice={359.2}
+        maxRiskDollars={2_500}
+        maxPositionDollars={250_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+
+    const card = screen.getByTestId("scaled-entry-tranche-card");
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-1"));
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+
+    // Masked summary & partial-fill & tranche dollar values
+    expect(screen.getByTestId("scaled-entry-total-capital")).toHaveTextContent(
+      "Capital ••••",
+    );
+    expect(screen.getByTestId("scaled-entry-max-loss")).toHaveTextContent(
+      "-••••",
+    );
+    expect(card).toHaveTextContent("≤ •••• cap");
+
+    const readout = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout).toHaveTextContent("100 sh (1 lot)");
+    expect(readout).toHaveTextContent("HK$341.00");
+    expect(readout).toHaveTextContent("••••");
+    expect(readout).toHaveTextContent("25.2% of ladder");
+    expect(readout).toHaveTextContent("-••••");
+    expect(readout).toHaveTextContent("2.76R");
+
+    // Zero HK$ capital/risk totals leak anywhere
+    for (const leaked of [
+      "HK$135,410",
+      "HK$1,650",
+      "HK$2,500",
+      "HK$34,100",
+      "HK$33,902",
+      "HK$67,408",
+      "HK$660",
+      "HK$462",
+      "HK$528",
+      "HK$1,000",
+      "HK$875",
+      "HK$625",
+    ]) {
+      expect(card.textContent).not.toContain(leaked);
+    }
+
+    // HKEX board lots, Rule 501 tick badge & snapped tick prices, limit prices, and R:R remain visible
+    expect(screen.getByTestId("tranche-hkex-tick-badge")).toHaveTextContent(
+      "HKEX Tick HK$0.20",
+    );
+    expect(screen.getByTestId("scaled-entry-blended-price")).toHaveTextContent(
+      "HK$338.53",
+    );
+    expect(screen.getByTestId("scaled-entry-total-size")).toHaveTextContent(
+      "400 sh (4 lots)",
+    );
+    expect(
+      screen.getByTestId("scaled-entry-tranche-2-hkex-tick"),
+    ).toHaveTextContent("Tick HK$339.00");
+    expect(
+      screen.getByTestId("scaled-entry-tranche-3-hkex-tick"),
+    ).toHaveTextContent("Tick HK$337.00");
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveTextContent(
+      "100 sh (1 lot)",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveTextContent(
+      "200 sh (2 lots)",
+    );
+  });
+
+  it("supports activating Hide $ before expanding and restores exact dollar readouts cleanly on toggle-off", () => {
+    render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    const card = screen.getByTestId("scaled-entry-tranche-card");
+    const toggleBtn = screen.getByTestId("tranche-privacy-toggle-btn");
+
+    // Pre-enable Hide $ while collapsed on All-In so raw dollar totals never appear on expand
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("data-hidden", "true");
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-fill-sim-1"));
+
+    expect(screen.getByTestId("scaled-entry-total-capital")).toHaveTextContent(
+      "Capital ••••",
+    );
+    expect(screen.getByTestId("scaled-entry-max-loss")).toHaveTextContent(
+      "-••••",
+    );
+    expect(card.textContent).not.toContain("$7,274");
+    expect(card.textContent).not.toContain("$244");
+    expect(card.textContent).not.toContain("$250");
+
+    // Toggle Hide $ OFF -> exact dollar figures restore cleanly across every section
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("data-hidden", "false");
+    expect(card).toHaveTextContent("Risk-capped ≤ $250");
+    expect(screen.getByTestId("scaled-entry-total-capital")).toHaveTextContent(
+      "Capital $7,274",
+    );
+    expect(screen.getByTestId("scaled-entry-max-loss")).toHaveTextContent(
+      "-$244",
+    );
+    expect(card).toHaveTextContent("≤ $250 cap");
+
+    const readout = screen.getByTestId("tranche-partial-fill-readout");
+    expect(readout).toHaveTextContent("$2,000");
+    expect(readout).toHaveTextContent("-$100");
+
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveTextContent(
+      "$2,000",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-1")).toHaveTextContent(
+      "-$100/$100",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-2")).toHaveTextContent(
+      "$2,364",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-2")).toHaveTextContent(
+      "-$84/$87.50",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveTextContent(
+      "$2,910",
+    );
+    expect(screen.getByTestId("scaled-entry-tranche-3")).toHaveTextContent(
+      "-$60/$62.50",
+    );
+  });
+
+  it("Copy Limit Sheet clipboard output respects active Hide $ state and resets copied state on privacy toggle", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+        preferredBroker="IBKR"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+
+    const copyBtn = screen.getByTestId("scaled-entry-copy-btn");
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const maskedSheet = writeText.mock.calls[0][0] as string;
+    expect(maskedSheet).toContain("NVDA (LONG · IBKR)");
+    expect(maskedSheet).toContain("Max Risk Cap: [Hidden]");
+    expect(maskedSheet).toContain("Planned Max Loss: [Hidden] (≤ Cap)");
+    expect(maskedSheet).toContain("Capital: [Hidden] | Risk: [Hidden]");
+    expect(maskedSheet).toContain("Worst-Case Loss: [Hidden]");
+    expect(maskedSheet).toContain("Total Capital: [Hidden]");
+    expect(maskedSheet).toContain("LIMIT BUY 10 sh @ $200.00 (GTC)");
+    expect(maskedSheet).toContain("R:R 3.55:1 (+1.55R vs All-In)");
+    expect(maskedSheet).not.toContain("$250");
+    expect(maskedSheet).not.toContain("$244");
+    expect(maskedSheet).not.toContain("$7,274");
+    expect(copyBtn).toHaveTextContent("✓ Copied Tranches");
+
+    // Toggling Hide $ off immediately resets button state so user can copy unmasked sheet
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+    expect(copyBtn).toHaveTextContent("Copy Limit Sheet");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const unmaskedSheet = writeText.mock.calls[1][0] as string;
+    expect(unmaskedSheet).toContain("Max Risk Cap: $250");
+    expect(unmaskedSheet).toContain("Planned Max Loss: -$244");
+    expect(unmaskedSheet).toContain("Total Capital: $7,274");
+    expect(unmaskedSheet).not.toContain("[Hidden]");
+  });
+
+  it("Copy Broker Ladder clipboard output respects active Hide $ state for HKEX and US ladders and resets copied label on privacy toggle", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={508}
+        stopPrice={485}
+        targetPrice={550}
+        maxRiskDollars={6_000}
+        maxPositionDollars={500_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+        preferredBroker="Futu / Moomoo"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+
+    const ladderBtn = screen.getByTestId("tranche-copy-broker-ladder-btn");
+    await act(async () => {
+      fireEvent.click(ladderBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const maskedLadder = writeText.mock.calls[0][0] as string;
+    expect(maskedLadder).toContain(
+      "SCALED LIMIT LADDER · BUY 0700.HK (40 / 35 / 25 Pyramid) · Futu / Moomoo",
+    );
+    expect(maskedLadder).toContain(
+      "T1 Starter: 100 sh (1 lot) @ HK$508.00 (HKEX tick HK$0.50)",
+    );
+    expect(maskedLadder).toContain(
+      "T3 Deep Dip: 100 sh (1 lot) @ HK$494.20 (HKEX tick HK$0.20)",
+    );
+    expect(maskedLadder).toContain(
+      "BLENDED ENTRY: HK$501.07 · SHARED HARD STOP: HK$485.00 · MAX LOSS ≤ [Hidden]",
+    );
+    expect(maskedLadder).not.toContain("HK$4,820");
+    expect(ladderBtn.textContent).toBe("Ladder Copied");
+
+    // Toggle Hide $ off -> resets copied label immediately -> second copy emits real HK$ max loss
+    fireEvent.click(screen.getByTestId("tranche-privacy-toggle-btn"));
+    expect(ladderBtn.textContent).toBe("Copy Broker Ladder");
+
+    await act(async () => {
+      fireEvent.click(ladderBtn);
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const unmaskedLadder = writeText.mock.calls[1][0] as string;
+    expect(unmaskedLadder).toContain("MAX LOSS ≤ HK$4,820");
+    expect(unmaskedLadder).not.toContain("[Hidden]");
+  });
+});
