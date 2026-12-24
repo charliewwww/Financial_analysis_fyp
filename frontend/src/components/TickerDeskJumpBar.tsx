@@ -4,8 +4,11 @@ import Link from "next/link";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import {
+  ArrowLeftRight,
   ArrowRight,
   BellRing,
+  Check,
+  CheckCircle2,
   MessageSquareText,
   NotebookPen,
   ShieldCheck,
@@ -14,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { openEvidenceChat } from "@/lib/chat-events";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useLevelAlerts } from "@/lib/level-alerts-store";
 import {
@@ -95,6 +99,33 @@ export function resolveNextCycledTicker(
     currentIndex: 0,
     total: unique.length,
   };
+}
+
+/**
+ * Selects the first canonical peer ticker distinct from `currentTicker`
+ * for 1-click head-to-head comparison, preferring held portfolio tickers
+ * over pinned tickers. Returns `null` when no distinct peer exists.
+ */
+export function selectDeskJumpComparePeer(
+  currentTicker: string,
+  holdingsTickers: readonly string[],
+  pinnedTickers: readonly string[],
+): string | null {
+  const currentKey = normalizeDeskTickerKey(currentTicker);
+
+  for (const raw of holdingsTickers) {
+    const canonical = normalizeDeskTickerKey(raw);
+    if (!canonical || canonical === currentKey) continue;
+    return canonical;
+  }
+
+  for (const raw of pinnedTickers) {
+    const canonical = normalizeDeskTickerKey(raw);
+    if (!canonical || canonical === currentKey) continue;
+    return canonical;
+  }
+
+  return null;
 }
 
 const CYCLER_PILL_CLASS =
@@ -216,12 +247,26 @@ export function TickerDeskJumpBar({
   const pinnedTickers = usePinnedTickers();
   const portfolioState = usePortfolioState();
   const levelAlerts = useLevelAlerts();
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const normalizedTicker = ticker.trim().toUpperCase().replace(/\s+/g, "");
   const canonicalTickerKey = React.useMemo(
     () => normalizeDeskTickerKey(normalizedTicker),
     [normalizedTicker],
   );
   const savedNote = useTickerNote(normalizedTicker);
+
+  const matchingReviewedKeys = React.useMemo(() => {
+    if (!canonicalTickerKey) return [] as string[];
+    const matches: string[] = [];
+    for (const raw of reviewedTickers) {
+      if (normalizeDeskTickerKey(raw) === canonicalTickerKey) {
+        matches.push(raw);
+      }
+    }
+    return matches;
+  }, [reviewedTickers, canonicalTickerKey]);
+
+  const isReviewedToday = matchingReviewedKeys.length > 0;
 
   const ownedHolding = React.useMemo(() => {
     if (!canonicalTickerKey) return null;
@@ -246,20 +291,32 @@ export function TickerDeskJumpBar({
     return count;
   }, [levelAlerts, canonicalTickerKey]);
 
-  const nextHeld = React.useMemo(
+  const activeHoldingTickers = React.useMemo(
     () =>
-      resolveNextCycledTicker(
-        normalizedTicker,
-        portfolioState.holdings
-          .filter((h) => Number.isFinite(h.shares) && h.shares > 0)
-          .map((h) => h.ticker),
-      ),
-    [normalizedTicker, portfolioState.holdings],
+      portfolioState.holdings
+        .filter((h) => Number.isFinite(h.shares) && h.shares > 0)
+        .map((h) => h.ticker),
+    [portfolioState.holdings],
+  );
+
+  const nextHeld = React.useMemo(
+    () => resolveNextCycledTicker(normalizedTicker, activeHoldingTickers),
+    [normalizedTicker, activeHoldingTickers],
   );
 
   const nextPinned = React.useMemo(
     () => resolveNextCycledTicker(normalizedTicker, pinnedTickers),
     [normalizedTicker, pinnedTickers],
+  );
+
+  const comparePeer = React.useMemo(
+    () =>
+      selectDeskJumpComparePeer(
+        normalizedTicker,
+        activeHoldingTickers,
+        pinnedTickers,
+      ),
+    [normalizedTicker, activeHoldingTickers, pinnedTickers],
   );
 
   const [openNoteForTicker, setOpenNoteForTicker] = React.useState<
@@ -523,6 +580,19 @@ export function TickerDeskJumpBar({
     playDeskSound("tick");
   }
 
+  function handleReviewedClick() {
+    if (!normalizedTicker) return;
+    if (isReviewedToday) {
+      for (const key of matchingReviewedKeys) {
+        toggleReviewed(key);
+      }
+      playDeskSound("tick");
+      return;
+    }
+    toggleReviewed(canonicalTickerKey || normalizedTicker);
+    playDeskSound("complete");
+  }
+
   function handleToggleNotePopover() {
     if (!normalizedTicker) return;
     if (noteOpen) {
@@ -714,11 +784,58 @@ export function TickerDeskJumpBar({
           </div>
         </div>
 
-        {/* Right: 1-click Buy Check, Ask Chat & Pin utility micro-buttons */}
+        {/* Right: 1-click Triage Reviewed, Peer Compare, Buy Check, Ask Chat, Pin & Note utilities */}
         <div
           data-testid="jump-bar-actions-row"
           className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-1.5 border-t border-slate-200/80 pt-2 dark:border-slate-700/80 md:w-auto md:shrink-0 md:justify-end md:border-t-0 md:pt-0"
         >
+          <button
+            type="button"
+            data-testid="desk-jump-reviewed-btn"
+            aria-pressed={isReviewedToday}
+            onClick={handleReviewedClick}
+            title={
+              isReviewedToday
+                ? `${normalizedTicker} marked reviewed today (HKT) — click to unmark`
+                : `Mark ${normalizedTicker} reviewed in today's HKT triage`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
+              isReviewedToday
+                ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]",
+            )}
+          >
+            {isReviewedToday ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Reviewed</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Mark Reviewed</span>
+              </>
+            )}
+          </button>
+
+          {comparePeer !== null ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeer)}`}
+              data-testid="desk-jump-compare-peer-link"
+              onClick={() => playDeskSound("tick")}
+              title={`Compare ${normalizedTicker} vs ${comparePeer} head-to-head`}
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+            >
+              <ArrowLeftRight
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>{`vs ${comparePeer}`}</span>
+            </Link>
+          ) : null}
+
           {onOpenBuyCheck ? (
             <button
               type="button"

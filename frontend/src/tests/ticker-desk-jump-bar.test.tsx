@@ -20,10 +20,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   resolveNextCycledTicker,
+  selectDeskJumpComparePeer,
   TickerDeskJumpBar,
 } from "@/components/TickerDeskJumpBar";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import {
+  COMMUTE_REVIEWED_CHANGED_EVENT,
+  getCommuteReviewedStorageKey,
+} from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
@@ -1254,5 +1259,381 @@ describe("KeyboardShortcuts Decision Desk (/tickers) group", () => {
     expect(
       screen.queryByTestId("keyboard-shortcuts-modal"),
     ).not.toBeInTheDocument();
+  });
+});
+
+// ── 4. Cycle 146C: selectDeskJumpComparePeer, Mark Reviewed & Compare vs Peer ─
+
+describe("selectDeskJumpComparePeer", () => {
+  it("returns null when holdings and pinned lists are empty, whitespace-only, or contain only self", () => {
+    expect(selectDeskJumpComparePeer("NVDA", [], [])).toBeNull();
+    expect(selectDeskJumpComparePeer("NVDA", ["", "   "], ["  "])).toBeNull();
+    expect(selectDeskJumpComparePeer("NVDA", ["NVDA"], [" nvda "])).toBeNull();
+    expect(selectDeskJumpComparePeer("nvda", ["NVDA", "nvda"], [])).toBeNull();
+  });
+
+  it("excludes canonical HKEX aliases of currentTicker across both holdings and pinned lists", () => {
+    expect(
+      selectDeskJumpComparePeer("0700.HK", ["700.HK", "700", "00700.HK"], ["700.HK"]),
+    ).toBeNull();
+    expect(
+      selectDeskJumpComparePeer("700.HK", ["0700.HK"], ["00700.HK", "700"]),
+    ).toBeNull();
+    expect(selectDeskJumpComparePeer("0005.HK", ["5.HK"], ["5"])).toBeNull();
+  });
+
+  it("prefers the first distinct canonical held portfolio ticker over pinned tickers", () => {
+    expect(
+      selectDeskJumpComparePeer("NVDA", ["0700.HK", "MSFT"], ["AAPL", "LLY"]),
+    ).toBe("0700.HK");
+    expect(
+      selectDeskJumpComparePeer("NVDA", ["NVDA", "700.HK", "MSFT"], ["AAPL"]),
+    ).toBe("0700.HK");
+    expect(
+      selectDeskJumpComparePeer("0700.HK", ["700.HK", "5.HK"], ["9988.HK"]),
+    ).toBe("0005.HK");
+  });
+
+  it("falls back to the first distinct canonical pinned ticker when holdings have no distinct peer", () => {
+    expect(selectDeskJumpComparePeer("NVDA", [], ["700.HK", "MSFT"])).toBe(
+      "0700.HK",
+    );
+    expect(
+      selectDeskJumpComparePeer("0700.HK", ["700.HK", "00700.HK"], ["0700.HK", "9988.HK"]),
+    ).toBe("9988.HK");
+    expect(selectDeskJumpComparePeer("NVDA", ["NVDA"], ["5.HK"])).toBe("0005.HK");
+  });
+});
+
+describe("TickerDeskJumpBar 1-click Mark Reviewed daily triage sync", () => {
+  it("renders initial unreviewed neutral editorial pill with CheckCircle2 icon, aria-pressed=false, print:hidden, and zero duplicate checkmarks", () => {
+    render(<TickerDeskJumpBar ticker="NVDA" onOpenBuyCheck={vi.fn()} />);
+
+    const actionsRow = screen.getByTestId("jump-bar-actions-row");
+    const btn = within(actionsRow).getByTestId("desk-jump-reviewed-btn");
+
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn).toHaveAttribute("type", "button");
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveTextContent("Mark Reviewed");
+    expect(btn.textContent).not.toContain("✓");
+    expect(btn.textContent).not.toContain("✔");
+    expect(btn.querySelectorAll("svg")).toHaveLength(1);
+    expect(btn.className).toContain("print:hidden");
+    expect(btn.className).toContain("rounded-full");
+    expect(btn.className).toContain("bg-slate-50");
+    expect(btn.className).toContain("dark:bg-[#0f172a]");
+    expect(btn.className).not.toContain("al-glass");
+    expect(btn.className).not.toContain("backdrop-blur");
+  });
+
+  it("marks ticker reviewed in commute-review-store on click, plays complete cue, and flips to solid emerald single-SVG Reviewed without duplicate checkmarks", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<TickerDeskJumpBar ticker="nvda" onOpenBuyCheck={vi.fn()} />);
+    const btn = screen.getByTestId("desk-jump-reviewed-btn");
+
+    fireEvent.click(btn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(btn).toHaveTextContent("Reviewed");
+    expect(btn).not.toHaveTextContent("Mark Reviewed");
+    expect(btn.textContent).not.toContain("✓");
+    expect(btn.textContent).not.toContain("✔");
+    expect(btn.querySelectorAll("svg")).toHaveLength(1);
+
+    // Solid emerald Light & Dark classes, zero glass/blur
+    expect(btn.className).toContain("bg-emerald-50");
+    expect(btn.className).toContain("text-emerald-800");
+    expect(btn.className).toContain("dark:bg-[#0f2922]");
+    expect(btn.className).toContain("dark:text-emerald-200");
+    expect(btn.className).not.toContain("al-glass");
+    expect(btn.className).not.toContain("backdrop-blur");
+
+    // Persisted in today's HKT localStorage key
+    const stored = JSON.parse(
+      window.localStorage.getItem(getCommuteReviewedStorageKey()) ?? "[]",
+    ) as string[];
+    expect(stored).toContain("NVDA");
+  });
+
+  it("toggles back to unreviewed on second click, removes ticker from commute-review-store, and plays tick cue", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<TickerDeskJumpBar ticker="NVDA" />);
+    const btn = screen.getByTestId("desk-jump-reviewed-btn");
+
+    // Mark reviewed
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    // Unmark reviewed
+    soundSpy.mockClear();
+    fireEvent.click(btn);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveTextContent("Mark Reviewed");
+    expect(btn.querySelectorAll("svg")).toHaveLength(1);
+    expect(
+      window.localStorage.getItem(getCommuteReviewedStorageKey()),
+    ).toBeNull();
+  });
+
+  it("syncs live with external commute-review-store custom events and cross-tab storage events", () => {
+    render(<TickerDeskJumpBar ticker="MSFT" />);
+    const btn = screen.getByTestId("desk-jump-reviewed-btn");
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+
+    // Same-tab external update via COMMUTE_REVIEWED_CHANGED_EVENT
+    act(() => {
+      window.localStorage.setItem(
+        getCommuteReviewedStorageKey(),
+        JSON.stringify(["MSFT"]),
+      );
+      window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+    });
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(btn).toHaveTextContent("Reviewed");
+    expect(btn.textContent).not.toContain("✓");
+
+    // Cross-tab clear via StorageEvent
+    act(() => {
+      window.localStorage.removeItem(getCommuteReviewedStorageKey());
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: getCommuteReviewedStorageKey(),
+          newValue: null,
+        }),
+      );
+    });
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveTextContent("Mark Reviewed");
+  });
+
+  it("matches canonical HKEX variants bidirectionally (700.HK === 0700.HK) and cleanly unmarks externally stored unpadded keys", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Externally stored unpadded HKEX key "700.HK" -> recognized on canonical "0700.HK" JumpBar
+    window.localStorage.setItem(
+      getCommuteReviewedStorageKey(),
+      JSON.stringify(["700.HK"]),
+    );
+
+    const { rerender } = render(<TickerDeskJumpBar ticker="0700.HK" />);
+    const btn = screen.getByTestId("desk-jump-reviewed-btn");
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(btn).toHaveTextContent("Reviewed");
+    expect(btn.textContent).not.toContain("✓");
+
+    // Clicking unmarks the externally stored "700.HK" cleanly and plays "tick"
+    fireEvent.click(btn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      window.localStorage.getItem(getCommuteReviewedStorageKey()),
+    ).toBeNull();
+
+    // Marking from unpadded "700.HK" prop stores canonical "0700.HK" and stays reviewed on "0700.HK"
+    soundSpy.mockClear();
+    rerender(<TickerDeskJumpBar ticker="700.HK" />);
+    fireEvent.click(screen.getByTestId("desk-jump-reviewed-btn"));
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    const stored = JSON.parse(
+      window.localStorage.getItem(getCommuteReviewedStorageKey()) ?? "[]",
+    ) as string[];
+    expect(stored).toEqual(["0700.HK"]);
+
+    rerender(<TickerDeskJumpBar ticker="0700.HK" />);
+    expect(screen.getByTestId("desk-jump-reviewed-btn")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("updates reviewed pill state accurately when switching ticker prop without leaking prior ticker state", () => {
+    window.localStorage.setItem(
+      getCommuteReviewedStorageKey(),
+      JSON.stringify(["NVDA"]),
+    );
+
+    const { rerender } = render(<TickerDeskJumpBar ticker="NVDA" />);
+    expect(screen.getByTestId("desk-jump-reviewed-btn")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    rerender(<TickerDeskJumpBar ticker="AAPL" />);
+    expect(screen.getByTestId("desk-jump-reviewed-btn")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("desk-jump-reviewed-btn")).toHaveTextContent(
+      "Mark Reviewed",
+    );
+  });
+});
+
+describe("TickerDeskJumpBar contextual Compare vs Peer quick-link", () => {
+  it("hides desk-jump-compare-peer-link when user has no holdings/pins or only holds/pins the active ticker (including HKEX aliases)", () => {
+    const { rerender } = render(<TickerDeskJumpBar ticker="NVDA" />);
+    expect(
+      screen.queryByTestId("desk-jump-compare-peer-link"),
+    ).not.toBeInTheDocument();
+
+    // Only holding/pinning self (HKEX alias 700.HK vs 0700.HK) -> still hidden
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "700.HK",
+        shares: 200,
+        avgCost: 350,
+        currency: "HKD",
+      });
+      togglePinnedTicker("0700.HK");
+    });
+
+    rerender(<TickerDeskJumpBar ticker="0700.HK" />);
+    expect(
+      screen.queryByTestId("desk-jump-compare-peer-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders desk-jump-compare-peer-link with exact compare URL, ArrowLeftRight icon, brushed-gold hover border, print:hidden, tick audio, and portfolio priority over pins", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 300,
+      avgCost: 355,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 420 });
+    togglePinnedTicker("AAPL");
+
+    render(<TickerDeskJumpBar ticker="NVDA" onOpenBuyCheck={vi.fn()} />);
+
+    const actionsRow = screen.getByTestId("jump-bar-actions-row");
+    const link = within(actionsRow).getByTestId("desk-jump-compare-peer-link");
+    expect(link.tagName).toBe("A");
+    expect(link).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=0700.HK",
+    );
+    expect(link).toHaveTextContent("vs 0700.HK");
+    expect(link).toHaveAttribute(
+      "title",
+      "Compare NVDA vs 0700.HK head-to-head",
+    );
+    expect(link.querySelectorAll("svg")).toHaveLength(1);
+    expect(link.className).toContain("print:hidden");
+    expect(link.className).toContain("hover:border-[var(--al-gold)]");
+    expect(link.className).not.toContain("al-glass");
+    expect(link.className).not.toContain("backdrop-blur");
+
+    fireEvent.click(link);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+  });
+
+  it("falls back to the first distinct canonical pinned peer when holdings have no distinct peer and reacts live to store changes", () => {
+    render(<TickerDeskJumpBar ticker="NVDA" />);
+    expect(
+      screen.queryByTestId("desk-jump-compare-peer-link"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      togglePinnedTicker("9988.HK");
+      togglePinnedTicker("NVDA");
+    });
+
+    const pinnedCompare = screen.getByTestId("desk-jump-compare-peer-link");
+    expect(pinnedCompare).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=9988.HK",
+    );
+    expect(pinnedCompare).toHaveTextContent("vs 9988.HK");
+    expect(pinnedCompare).toHaveAttribute(
+      "title",
+      "Compare NVDA vs 9988.HK head-to-head",
+    );
+
+    // Adding a distinct portfolio holding immediately upgrades peer priority to the holding
+    act(() => {
+      upsertPortfolioHolding({ ticker: "MSFT", shares: 15, avgCost: 410 });
+    });
+    const heldCompare = screen.getByTestId("desk-jump-compare-peer-link");
+    expect(heldCompare).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=MSFT",
+    );
+    expect(heldCompare).toHaveTextContent("vs MSFT");
+  });
+
+  it("preserves zero .al-glass, zero backdrop-blur, zero nested interactive elements, and mobile flex-wrap containment when Reviewed, Compare Peer, In Book, Alerts, and Cycler are all active", () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 400,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 20, avgCost: 135 });
+    togglePinnedTicker("9988.HK");
+    armTickerPlanAlerts({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      entryPrice: 358,
+      stopPrice: 334,
+      targetPrice: 430,
+    });
+    window.localStorage.setItem(
+      getCommuteReviewedStorageKey(),
+      JSON.stringify(["0700.HK"]),
+    );
+
+    render(
+      <TickerDeskJumpBar
+        ticker="0700.HK"
+        leadCardId={42}
+        onOpenBuyCheck={vi.fn()}
+      />,
+    );
+
+    const bar = screen.getByTestId("ticker-desk-jump-bar");
+    const actionsRow = screen.getByTestId("jump-bar-actions-row");
+    const reviewedBtn = within(actionsRow).getByTestId("desk-jump-reviewed-btn");
+    const compareLink = within(actionsRow).getByTestId(
+      "desk-jump-compare-peer-link",
+    );
+
+    expect(reviewedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(reviewedBtn).toHaveTextContent("Reviewed");
+    expect(reviewedBtn.textContent).not.toContain("✓");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK&compare=NVDA",
+    );
+    expect(compareLink).toHaveTextContent("vs NVDA");
+
+    // Zero .al-glass / backdrop-blur / .al-chip-btn anywhere in the rendered ribbon
+    expect(bar.className).not.toContain("al-glass");
+    expect(bar.innerHTML).not.toContain("al-glass");
+    expect(bar.className).not.toContain("backdrop-blur");
+    expect(bar.innerHTML).not.toContain("backdrop-blur");
+    expect(bar.innerHTML).not.toContain("al-chip-btn");
+
+    // Zero nested anchors or buttons
+    expect(bar.querySelectorAll("a a")).toHaveLength(0);
+    expect(bar.querySelectorAll("a button")).toHaveLength(0);
+    expect(bar.querySelectorAll("button a")).toHaveLength(0);
+    expect(bar.querySelectorAll("button button")).toHaveLength(0);
+
+    // Mobile containment guards intact
+    expect(bar.className).toContain("min-w-0");
+    expect(bar.className).toContain("max-w-full");
+    expect(actionsRow.className).toContain("min-w-0");
+    expect(actionsRow.className).toContain("max-w-full");
+    expect(actionsRow.className).toContain("flex-wrap");
   });
 });
