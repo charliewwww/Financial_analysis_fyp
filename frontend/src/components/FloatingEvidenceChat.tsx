@@ -8,6 +8,8 @@ import {
   ArrowLeftRight,
   BellRing,
   Briefcase,
+  Check,
+  Copy,
   Maximize2,
   MessageSquareText,
   Minimize2,
@@ -39,6 +41,7 @@ import {
 } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import { extractPriceLevels } from "@/lib/price-levels";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   normalizeNoteTicker,
   useTickerNotes,
@@ -55,6 +58,7 @@ import type { AgentSummary, Signal, SignalCard } from "@/types/api";
 
 const VALID_TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
 const MAX_QUICK_TICKERS = 6;
+const COPY_CONTEXT_FEEDBACK_MS = 1800;
 
 const DESK_ORDER: Record<string, number> = {
   "Supply Chain": 0,
@@ -63,9 +67,29 @@ const DESK_ORDER: Record<string, number> = {
   Risk: 3,
 };
 
+export type QuickTickerSourceFilter = "all" | "book" | "pin" | "note";
+
+const QUICK_SOURCE_ORDER: ReadonlyArray<Exclude<QuickTickerSourceFilter, "all">> = [
+  "book",
+  "pin",
+  "note",
+];
+
 interface QuickJumpTicker {
   ticker: string;
   source: "book" | "pin" | "note";
+}
+
+export interface FloatingChatContextMarkdownInput {
+  ticker: string;
+  deskName?: string | null;
+  signal?: string | null;
+  conviction?: string | null;
+  cardId?: number | null;
+  ownedShares?: number;
+  alertsCount?: number;
+  pinned?: boolean;
+  note?: string | null;
 }
 
 interface SpecialistOption {
@@ -107,6 +131,91 @@ export function selectFloatingChatComparePeer(
   }
 
   return null;
+}
+
+/**
+ * Pure deterministic helper building a crisp institutional Markdown context brief
+ * for the active ticker in FloatingEvidenceChat.
+ */
+export function buildFloatingChatContextMarkdown(
+  input: FloatingChatContextMarkdownInput,
+): string {
+  const ticker = normalizeTicker(input.ticker || "");
+  if (!ticker) return "";
+
+  const deskName =
+    typeof input.deskName === "string" ? input.deskName.trim() : "";
+  const signal = typeof input.signal === "string" ? input.signal.trim() : "";
+  const conviction =
+    typeof input.conviction === "string" ? input.conviction.trim() : "";
+  const validCardId =
+    typeof input.cardId === "number" &&
+    Number.isFinite(input.cardId) &&
+    input.cardId > 0
+      ? Math.trunc(input.cardId)
+      : null;
+
+  const stancePart =
+    signal && conviction
+      ? `${signal} ${conviction}`
+      : signal || conviction;
+
+  const deskParts: string[] = [];
+  if (deskName) deskParts.push(deskName);
+  if (stancePart) deskParts.push(stancePart);
+  if (validCardId != null) deskParts.push(`Signal #${validCardId}`);
+
+  const activeDeskLabel =
+    deskParts.length > 0 ? deskParts.join(" · ") : "Latest evidence card";
+
+  const ownedShares =
+    typeof input.ownedShares === "number" &&
+    Number.isFinite(input.ownedShares) &&
+    input.ownedShares > 0
+      ? input.ownedShares
+      : 0;
+
+  const alertsCount =
+    typeof input.alertsCount === "number" &&
+    Number.isFinite(input.alertsCount) &&
+    input.alertsCount > 0
+      ? Math.trunc(input.alertsCount)
+      : 0;
+
+  const sanitizedSingleLineNote =
+    typeof input.note === "string"
+      ? input.note.replace(/\s+/g, " ").trim()
+      : "";
+
+  const lines: string[] = [
+    `# MarketPulse Evidence Context · ${ticker}`,
+    "",
+    `- **Active Desk:** ${activeDeskLabel}`,
+  ];
+
+  if (ownedShares > 0) {
+    lines.push(
+      `- **Portfolio:** In Book · ${ownedShares.toLocaleString("en-US")} sh`,
+    );
+  }
+  if (alertsCount > 0) {
+    lines.push(`- **Armed Alerts:** ${alertsCount} active`);
+  }
+  if (input.pinned === true) {
+    lines.push("- **Watchlist Pin:** Pinned");
+  }
+  if (sanitizedSingleLineNote.length > 0) {
+    lines.push(`- **Private Note:** ${sanitizedSingleLineNote}`);
+  }
+
+  const deskPath = `/tickers?ticker=${encodeURIComponent(ticker)}`;
+  lines.push(
+    validCardId != null
+      ? `- **Decision Desk:** ${deskPath} · Memo: /signals/${validCardId}`
+      : `- **Decision Desk:** ${deskPath}`,
+  );
+
+  return lines.join("\n");
 }
 
 function normalizeEvidencePct(
@@ -258,6 +367,11 @@ export function FloatingEvidenceChat() {
   const [buyCheckOpen, setBuyCheckOpen] = useState(false);
   const [draftTicker, setDraftTicker] = useState("NVDA");
   const [ticker, setTicker] = useState("NVDA");
+  const [quickSourceFilter, setQuickSourceFilter] =
+    useState<QuickTickerSourceFilter>("all");
+  const [copiedContextTicker, setCopiedContextTicker] = useState<string | null>(
+    null,
+  );
   const [routeOverridePathname, setRouteOverridePathname] = useState<string | null>(
     null,
   );
@@ -285,6 +399,30 @@ export function FloatingEvidenceChat() {
   const panelRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const lastSyncedUrlTickerRef = useRef<string | null>(null);
+  const copyContextTimerRef = useRef<number | null>(null);
+  const copyContextRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  function resetCopyContextFeedback() {
+    copyContextRequestIdRef.current += 1;
+    if (copyContextTimerRef.current != null) {
+      window.clearTimeout(copyContextTimerRef.current);
+      copyContextTimerRef.current = null;
+    }
+    setCopiedContextTicker(null);
+  }
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      copyContextRequestIdRef.current += 1;
+      if (copyContextTimerRef.current != null) {
+        window.clearTimeout(copyContextTimerRef.current);
+        copyContextTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Move focus into the panel when it opens; restore focus to the trigger when
   // it closes (but not on the initial mount).
@@ -308,6 +446,7 @@ export function FloatingEvidenceChat() {
       const urlTicker = readTickerFromLocation();
       if (urlTicker && urlTicker !== lastSyncedUrlTickerRef.current) {
         lastSyncedUrlTickerRef.current = urlTicker;
+        resetCopyContextFeedback();
         setTicker(urlTicker);
         setDraftTicker(urlTicker);
         setBuyCheckOpen(false);
@@ -335,6 +474,7 @@ export function FloatingEvidenceChat() {
       if (routeCardId == null) {
         lastSyncedUrlTickerRef.current = readTickerFromLocation();
       }
+      resetCopyContextFeedback();
       setTicker(normalized);
       setDraftTicker(normalized);
       setBuyCheckOpen(false);
@@ -362,6 +502,7 @@ export function FloatingEvidenceChat() {
     if (!open || buyCheckOpen) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        resetCopyContextFeedback();
         setBuyCheckOpen(false);
         setOpen(false);
       }
@@ -593,10 +734,47 @@ export function FloatingEvidenceChat() {
     [quickTickers],
   );
 
+  const quickSourceCounts = useMemo(() => {
+    const counts: Record<QuickJumpTicker["source"], number> = {
+      book: 0,
+      pin: 0,
+      note: 0,
+    };
+    for (const item of quickTickers) {
+      counts[item.source] += 1;
+    }
+    return counts;
+  }, [quickTickers]);
+
+  const presentQuickSources = useMemo(
+    () => QUICK_SOURCE_ORDER.filter((source) => quickSourceCounts[source] > 0),
+    [quickSourceCounts],
+  );
+
+  const effectiveQuickSourceFilter: QuickTickerSourceFilter =
+    quickSourceFilter !== "all" && !presentQuickSources.includes(quickSourceFilter)
+      ? "all"
+      : quickSourceFilter;
+
+  const visibleQuickTickers = useMemo(
+    () =>
+      effectiveQuickSourceFilter === "all"
+        ? quickTickers
+        : quickTickers.filter(
+            (item) => item.source === effectiveQuickSourceFilter,
+          ),
+    [quickTickers, effectiveQuickSourceFilter],
+  );
+
   const comparePeer = useMemo(
     () => selectFloatingChatComparePeer(effectiveTicker, quickTickers),
     [effectiveTicker, quickTickers],
   );
+
+  const isContextCopied =
+    open &&
+    effectiveTicker.length > 0 &&
+    copiedContextTicker === effectiveTicker;
 
   const activeSavedNote = useMemo(() => {
     const noteKey = normalizeNoteTicker(activeTicker);
@@ -632,12 +810,14 @@ export function FloatingEvidenceChat() {
         setSelectedCardState({ scope: `ticker:${urlTicker}`, cardId: null });
       }
     }
+    resetCopyContextFeedback();
     setBuyCheckOpen(false);
     setOpen(true);
     setMinimized(false);
   }
 
   function closePanel() {
+    resetCopyContextFeedback();
     setBuyCheckOpen(false);
     setOpen(false);
   }
@@ -646,6 +826,7 @@ export function FloatingEvidenceChat() {
     event.preventDefault();
     const next = normalizeTicker(draftTicker);
     if (!next) return;
+    resetCopyContextFeedback();
     setBuyCheckOpen(false);
     setTicker(next);
     setDraftTicker(next);
@@ -656,6 +837,7 @@ export function FloatingEvidenceChat() {
     const normalized = normalizeTicker(nextTicker);
     if (!normalized) return;
     playDeskSound("tick");
+    resetCopyContextFeedback();
     setBuyCheckOpen(false);
     if (routeCardId != null) {
       setRouteOverridePathname(pathname);
@@ -665,6 +847,11 @@ export function FloatingEvidenceChat() {
     setTicker(normalized);
     setDraftTicker(normalized);
     setSelectedCardState({ scope: `ticker:${normalized}`, cardId: null });
+  }
+
+  function handleSelectQuickSourceFilter(nextFilter: QuickTickerSourceFilter) {
+    setQuickSourceFilter(nextFilter);
+    playDeskSound("tick");
   }
 
   function handleToggleActivePin() {
@@ -677,6 +864,41 @@ export function FloatingEvidenceChat() {
     if (!effectiveTicker) return;
     playDeskSound("tick");
     setBuyCheckOpen(true);
+  }
+
+  async function handleCopyContext() {
+    if (!effectiveTicker) return;
+    const targetTicker = effectiveTicker;
+    const markdown = buildFloatingChatContextMarkdown({
+      ticker: targetTicker,
+      deskName: matchingActiveCard ? (activeSpecialist?.deskName ?? null) : null,
+      signal: matchingActiveCard?.signal ?? null,
+      conviction: matchingActiveCard ? formatConviction(matchingActiveCard) : null,
+      cardId: matchingActiveCard?.id ?? effectiveRouteCardId ?? null,
+      ownedShares: activeOwnedShares,
+      alertsCount: activeAlertsCount,
+      pinned: isActivePinned,
+      note: activeSavedNote?.note ?? null,
+    });
+    if (!markdown) return;
+
+    const reqId = ++copyContextRequestIdRef.current;
+    const copied = await copyTextToClipboard(markdown);
+    if (!copied || !isMountedRef.current || copyContextRequestIdRef.current !== reqId) {
+      return;
+    }
+
+    playDeskSound("tick");
+    setCopiedContextTicker(targetTicker);
+    if (copyContextTimerRef.current != null) {
+      window.clearTimeout(copyContextTimerRef.current);
+    }
+    copyContextTimerRef.current = window.setTimeout(() => {
+      copyContextTimerRef.current = null;
+      if (isMountedRef.current && copyContextRequestIdRef.current === reqId) {
+        setCopiedContextTicker(null);
+      }
+    }, COPY_CONTEXT_FEEDBACK_MS);
   }
 
   if (!open) {
@@ -934,6 +1156,36 @@ export function FloatingEvidenceChat() {
                 </Link>
               ) : null}
 
+              <button
+                type="button"
+                data-testid="floating-chat-copy-context-btn"
+                onClick={handleCopyContext}
+                title={`Copy ${effectiveTicker} evidence context Markdown brief`}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isContextCopied
+                    ? "border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                {isContextCopied ? (
+                  <>
+                    <Check className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Copy Context</span>
+                  </>
+                )}
+              </button>
+
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(effectiveTicker)}`}
                 data-testid="floating-chat-open-desk-link"
@@ -976,84 +1228,138 @@ export function FloatingEvidenceChat() {
           ) : null}
 
           {quickTickers.length > 0 ? (
-            <div
-              data-testid="chat-portfolio-pills"
-              className="min-w-0 space-y-1.5 rounded-xl border border-[var(--al-outline)] bg-white p-2.5 dark:bg-[#161e2e]"
-            >
-              <div className="al-eyebrow">
-                {hasNotedQuickTickers
-                  ? "Your Book & Pins · Notes"
-                  : "Your Book & Pins"}
-              </div>
+            <div className="min-w-0 space-y-2 rounded-xl border border-[var(--al-outline)] bg-white p-2.5 dark:bg-[#161e2e]">
               <div
-                role="group"
-                aria-label={
-                  hasNotedQuickTickers
-                    ? "Your Book and Pins and Notes"
-                    : "Your Book and Pins"
-                }
-                className="flex min-w-0 flex-wrap gap-1.5"
+                data-testid="chat-portfolio-pills"
+                className="min-w-0 space-y-1.5 bg-white dark:bg-[#161e2e]"
               >
-                {quickTickers.map((item) => {
-                  const isActive =
-                    activeTickerKey.length > 0 &&
-                    canonicalTickerKey(item.ticker) === activeTickerKey;
-                  const isBook = item.source === "book";
-                  const isNote = item.source === "note";
-                  return (
-                    <button
-                      key={`${item.source}:${item.ticker}`}
-                      type="button"
-                      data-testid={
-                        isNote
-                          ? `floating-chat-quick-note-${item.ticker}`
-                          : `chat-quick-ticker-${item.ticker}`
-                      }
-                      data-source={item.source}
-                      aria-pressed={isActive}
-                      onClick={() => selectQuickTicker(item.ticker)}
-                      title={
-                        isBook
-                          ? `${item.ticker} · In your book`
-                          : isNote
-                            ? `${item.ticker} · Saved note`
-                            : `${item.ticker} · Pinned idea`
-                      }
-                      className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] leading-tight transition-colors duration-150 active:scale-[0.97]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                        isActive
-                          ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-slate-900 shadow-2xs dark:border-[#d4af37] dark:bg-[#241d0c] dark:text-slate-100"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface)] font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
-                      )}
-                    >
-                      {isBook ? (
-                        <Briefcase
-                          className="size-3 shrink-0"
-                          style={{ color: "var(--al-gold)" }}
-                          aria-hidden="true"
-                        />
-                      ) : isNote ? (
-                        <NotebookPen
-                          className="size-3 shrink-0"
-                          style={{ color: "var(--al-gold)" }}
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Star
-                          className={cn(
-                            "size-3 shrink-0",
-                            isActive && "fill-current",
-                          )}
-                          style={{ color: "var(--al-gold)" }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="truncate">{item.ticker}</span>
-                    </button>
-                  );
-                })}
+                <div className="al-eyebrow">
+                  {hasNotedQuickTickers
+                    ? "Your Book & Pins · Notes"
+                    : "Your Book & Pins"}
+                </div>
+                <div
+                  role="group"
+                  aria-label={
+                    hasNotedQuickTickers
+                      ? "Your Book and Pins and Notes"
+                      : "Your Book and Pins"
+                  }
+                  className="flex min-w-0 flex-wrap gap-1.5"
+                >
+                  {visibleQuickTickers.map((item) => {
+                    const isActive =
+                      activeTickerKey.length > 0 &&
+                      canonicalTickerKey(item.ticker) === activeTickerKey;
+                    const isBook = item.source === "book";
+                    const isNote = item.source === "note";
+                    return (
+                      <button
+                        key={`${item.source}:${item.ticker}`}
+                        type="button"
+                        data-testid={
+                          isNote
+                            ? `floating-chat-quick-note-${item.ticker}`
+                            : `chat-quick-ticker-${item.ticker}`
+                        }
+                        data-source={item.source}
+                        aria-pressed={isActive}
+                        onClick={() => selectQuickTicker(item.ticker)}
+                        title={
+                          isBook
+                            ? `${item.ticker} · In your book`
+                            : isNote
+                              ? `${item.ticker} · Saved note`
+                              : `${item.ticker} · Pinned idea`
+                        }
+                        className={cn(
+                          "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] leading-tight transition-colors duration-150 active:scale-[0.97]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-slate-900 shadow-2xs dark:border-[#d4af37] dark:bg-[#241d0c] dark:text-slate-100"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface)] font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        {isBook ? (
+                          <Briefcase
+                            className="size-3 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                        ) : isNote ? (
+                          <NotebookPen
+                            className="size-3 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Star
+                            className={cn(
+                              "size-3 shrink-0",
+                              isActive && "fill-current",
+                            )}
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="truncate">{item.ticker}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+
+              {presentQuickSources.length >= 2 ? (
+                <div
+                  data-testid="floating-chat-quick-filter"
+                  role="group"
+                  aria-label="Filter quick-jump tickers by source"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-2"
+                >
+                  <button
+                    type="button"
+                    data-testid="floating-chat-quick-filter-all"
+                    aria-pressed={effectiveQuickSourceFilter === "all"}
+                    onClick={() => handleSelectQuickSourceFilter("all")}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.97]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      effectiveQuickSourceFilter === "all"
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {`All (${quickTickers.length})`}
+                  </button>
+                  {presentQuickSources.map((source) => {
+                    const isSelected = effectiveQuickSourceFilter === source;
+                    const label =
+                      source === "book"
+                        ? `Book (${quickSourceCounts.book})`
+                        : source === "pin"
+                          ? `Pins (${quickSourceCounts.pin})`
+                          : `Notes (${quickSourceCounts.note})`;
+                    return (
+                      <button
+                        key={source}
+                        type="button"
+                        data-testid={`floating-chat-quick-filter-${source}`}
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectQuickSourceFilter(source)}
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.97]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          isSelected
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -1073,12 +1379,13 @@ export function FloatingEvidenceChat() {
                       key={option.key}
                       type="button"
                       aria-pressed={isActive}
-                      onClick={() =>
+                      onClick={() => {
+                        resetCopyContextFeedback();
                         setSelectedCardState({
                           scope: selectionScope,
                           cardId: option.card.id,
-                        })
-                      }
+                        });
+                      }}
                       title={`${option.deskName} · ${option.card.signal}${conviction ? ` ${conviction}` : ""}`}
                       className={cn(
                         "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-all duration-150 active:scale-[0.97]",

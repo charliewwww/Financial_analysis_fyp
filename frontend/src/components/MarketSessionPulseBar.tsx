@@ -42,6 +42,8 @@ export type UsDeskSessionStatus =
 
 export type DeskRitualId = "pre-open" | "lunch" | "us-open";
 
+export type DeskRitualStatus = "next" | "passed" | "upcoming";
+
 export interface HkexDeskSessionInfo {
   status: HkexDeskSessionStatus;
   badge: string;
@@ -62,6 +64,11 @@ export interface DeskRitualWindow {
   windowHkt: string;
   detail: string;
   href: "/" | "/portfolio";
+}
+
+export interface DailyDeskRitualEntry extends DeskRitualWindow {
+  shortLabel: "08:15 HK" | "12:15 Lunch" | "21:00 US";
+  status: DeskRitualStatus;
 }
 
 export interface DualMarketDeskSchedule {
@@ -156,6 +163,34 @@ const SSR_FALLBACK_COUNTDOWNS: MarketSessionCountdowns = {
   hkexCountdown: "Next open 09:30 HKT",
   usCountdown: "Next open 09:30 ET",
 };
+
+const SSR_FALLBACK_DAILY_RITUALS: DailyDeskRitualEntry[] = [
+  {
+    ...SSR_FALLBACK_SCHEDULE.nextRitual,
+    shortLabel: "08:15 HK",
+    status: "next",
+  },
+  {
+    id: "lunch",
+    shortLabel: "12:15 Lunch",
+    title: "HKEX Lunch Rebalance & Stop Check",
+    windowHkt: "12:15 HKT",
+    detail:
+      "Later today · Audit morning stops & sizing in Portfolio Co-Pilot.",
+    href: "/portfolio",
+    status: "upcoming",
+  },
+  {
+    id: "us-open",
+    shortLabel: "21:00 US",
+    title: "Pre-US Cash Prep & Alerts Check",
+    windowHkt: "21:00 HKT",
+    detail:
+      "Later today · Confirm armed alerts & cash plans before US open.",
+    href: "/",
+    status: "upcoming",
+  },
+];
 
 interface ZoneClockParts {
   weekday: string;
@@ -513,6 +548,167 @@ function computeNextRitual(hkt: ZoneClockParts): DeskRitualWindow {
     detail: `In ${formatCountdown(minsUntilTomorrow)} · Wrap US check-in & prep tomorrow's Daily Action Queue.`,
     href: "/",
   };
+}
+
+/**
+ * Computes all 3 office-worker daily HKT desk rituals in fixed chronological
+ * order (`pre-open`, `lunch`, `us-open`) with deterministic statuses
+ * (`"next"`, `"passed"`, `"upcoming"`) aligned verbatim with
+ * `computeDualMarketDeskSchedule(now).nextRitual`.
+ */
+export function computeDailyDeskRituals(now?: Date): DailyDeskRitualEntry[] {
+  const safeDate = toSafeDate(now);
+  const hkt = getZoneClockParts(safeDate, "Asia/Hong_Kong");
+  const nextRitual = computeNextRitual(hkt);
+
+  const isWeekend = hkt.weekday === "Sat" || hkt.weekday === "Sun";
+  const isPostUsEvening = !isWeekend && hkt.totalMinutes > RITUAL_US_OPEN_HKT;
+
+  if (isWeekend || (isPostUsEvening && hkt.weekday === "Fri")) {
+    return [
+      {
+        ...nextRitual,
+        shortLabel: "08:15 HK",
+        status: "next",
+      },
+      {
+        id: "lunch",
+        shortLabel: "12:15 Lunch",
+        title: "HKEX Lunch Rebalance & Stop Check",
+        windowHkt: "Mon 12:15 HKT",
+        detail:
+          "Next trading day · Audit morning stops & sizing in Portfolio Co-Pilot.",
+        href: "/portfolio",
+        status: "upcoming",
+      },
+      {
+        id: "us-open",
+        shortLabel: "21:00 US",
+        title: "Pre-US Cash Prep & Alerts Check",
+        windowHkt: "Mon 21:00 HKT",
+        detail:
+          "Next trading day · Confirm armed alerts & cash plans before US open.",
+        href: "/",
+        status: "upcoming",
+      },
+    ];
+  }
+
+  if (isPostUsEvening) {
+    return [
+      {
+        ...nextRitual,
+        shortLabel: "08:15 HK",
+        status: "next",
+      },
+      {
+        id: "lunch",
+        shortLabel: "12:15 Lunch",
+        title: "HKEX Lunch Rebalance & Stop Check",
+        windowHkt: "Tomorrow 12:15 HKT",
+        detail:
+          "Next trading day · Audit morning stops & sizing in Portfolio Co-Pilot.",
+        href: "/portfolio",
+        status: "upcoming",
+      },
+      {
+        id: "us-open",
+        shortLabel: "21:00 US",
+        title: "Pre-US Cash Prep & Alerts Check",
+        windowHkt: "Tomorrow 21:00 HKT",
+        detail:
+          "Next trading day · Confirm armed alerts & cash plans before US open.",
+        href: "/",
+        status: "upcoming",
+      },
+    ];
+  }
+
+  if (hkt.totalMinutes <= RITUAL_PRE_OPEN_HKT) {
+    return [
+      {
+        ...nextRitual,
+        shortLabel: "08:15 HK",
+        status: "next",
+      },
+      {
+        id: "lunch",
+        shortLabel: "12:15 Lunch",
+        title: "HKEX Lunch Rebalance & Stop Check",
+        windowHkt: "12:15 HKT",
+        detail:
+          "Later today · Audit morning stops & sizing in Portfolio Co-Pilot.",
+        href: "/portfolio",
+        status: "upcoming",
+      },
+      {
+        id: "us-open",
+        shortLabel: "21:00 US",
+        title: "Pre-US Cash Prep & Alerts Check",
+        windowHkt: "21:00 HKT",
+        detail:
+          "Later today · Confirm armed alerts & cash plans before US open.",
+        href: "/",
+        status: "upcoming",
+      },
+    ];
+  }
+
+  if (hkt.totalMinutes <= RITUAL_LUNCH_HKT) {
+    return [
+      {
+        id: "pre-open",
+        shortLabel: "08:15 HK",
+        title: "Pre-HKEX Commute Check",
+        windowHkt: "08:15 HKT",
+        detail: "Completed earlier today · Open Daily Action Queue anytime.",
+        href: "/",
+        status: "passed",
+      },
+      {
+        ...nextRitual,
+        shortLabel: "12:15 Lunch",
+        status: "next",
+      },
+      {
+        id: "us-open",
+        shortLabel: "21:00 US",
+        title: "Pre-US Cash Prep & Alerts Check",
+        windowHkt: "21:00 HKT",
+        detail:
+          "Later today · Confirm armed alerts & cash plans before US open.",
+        href: "/",
+        status: "upcoming",
+      },
+    ];
+  }
+
+  return [
+    {
+      id: "pre-open",
+      shortLabel: "08:15 HK",
+      title: "Pre-HKEX Commute Check",
+      windowHkt: "08:15 HKT",
+      detail: "Completed earlier today · Open Daily Action Queue anytime.",
+      href: "/",
+      status: "passed",
+    },
+    {
+      id: "lunch",
+      shortLabel: "12:15 Lunch",
+      title: "HKEX Lunch Rebalance & Stop Check",
+      windowHkt: "12:15 HKT",
+      detail:
+        "Completed earlier today · Audit fills & stops in Portfolio Co-Pilot.",
+      href: "/portfolio",
+      status: "passed",
+    },
+    {
+      ...nextRitual,
+      shortLabel: "21:00 US",
+      status: "next",
+    },
+  ];
 }
 
 /**
@@ -933,6 +1129,8 @@ export function MarketSessionPulseBar({
   const disciplineHistory = useDisciplineHistory();
 
   const [open, setOpen] = React.useState(false);
+  const [previewRitualId, setPreviewRitualId] =
+    React.useState<DeskRitualId | null>(null);
   const [fallbackMarket, setFallbackMarket] = React.useState<MarketId>("us");
   const [copiedSchedule, setCopiedSchedule] = React.useState(false);
   const [popoverPos, setPopoverPos] = React.useState<{
@@ -983,6 +1181,24 @@ export function MarketSessionPulseBar({
     return computeMarketSessionCountdowns(effectiveDate);
   }, [effectiveDate]);
 
+  const dailyRituals = React.useMemo<DailyDeskRitualEntry[]>(() => {
+    if (!effectiveDate) return SSR_FALLBACK_DAILY_RITUALS;
+    return computeDailyDeskRituals(effectiveDate);
+  }, [effectiveDate]);
+
+  const effectivePreviewId =
+    previewRitualId && previewRitualId !== schedule.nextRitual.id
+      ? previewRitualId
+      : null;
+  const isPreviewing = effectivePreviewId !== null;
+  const activeRitualEntry =
+    dailyRituals.find(
+      (entry) => entry.id === (effectivePreviewId ?? schedule.nextRitual.id),
+    ) ?? null;
+  const activeRitual: DeskRitualWindow = activeRitualEntry ?? schedule.nextRitual;
+  const activeRitualStatus: DeskRitualStatus =
+    activeRitualEntry?.status ?? "next";
+
   const todayHktKey = React.useMemo<string | undefined>(
     () => (effectiveDate ? getDisciplineHktDateKey(effectiveDate) : undefined),
     [effectiveDate],
@@ -1019,22 +1235,39 @@ export function MarketSessionPulseBar({
 
   const closePopover = React.useCallback(() => {
     setOpen(false);
+    setPreviewRitualId(null);
   }, []);
 
   const handleTogglePopover = React.useCallback(() => {
     playDeskSound("tick");
-    setOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setPopoverPos(computeSessionPopoverPosition(triggerRef.current));
-      }
-      return next;
-    });
-  }, []);
+    if (open) {
+      setOpen(false);
+      setPreviewRitualId(null);
+      return;
+    }
+    setPopoverPos(computeSessionPopoverPosition(triggerRef.current));
+    setOpen(true);
+  }, [open]);
 
   const handleCloseButtonClick = React.useCallback(() => {
     setOpen(false);
+    setPreviewRitualId(null);
     triggerRef.current?.focus();
+  }, []);
+
+  const handleSelectRitualTab = React.useCallback(
+    (ritualId: DeskRitualId) => {
+      setPreviewRitualId(
+        ritualId === schedule.nextRitual.id ? null : ritualId,
+      );
+      playDeskSound("tick");
+    },
+    [schedule.nextRitual.id],
+  );
+
+  const handleResetRitualPreview = React.useCallback(() => {
+    setPreviewRitualId(null);
+    playDeskSound("tick");
   }, []);
 
   React.useEffect(() => {
@@ -1043,6 +1276,7 @@ export function MarketSessionPulseBar({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setOpen(false);
+        setPreviewRitualId(null);
         triggerRef.current?.focus();
       }
     }
@@ -1057,6 +1291,7 @@ export function MarketSessionPulseBar({
         return;
       }
       setOpen(false);
+      setPreviewRitualId(null);
     }
 
     function onViewportChange() {
@@ -1195,26 +1430,95 @@ export function MarketSessionPulseBar({
               onAfterSwitch={closePopover}
             />
 
+            {/* Daily HKT Ritual Timeline Strip */}
+            <div
+              data-testid="session-ritual-timeline"
+              role="group"
+              aria-label="Daily HKT desk rituals"
+              className="mb-2 grid grid-cols-3 gap-1.5 min-w-0 max-w-full"
+            >
+              {dailyRituals.map((item) => {
+                const isSelected = activeRitual.id === item.id;
+                const statusLabel =
+                  item.status === "next"
+                    ? "Next"
+                    : item.status === "passed"
+                      ? "Done"
+                      : "Later";
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`session-ritual-tab-${item.id}`}
+                    data-ritual-status={item.status}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectRitualTab(item.id)}
+                    className={cn(
+                      "flex min-w-0 max-w-full cursor-pointer flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isSelected
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b]",
+                    )}
+                  >
+                    <span className="w-full truncate text-[10px] font-bold leading-3.5 tabular-nums">
+                      {item.shortLabel}
+                    </span>
+                    <span className="mt-0.5 truncate font-mono text-[9px] font-semibold uppercase leading-none tracking-wide">
+                      {statusLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Next Office-Worker Ritual Card */}
             <div
               data-testid="session-clock-next-ritual"
-              data-ritual-id={schedule.nextRitual.id}
-              className="mb-2.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              data-ritual-id={activeRitual.id}
+              data-previewing={isPreviewing ? "true" : "false"}
+              className="mb-2.5 min-w-0 max-w-full rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.1em]">
-                  Next Desk Ritual
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-[10px] font-bold uppercase tracking-[0.1em]">
+                  {isPreviewing
+                    ? activeRitualStatus === "passed"
+                      ? "Earlier Today · Preview"
+                      : "Later Today · Preview"
+                    : "Next Desk Ritual"}
                 </span>
                 <span className="shrink-0 font-mono text-[10px] font-bold tabular-nums">
-                  {schedule.nextRitual.windowHkt}
+                  {activeRitual.windowHkt}
                 </span>
               </div>
               <div className="mt-1 text-xs font-bold leading-4">
-                {schedule.nextRitual.title}
+                {activeRitual.title}
               </div>
               <div className="mt-0.5 text-[11px] leading-4">
-                {schedule.nextRitual.detail}
+                {activeRitual.detail}
               </div>
+              {isPreviewing ? (
+                <div className="mt-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-gold)]/30 pt-1.5">
+                  <Link
+                    href={activeRitual.href}
+                    onClick={closePopover}
+                    data-testid="session-ritual-open-link"
+                    className="inline-flex min-w-0 items-center text-[11px] font-bold underline decoration-[var(--al-gold)]/70 underline-offset-2 transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    {activeRitual.href === "/portfolio"
+                      ? "Open Portfolio →"
+                      : "Open Queue →"}
+                  </Link>
+                  <button
+                    type="button"
+                    data-testid="session-ritual-reset-btn"
+                    aria-label="Reset to next desk ritual"
+                    onClick={handleResetRitualPreview}
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-md border border-[var(--al-gold)]/70 bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#7c5a00] transition-colors hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#241d0c]"
+                  >
+                    Reset
+                  </button>
+                </div>
+              ) : null}
             </div>
 
             {/* Global 1-Click Sleep-Well Ritual Check-In */}

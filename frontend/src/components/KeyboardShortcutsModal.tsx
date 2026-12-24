@@ -37,7 +37,12 @@ interface ShortcutEntry {
   accent?: boolean;
 }
 
-type ShortcutScopeFilter = "all" | "global" | "blitz" | "desk";
+export type ShortcutScopeFilter = "all" | "global" | "blitz" | "desk";
+
+export interface ShortcutMarkdownFilterOptions {
+  query?: string;
+  scope?: ShortcutScopeFilter;
+}
 
 interface ScopeFilterOption {
   id: ShortcutScopeFilter;
@@ -184,6 +189,9 @@ const DESK_AND_NOTES_SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
   },
 ] as const;
 
+const TOTAL_SHORTCUT_COUNT =
+  SHORTCUT_ENTRIES.length + DESK_AND_NOTES_SHORTCUT_ENTRIES.length;
+
 const COPY_FEEDBACK_MS = 1800;
 
 function escapeMarkdownTableCell(text: string): string {
@@ -196,37 +204,77 @@ function formatShortcutKeysMarkdown(entry: ShortcutEntry): string {
 }
 
 /**
- * Pure deterministic formatter for all workspace, 30s Blitz, Decision Desk,
+ * Pure deterministic formatter for workspace, 30s Blitz, Decision Desk,
  * and private notes keyboard shortcuts as a Markdown cheat-sheet table.
+ * When `options` is omitted or unfiltered, emits the exact full cheat-sheet.
  */
-export function buildKeyboardShortcutsMarkdown(): string {
-  const lines: string[] = [
-    "# MarketPulse Keyboard Shortcuts",
-    "",
-    "## Workspace & 30s Blitz Commands",
-    "",
-    "| Keys | Action | Scope | Details |",
-    "| --- | --- | --- | --- |",
-  ];
+export function buildKeyboardShortcutsMarkdown(
+  options?: ShortcutMarkdownFilterOptions,
+): string {
+  const scope: ShortcutScopeFilter = options?.scope ?? "all";
+  const trimmedQuery = options?.query?.trim() ?? "";
+  const isFiltered = trimmedQuery.length > 0 || scope !== "all";
 
-  for (const entry of SHORTCUT_ENTRIES) {
+  const workspaceEntries = isFiltered
+    ? SHORTCUT_ENTRIES.filter(
+        (entry) =>
+          matchesShortcutScope(entry, scope) &&
+          matchesShortcutQuery(entry, trimmedQuery),
+      )
+    : SHORTCUT_ENTRIES;
+
+  const deskNotesEntries = isFiltered
+    ? DESK_AND_NOTES_SHORTCUT_ENTRIES.filter(
+        (entry) =>
+          matchesShortcutScope(entry, scope) &&
+          matchesShortcutQuery(entry, trimmedQuery),
+      )
+    : DESK_AND_NOTES_SHORTCUT_ENTRIES;
+
+  const lines: string[] = ["# MarketPulse Keyboard Shortcuts"];
+
+  if (isFiltered) {
+    const matchedCount = workspaceEntries.length + deskNotesEntries.length;
+    const scopeLabel =
+      scope === "all"
+        ? null
+        : (SCOPE_FILTER_OPTIONS.find((opt) => opt.id === scope)?.label ?? null);
     lines.push(
-      `| ${escapeMarkdownTableCell(formatShortcutKeysMarkdown(entry))} | ${escapeMarkdownTableCell(entry.title)} | ${escapeMarkdownTableCell(entry.scope)} | ${escapeMarkdownTableCell(entry.detail)} |`,
+      "",
+      `> Filtered view (${matchedCount} of ${TOTAL_SHORTCUT_COUNT} shortcuts${scopeLabel ? ` · Scope: ${scopeLabel}` : ""}${trimmedQuery ? ` · Query: "${trimmedQuery}"` : ""})`,
     );
   }
 
-  lines.push(
-    "",
-    "## Decision Desk & Private Notes",
-    "",
-    "| Keys | Action | Scope | Details |",
-    "| --- | --- | --- | --- |",
-  );
-
-  for (const entry of DESK_AND_NOTES_SHORTCUT_ENTRIES) {
+  if (workspaceEntries.length > 0) {
     lines.push(
-      `| ${escapeMarkdownTableCell(formatShortcutKeysMarkdown(entry))} | ${escapeMarkdownTableCell(entry.title)} | ${escapeMarkdownTableCell(entry.scope)} | ${escapeMarkdownTableCell(entry.detail)} |`,
+      "",
+      "## Workspace & 30s Blitz Commands",
+      "",
+      "| Keys | Action | Scope | Details |",
+      "| --- | --- | --- | --- |",
     );
+
+    for (const entry of workspaceEntries) {
+      lines.push(
+        `| ${escapeMarkdownTableCell(formatShortcutKeysMarkdown(entry))} | ${escapeMarkdownTableCell(entry.title)} | ${escapeMarkdownTableCell(entry.scope)} | ${escapeMarkdownTableCell(entry.detail)} |`,
+      );
+    }
+  }
+
+  if (deskNotesEntries.length > 0) {
+    lines.push(
+      "",
+      "## Decision Desk & Private Notes",
+      "",
+      "| Keys | Action | Scope | Details |",
+      "| --- | --- | --- | --- |",
+    );
+
+    for (const entry of deskNotesEntries) {
+      lines.push(
+        `| ${escapeMarkdownTableCell(formatShortcutKeysMarkdown(entry))} | ${escapeMarkdownTableCell(entry.title)} | ${escapeMarkdownTableCell(entry.scope)} | ${escapeMarkdownTableCell(entry.detail)} |`,
+      );
+    }
   }
 
   lines.push("", "> Paused automatically while typing in inputs or forms.");
@@ -363,6 +411,7 @@ export function KeyboardShortcutsModal({
   const scopeFilterRef = React.useRef<ShortcutScopeFilter>("all");
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
   const copyTimerRef = React.useRef<number | null>(null);
+  const copyRequestIdRef = React.useRef(0);
   const isMountedRef = React.useRef(true);
 
   React.useEffect(() => {
@@ -380,6 +429,12 @@ export function KeyboardShortcutsModal({
     }
   }, []);
 
+  const clearCopyFeedback = React.useCallback(() => {
+    copyRequestIdRef.current += 1;
+    clearCopyTimer();
+    setCopied(false);
+  }, [clearCopyTimer]);
+
   React.useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -388,24 +443,31 @@ export function KeyboardShortcutsModal({
     };
   }, [clearCopyTimer]);
 
-  const updateFilterQuery = React.useCallback((next: string) => {
-    filterQueryRef.current = next;
-    setFilterQuery(next);
-  }, []);
+  const updateFilterQuery = React.useCallback(
+    (next: string) => {
+      filterQueryRef.current = next;
+      setFilterQuery(next);
+      clearCopyFeedback();
+    },
+    [clearCopyFeedback],
+  );
 
-  const updateScopeFilter = React.useCallback((next: ShortcutScopeFilter) => {
-    scopeFilterRef.current = next;
-    setScopeFilter(next);
-  }, []);
+  const updateScopeFilter = React.useCallback(
+    (next: ShortcutScopeFilter) => {
+      scopeFilterRef.current = next;
+      setScopeFilter(next);
+      clearCopyFeedback();
+    },
+    [clearCopyFeedback],
+  );
 
   const handleScopeFilterChange = React.useCallback(
     (next: ShortcutScopeFilter) => {
       if (next === scopeFilterRef.current) return;
-      scopeFilterRef.current = next;
-      setScopeFilter(next);
+      updateScopeFilter(next);
       playDeskSound("tick");
     },
-    [],
+    [updateScopeFilter],
   );
 
   const setOpenState = React.useCallback(
@@ -424,8 +486,6 @@ export function KeyboardShortcutsModal({
       if (!next) {
         updateFilterQuery("");
         updateScopeFilter("all");
-        setCopied(false);
-        clearCopyTimer();
       }
 
       if (!isControlled) {
@@ -433,27 +493,12 @@ export function KeyboardShortcutsModal({
       }
       onOpenChangeRef.current?.(next);
     },
-    [clearCopyTimer, isControlled, updateFilterQuery, updateScopeFilter],
+    [isControlled, updateFilterQuery, updateScopeFilter],
   );
 
   const handleClose = React.useCallback(() => {
     setOpenState(false);
   }, [setOpenState]);
-
-  const handleCopyCheatSheet = React.useCallback(async () => {
-    const markdown = buildKeyboardShortcutsMarkdown();
-    const ok = await copyTextToClipboard(markdown);
-    if (!ok || !isMountedRef.current) return;
-    playDeskSound("tick");
-    setCopied(true);
-    clearCopyTimer();
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      if (isMountedRef.current) {
-        setCopied(false);
-      }
-    }, COPY_FEEDBACK_MS);
-  }, [clearCopyTimer]);
 
   const filteredWorkspaceShortcuts = React.useMemo(
     () =>
@@ -477,6 +522,32 @@ export function KeyboardShortcutsModal({
 
   const totalVisibleShortcuts =
     filteredWorkspaceShortcuts.length + filteredDeskNotesShortcuts.length;
+
+  const isFiltered = filterQuery.trim().length > 0 || scopeFilter !== "all";
+
+  const handleCopyCheatSheet = React.useCallback(async () => {
+    if (totalVisibleShortcuts === 0) return;
+    const markdown = isFiltered
+      ? buildKeyboardShortcutsMarkdown({
+          query: filterQuery,
+          scope: scopeFilter,
+        })
+      : buildKeyboardShortcutsMarkdown();
+    const requestId = ++copyRequestIdRef.current;
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !isMountedRef.current || copyRequestIdRef.current !== requestId) {
+      return;
+    }
+    playDeskSound("tick");
+    setCopied(true);
+    clearCopyTimer();
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopied(false);
+      }
+    }, COPY_FEEDBACK_MS);
+  }, [clearCopyTimer, filterQuery, isFiltered, scopeFilter, totalVisibleShortcuts]);
 
   const activeScopeLabel =
     scopeFilter === "all"
@@ -530,6 +601,20 @@ export function KeyboardShortcutsModal({
         isEditableElement(event.target) ||
         isEditableElement(document.activeElement)
       ) {
+        return;
+      }
+
+      if (event.key === "/" && openRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        const inputEl = filterInputRef.current;
+        if (inputEl) {
+          inputEl.focus();
+          if (inputEl.value.length > 0) {
+            inputEl.select();
+          }
+        }
+        playDeskSound("tick");
         return;
       }
 
@@ -645,8 +730,7 @@ export function KeyboardShortcutsModal({
               autoComplete="off"
               spellCheck={false}
               className={cn(
-                "h-9 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 pl-8 text-xs text-[var(--al-on-surface)]",
-                filterQuery.length > 0 ? "pr-8" : "pr-3",
+                "h-9 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 text-xs text-[var(--al-on-surface)]",
                 "placeholder:text-[var(--al-on-surface-muted)] transition-colors duration-150",
                 "dark:border-slate-700 dark:bg-[#1e293b]",
                 "focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:focus:bg-[#0f172a]",
@@ -669,10 +753,18 @@ export function KeyboardShortcutsModal({
               >
                 <X className="size-3.5" aria-hidden />
               </button>
-            ) : null}
+            ) : (
+              <kbd
+                data-testid="shortcuts-slash-hint"
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2 inline-flex size-5 items-center justify-center rounded-md border border-slate-200 bg-white font-mono text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]"
+              >
+                /
+              </kbd>
+            )}
           </div>
 
-          {/* 1-Click Category Scope Filter Pills */}
+          {/* 1-Click Category Scope Filter Pills + Live Match Counter */}
           <div
             role="group"
             aria-label="Filter shortcuts by scope"
@@ -700,6 +792,24 @@ export function KeyboardShortcutsModal({
                 </button>
               );
             })}
+
+            <span
+              data-testid="shortcuts-match-count"
+              aria-live="polite"
+              data-filtered={isFiltered ? "true" : "false"}
+              className={cn(
+                "ml-auto inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150",
+                !isFiltered
+                  ? "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#1e293b]"
+                  : totalVisibleShortcuts === 0
+                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-[#2b141a] dark:text-rose-300"
+                    : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+              )}
+            >
+              {isFiltered
+                ? `Showing ${totalVisibleShortcuts} of ${TOTAL_SHORTCUT_COUNT}`
+                : `${TOTAL_SHORTCUT_COUNT} shortcuts`}
+            </span>
           </div>
 
           {totalVisibleShortcuts === 0 ? (
@@ -800,12 +910,15 @@ export function KeyboardShortcutsModal({
             <button
               type="button"
               data-testid="shortcuts-copy-btn"
+              disabled={totalVisibleShortcuts === 0}
               onClick={handleCopyCheatSheet}
               className={cn(
-                "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
-                copied
-                  ? "border-emerald-600/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/45 dark:bg-[#0f2922] dark:text-emerald-300"
-                  : "border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b]",
+                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+                totalVisibleShortcuts === 0
+                  ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-500"
+                  : copied
+                    ? "cursor-pointer border-emerald-600/40 bg-emerald-50 text-emerald-700 active:scale-[0.985] dark:border-emerald-500/45 dark:bg-[#0f2922] dark:text-emerald-300"
+                    : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.985] dark:border-slate-700 dark:bg-[#1e293b]",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
               )}
             >
@@ -817,7 +930,11 @@ export function KeyboardShortcutsModal({
               ) : (
                 <>
                   <Copy className="size-3 shrink-0" aria-hidden />
-                  <span>Copy Cheat-Sheet</span>
+                  <span>
+                    {isFiltered
+                      ? `Copy Filtered (${totalVisibleShortcuts})`
+                      : "Copy Cheat-Sheet"}
+                  </span>
                 </>
               )}
             </button>
