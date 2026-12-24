@@ -51,6 +51,24 @@ import { cn } from "@/lib/utils";
 
 export type PaydayDcaStrategy = "underweight" | "nontech" | "conviction";
 
+export type PaydayDcaCadence = "monthly" | "biweekly" | "quarterly";
+
+export const PAYDAY_CADENCE_MULTIPLIERS: Readonly<
+  Record<PaydayDcaCadence, number>
+> = {
+  monthly: 12,
+  biweekly: 26,
+  quarterly: 4,
+};
+
+export const PAYDAY_CADENCE_LABELS: Readonly<
+  Record<PaydayDcaCadence, string>
+> = {
+  monthly: "Monthly (12×)",
+  biweekly: "Bi-Weekly (26×)",
+  quarterly: "Quarterly (4×)",
+};
+
 export interface PaydayDcaHoldingInput {
   ticker: string;
   shares: number;
@@ -98,6 +116,10 @@ export interface AnnualizedPaydayPace {
   deploymentPct: number;
   buyOrdersPerMonth: number;
   projectedAnnualOrders: number;
+  cadence: PaydayDcaCadence;
+  depositsPerYear: number;
+  projectedAnnualShares: number;
+  projectedAnnualLots: number;
 }
 
 export interface BuildPaydayDcaMarkdownOptions {
@@ -105,6 +127,7 @@ export interface BuildPaydayDcaMarkdownOptions {
   now?: Date;
   estimatedFeesDisplay?: number;
   feeDragPct?: number;
+  cadence?: PaydayDcaCadence;
 }
 
 export interface BuildPaydayDcaMarkdownInput
@@ -171,6 +194,30 @@ interface StrategyOption {
   testId: string;
   label: string;
 }
+
+interface CadenceOption {
+  id: PaydayDcaCadence;
+  testId: string;
+  label: string;
+}
+
+const CADENCE_OPTIONS: readonly CadenceOption[] = [
+  {
+    id: "monthly",
+    testId: "payday-cadence-monthly",
+    label: "Monthly 12×",
+  },
+  {
+    id: "biweekly",
+    testId: "payday-cadence-biweekly",
+    label: "Bi-Weekly 26×",
+  },
+  {
+    id: "quarterly",
+    testId: "payday-cadence-quarterly",
+    label: "Quarterly 4×",
+  },
+] as const;
 
 const DEFAULT_DEPOSIT_BY_CURRENCY: Readonly<Record<PortfolioCurrency, number>> =
   {
@@ -716,12 +763,25 @@ export function computePaydayDcaPlan({
 }
 
 /**
- * Pure 12-month annualized payday pace projection derived from a single monthly
- * `PaydayDcaPlan` snapshot.
+ * Pure annualized payday pace projection derived from a single payday
+ * `PaydayDcaPlan` snapshot scaled by `PAYDAY_CADENCE_MULTIPLIERS[cadence]`
+ * (`"monthly"` 12×, `"biweekly"` 26×, or `"quarterly"` 4×).
+ *
+ * Defaults to `"monthly"` (12×) when `cadence` is omitted and preserves exact
+ * 6-key enumerable equality for legacy 1-arg callers while exposing `cadence`,
+ * `depositsPerYear`, `projectedAnnualShares`, and `projectedAnnualLots`.
  */
 export function computeAnnualizedPaydayPace(
   plan: PaydayDcaPlan,
+  cadence?: PaydayDcaCadence,
 ): AnnualizedPaydayPace {
+  const explicitCadence = cadence !== undefined;
+  const resolvedCadence: PaydayDcaCadence =
+    cadence !== undefined && cadence in PAYDAY_CADENCE_MULTIPLIERS
+      ? cadence
+      : "monthly";
+  const multiplier = PAYDAY_CADENCE_MULTIPLIERS[resolvedCadence];
+
   const safeDeposit =
     typeof plan.depositDisplay === "number" &&
     Number.isFinite(plan.depositDisplay) &&
@@ -746,18 +806,91 @@ export function computeAnnualizedPaydayPace(
     plan.deploymentPct > 0
       ? plan.deploymentPct
       : 0;
-  const buyOrdersPerMonth = Array.isArray(plan.rows)
-    ? plan.rows.filter((r) => r.status === "buy").length
-    : 0;
 
-  return {
-    annualDepositDisplay: round2(safeDeposit * 12),
-    annualDeployedDisplay: round2(safeAllocated * 12),
-    annualCarryOverDisplay: round2(safeUnallocated * 12),
+  const buyRows = Array.isArray(plan.rows)
+    ? plan.rows.filter((r) => r.status === "buy")
+    : [];
+  const buyOrdersPerMonth = buyRows.length;
+
+  let sharesPerPayday = 0;
+  let lotsPerPayday = 0;
+  for (const row of buyRows) {
+    if (
+      typeof row.suggestedShares === "number" &&
+      Number.isFinite(row.suggestedShares) &&
+      row.suggestedShares > 0
+    ) {
+      sharesPerPayday += row.suggestedShares;
+    }
+    if (
+      row.isHkex &&
+      typeof row.suggestedLots === "number" &&
+      Number.isFinite(row.suggestedLots) &&
+      row.suggestedLots > 0
+    ) {
+      lotsPerPayday += row.suggestedLots;
+    }
+  }
+
+  const annualDepositDisplay = round2(safeDeposit * multiplier);
+  const annualDeployedDisplay = round2(safeAllocated * multiplier);
+  const annualCarryOverDisplay = round2(safeUnallocated * multiplier);
+  const projectedAnnualOrders = buyOrdersPerMonth * multiplier;
+  const projectedAnnualShares = round2(sharesPerPayday * multiplier);
+  const projectedAnnualLots = round2(lotsPerPayday * multiplier);
+
+  if (explicitCadence) {
+    return {
+      annualDepositDisplay,
+      annualDeployedDisplay,
+      annualCarryOverDisplay,
+      deploymentPct,
+      buyOrdersPerMonth,
+      projectedAnnualOrders,
+      cadence: resolvedCadence,
+      depositsPerYear: multiplier,
+      projectedAnnualShares,
+      projectedAnnualLots,
+    };
+  }
+
+  const legacyResult = {
+    annualDepositDisplay,
+    annualDeployedDisplay,
+    annualCarryOverDisplay,
     deploymentPct,
     buyOrdersPerMonth,
-    projectedAnnualOrders: buyOrdersPerMonth * 12,
-  };
+    projectedAnnualOrders,
+  } as AnnualizedPaydayPace;
+
+  Object.defineProperties(legacyResult, {
+    cadence: {
+      value: resolvedCadence,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    },
+    depositsPerYear: {
+      value: multiplier,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    },
+    projectedAnnualShares: {
+      value: projectedAnnualShares,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    },
+    projectedAnnualLots: {
+      value: projectedAnnualLots,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    },
+  });
+
+  return legacyResult;
 }
 
 function isBuildPaydayDcaMarkdownInput(
@@ -796,6 +929,7 @@ export function buildPaydayDcaMarkdown(
   let hideMoney = false;
   let providedFeesDisplay: number | undefined;
   let providedFeeDragPct: number | undefined;
+  let providedCadence: PaydayDcaCadence | undefined;
 
   if (isBuildPaydayDcaMarkdownInput(planOrInput)) {
     plan = planOrInput.plan;
@@ -805,6 +939,7 @@ export function buildPaydayDcaMarkdown(
     hideMoney = Boolean(planOrInput.hideMoney);
     providedFeesDisplay = planOrInput.estimatedFeesDisplay;
     providedFeeDragPct = planOrInput.feeDragPct;
+    providedCadence = planOrInput.cadence;
   } else {
     plan = planOrInput;
     resolvedPrefix = displayPrefix ?? "$";
@@ -814,16 +949,19 @@ export function buildPaydayDcaMarkdown(
       hideMoney = Boolean(options?.hideMoney);
       providedFeesDisplay = options?.estimatedFeesDisplay;
       providedFeeDragPct = options?.feeDragPct;
+      providedCadence = options?.cadence;
     } else if (nowOrOptions && typeof nowOrOptions === "object") {
       resolvedNow = nowOrOptions.now;
       hideMoney = Boolean(nowOrOptions.hideMoney);
       providedFeesDisplay = nowOrOptions.estimatedFeesDisplay;
       providedFeeDragPct = nowOrOptions.feeDragPct;
+      providedCadence = nowOrOptions.cadence;
     } else {
       resolvedNow = undefined;
       hideMoney = Boolean(options?.hideMoney);
       providedFeesDisplay = options?.estimatedFeesDisplay;
       providedFeeDragPct = options?.feeDragPct;
+      providedCadence = options?.cadence;
     }
   }
 
@@ -831,7 +969,12 @@ export function buildPaydayDcaMarkdown(
   const prefix = resolvedPrefix || "$";
   const strategyTitle = STRATEGY_LABELS[plan.strategy];
   const safeBroker = resolvedBroker?.trim() || "Futu / Moomoo";
-  const annualPace = computeAnnualizedPaydayPace(plan);
+  const resolvedCadence: PaydayDcaCadence =
+    providedCadence !== undefined &&
+    providedCadence in PAYDAY_CADENCE_MULTIPLIERS
+      ? providedCadence
+      : "monthly";
+  const annualPace = computeAnnualizedPaydayPace(plan, resolvedCadence);
 
   let resolvedFeesDisplay: number | null = null;
   let resolvedFeeDragPct = 0;
@@ -908,7 +1051,7 @@ export function buildPaydayDcaMarkdown(
       ? BRIEF_HIDDEN_MONEY
       : fmtWholeMoney(annualPace.annualDeployedDisplay, prefix);
     lines.push(
-      `12-Mo Payday Pace: **${annualDepositText}**/yr deposit · **${annualDeployedText}**/yr deployed (${annualPace.deploymentPct.toFixed(1)}%) · **${annualPace.projectedAnnualOrders} buys/yr**`,
+      `12-Mo Payday Pace: **${annualDepositText}**/yr deposit · **${annualDeployedText}**/yr deployed (${annualPace.deploymentPct.toFixed(1)}%) · **${annualPace.projectedAnnualOrders} buys/yr** · ${PAYDAY_CADENCE_LABELS[resolvedCadence]}`,
     );
   }
 
@@ -1197,6 +1340,7 @@ export function PortfolioPaydayDcaCard({
   const riskProfile = usePersonalRiskProfile();
 
   const [strategy, setStrategy] = useState<PaydayDcaStrategy>("underweight");
+  const [cadence, setCadence] = useState<PaydayDcaCadence>("monthly");
   const [depositDraftByCurrency, setDepositDraftByCurrency] = useState<
     Partial<Record<PortfolioCurrency, string>>
   >({});
@@ -1279,8 +1423,8 @@ export function PortfolioPaydayDcaCard({
   );
 
   const annualPace = useMemo(
-    () => computeAnnualizedPaydayPace(plan),
-    [plan],
+    () => computeAnnualizedPaydayPace(plan, cadence),
+    [plan, cadence],
   );
 
   const estimatedFeesDisplay = useMemo(() => {
@@ -1354,6 +1498,12 @@ export function PortfolioPaydayDcaCard({
 
   function handleStrategySelect(nextStrategy: PaydayDcaStrategy) {
     setStrategy(nextStrategy);
+    playDeskSound("tick");
+  }
+
+  function handleCadenceSelect(nextCadence: PaydayDcaCadence) {
+    if (nextCadence === cadence) return;
+    setCadence(nextCadence);
     playDeskSound("tick");
   }
 
@@ -1450,6 +1600,7 @@ export function PortfolioPaydayDcaCard({
       hideMoney,
       estimatedFeesDisplay,
       feeDragPct,
+      cadence,
     });
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !mountedRef.current) return;
@@ -2102,15 +2253,46 @@ export function PortfolioPaydayDcaCard({
           data-testid="payday-annual-pace-strip"
           className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5 text-xs"
         >
-          <div className="flex min-w-0 items-center gap-1.5">
-            <TrendingUp
-              className="size-3.5 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden="true"
-            />
-            <span className="al-eyebrow whitespace-nowrap">
-              12-Mo Payday Pace
-            </span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <TrendingUp
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="al-eyebrow whitespace-nowrap">
+                12-Mo Payday Pace
+              </span>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Payday cadence"
+              data-testid="payday-cadence-bar"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {CADENCE_OPTIONS.map((opt) => {
+                const isActive = cadence === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={opt.testId}
+                    data-active={isActive ? "true" : "false"}
+                    aria-pressed={isActive}
+                    onClick={() => handleCadenceSelect(opt.id)}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">

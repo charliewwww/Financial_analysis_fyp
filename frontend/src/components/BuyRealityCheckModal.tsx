@@ -40,6 +40,7 @@ import {
   type TradeFeeEstimate,
 } from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
+import { roundToHkexTick } from "@/lib/hkex-ticks";
 import {
   armTickerPlanAlerts,
   removeTickerAlerts,
@@ -85,7 +86,25 @@ export type BuyCheckMacroPosture = "risk_on" | "cautious" | "risk_off";
 export type BuyCheckStatus = "pass" | "caution" | "fail";
 export type BuyCheckCriterionId = "chase" | "rr" | "event" | "lot" | "desk";
 export type BuyCheckVerdict = "GO" | "WAIT_PULLBACK" | "DO_NOT_CHASE" | "PASS";
-export type PullbackLimitPresetId = "recommended" | "dip_2pct" | "near_support";
+export type PullbackLimitPresetId =
+  | "recommended"
+  | "dip_2pct"
+  | "near_support"
+  | "custom";
+
+export interface BuyCheckCustomLimitOptions {
+  isHk: boolean;
+  stopPrice: number | null;
+  spotPrice: number | null;
+}
+
+export interface BuyCheckCustomLimitResult {
+  valid: boolean;
+  price: number | null;
+  snappedPrice: number | null;
+  needsTickSnap: boolean;
+  error: string | null;
+}
 
 export interface BuyRealityCheckInput {
   ticker: string;
@@ -288,6 +307,103 @@ function fmtPrice(value: number, prefix: "HK$" | "$"): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function formatHkexCustomPrice(value: number): string {
+  if (!Number.isFinite(value)) return "HK$0.00";
+  const scaled = Math.round(value * 1000);
+  const decimals = scaled % 10 !== 0 ? 3 : 2;
+  return `HK$${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+function formatCustomLimitDraftValue(value: number, isHk: boolean): string {
+  if (!Number.isFinite(value)) return "";
+  if (isHk) {
+    const scaled = Math.round(value * 1000);
+    const decimals = scaled % 10 !== 0 ? 3 : 2;
+    return value.toFixed(decimals);
+  }
+  return value.toFixed(2);
+}
+
+/**
+ * Pure helper parsing and validating a custom pullback limit price string.
+ * Accepts optional commas/spaces, enforces positive finite prices above stop,
+ * and computes official HKEX Rule 501 downward tick-snap metadata for HKEX names.
+ */
+export function parseBuyCheckCustomLimit(
+  raw: string,
+  opts: BuyCheckCustomLimitOptions,
+): BuyCheckCustomLimitResult {
+  const cleaned = raw.replace(/[\s,]+/g, "");
+  if (!cleaned) {
+    return {
+      valid: false,
+      price: null,
+      snappedPrice: null,
+      needsTickSnap: false,
+      error: "Enter a valid positive limit price.",
+    };
+  }
+
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      valid: false,
+      price: null,
+      snappedPrice: null,
+      needsTickSnap: false,
+      error: "Enter a valid positive limit price.",
+    };
+  }
+
+  if (
+    opts.stopPrice != null &&
+    Number.isFinite(opts.stopPrice) &&
+    parsed <= opts.stopPrice
+  ) {
+    return {
+      valid: false,
+      price: null,
+      snappedPrice: null,
+      needsTickSnap: false,
+      error: "Limit must stay above stop loss.",
+    };
+  }
+
+  let snappedPrice: number;
+  if (opts.isHk) {
+    const downSnapped = roundToHkexTick(parsed, "down");
+    if (
+      opts.stopPrice != null &&
+      Number.isFinite(opts.stopPrice) &&
+      downSnapped <= opts.stopPrice
+    ) {
+      const upSnapped = roundToHkexTick(parsed, "up");
+      snappedPrice = upSnapped > opts.stopPrice ? upSnapped : downSnapped;
+    } else {
+      snappedPrice = downSnapped;
+    }
+  } else {
+    snappedPrice = Math.round(parsed * 100) / 100;
+  }
+
+  const needsTickSnap =
+    opts.isHk &&
+    Number.isFinite(snappedPrice) &&
+    snappedPrice > 0 &&
+    Math.abs(snappedPrice - parsed) > 1e-6;
+
+  return {
+    valid: true,
+    price: parsed,
+    snappedPrice,
+    needsTickSnap,
+    error: null,
+  };
 }
 
 function fmtCash(value: number, prefix: "HK$" | "$"): string {
@@ -1549,6 +1665,7 @@ export function BuyRealityCheckModal({
   const [hideMoney, setHideMoney] = React.useState(false);
   const [limitPreset, setLimitPreset] =
     React.useState<PullbackLimitPresetId>("recommended");
+  const [customLimitDraft, setCustomLimitDraft] = React.useState<string>("");
   const [prevOpen, setPrevOpen] = React.useState(open);
   const [prevTicker, setPrevTicker] = React.useState(normalizedTicker);
 
@@ -1575,6 +1692,7 @@ export function BuyRealityCheckModal({
       setCopiedVerdict(false);
       setHideMoney(false);
       setLimitPreset("recommended");
+      setCustomLimitDraft("");
       if (isPositiveFinite(initialBudget)) {
         setCustomBudgets((prev) => ({
           ...(prev && prev.syncKey === profileBudgetSyncKey
@@ -1589,6 +1707,7 @@ export function BuyRealityCheckModal({
   if (prevTicker !== normalizedTicker) {
     setPrevTicker(normalizedTicker);
     setLimitPreset("recommended");
+    setCustomLimitDraft("");
     setSavedNote(false);
     setCopiedVerdict(false);
   }
@@ -1836,7 +1955,18 @@ export function BuyRealityCheckModal({
     currencyPrefix,
   ]);
 
+  const parsedCustomLimit = React.useMemo(
+    () =>
+      parseBuyCheckCustomLimit(customLimitDraft, {
+        isHk,
+        stopPrice: result.stop,
+        spotPrice: result.spot,
+      }),
+    [customLimitDraft, isHk, result.stop, result.spot],
+  );
+
   const activePresetOption = React.useMemo(() => {
+    if (limitPreset === "custom") return null;
     const requested = limitPresetOptions.find(
       (opt) => opt.id === limitPreset && opt.selectable,
     );
@@ -1845,18 +1975,33 @@ export function BuyRealityCheckModal({
   }, [limitPresetOptions, limitPreset]);
 
   const effectiveLimitPreset: PullbackLimitPresetId =
-    activePresetOption?.id ?? "recommended";
-  const activeLimitPrice =
-    activePresetOption != null
-      ? activePresetOption.price
-      : result.recommendedLimitPrice;
-  const activeLimitBasis =
-    effectiveLimitPreset === "recommended"
+    limitPreset === "custom" && hasPullbackPresetBounds
+      ? "custom"
+      : activePresetOption?.id ?? "recommended";
+
+  const hasValidCustomLimit =
+    effectiveLimitPreset === "custom" &&
+    parsedCustomLimit.valid &&
+    parsedCustomLimit.price != null;
+
+  const activeLimitPrice = hasValidCustomLimit
+    ? parsedCustomLimit.price
+    : effectiveLimitPreset === "custom"
+      ? result.recommendedLimitPrice
+      : activePresetOption != null
+        ? activePresetOption.price
+        : result.recommendedLimitPrice;
+  const activeLimitBasis = hasValidCustomLimit
+    ? "Custom limit"
+    : effectiveLimitPreset === "recommended" || effectiveLimitPreset === "custom"
       ? result.recommendedLimitBasis
       : activePresetOption?.basis ?? result.recommendedLimitBasis;
 
   const activePullbackRr = React.useMemo(() => {
-    if (effectiveLimitPreset === "recommended") {
+    if (
+      effectiveLimitPreset === "recommended" ||
+      (effectiveLimitPreset === "custom" && !hasValidCustomLimit)
+    ) {
       return result.pullbackRr;
     }
     if (
@@ -1872,6 +2017,7 @@ export function BuyRealityCheckModal({
     return null;
   }, [
     effectiveLimitPreset,
+    hasValidCustomLimit,
     result.pullbackRr,
     activeLimitPrice,
     result.stop,
@@ -1879,7 +2025,10 @@ export function BuyRealityCheckModal({
   ]);
 
   const activePullbackSizing = React.useMemo(() => {
-    if (effectiveLimitPreset === "recommended") {
+    if (
+      effectiveLimitPreset === "recommended" ||
+      (effectiveLimitPreset === "custom" && !hasValidCustomLimit)
+    ) {
       return {
         shares: result.pullbackShares,
         lots: result.pullbackLots,
@@ -1916,6 +2065,7 @@ export function BuyRealityCheckModal({
     };
   }, [
     effectiveLimitPreset,
+    hasValidCustomLimit,
     result.pullbackShares,
     result.pullbackLots,
     result.pullbackDeployedCapital,
@@ -2006,9 +2156,29 @@ export function BuyRealityCheckModal({
   }
 
   function handleLimitPresetClick(nextPreset: PullbackLimitPresetId) {
+    if (nextPreset === "custom") {
+      if (!hasPullbackPresetBounds) return;
+      if (effectiveLimitPreset !== "custom") {
+        const seedPrice = activeLimitPrice ?? result.recommendedLimitPrice;
+        setCustomLimitDraft(
+          seedPrice != null ? formatCustomLimitDraftValue(seedPrice, isHk) : "",
+        );
+      }
+      setLimitPreset("custom");
+      playDeskSound("tick");
+      return;
+    }
     const targetOption = limitPresetOptions.find((opt) => opt.id === nextPreset);
     if (!targetOption || !targetOption.selectable) return;
     setLimitPreset(nextPreset);
+    playDeskSound("tick");
+  }
+
+  function handleSnapCustomLimitTick() {
+    if (!isHk || parsedCustomLimit.snappedPrice == null) return;
+    setCustomLimitDraft(
+      formatCustomLimitDraftValue(parsedCustomLimit.snappedPrice, true),
+    );
     playDeskSound("tick");
   }
 
@@ -2179,7 +2349,8 @@ export function BuyRealityCheckModal({
       activeLimitBasis,
       activePullbackRr,
       usePullbackLimit:
-        effectiveLimitPreset !== "recommended"
+        effectiveLimitPreset !== "recommended" &&
+        (effectiveLimitPreset !== "custom" || hasValidCustomLimit)
           ? true
           : result.verdict !== "GO",
       portfolioImpact,
@@ -2554,6 +2725,103 @@ export function BuyRealityCheckModal({
                         </button>
                       );
                     })}
+                    <button
+                      type="button"
+                      data-testid="buy-check-limit-preset-custom"
+                      aria-pressed={effectiveLimitPreset === "custom"}
+                      title={
+                        hasValidCustomLimit && parsedCustomLimit.price != null
+                          ? `Test custom limit entry at ${fmtPrice(parsedCustomLimit.price, currencyPrefix)}`
+                          : "Test a custom pullback limit price"
+                      }
+                      onClick={() => handleLimitPresetClick("custom")}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        effectiveLimitPreset === "custom"
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#161e2e]",
+                      )}
+                    >
+                      <span className="whitespace-nowrap">Custom</span>
+                      {hasValidCustomLimit && parsedCustomLimit.price != null ? (
+                        <span className="whitespace-nowrap font-mono text-[10px] tabular-nums opacity-80">
+                          {fmtPrice(parsedCustomLimit.price, currencyPrefix)}
+                        </span>
+                      ) : null}
+                    </button>
+                  </div>
+                ) : null}
+
+                {limitPresetOptions.length > 0 &&
+                effectiveLimitPreset === "custom" ? (
+                  <div
+                    data-testid="buy-check-custom-limit-row"
+                    className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-700/80"
+                  >
+                    <label
+                      htmlFor="buy-check-custom-limit-input"
+                      className="al-eyebrow shrink-0 text-[9px]"
+                    >
+                      Custom Limit
+                    </label>
+                    <div className="relative flex min-w-0 items-center">
+                      <span
+                        data-testid="buy-check-custom-limit-currency"
+                        className="pointer-events-none absolute left-2 font-mono text-[11px] font-bold text-[var(--al-on-surface-muted)]"
+                      >
+                        {currencyPrefix}
+                      </span>
+                      <input
+                        id="buy-check-custom-limit-input"
+                        data-testid="buy-check-custom-limit-input"
+                        type="text"
+                        inputMode="decimal"
+                        value={customLimitDraft}
+                        onChange={(event) =>
+                          setCustomLimitDraft(event.target.value)
+                        }
+                        placeholder={
+                          result.recommendedLimitPrice != null
+                            ? result.recommendedLimitPrice.toFixed(2)
+                            : "0.00"
+                        }
+                        aria-label="Custom limit price"
+                        aria-invalid={parsedCustomLimit.error != null}
+                        className={cn(
+                          "h-7 w-28 min-w-0 max-w-full rounded-lg border bg-white pr-2 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:bg-[#0f172a]",
+                          isHk ? "pl-9" : "pl-5",
+                          parsedCustomLimit.error != null
+                            ? "border-rose-500/70 dark:border-rose-400/70"
+                            : "border-slate-200 dark:border-slate-700",
+                        )}
+                      />
+                    </div>
+
+                    {isHk &&
+                    parsedCustomLimit.needsTickSnap &&
+                    parsedCustomLimit.snappedPrice != null ? (
+                      <button
+                        type="button"
+                        data-testid="buy-check-custom-snap-tick-btn"
+                        onClick={handleSnapCustomLimitTick}
+                        title={`Snap to official HKEX Rule 501 spread tick (${formatHkexCustomPrice(parsedCustomLimit.snappedPrice)})`}
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
+                      >
+                        <span className="whitespace-nowrap">
+                          {`Snap ${formatHkexCustomPrice(parsedCustomLimit.snappedPrice)}`}
+                        </span>
+                      </button>
+                    ) : null}
+
+                    {parsedCustomLimit.error != null ? (
+                      <p
+                        data-testid="buy-check-custom-limit-error"
+                        role="alert"
+                        className="min-w-0 max-w-full basis-full break-words text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                      >
+                        {parsedCustomLimit.error}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

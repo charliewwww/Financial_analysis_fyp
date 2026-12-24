@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  BellRing,
   Check,
   CheckCircle2,
   Copy,
@@ -32,6 +33,7 @@ import {
   getHkexTickSize,
   roundToHkexTick,
 } from "@/lib/hkex-ticks";
+import { upsertSingleLevelAlert } from "@/lib/level-alerts-store";
 import {
   DEFAULT_USD_HKD_FX,
   normalizePortfolioTicker,
@@ -50,6 +52,7 @@ export const REBALANCE_UNDO_DURATION_MS = 5000;
 export const REBALANCE_FOCUS_HIGHLIGHT_MS = 1200;
 export const REBALANCE_COPY_FEEDBACK_MS = 2000;
 export const REBALANCE_SAVE_NOTE_FEEDBACK_MS = 2000;
+export const REBALANCE_ARM_ALERT_FEEDBACK_MS = 2000;
 
 const MONEY_MASK = "••••";
 const TICKET_HIDDEN_MONEY = "[Hidden]";
@@ -189,6 +192,22 @@ export interface RebalanceNoteSummaryInput {
   /** When true, omits raw dollar cash/P&L totals while preserving shares/lots, execution price, weight shift, House Money, and blended avg cost. */
   hideMoney?: boolean;
 }
+
+export interface RebalanceAlertPayload {
+  ticker: string;
+  currencyPrefix: "HK$" | "$";
+  kind: "target" | "entry";
+  direction: "above" | "below";
+  price: number;
+  label: string;
+}
+
+export type RebalanceAlertPreviewInput = Pick<
+  RebalancePreviewResult,
+  "ticker" | "mode" | "currency" | "actionShares" | "spotPrice" | "newWeightPct"
+> & {
+  canApply?: boolean;
+};
 
 export type TargetWeightPresetId = "10" | "15" | "20" | "cap";
 
@@ -1113,6 +1132,71 @@ export function buildRebalanceNoteSummary({
   return singleLine.slice(0, TICKER_NOTE_MAX_LENGTH).trim();
 }
 
+/**
+ * Builds a deterministic, HKEX Rule 501 tick-snapped, privacy-safe limit alert
+ * payload from a simulated Trim / Add rebalance preview.
+ *
+ * - HKEX Trim snaps up to the next valid SEHK Rule 501 spread tick (`target` / `above`).
+ * - HKEX Add snaps down to the valid SEHK Rule 501 spread tick (`entry` / `below`).
+ * - US equities round cleanly to 2 decimal places.
+ * - Label intentionally contains zero dollar or notional amounts (safe under `Hide $`).
+ */
+export function buildRebalanceAlertPayload(
+  sim: RebalanceAlertPreviewInput | null,
+): RebalanceAlertPayload | null {
+  if (!sim) return null;
+  const ticker =
+    normalizePortfolioTicker(sim.ticker) || sim.ticker.trim().toUpperCase();
+  if (!ticker) return null;
+  if (sim.canApply === false) return null;
+  if (!Number.isFinite(sim.actionShares) || sim.actionShares <= 0) {
+    return null;
+  }
+  if (!Number.isFinite(sim.spotPrice) || sim.spotPrice <= 0) {
+    return null;
+  }
+
+  const isHkex = sim.currency === "HKD" || ticker.endsWith(".HK");
+  const currencyPrefix: "HK$" | "$" = isHkex ? "HK$" : "$";
+  const snappedHkex = isHkex
+    ? roundToHkexTick(sim.spotPrice, sim.mode === "trim" ? "up" : "down")
+    : 0;
+  const price = isHkex
+    ? Number.isFinite(snappedHkex) && snappedHkex > 0
+      ? snappedHkex
+      : round2(sim.spotPrice)
+    : round2(sim.spotPrice);
+
+  if (!Number.isFinite(price) || price <= 0) {
+    return null;
+  }
+
+  const safeAfterWeightPct = Number.isFinite(sim.newWeightPct)
+    ? Math.max(0, sim.newWeightPct)
+    : 0;
+  const formattedShares = sim.actionShares.toLocaleString("en-US");
+
+  if (sim.mode === "trim") {
+    return {
+      ticker,
+      currencyPrefix,
+      kind: "target",
+      direction: "above",
+      price,
+      label: `Rebalance Trim ${formattedShares} sh (target ${safeAfterWeightPct.toFixed(1)}% wt)`,
+    };
+  }
+
+  return {
+    ticker,
+    currencyPrefix,
+    kind: "entry",
+    direction: "below",
+    price,
+    label: `Rebalance Add ${formattedShares} sh (target ${safeAfterWeightPct.toFixed(1)}% wt)`,
+  };
+}
+
 function fmtSignedPct(value: number): string {
   if (!Number.isFinite(value)) return "0.0%";
   const rounded = round1(value);
@@ -1190,6 +1274,7 @@ export function PortfolioRebalanceCard({
   const [hideMoney, setHideMoney] = useState(false);
   const [orderCopied, setOrderCopied] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
+  const [alertArmed, setAlertArmed] = useState(false);
   const [lastFocusSeq, setLastFocusSeq] = useState<number | null>(null);
   const [highlightedFocusSeq, setHighlightedFocusSeq] = useState<
     number | null
@@ -1198,6 +1283,7 @@ export function PortfolioRebalanceCard({
   const localUndoTimerRef = useRef<number | null>(null);
   const copyOrderTimerRef = useRef<number | null>(null);
   const saveNoteTimerRef = useRef<number | null>(null);
+  const armTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   if (focusCommand && focusCommand.seq !== lastFocusSeq) {
@@ -1224,6 +1310,7 @@ export function PortfolioRebalanceCard({
     }
     setMode(focusCommand.mode);
     setActiveTargetPreset(null);
+    setAlertArmed(false);
     if (targetHolding) {
       const nextShares =
         focusCommand.mode === "trim"
@@ -1249,6 +1336,10 @@ export function PortfolioRebalanceCard({
       if (saveNoteTimerRef.current !== null) {
         window.clearTimeout(saveNoteTimerRef.current);
         saveNoteTimerRef.current = null;
+      }
+      if (armTimerRef.current !== null) {
+        window.clearTimeout(armTimerRef.current);
+        armTimerRef.current = null;
       }
     };
   }, []);
@@ -1316,6 +1407,11 @@ export function PortfolioRebalanceCard({
       sideCount: 1,
     });
   }, [preview, brokerFeeProfile]);
+
+  const alertPayload = useMemo(
+    () => buildRebalanceAlertPayload(preview),
+    [preview],
+  );
 
   if (!activeHolding && !activeUndoSummary) {
     return null;
@@ -1401,6 +1497,14 @@ export function PortfolioRebalanceCard({
     setNoteSaved(false);
   }
 
+  function clearArmAlertFeedback() {
+    if (armTimerRef.current !== null) {
+      window.clearTimeout(armTimerRef.current);
+      armTimerRef.current = null;
+    }
+    setAlertArmed(false);
+  }
+
   function handleTogglePrivacyMask() {
     setHideMoney((prev) => !prev);
     playDeskSound("tick");
@@ -1412,6 +1516,7 @@ export function PortfolioRebalanceCard({
     setSelectedTicker(nextSym);
     setActiveTargetPreset(null);
     clearSaveNoteFeedback();
+    clearArmAlertFeedback();
     const nextShares =
       mode === "trim"
         ? computeTrimPresetShares(holding, 0.25)
@@ -1425,6 +1530,7 @@ export function PortfolioRebalanceCard({
     setMode(nextMode);
     setActiveTargetPreset(null);
     clearSaveNoteFeedback();
+    clearArmAlertFeedback();
     const nextShares =
       nextMode === "trim"
         ? computeTrimPresetShares(activeHolding, 0.25)
@@ -1514,6 +1620,9 @@ export function PortfolioRebalanceCard({
       displayCurrency,
     });
     setActiveTargetPreset(preset.id);
+    if (solution.mode !== mode) {
+      clearArmAlertFeedback();
+    }
     setMode(solution.mode);
     setSharesInput(String(solution.deltaShares));
     playDeskSound("tick");
@@ -1606,6 +1715,37 @@ export function PortfolioRebalanceCard({
       saveNoteTimerRef.current = null;
     }, REBALANCE_SAVE_NOTE_FEEDBACK_MS);
   }
+
+  function handleArmRebalanceAlert() {
+    if (!preview || !alertPayload) return;
+
+    const created = upsertSingleLevelAlert({
+      id: `${alertPayload.ticker}:rebalance-${preview.mode}`,
+      ticker: alertPayload.ticker,
+      currencyPrefix: alertPayload.currencyPrefix,
+      kind: alertPayload.kind,
+      direction: alertPayload.direction,
+      price: alertPayload.price,
+      label: alertPayload.label,
+      armedSpot: preview.spotPrice,
+    });
+    if (!created) return;
+
+    playDeskSound("arm");
+    if (!mountedRef.current) return;
+    setAlertArmed(true);
+    if (armTimerRef.current !== null) {
+      window.clearTimeout(armTimerRef.current);
+    }
+    armTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setAlertArmed(false);
+      }
+      armTimerRef.current = null;
+    }, REBALANCE_ARM_ALERT_FEEDBACK_MS);
+  }
+
+  const isAlertArmed = alertArmed && alertPayload !== null;
 
   function handleApplyClick() {
     if (!activeHolding || !preview || !preview.canApply) return;
@@ -2443,6 +2583,44 @@ export function PortfolioRebalanceCard({
                   aria-hidden="true"
                 />
                 <span>Save Ticket to Note</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="rebalance-arm-alert-btn"
+            data-armed={isAlertArmed ? "true" : "false"}
+            disabled={!alertPayload}
+            onClick={handleArmRebalanceAlert}
+            title={
+              alertPayload
+                ? `Arm ${alertPayload.direction} ${fmtPrice(alertPayload.price, alertPayload.currencyPrefix)} limit alert for ${alertPayload.ticker}`
+                : "Enter a share quantity above 0 to arm a limit alert"
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50",
+              isAlertArmed
+                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+              !alertPayload && "cursor-not-allowed opacity-45",
+            )}
+          >
+            {isAlertArmed ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Armed Alert</span>
+              </>
+            ) : (
+              <>
+                <BellRing
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {mode === "trim" ? "Arm Trim Alert" : "Arm Add Alert"}
+                </span>
               </>
             )}
           </button>
