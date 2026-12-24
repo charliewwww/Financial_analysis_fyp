@@ -76,6 +76,10 @@ import {
   normalizeConfidenceToPct,
   type ConsensusSignal,
 } from "@/lib/trust";
+import {
+  BuyRealityCheckModal,
+  type BuyCheckConsensusSignal,
+} from "@/components/BuyRealityCheckModal";
 import { HorizonBadges, hasHorizonCall } from "@/components/HorizonCalls";
 import {
   computePulseTradePlanDraft,
@@ -182,6 +186,7 @@ export interface ColumnMetrics {
   invalidationRisk: string | null;
   spot?: number | null;
   sma20?: number | null;
+  sma50?: number | null;
   support?: number | null;
   resistance?: number | null;
   spotRr?: number | null;
@@ -965,6 +970,7 @@ function extractLegPriceLevels(
 ): {
   spot: number | null;
   sma20: number | null;
+  sma50: number | null;
   support: number | null;
   resistance: number | null;
   spotRr: number | null;
@@ -978,6 +984,7 @@ function extractLegPriceLevels(
     return {
       spot: null,
       sma20: null,
+      sma50: null,
       support: null,
       resistance: null,
       spotRr: null,
@@ -1168,10 +1175,12 @@ function extractLegPriceLevels(
       : "$";
   const spot = isPositiveFinite(merged.spotPrice) ? merged.spotPrice : null;
   const sma20 = isPositiveFinite(merged.sma20) ? merged.sma20 : null;
+  const sma50 = isPositiveFinite(merged.sma50) ? merged.sma50 : null;
   if (spot == null) {
     return {
       spot: null,
       sma20,
+      sma50,
       support: isPositiveFinite(merged.supportPrice)
         ? merged.supportPrice
         : null,
@@ -1221,6 +1230,7 @@ function extractLegPriceLevels(
   return {
     spot,
     sma20,
+    sma50,
     support,
     resistance,
     spotRr,
@@ -1619,6 +1629,7 @@ function buildColumnMetrics(
     ),
     spot: priceLevels.spot,
     sma20: priceLevels.sma20,
+    sma50: priceLevels.sma50,
     support: priceLevels.support,
     resistance: priceLevels.resistance,
     spotRr: priceLevels.spotRr,
@@ -2205,6 +2216,35 @@ function extractHkexNumericCode(rawTicker: string): number | null {
 function formatCanonicalHkexCode(num: number): string {
   const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
   return `${padded}.HK`;
+}
+
+const MAX_PERSONAL_COMPARE_PEERS = 6;
+
+interface PersonalPeerCandidate {
+  ticker: string;
+  source: "book" | "pin";
+}
+
+function canonicalCompareTicker(raw: string): string {
+  const normalized = normalizeTicker(raw);
+  if (!normalized) return "";
+  const hkShortMatch = /^(\d{1,3})\.HK$/.exec(normalized);
+  if (hkShortMatch) {
+    return `${hkShortMatch[1].padStart(4, "0")}.HK`;
+  }
+  return normalized;
+}
+
+function toBuyCheckConsensus(posture: ConsensusSignal): BuyCheckConsensusSignal {
+  if (
+    posture === "BULLISH" ||
+    posture === "BEARISH" ||
+    posture === "NEUTRAL" ||
+    posture === "MIXED"
+  ) {
+    return posture;
+  }
+  return "NEUTRAL";
 }
 
 function lookupHoldingByTicker(
@@ -3152,6 +3192,7 @@ export function TickerComparePanel({
     }
     setManualPeerState({ seed: selectionSeed, peer: next });
     setCustomPeerDraft("");
+    setBuyCheckTarget(null);
     onPeerChange?.(next);
   }
 
@@ -3588,6 +3629,31 @@ export function TickerComparePanel({
     peerTicker && pinnedSet.has(normalizePinnedTicker(peerTicker)),
   );
 
+  const personalPeerCandidates = useMemo<PersonalPeerCandidate[]>(() => {
+    const primaryCanonical = canonicalCompareTicker(normalizedPrimary);
+    const seen = new Set<string>();
+    const candidates: PersonalPeerCandidate[] = [];
+
+    for (const holding of portfolioState.holdings) {
+      if (candidates.length >= MAX_PERSONAL_COMPARE_PEERS) break;
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const sym = canonicalCompareTicker(holding.ticker);
+      if (!sym || sym === primaryCanonical || seen.has(sym)) continue;
+      seen.add(sym);
+      candidates.push({ ticker: sym, source: "book" });
+    }
+
+    for (const rawPinned of pinnedTickers) {
+      if (candidates.length >= MAX_PERSONAL_COMPARE_PEERS) break;
+      const sym = canonicalCompareTicker(normalizePinnedTicker(rawPinned));
+      if (!sym || sym === primaryCanonical || seen.has(sym)) continue;
+      seen.add(sym);
+      candidates.push({ ticker: sym, source: "pin" });
+    }
+
+    return candidates;
+  }, [portfolioState.holdings, pinnedTickers, normalizedPrimary]);
+
   const tickerNotes = useTickerNotes();
   const primarySavedNote = useMemo<TickerNoteEntry | null>(() => {
     const key = normalizeNoteTicker(normalizedPrimary);
@@ -3710,8 +3776,44 @@ export function TickerComparePanel({
   const winnerPinned = Boolean(
     winnerTicker && pinnedSet.has(normalizePinnedTicker(winnerTicker)),
   );
+  const winnerMetrics =
+    winnerTicker === primaryMetrics.ticker
+      ? primaryMetrics
+      : winnerTicker === peerMetrics.ticker
+        ? peerMetrics
+        : null;
+  const winnerCatalystPill =
+    winnerMetrics == null
+      ? null
+      : winnerMetrics.ticker === primaryMetrics.ticker
+        ? primaryCatalystPill
+        : winnerMetrics.ticker === peerMetrics.ticker
+          ? peerCatalystPill
+          : null;
+  const winnerDaysToEarnings =
+    winnerCatalystPill?.kind === "earnings" ? winnerCatalystPill.days : null;
+  const winnerCompanyName =
+    winnerMetrics?.subtitle &&
+    winnerMetrics.subtitle !== "US Equity" &&
+    winnerMetrics.subtitle !== "HKEX Equity"
+      ? winnerMetrics.subtitle
+      : null;
+  const canBuyCheckWinner = Boolean(
+    winnerTicker && winnerMetrics && isPositiveFinite(winnerMetrics.spot),
+  );
 
   const pairKey = `${normalizedPrimary}:${peerTicker}`;
+  const [buyCheckTarget, setBuyCheckTarget] = useState<{
+    pairKey: string;
+    ticker: string;
+  } | null>(null);
+  const buyCheckOpen = Boolean(
+    canBuyCheckWinner &&
+      winnerMetrics &&
+      buyCheckTarget !== null &&
+      buyCheckTarget.pairKey === pairKey &&
+      buyCheckTarget.ticker === winnerMetrics.ticker,
+  );
   const [copiedPairKey, setCopiedPairKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sharedPairKey, setSharedPairKey] = useState<string | null>(null);
@@ -3780,6 +3882,12 @@ export function TickerComparePanel({
     if (!winnerTicker) return;
     togglePinnedTicker(winnerTicker);
     playDeskSound("tick");
+  }
+
+  function handleOpenBuyCheckWinner() {
+    if (!canBuyCheckWinner || !winnerMetrics) return;
+    playDeskSound("tick");
+    setBuyCheckTarget({ pairKey, ticker: winnerMetrics.ticker });
   }
 
   async function handleCopyBrief() {
@@ -3979,6 +4087,7 @@ export function TickerComparePanel({
             size="sm"
             onClick={() => {
               playDeskSound("tick");
+              setBuyCheckTarget(null);
               onSwapPrimary(peerTicker);
             }}
             disabled={!peerTicker || peerTicker === normalizedPrimary}
@@ -4053,6 +4162,65 @@ export function TickerComparePanel({
           </Button>
         </form>
       </div>
+
+      {/* Live Personal Peer Quick-Chips (held In Book + Pinned tickers distinct from primary) */}
+      {personalPeerCandidates.length > 0 ? (
+        <div
+          data-testid="compare-personal-peers"
+          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+        >
+          <span className="shrink-0 text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+            Your Book &amp; Pins:
+          </span>
+          <div
+            role="group"
+            aria-label="Select personal peer ticker"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {personalPeerCandidates.map((item) => {
+              const active =
+                peerTicker === item.ticker ||
+                canonicalCompareTicker(peerTicker) === item.ticker;
+              const sourceLabel = item.source === "book" ? "In Book" : "Pinned";
+              return (
+                <button
+                  key={item.ticker}
+                  type="button"
+                  data-testid={`compare-personal-peer-${item.ticker}`}
+                  data-source={item.source}
+                  data-active={active ? "true" : "false"}
+                  aria-pressed={active}
+                  aria-label={`Compare with ${item.ticker} (${sourceLabel})`}
+                  title={`Compare ${normalizedPrimary} vs ${item.ticker} (${sourceLabel})`}
+                  onClick={() => selectPeer(item.ticker)}
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                  )}
+                >
+                  {item.source === "book" ? (
+                    <Briefcase
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Star
+                      className="size-3 shrink-0 fill-current"
+                      fill="currentColor"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{item.ticker}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {/* Deterministic Head-to-Head Edge Summary Banner */}
       {edgeSummary ? (
@@ -4145,6 +4313,26 @@ export function TickerComparePanel({
               )}
               <span>{edgeNoteSaved ? "Saved" : "Save Edge to Note"}</span>
             </button>
+
+            {canBuyCheckWinner && winnerMetrics ? (
+              <button
+                type="button"
+                data-testid="compare-buy-check-winner-btn"
+                onClick={handleOpenBuyCheckWinner}
+                title={`Run Anti-FOMO Buy Reality Check on ${winnerMetrics.ticker}`}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "border-[var(--al-gold)]/55 bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf3d7] dark:border-[#d4af37]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[#d4af37] dark:hover:bg-[#2d240f]",
+                )}
+              >
+                <ShieldCheck
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Buy Check {winnerMetrics.ticker}</span>
+              </button>
+            ) : null}
 
             {edgeSummary.winnerTicker ? (
               <Link
@@ -4268,6 +4456,23 @@ export function TickerComparePanel({
           </div>
         ) : null}
       </div>
+
+      {canBuyCheckWinner && winnerMetrics ? (
+        <BuyRealityCheckModal
+          open={buyCheckOpen}
+          onClose={() => setBuyCheckTarget(null)}
+          ticker={winnerMetrics.ticker}
+          companyName={winnerCompanyName}
+          spot={winnerMetrics.spot ?? null}
+          sma20={winnerMetrics.sma20 ?? null}
+          sma50={winnerMetrics.sma50 ?? null}
+          stop={winnerMetrics.support ?? null}
+          target={winnerMetrics.resistance ?? null}
+          consensusSignal={toBuyCheckConsensus(winnerMetrics.posture)}
+          evidencePct={winnerMetrics.avgEvidenceScore ?? null}
+          daysToEarnings={winnerDaysToEarnings}
+        />
+      ) : null}
     </section>
   );
 }

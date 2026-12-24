@@ -7,7 +7,9 @@ import {
   ArrowLeftRight,
   BarChart3,
   Briefcase,
+  Check,
   Copy,
+  NotebookPen,
   Printer,
   TrendingDown,
   TrendingUp,
@@ -28,6 +30,10 @@ import {
   usePortfolioState,
   type PortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -475,6 +481,81 @@ function pickRepresentativeTicker(
   return null;
 }
 
+function pickSectorRepresentativeTicker(
+  sector: SectorRead,
+  covered:
+    | ReadonlyArray<{ ticker: string; consensus: LiveSignalConsensus }>
+    | undefined,
+  excludeUpper?: string,
+): string | null {
+  if (covered && covered.length > 0) {
+    for (const item of covered) {
+      const sym = item.ticker.trim().toUpperCase();
+      if (!sym) continue;
+      if (excludeUpper && sym === excludeUpper) continue;
+      return sym;
+    }
+  }
+  return pickRepresentativeTicker(sector, excludeUpper);
+}
+
+function truncateNoteText(text: string, maxLength: number): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxLength) return collapsed;
+  if (maxLength <= 1) return collapsed.slice(0, maxLength);
+  const limit = maxLength - 1;
+  const slice = collapsed.slice(0, limit).trimEnd();
+  const lastSpace = slice.lastIndexOf(" ");
+  const cleanCut =
+    lastSpace >= Math.floor(limit * 0.6)
+      ? slice.slice(0, lastSpace).trimEnd()
+      : slice;
+  const base = cleanCut.replace(/[,;:\-·\s]+$/, "") || slice;
+  return `${base}…`;
+}
+
+function buildSectorLeaderNoteSummary(params: {
+  horizon: MomentumHorizon;
+  leaderSectorName: string;
+  leaderReturn: number | null;
+  leaderTicker: string;
+  laggardSectorName?: string | null;
+  laggardReturn?: number | null;
+}): string {
+  const {
+    horizon,
+    leaderSectorName,
+    leaderReturn,
+    leaderTicker,
+    laggardSectorName,
+    laggardReturn,
+  } = params;
+  const horizonLabel = HORIZON_META[horizon].shortLabel;
+  const cleanLeaderSector =
+    leaderSectorName.replace(/\s+/g, " ").trim() || "Top Sector";
+  const cleanTicker = leaderTicker.trim().toUpperCase();
+  const leaderRetLabel = pct(leaderReturn);
+
+  const parts: string[] = [
+    `[Sector Rotation · ${horizonLabel}] ${cleanLeaderSector} #1 (${leaderRetLabel})`,
+    `Leader ${cleanTicker}`,
+  ];
+
+  const cleanLaggardSector = laggardSectorName?.replace(/\s+/g, " ").trim();
+  if (
+    cleanLaggardSector &&
+    isFiniteNumber(leaderReturn) &&
+    isFiniteNumber(laggardReturn)
+  ) {
+    const spreadPct = EN_US_DEC2.format(
+      Math.abs(leaderReturn - laggardReturn),
+    );
+    parts.push(`Spread ${spreadPct}% vs ${cleanLaggardSector}`);
+  }
+
+  return truncateNoteText(parts.join(" · "), TICKER_NOTE_MAX_LENGTH);
+}
+
 function ChangeValue({ value }: { value: number | null }) {
   if (value == null || !Number.isFinite(value)) return <span>—</span>;
   const tone =
@@ -751,6 +832,7 @@ function buildSectorRotationBriefMarkdown(params: {
 }
 
 function SectorRotationLeaderboard({
+  market,
   sectors,
   horizon,
   onHorizonChange,
@@ -769,6 +851,7 @@ function SectorRotationLeaderboard({
   onCopyBrief,
   onPrint,
 }: {
+  market: MarketId;
   sectors: SectorRead[];
   horizon: MomentumHorizon;
   onHorizonChange: (next: MomentumHorizon) => void;
@@ -791,6 +874,22 @@ function SectorRotationLeaderboard({
   onPrint: () => void;
 }) {
   const meta = HORIZON_META[horizon];
+  const [savedLeaderNoteKey, setSavedLeaderNoteKey] = useState<string | null>(
+    null,
+  );
+  const saveLeaderTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (saveLeaderTimerRef.current !== null) {
+        window.clearTimeout(saveLeaderTimerRef.current);
+        saveLeaderTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const rows = useMemo(
     () =>
@@ -805,6 +904,98 @@ function SectorRotationLeaderboard({
       }),
     [sectors, horizon, stats1dBySector, coveredBySector],
   );
+
+  const {
+    topRow,
+    bottomRow,
+    topSectorRepTicker,
+    bottomSectorRepTicker,
+    canCompareTopBottom,
+  } = useMemo(() => {
+    const first = rows[0] ?? null;
+    const last = rows.length >= 2 ? rows[rows.length - 1] : null;
+    const topTicker = first
+      ? pickSectorRepresentativeTicker(
+          first.sector,
+          coveredBySector.get(first.sector.id),
+        )
+      : null;
+    const bottomTicker =
+      last && topTicker
+        ? pickSectorRepresentativeTicker(
+            last.sector,
+            coveredBySector.get(last.sector.id),
+            topTicker,
+          )
+        : null;
+    return {
+      topRow: first,
+      bottomRow: last,
+      topSectorRepTicker: topTicker,
+      bottomSectorRepTicker: bottomTicker,
+      canCompareTopBottom: Boolean(
+        rows.length >= 2 &&
+          topTicker &&
+          bottomTicker &&
+          topTicker !== bottomTicker,
+      ),
+    };
+  }, [rows, coveredBySector]);
+
+  const clearSavedLeaderNote = () => {
+    if (saveLeaderTimerRef.current !== null) {
+      window.clearTimeout(saveLeaderTimerRef.current);
+      saveLeaderTimerRef.current = null;
+    }
+    setSavedLeaderNoteKey(null);
+  };
+
+  const leaderNoteScopeKey =
+    topRow && topSectorRepTicker
+      ? `${market}:${horizon}:${mySectorsOnly ? "book" : "all"}:${topRow.sector.id}:${topSectorRepTicker}`
+      : null;
+  const isLeaderNoteSaved = Boolean(
+    leaderNoteScopeKey && savedLeaderNoteKey === leaderNoteScopeKey,
+  );
+
+  const handleHorizonSelect = (next: MomentumHorizon) => {
+    clearSavedLeaderNote();
+    onHorizonChange(next);
+  };
+
+  const handleToggleMySectors = () => {
+    clearSavedLeaderNote();
+    onToggleMySectorsOnly();
+  };
+
+  const handleSaveLeaderNote = () => {
+    if (!topRow || !topSectorRepTicker || !leaderNoteScopeKey) return;
+    const summary = buildSectorLeaderNoteSummary({
+      horizon,
+      leaderSectorName: topRow.sector.name,
+      leaderReturn: topRow.momentum.value,
+      leaderTicker: topSectorRepTicker,
+      laggardSectorName: bottomRow?.sector.name ?? null,
+      laggardReturn: bottomRow?.momentum.value ?? null,
+    });
+    if (!summary) return;
+    const saved = saveTickerNote(topSectorRepTicker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetKey = leaderNoteScopeKey;
+    setSavedLeaderNoteKey(targetKey);
+    if (saveLeaderTimerRef.current !== null) {
+      window.clearTimeout(saveLeaderTimerRef.current);
+    }
+    saveLeaderTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedLeaderNoteKey((current) =>
+          current === targetKey ? null : current,
+        );
+      }
+      saveLeaderTimerRef.current = null;
+    }, 2000);
+  };
 
   const maxAbs = useMemo(() => {
     const peak = rows.reduce((acc, row) => {
@@ -902,7 +1093,7 @@ function SectorRotationLeaderboard({
                   data-testid={`sector-horizon-${option}`}
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
-                  onClick={() => onHorizonChange(option)}
+                  onClick={() => handleHorizonSelect(option)}
                   className={
                     active
                       ? "cursor-pointer rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
@@ -932,7 +1123,7 @@ function SectorRotationLeaderboard({
               data-testid="sectors-my-book-filter-btn"
               aria-pressed={mySectorsOnly}
               data-active={mySectorsOnly ? "true" : "false"}
-              onClick={onToggleMySectorsOnly}
+              onClick={handleToggleMySectors}
               title={
                 mySectorsOnly
                   ? "Showing sectors with holdings in your book — click to show all sectors"
@@ -985,6 +1176,65 @@ function SectorRotationLeaderboard({
                   ? `30s Blitz (${formatInt(unreviewedCoveredCount)} left)`
                   : "30s Blitz · All reviewed"}
               </span>
+            </button>
+          ) : null}
+
+          {canCompareTopBottom && topSectorRepTicker && bottomSectorRepTicker ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(topSectorRepTicker)}&compare=${encodeURIComponent(bottomSectorRepTicker)}`}
+              data-testid="sectors-compare-top-bottom-link"
+              onClick={() => playDeskSound("tick")}
+              title={`Compare #1 sector (${topRow?.sector.name ?? "Leader"}: ${topSectorRepTicker}) vs laggard (${bottomRow?.sector.name ?? "Laggard"}: ${bottomSectorRepTicker})`}
+              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              style={{
+                color: "var(--al-gold)",
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+                background:
+                  "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
+              }}
+            >
+              <ArrowLeftRight className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                Compare {topSectorRepTicker} vs {bottomSectorRepTicker}
+              </span>
+            </Link>
+          ) : null}
+
+          {topSectorRepTicker ? (
+            <button
+              type="button"
+              data-testid="sectors-save-leader-note-btn"
+              data-saved={isLeaderNoteSaved ? "true" : "false"}
+              onClick={handleSaveLeaderNote}
+              title={`Save ${meta.shortLabel} #1 sector rotation leader (${topRow?.sector.name ?? "Leader"}: ${topSectorRepTicker}) to private ticker note`}
+              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              style={
+                isLeaderNoteSaved
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                    }
+                  : undefined
+              }
+            >
+              {isLeaderNoteSaved ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Saved {topSectorRepTicker}</span>
+                </>
+              ) : (
+                <>
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Save {topSectorRepTicker} Note</span>
+                </>
+              )}
             </button>
           ) : null}
 
@@ -2138,6 +2388,7 @@ function SectorPulse() {
       </section>
 
       <SectorRotationLeaderboard
+        market={market}
         sectors={displayedSectors}
         horizon={horizon}
         onHorizonChange={handleHorizonChange}

@@ -5429,3 +5429,910 @@ describe("TickerComparePanel Edge Summary Save-to-Note & Pin Winner (Cycle 111C)
     }
   });
 });
+
+// ── 14. Personal Peer Quick-Chips & 1-Click Buy Check Winner (Cycle 131A) ────
+
+describe("TickerComparePanel Personal Peer Quick-Chips & 1-Click Buy Check Winner (Cycle 131A)", () => {
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+  const fetchMarketQuotesMock = vi.fn();
+
+  const NVDA_LIVE_SPOT_CARDS: SignalCard[] = NVDA_CARDS.map((card, idx) =>
+    idx === 0
+      ? {
+          ...card,
+          price_snapshot: [
+            {
+              ticker: "NVDA",
+              price: 196.4,
+              currency: "USD",
+            },
+          ],
+          technical_snapshot: [
+            {
+              ticker: "NVDA",
+              sma_20: 184.0,
+              sma_50: 175.0,
+              support_level: 180.0,
+              resistance_level: 220.0,
+              rsi_14: 61.5,
+            },
+          ],
+        }
+      : card,
+  );
+
+  const NVDA_CALM_SPOT_CARDS: SignalCard[] = NVDA_CARDS.map((card, idx) =>
+    idx === 0
+      ? {
+          ...card,
+          price_snapshot: [
+            {
+              ticker: "NVDA",
+              price: 140.0,
+              currency: "USD",
+            },
+          ],
+          technical_snapshot: [
+            {
+              ticker: "NVDA",
+              sma_20: 138.0,
+              sma_50: 130.0,
+              support_level: 130.0,
+              resistance_level: 170.0,
+            },
+          ],
+        }
+      : card,
+  );
+
+  const MSFT_LIVE_SPOT_CARDS: SignalCard[] = MSFT_CARDS.map((card, idx) =>
+    idx === 0
+      ? {
+          ...card,
+          price_snapshot: [
+            {
+              ticker: "MSFT",
+              price: 432.1,
+              currency: "USD",
+            },
+          ],
+          technical_snapshot: [
+            {
+              ticker: "MSFT",
+              sma_20: 428.0,
+              sma_50: 415.0,
+              support_level: 410.0,
+              resistance_level: 485.0,
+            },
+          ],
+        }
+      : card,
+  );
+
+  const AAPL_CARDS: SignalCard[] = [
+    makeCard({
+      id: 13101,
+      ticker: "AAPL",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.84,
+      key_catalyst: "Services gross margin expansion and on-device AI upgrade cycle.",
+      key_risk: "Greater China smartphone share pressure.",
+    }),
+  ];
+
+  const TSM_CARDS: SignalCard[] = [
+    makeCard({
+      id: 13102,
+      ticker: "TSM",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.85,
+      key_catalyst: "N2 node wafer pricing power and CoWoS capacity ramp.",
+      key_risk: "Cross-strait geopolitical headline risk.",
+    }),
+  ];
+
+  const ALIBABA_HK_WINNER_CARDS: SignalCard[] = [
+    makeCard({
+      id: 13111,
+      ticker: "9988.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.92,
+      key_catalyst: "Cloud AI workload growth and accelerated buyback yield.",
+      key_risk: "Domestic e-commerce subsidy intensity.",
+      price_snapshot: [
+        {
+          ticker: "9988.HK",
+          price: 112.5,
+          currency: "HKD",
+        },
+      ],
+      technical_snapshot: [
+        {
+          ticker: "9988.HK",
+          sma_20: 110.0,
+          sma_50: 105.0,
+          support_level: 102.0,
+          resistance_level: 140.0,
+        },
+      ],
+    }),
+    makeCard({
+      id: 13112,
+      ticker: "9988.HK",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.9,
+    }),
+    makeCard({
+      id: 13113,
+      ticker: "9988.HK",
+      agent_id: 3,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.88,
+    }),
+    makeCard({
+      id: 13114,
+      ticker: "9988.HK",
+      agent_id: 4,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.86,
+    }),
+  ];
+
+  async function createIsolatedCompareWrapper() {
+    const { MarketProvider: FreshMarketProvider } = await import(
+      "@/lib/market-context"
+    );
+    const { OvernightProvider: FreshOvernightProvider } = await import(
+      "@/components/overnight/OvernightContext"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function IsolatedCompareWrapper({
+      children,
+    }: {
+      children: React.ReactNode;
+    }) {
+      return (
+        <QueryClientProvider client={qc}>
+          <FreshMarketProvider>
+            <FreshOvernightProvider>{children}</FreshOvernightProvider>
+          </FreshMarketProvider>
+        </QueryClientProvider>
+      );
+    };
+  }
+
+  beforeEach(async () => {
+    vi.resetModules();
+    window.localStorage.clear();
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    portfolioStore.clearPortfolioState();
+    pinnedStore.clearPinnedTickers();
+
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    fetchMarketQuotesMock.mockReset();
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [],
+    });
+    fetchMarketQuotesMock.mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766448000,
+      count: 0,
+      rows: [],
+    });
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CARDS,
+          total: TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "9988.HK") {
+        return {
+          items: ALIBABA_HK_WINNER_CARDS,
+          total: ALIBABA_HK_WINNER_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_LIVE_SPOT_CARDS,
+          total: MSFT_LIVE_SPOT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "AAPL") {
+        return {
+          items: AAPL_CARDS,
+          total: AAPL_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "TSM") {
+        return {
+          items: TSM_CARDS,
+          total: TSM_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+    vi.doMock("@/lib/api", () => ({
+      fetchSignals: fetchSignalsMock,
+      fetchSignalCard: fetchSignalCardMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+      fetchMarketQuotes: fetchMarketQuotesMock,
+    }));
+  });
+
+  afterEach(async () => {
+    cleanup();
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    portfolioStore.clearPortfolioState();
+    pinnedStore.clearPinnedTickers();
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  it("hides compare-personal-peers completely when no other held or pinned peers exist (including when only primaryTicker is held/pinned)", async () => {
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(
+      await within(screen.getByTestId("compare-col-peer")).findByText(
+        "Tencent 騰訊",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("compare-personal-peers"),
+    ).not.toBeInTheDocument();
+
+    // Holding and pinning ONLY the active primary ticker still keeps the row completely hidden
+    act(() => {
+      portfolioStore.upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 136.5,
+      });
+      pinnedStore.togglePinnedTicker("NVDA");
+    });
+
+    expect(
+      screen.queryByTestId("compare-personal-peers"),
+    ).not.toBeInTheDocument();
+
+    // Verify HKEX short-code exclusion when primary is 0700.HK and holding is 700.hk
+    cleanup();
+    portfolioStore.clearPortfolioState();
+    pinnedStore.clearPinnedTickers();
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 350.0,
+    });
+    const Wrapper2 = await createIsolatedCompareWrapper();
+    render(
+      <TickerComparePanel
+        primaryTicker="0700.HK"
+        primaryCards={TENCENT_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="9988.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper2 },
+    );
+
+    expect(
+      await within(screen.getByTestId("compare-col-peer")).findByText(
+        "Alibaba 阿里巴巴",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("compare-personal-peers"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders held (Briefcase) and pinned (filled Star) personal peer chips, excludes primaryTicker, deduplicates overlap, normalizes HKEX codes, and caps at 6", async () => {
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+
+    // 4 non-primary holdings + 1 primary holding (excluded)
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 135,
+    });
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 200,
+      avgCost: 350,
+    });
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "AAPL",
+      shares: 25,
+      avgCost: 220,
+    });
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "TSLA",
+      shares: 8,
+      avgCost: 240,
+    });
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "AMD",
+      shares: 30,
+      avgCost: 150,
+    });
+
+    // Pins are newest-first: pin order below results in [MSFT, GOOGL, META, AVGO, 0700.HK, NVDA]
+    pinnedStore.togglePinnedTicker("NVDA"); // primary -> excluded
+    pinnedStore.togglePinnedTicker("0700.HK"); // duplicate of held 700.hk -> stays source="book"
+    pinnedStore.togglePinnedTicker("AVGO"); // exceeds 6 cap
+    pinnedStore.togglePinnedTicker("META"); // exceeds 6 cap
+    pinnedStore.togglePinnedTicker("GOOGL"); // 6th chip
+    pinnedStore.togglePinnedTicker("MSFT"); // 5th chip
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const row = await screen.findByTestId("compare-personal-peers");
+    const buttons = within(row).getAllByRole("button");
+    expect(buttons).toHaveLength(6);
+    expect(buttons.map((btn) => btn.getAttribute("data-testid"))).toEqual([
+      "compare-personal-peer-0700.HK",
+      "compare-personal-peer-AAPL",
+      "compare-personal-peer-TSLA",
+      "compare-personal-peer-AMD",
+      "compare-personal-peer-MSFT",
+      "compare-personal-peer-GOOGL",
+    ]);
+
+    // Primary and overflow chips are omitted
+    expect(
+      screen.queryByTestId("compare-personal-peer-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("compare-personal-peer-META"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("compare-personal-peer-AVGO"),
+    ).not.toBeInTheDocument();
+
+    // Held chip (0700.HK) keeps book source (Briefcase, non-filled) and starts active since peerTicker is 0700.HK
+    const hkChip = screen.getByTestId("compare-personal-peer-0700.HK");
+    expect(hkChip).toHaveAttribute("data-source", "book");
+    expect(hkChip).toHaveAttribute("aria-pressed", "true");
+    expect(hkChip.querySelector("svg")).not.toHaveClass("fill-current");
+    expect(hkChip.className).toContain("border-[var(--al-gold)]");
+    expect(hkChip.className).toContain("bg-[#fef9eb]");
+    expect(hkChip.className).toContain("text-[#7c5a00]");
+    expect(hkChip.className).toContain("dark:bg-[#241d0c]");
+    expect(hkChip.className).toContain("dark:text-[#f5d57a]");
+
+    // Pinned chip (MSFT) renders filled Star icon and starts inactive
+    const msftChip = screen.getByTestId("compare-personal-peer-MSFT");
+    expect(msftChip).toHaveAttribute("data-source", "pin");
+    expect(msftChip).toHaveAttribute("aria-pressed", "false");
+    expect(msftChip.querySelector("svg")).toHaveClass("fill-current");
+    expect(msftChip.querySelector("svg")).toHaveAttribute(
+      "fill",
+      "currentColor",
+    );
+  });
+
+  it("selects peer, applies brushed-gold active styling, updates aria-pressed, and fires playDeskSound('tick') when clicking personal peer chips", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "AAPL",
+      shares: 12,
+      avgCost: 222.0,
+    });
+    pinnedStore.togglePinnedTicker("TSM");
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Tencent 騰訊",
+        ),
+      ).toBeInTheDocument();
+
+      const aaplChip = screen.getByTestId("compare-personal-peer-AAPL");
+      const tsmChip = screen.getByTestId("compare-personal-peer-TSM");
+      expect(aaplChip).toHaveAttribute("aria-pressed", "false");
+      expect(tsmChip).toHaveAttribute("aria-pressed", "false");
+
+      // Click held AAPL chip
+      fireEvent.click(aaplChip);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(aaplChip).toHaveAttribute("aria-pressed", "true");
+      expect(aaplChip.className).toContain("border-[var(--al-gold)]");
+      expect(aaplChip.className).toContain("bg-[#fef9eb]");
+      expect(aaplChip.className).toContain("text-[#7c5a00]");
+      expect(aaplChip.className).toContain("dark:bg-[#241d0c]");
+      expect(aaplChip.className).toContain("dark:text-[#f5d57a]");
+      await waitFor(() => {
+        expect(fetchSignalsMock).toHaveBeenCalledWith({
+          ticker: "AAPL",
+          page: 1,
+          page_size: 20,
+        });
+      });
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText(
+          "Apple",
+        ),
+      ).toBeInTheDocument();
+
+      // Re-clicking already-active chip does not re-fire tick
+      playSoundSpy.mockClear();
+      fireEvent.click(aaplChip);
+      expect(playSoundSpy).not.toHaveBeenCalled();
+
+      // Click pinned TSM chip
+      fireEvent.click(tsmChip);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(tsmChip).toHaveAttribute("aria-pressed", "true");
+      expect(aaplChip).toHaveAttribute("aria-pressed", "false");
+      expect(tsmChip.className).toContain("border-[var(--al-gold)]");
+      expect(tsmChip.className).toContain("bg-[#fef9eb]");
+      expect(
+        await within(screen.getByTestId("compare-col-peer")).findByText("TSMC"),
+      ).toBeInTheDocument();
+    } finally {
+      playSoundSpy.mockRestore();
+    }
+  });
+
+  it("hides compare-buy-check-winner-btn when winnerTicker is null (split decision)", async () => {
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_LIVE_SPOT_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="MSFT"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const edgeBanner = await screen.findByTestId("compare-edge-summary");
+    await waitFor(() => {
+      expect(edgeBanner).toHaveAttribute("data-winner", "NONE");
+    });
+    expect(
+      within(edgeBanner).queryByTestId("compare-buy-check-winner-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides compare-buy-check-winner-btn when winnerTicker exists but winner lacks live spot price", async () => {
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const edgeBanner = await screen.findByTestId("compare-edge-summary");
+    await waitFor(() => {
+      expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+    });
+    expect(
+      within(edgeBanner).getByTestId("compare-pin-winner-btn"),
+    ).toBeInTheDocument();
+    expect(
+      within(edgeBanner).queryByTestId("compare-buy-check-winner-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens BuyRealityCheckModal for US winner with live spot/sma20/stop/target/catalyst, plays tick sound, and closes cleanly", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-30",
+          days_to_earnings: 7,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 0.91,
+          eps_estimate_low: 0.85,
+          eps_estimate_high: 0.96,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_LIVE_SPOT_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+      });
+      await screen.findByTestId("compare-catalyst-NVDA");
+
+      const buyCheckBtn = within(edgeBanner).getByTestId(
+        "compare-buy-check-winner-btn",
+      );
+      expect(buyCheckBtn).toHaveTextContent("Buy Check NVDA");
+      expect(buyCheckBtn.textContent).not.toContain("✓");
+      expect(buyCheckBtn.className).toContain("al-print-hide");
+      expect(buyCheckBtn.className).toContain("print:hidden");
+      expect(buyCheckBtn.querySelector("svg")).not.toBeNull();
+
+      // Clicking opens BuyRealityCheckModal with NVDA live spot, stop, target, SMA20, and 7d earnings catalyst
+      fireEvent.click(buyCheckBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+
+      const modal = await screen.findByTestId("buy-reality-check-modal");
+      expect(modal).toHaveTextContent("NVDA");
+      expect(modal).toHaveTextContent("NVIDIA");
+      expect(modal).toHaveTextContent("Spot $196.40");
+      expect(modal).toHaveTextContent("Earnings in 7d — binary gap trap");
+      expect(modal).toHaveTextContent("+6.7%");
+      expect(modal).toHaveTextContent("1.4:1");
+      expect(
+        within(modal).getByTestId("buy-check-verdict"),
+      ).toHaveAttribute("data-verdict", "DO_NOT_CHASE");
+
+      // Closing modal via close button dismisses cleanly
+      fireEvent.click(screen.getByTestId("buy-reality-check-close-btn"));
+      expect(
+        screen.queryByTestId("buy-reality-check-modal"),
+      ).not.toBeInTheDocument();
+    } finally {
+      playSoundSpy.mockRestore();
+    }
+  });
+
+  it("opens BuyRealityCheckModal for HKEX peer winner (9988.HK) with HKD board-lot sizing and GO verdict", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="0700.HK"
+          primaryCards={TENCENT_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="9988.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "9988.HK");
+      });
+
+      const buyCheckBtn = within(edgeBanner).getByTestId(
+        "compare-buy-check-winner-btn",
+      );
+      expect(buyCheckBtn).toHaveTextContent("Buy Check 9988.HK");
+
+      fireEvent.click(buyCheckBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+
+      const modal = await screen.findByTestId("buy-reality-check-modal");
+      expect(modal).toHaveTextContent("9988.HK");
+      expect(modal).toHaveTextContent("Alibaba 阿里巴巴");
+      expect(modal).toHaveTextContent("HKEX · HKD");
+      expect(modal).toHaveTextContent("Spot HK$112.50");
+      expect(modal).toHaveTextContent("+2.3%");
+      expect(modal).toHaveTextContent("2.6:1");
+      expect(
+        within(modal).getByTestId("buy-check-verdict"),
+      ).toHaveAttribute("data-verdict", "GO");
+    } finally {
+      playSoundSpy.mockRestore();
+    }
+  });
+
+  it("auto-closes BuyRealityCheckModal immediately when switching peer chip or changing pair props (and stays closed if returning to prior pair)", async () => {
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    const { rerender } = render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CALM_SPOT_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const edgeBanner = await screen.findByTestId("compare-edge-summary");
+    await waitFor(() => {
+      expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+    });
+
+    // Open Buy Check modal on NVDA vs 0700.HK
+    fireEvent.click(
+      within(edgeBanner).getByTestId("compare-buy-check-winner-btn"),
+    );
+    expect(
+      await screen.findByTestId("buy-reality-check-modal"),
+    ).toBeInTheDocument();
+
+    // 1. Prop-driven pair change (derived pairKey mismatch closes modal with zero useEffect setState)
+    rerender(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CALM_SPOT_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="MSFT"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+
+    // Return to NVDA vs 0700.HK via peer chip -> modal must stay closed, then open and switch via peer chip
+    fireEvent.click(screen.getByRole("button", { name: "0700.HK" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("compare-edge-summary")).toHaveAttribute(
+        "data-winner",
+        "NVDA",
+      );
+    });
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("compare-buy-check-winner-btn"));
+    expect(
+      await screen.findByTestId("buy-reality-check-modal"),
+    ).toBeInTheDocument();
+
+    // 2. Peer chip click closes modal cleanly and switching back to 0700.HK keeps it closed
+    fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "0700.HK" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("compare-edge-summary")).toHaveAttribute(
+        "data-winner",
+        "NVDA",
+      );
+    });
+    expect(
+      screen.queryByTestId("buy-reality-check-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not pass daysToEarnings when active catalyst pill is an imminent dividend rather than earnings", async () => {
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2027-02-06",
+          days_to_earnings: 45,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-26",
+          dividend_date: "2027-01-05",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        },
+      ],
+    });
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CALM_SPOT_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const catalystPill = await screen.findByTestId("compare-catalyst-NVDA");
+    expect(catalystPill).toHaveAttribute("data-catalyst-kind", "dividend");
+
+    fireEvent.click(await screen.findByTestId("compare-buy-check-winner-btn"));
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    expect(modal).toHaveTextContent("No imminent earnings within 14d");
+    expect(modal).not.toHaveTextContent("binary gap trap");
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, mobile-safe min-w-0 max-w-full wrapping, print:hidden, and zero nested interactive elements", async () => {
+    const portfolioStore = await import("@/lib/portfolio-store");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    portfolioStore.upsertPortfolioHolding({
+      ticker: "AAPL",
+      shares: 10,
+      avgCost: 225,
+    });
+    pinnedStore.togglePinnedTicker("TSM");
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    const { container } = render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CALM_SPOT_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const personalRow = await screen.findByTestId("compare-personal-peers");
+    const buyCheckBtn = await screen.findByTestId(
+      "compare-buy-check-winner-btn",
+    );
+
+    // Mobile-safe 390px wrapping & print-hidden invariants
+    expect(personalRow.className).toContain("min-w-0");
+    expect(personalRow.className).toContain("max-w-full");
+    expect(personalRow.className).toContain("flex-wrap");
+    expect(personalRow.className).toContain("print:hidden");
+    expect(buyCheckBtn.className).toContain("max-w-full");
+    expect(buyCheckBtn.className).toContain("shrink-0");
+    expect(buyCheckBtn.className).toContain("al-print-hide");
+    expect(buyCheckBtn.className).toContain("print:hidden");
+
+    // Open BuyRealityCheckModal and verify zero .al-glass / zero backdrop-blur across both panel and modal
+    fireEvent.click(buyCheckBtn);
+    const modal = await screen.findByTestId("buy-reality-check-modal");
+    const backdrop = screen.getByTestId("buy-reality-check-backdrop");
+
+    const panelHtml = screen.getByTestId("ticker-compare-panel").innerHTML;
+    expect(panelHtml).not.toContain("al-glass");
+    expect(panelHtml).not.toContain("backdrop-blur");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector("a button")).toBeNull();
+    expect(container.querySelector("button a")).toBeNull();
+
+    expect(modal.outerHTML).not.toContain("al-glass");
+    expect(modal.outerHTML).not.toContain("backdrop-blur");
+    expect(backdrop.className).not.toContain("backdrop-blur");
+    expect(backdrop.className).not.toContain("al-glass");
+  });
+});

@@ -43,6 +43,11 @@ import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   normalizePortfolioTicker,
   usePortfolioState,
   type PortfolioHolding,
@@ -1335,6 +1340,7 @@ function RippleImpactSimulator({
   signalMap,
   reviewedTickers,
   onOpenQuickBrief,
+  onStartShockBlitz,
 }: {
   scenario: ShockScenarioId;
   onSelectScenario: (next: ShockScenarioId) => void;
@@ -1343,7 +1349,8 @@ function RippleImpactSimulator({
   market: MarketId;
   signalMap: Map<string, LiveSignalSummary>;
   reviewedTickers: ReadonlySet<string>;
-  onOpenQuickBrief: (ticker: string) => void;
+  onOpenQuickBrief: (ticker: string, queue?: readonly string[]) => void;
+  onStartShockBlitz?: (tickers: string[]) => void;
 }) {
   const activeMeta =
     SHOCK_SCENARIOS.find((s) => s.id === scenario) ?? SHOCK_SCENARIOS[0];
@@ -1396,10 +1403,33 @@ function RippleImpactSimulator({
     return { coveredPressured: pressured, coveredBeneficiaries: beneficiaries };
   }, [isShockActive, chain.companies, signalMap, simulation.impactsByTicker]);
 
+  const shockExposedTickers = useMemo(() => {
+    if (!isShockActive) return [] as string[];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of [...coveredPressured, ...coveredBeneficiaries]) {
+      const sym = item.ticker.trim().toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      out.push(sym);
+    }
+    return out;
+  }, [isShockActive, coveredPressured, coveredBeneficiaries]);
+
   const crossMarketBridge = useMemo(
     () => buildCrossMarketBridge(market, chain, scenario),
     [market, chain, scenario],
   );
+
+  const handleBlitzShock = () => {
+    if (shockExposedTickers.length === 0) return;
+    playDeskSound("tick");
+    if (onStartShockBlitz) {
+      onStartShockBlitz(shockExposedTickers);
+    } else {
+      onOpenQuickBrief(shockExposedTickers[0], shockExposedTickers);
+    }
+  };
 
   const handleSelectScenario = (next: ShockScenarioId) => {
     playDeskSound("tick");
@@ -1577,6 +1607,26 @@ function RippleImpactSimulator({
                 borderColor: "color-mix(in srgb, var(--al-outline) 80%, transparent)",
               }}
             >
+              {isShockActive && shockExposedTickers.length > 0 ? (
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Covered shock exposure
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="supply-chain-blitz-shock-btn"
+                    onClick={handleBlitzShock}
+                    title={`Blitz ${shockExposedTickers.length} shock-exposed covered ${pluralize(shockExposedTickers.length, "stock")} in 30s pulse modal (pressured first)`}
+                    className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70 dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+                  >
+                    <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Blitz Shock ({shockExposedTickers.length})</span>
+                  </button>
+                </div>
+              ) : null}
               {coveredPressured.length > 0 ? (
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span
@@ -2152,9 +2202,19 @@ function CompanyAtGlance({
   const companyImpact = impactsByTicker.get(companyKey) ?? null;
   const companyImpactStyle = companyImpact ? RIPPLE_STYLES[companyImpact.tone] : null;
   const isReviewed = Boolean(companySignal && reviewedTickers.has(companyKey));
+  const pinnedTickers = usePinnedTickers();
+  const normalizedPinKey = normalizePinnedTicker(company.ticker);
+  const isActivePinned =
+    normalizedPinKey.length > 0 && pinnedTickers.includes(normalizedPinKey);
 
   const noteScopeKey = `${companyKey}:${scenario === "baseline" ? "base" : scenario}`;
   const isSavedNote = savedNoteKey === noteScopeKey;
+
+  const handleTogglePinActive = () => {
+    if (!normalizedPinKey) return;
+    togglePinnedTicker(company.ticker);
+    playDeskSound("tick");
+  };
 
   const handleSaveRiskNote = () => {
     const noteText = buildSupplyChainCompanyNote({
@@ -2279,6 +2339,34 @@ function CompanyAtGlance({
                 />
               )}
               <span>{isSavedNote ? "Saved" : "Save Risk to Note"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="supply-chain-pin-active-btn"
+              aria-pressed={isActivePinned}
+              data-pinned={isActivePinned ? "true" : "false"}
+              onClick={handleTogglePinActive}
+              title={
+                isActivePinned
+                  ? `Unpin ${company.ticker} from pinned ideas`
+                  : `Pin ${company.ticker} to pinned ideas`
+              }
+              className={cn(
+                "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                isActivePinned
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <Star
+                className={cn(
+                  "size-3.5 shrink-0",
+                  isActivePinned && "fill-current",
+                )}
+                fill={isActivePinned ? "currentColor" : "none"}
+                aria-hidden="true"
+              />
+              <span>{isActivePinned ? "Pinned" : "Pin"}</span>
             </button>
             <TickerHoverPeek
               ticker={company.ticker}
@@ -2599,6 +2687,7 @@ export default function SupplyChainPage() {
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [shockScenario, setShockScenario] = useState<ShockScenarioId>("baseline");
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const [quickBriefQueue, setQuickBriefQueue] = useState<string[] | null>(null);
   const [myBookFilterScope, setMyBookFilterScope] = useState<string | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const portfolioState = usePortfolioState();
@@ -2641,11 +2730,51 @@ export default function SupplyChainPage() {
     return coveredChainTickers.filter((ticker) => reviewedTickers.has(ticker)).length;
   }, [coveredChainTickers, reviewedTickers]);
 
-  const handleOpenQuickBrief = useCallback((ticker: string) => {
-    const sym = ticker.trim().toUpperCase();
-    if (!sym) return;
-    setQuickBriefTicker(sym);
+  const handleOpenQuickBrief = useCallback(
+    (ticker: string, queue?: readonly string[]) => {
+      const sym = ticker.trim().toUpperCase();
+      if (!sym) return;
+      if (queue && queue.length > 0) {
+        const seen = new Set<string>();
+        const normalizedQueue: string[] = [];
+        for (const item of queue) {
+          const key = item.trim().toUpperCase();
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          normalizedQueue.push(key);
+        }
+        setQuickBriefQueue(
+          normalizedQueue.length > 0 ? normalizedQueue : null,
+        );
+      } else {
+        setQuickBriefQueue(null);
+      }
+      setQuickBriefTicker(sym);
+    },
+    [],
+  );
+
+  const handleStartShockBlitz = useCallback(
+    (tickers: string[]) => {
+      if (tickers.length === 0) return;
+      handleOpenQuickBrief(tickers[0], tickers);
+    },
+    [handleOpenQuickBrief],
+  );
+
+  const handleSelectShockScenario = useCallback((next: ShockScenarioId) => {
+    setShockScenario(next);
+    setQuickBriefQueue(null);
   }, []);
+
+  const effectiveQuickBriefQueue = useMemo(() => {
+    if (!quickBriefQueue || quickBriefQueue.length === 0) {
+      return coveredChainTickers;
+    }
+    const coveredSet = new Set(coveredChainTickers);
+    const filtered = quickBriefQueue.filter((sym) => coveredSet.has(sym));
+    return filtered.length > 0 ? filtered : coveredChainTickers;
+  }, [quickBriefQueue, coveredChainTickers]);
 
   const effectiveQuickBriefTicker =
     quickBriefTicker && coveredChainTickers.includes(quickBriefTicker)
@@ -2835,6 +2964,7 @@ export default function SupplyChainPage() {
                 setSelected(event.target.value);
                 setSelectedCompany(null);
                 setQuickBriefTicker(null);
+                setQuickBriefQueue(null);
                 setMyBookFilterScope(null);
               }}
               disabled={!sectors}
@@ -2878,13 +3008,14 @@ export default function SupplyChainPage() {
 
           <RippleImpactSimulator
             scenario={shockScenario}
-            onSelectScenario={setShockScenario}
+            onSelectScenario={handleSelectShockScenario}
             simulation={simulation}
             chain={chain}
             market={market}
             signalMap={signalMap}
             reviewedTickers={reviewedTickers}
             onOpenQuickBrief={handleOpenQuickBrief}
+            onStartShockBlitz={handleStartShockBlitz}
           />
 
           {ownedChainMatches.length > 0 ? (
@@ -3334,11 +3465,14 @@ export default function SupplyChainPage() {
         ticker={effectiveQuickBriefTicker}
         companyName={quickBriefCompanyName}
         cards={liveSignals?.items ?? []}
-        tickerQueue={coveredChainTickers}
+        tickerQueue={effectiveQuickBriefQueue}
         reviewedTickers={reviewedTickers}
         onToggleReviewed={toggleReviewed}
         onNavigateTicker={(next) => setQuickBriefTicker(next)}
-        onClose={() => setQuickBriefTicker(null)}
+        onClose={() => {
+          setQuickBriefTicker(null);
+          setQuickBriefQueue(null);
+        }}
       />
     </div>
   );

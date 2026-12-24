@@ -30,6 +30,11 @@ import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type {
   MarketQuotesResponse,
   MarketSectorCatalogResponse,
@@ -248,6 +253,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   clearPortfolioState();
+  clearTickerNotes();
   nextCardId = 100;
 
   const api = await import("@/lib/api");
@@ -299,6 +305,7 @@ afterEach(() => {
   vi.useRealTimers();
   cleanup();
   clearPortfolioState();
+  clearTickerNotes();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -1175,5 +1182,543 @@ describe("Cycle 112B: My Sectors filter pill & 30s Sector Blitz launcher", () =>
     expect(filterBtn).toHaveAttribute("aria-pressed", "true");
     expect(container.querySelector(".al-glass")).toBeNull();
     expect(container.innerHTML).not.toContain("al-glass");
+  });
+});
+
+// ── Cycle 131B: Header Compare #1 vs Laggard & Save Leader to Note ───────────
+
+describe("Cycle 131B: Header Compare #1 vs Laggard link & Save Leader to Note", () => {
+  it("renders sectors-compare-top-bottom-link with exact top-vs-bottom /tickers href, print:hidden & mobile-safe classes, and fires playDeskSound('tick') on click", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const compareLink = await screen.findByTestId(
+      "sectors-compare-top-bottom-link",
+    );
+    expect(compareLink.tagName).toBe("A");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=XOM",
+    );
+    expect(compareLink).toHaveTextContent("Compare NVDA vs XOM");
+    expect(compareLink.querySelectorAll("svg")).toHaveLength(1);
+    expect(compareLink.className).toContain("al-print-hide");
+    expect(compareLink.className).toContain("print:hidden");
+    expect(compareLink.className).toContain("min-w-0");
+    expect(compareLink.className).toContain("max-w-full");
+    expect(compareLink.className).toContain("shrink-0");
+    expect(compareLink.className).toContain("whitespace-nowrap");
+
+    fireEvent.click(compareLink);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+  });
+
+  it("updates sectors-compare-top-bottom-link dynamically across 1D / 1W / 1M horizons and My Sectors toggle", async () => {
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "JPM", shares: 10, avgCost: 205.0 });
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    // Default 1W: #1 Technology (NVDA) vs #3 Energy (XOM)
+    const compareLink = await screen.findByTestId(
+      "sectors-compare-top-bottom-link",
+    );
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=XOM",
+    );
+    expect(compareLink).toHaveTextContent("Compare NVDA vs XOM");
+
+    // Wait for live 1D quotes to hydrate before switching to 1D
+    await waitFor(async () => {
+      const api = await import("@/lib/api");
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+
+    // Switch to 1D: #1 Energy (+3.20%, XOM) vs #3 Technology (-2.00%, NVDA)
+    fireEvent.click(screen.getByTestId("sector-horizon-1d"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("sectors-compare-top-bottom-link"),
+      ).toHaveAttribute("href", "/tickers?ticker=XOM&compare=NVDA");
+    });
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveTextContent("Compare XOM vs NVDA");
+
+    // Switch to 1M: #1 Energy (+9.60%, XOM) vs #3 Financials (-2.40%, JPM)
+    fireEvent.click(screen.getByTestId("sector-horizon-1m"));
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=XOM&compare=JPM");
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveTextContent("Compare XOM vs JPM");
+
+    // Back to 1W + activate My Sectors (Technology & Financials) -> NVDA vs JPM
+    fireEvent.click(screen.getByTestId("sector-horizon-1w"));
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=XOM");
+
+    const mySectorsBtn = screen.getByTestId("sectors-my-book-filter-btn");
+    expect(mySectorsBtn).toHaveTextContent("My Sectors (2)");
+    fireEvent.click(mySectorsBtn);
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=JPM");
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveTextContent("Compare NVDA vs JPM");
+
+    // Deactivate My Sectors -> restores NVDA vs XOM
+    fireEvent.click(mySectorsBtn);
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=XOM");
+  });
+
+  it("hides sectors-compare-top-bottom-link when fewer than 2 sectors or 2 distinct tickers exist, and falls back to pickRepresentativeTicker when uncovered", async () => {
+    // 1) My Sectors with only 1 matched sector -> compare link hides, save leader note stays visible
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const mySectorsBtn = await screen.findByTestId("sectors-my-book-filter-btn");
+    expect(
+      screen.getByTestId("sectors-compare-top-bottom-link"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(mySectorsBtn);
+    expect(
+      screen.queryByTestId("sectors-compare-top-bottom-link"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("sectors-save-leader-note-btn")).toHaveTextContent(
+      "Save NVDA Note",
+    );
+
+    // 2) Two sectors with identical single ticker (NVDA only) -> hides self-compare link
+    cleanup();
+    clearPortfolioState();
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard("NVDA", 1, "BULLISH")],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [
+        {
+          id: "us_ai",
+          name: "AI Leaders",
+          instrument: {
+            ticker: "NVDA",
+            name: "NVIDIA Proxy",
+            price: 145.2,
+            change_1w_pct: 4.5,
+            change_1m_pct: 8.0,
+          },
+          cap_weighted_change_1w_pct: 4.5,
+          breadth: { advancers: 1, decliners: 0, total: 1 },
+          constituent_count: 1,
+          top_movers: [
+            { ticker: "NVDA", price: 145.2, change_1w_pct: 4.5, market_cap: 3_500_000_000_000 },
+          ],
+          bottom_movers: [],
+        },
+        {
+          id: "us_chips",
+          name: "Chip Proxy",
+          instrument: {
+            ticker: "NVDA",
+            name: "NVIDIA Proxy 2",
+            price: 145.2,
+            change_1w_pct: 1.2,
+            change_1m_pct: 2.0,
+          },
+          cap_weighted_change_1w_pct: 1.2,
+          breadth: { advancers: 1, decliners: 0, total: 1 },
+          constituent_count: 1,
+          top_movers: [
+            { ticker: "NVDA", price: 145.2, change_1w_pct: 1.2, market_cap: 3_500_000_000_000 },
+          ],
+          bottom_movers: [],
+        },
+      ],
+    });
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1_750_000_000,
+      count: 0,
+      rows: [],
+    });
+
+    renderSectorsPage(<SectorsPage />);
+    await screen.findByTestId("sectors-save-leader-note-btn");
+    expect(
+      screen.queryByTestId("sectors-compare-top-bottom-link"),
+    ).not.toBeInTheDocument();
+
+    // 3) Uncovered sectors (0 signals), both positive -> falls back to pickRepresentativeTicker
+    cleanup();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [
+        {
+          ...BASE_SECTORS_RESPONSE.sectors[0],
+          instrument: {
+            ...BASE_SECTORS_RESPONSE.sectors[0].instrument,
+            change_1w_pct: 4.82,
+          },
+        },
+        {
+          ...BASE_SECTORS_RESPONSE.sectors[2],
+          instrument: {
+            ...BASE_SECTORS_RESPONSE.sectors[2].instrument,
+            change_1w_pct: 0.6,
+          },
+        },
+      ],
+    });
+
+    renderSectorsPage(<SectorsPage />);
+    const fallbackLink = await screen.findByTestId(
+      "sectors-compare-top-bottom-link",
+    );
+    expect(fallbackLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=JPM",
+    );
+    expect(fallbackLink).toHaveTextContent("Compare NVDA vs JPM");
+    expect(screen.getByTestId("sectors-save-leader-note-btn")).toHaveTextContent(
+      "Save NVDA Note",
+    );
+  });
+
+  it("persists the live rotation note (<= 200 chars) to ticker-notes-store, plays complete cue, shows single-SVG solid emerald Saved {ticker} without duplicate checkmark, and reverts after 2000ms", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const saveBtn = await screen.findByTestId("sectors-save-leader-note-btn");
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save NVDA Note");
+    expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+    expect(saveBtn.className).toContain("al-print-hide");
+    expect(saveBtn.className).toContain("print:hidden");
+
+    // Wait for live 1D quotes before enabling fake timers
+    await waitFor(async () => {
+      const api = await import("@/lib/api");
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(saveBtn);
+
+      const savedEntry = getTickerNote("NVDA");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry!.note).toBe(
+        "[Sector Rotation · 1W] Technology #1 (+2.85%) · Leader NVDA · Spread 4.00% vs Energy",
+      );
+      expect(savedEntry!.note.length).toBeLessThanOrEqual(
+        TICKER_NOTE_MAX_LENGTH,
+      );
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.textContent).toBe("Saved NVDA");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelectorAll("svg")).toHaveLength(1);
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Holds through 1900ms, reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+      expect(saveBtn.textContent).toBe("Saved NVDA");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+      expect(saveBtn).toHaveTextContent("Save NVDA Note");
+      expect(saveBtn.style.backgroundColor).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("updates sectors-save-leader-note-btn and persisted summary across 1D / 1W / 1M horizons and resets Saved state immediately on horizon switch", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const saveBtn = await screen.findByTestId("sectors-save-leader-note-btn");
+    await waitFor(async () => {
+      const api = await import("@/lib/api");
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+
+    // Save on 1W -> flips to Saved NVDA
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved NVDA");
+
+    // Switch to 1D -> resets immediately & targets Energy leader XOM
+    fireEvent.click(screen.getByTestId("sector-horizon-1d"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save XOM Note");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(saveBtn.textContent).toBe("Saved XOM");
+    expect(saveBtn.textContent).not.toContain("✓");
+    expect(getTickerNote("XOM")?.note).toBe(
+      "[Sector Rotation · 1D] Energy #1 (+3.20%) · Leader XOM · Spread 5.20% vs Technology",
+    );
+
+    // Switch to 1M -> resets immediately & persists 1M spread vs Financials
+    fireEvent.click(screen.getByTestId("sector-horizon-1m"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save XOM Note");
+
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+    expect(getTickerNote("XOM")?.note).toBe(
+      "[Sector Rotation · 1M] Energy #1 (+9.60%) · Leader XOM · Spread 12.00% vs Financials",
+    );
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    // Switching back to 1W resets immediately even within 2000ms
+    fireEvent.click(screen.getByTestId("sector-horizon-1w"));
+    expect(saveBtn).toHaveAttribute("data-saved", "false");
+    expect(saveBtn).toHaveTextContent("Save NVDA Note");
+  });
+
+  it("clears pending 2000ms timer cleanly on unmount and resets cleanly across US <-> HKEX market switches", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketSectors).mockImplementation(async (m) =>
+      m === "hk" ? HK_SECTORS_RESPONSE : BASE_SECTORS_RESPONSE,
+    );
+    vi.mocked(api.fetchMarketSectorCatalog).mockImplementation(async (m) =>
+      m === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+            sectors: [
+              {
+                id: "hk_tech",
+                name: "Hang Seng TECH",
+                instrument: "3033.HK",
+                instrument_name: "CSOP Hang Seng TECH ETF",
+                constituents: ["0700.HK", "9988.HK"],
+              },
+              {
+                id: "hk_financials",
+                name: "HK Financials",
+                instrument: "^HSCE",
+                instrument_name: "Hang Seng China Enterprises Index",
+                constituents: ["0388.HK", "2318.HK"],
+              },
+            ],
+          }
+        : BASE_CATALOG_RESPONSE,
+    );
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) =>
+      params?.market === "hk"
+        ? {
+            items: [makeSignalCard("0700.HK", 1, "BULLISH")],
+            total: 1,
+            page: 1,
+            page_size: 40,
+          }
+        : {
+            items: BASE_SIGNALS,
+            total: BASE_SIGNALS.length,
+            page: 1,
+            page_size: 40,
+          },
+    );
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    const { unmount } = renderSectorsPage(
+      <MarketSwitchHarness>
+        <SectorsPage />
+      </MarketSwitchHarness>,
+    );
+
+    const usSaveBtn = await screen.findByTestId("sectors-save-leader-note-btn");
+    fireEvent.click(usSaveBtn);
+    expect(usSaveBtn).toHaveAttribute("data-saved", "true");
+    expect(usSaveBtn.textContent).toBe("Saved NVDA");
+
+    // Switch to HKEX -> resets cleanly & updates compare + save leader buttons to 0700.HK
+    fireEvent.click(screen.getByTestId("test-switch-market-btn"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("sectors-compare-top-bottom-link"),
+      ).toHaveAttribute("href", "/tickers?ticker=0700.HK&compare=0388.HK");
+    });
+
+    const hkSaveBtn = screen.getByTestId("sectors-save-leader-note-btn");
+    expect(hkSaveBtn).toHaveAttribute("data-saved", "false");
+    expect(hkSaveBtn).toHaveTextContent("Save 0700.HK Note");
+
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      fireEvent.click(hkSaveBtn);
+      expect(hkSaveBtn).toHaveAttribute("data-saved", "true");
+      expect(hkSaveBtn.textContent).toBe("Saved 0700.HK");
+      expect(getTickerNote("0700.HK")?.note).toBe(
+        "[Sector Rotation · 1W] Hang Seng TECH #1 (+3.40%) · Leader 0700.HK · Spread 2.50% vs HK Financials",
+      );
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps long sector names strictly at TICKER_NOTE_MAX_LENGTH (200 chars) with clean ellipsis truncation", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [
+        {
+          ...BASE_SECTORS_RESPONSE.sectors[0],
+          name: "Global Semiconductors, Artificial Intelligence Compute Infrastructure, High-Bandwidth Memory & Sovereign Cloud Hardware Leadership Basket",
+          instrument: {
+            ...BASE_SECTORS_RESPONSE.sectors[0].instrument,
+            change_1w_pct: 4.82,
+          },
+        },
+        {
+          ...BASE_SECTORS_RESPONSE.sectors[1],
+          name: "Integrated Upstream Exploration, Refining, Midstream Pipeline & Traditional Thermal Energy Producers Complex",
+          instrument: {
+            ...BASE_SECTORS_RESPONSE.sectors[1].instrument,
+            change_1w_pct: -1.28,
+          },
+        },
+      ],
+    });
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    const saveBtn = await screen.findByTestId("sectors-save-leader-note-btn");
+    fireEvent.click(saveBtn);
+
+    const saved = getTickerNote("NVDA");
+    expect(saved).not.toBeNull();
+    expect(saved!.note).toMatch(/^\[Sector Rotation · 1W\] Global Semiconductors/);
+    expect(saved!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved!.note.endsWith("…")).toBe(true);
+  });
+
+  it("prioritizes top desk-covered ticker over uncovered top_mover for both compare link and save leader note", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [
+        {
+          ...BASE_SECTORS_RESPONSE.sectors[0],
+          top_movers: [
+            { ticker: "AVGO", price: 188.0, change_1w_pct: 6.2, market_cap: 880_000_000_000 },
+            { ticker: "NVDA", price: 145.2, change_1w_pct: 5.4, market_cap: 3_500_000_000_000 },
+          ],
+        },
+        {
+          ...BASE_SECTORS_RESPONSE.sectors[1],
+          top_movers: [
+            { ticker: "CVX", price: 158.0, change_1w_pct: 2.0, market_cap: 290_000_000_000 },
+            { ticker: "XOM", price: 118.5, change_1w_pct: 1.8, market_cap: 520_000_000_000 },
+          ],
+        },
+      ],
+    });
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderSectorsPage(<SectorsPage />);
+
+    // NVDA (3 covered desks) beats uncovered AVGO; XOM (2 covered desks) beats uncovered CVX
+    const compareLink = await screen.findByTestId(
+      "sectors-compare-top-bottom-link",
+    );
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=XOM",
+    );
+    expect(compareLink).toHaveTextContent("Compare NVDA vs XOM");
+
+    const saveBtn = screen.getByTestId("sectors-save-leader-note-btn");
+    expect(saveBtn).toHaveTextContent("Save NVDA Note");
+  });
+
+  it("enforces strict default-only Next.js 16 export, zero .al-glass, zero backdrop-blur, print:hidden, and mobile-safe wrapping", async () => {
+    const sectorsModule = await import("@/app/sectors/page");
+    expect(Object.keys(sectorsModule)).toEqual(["default"]);
+    expect(typeof sectorsModule.default).toBe("function");
+
+    const SectorsPage = sectorsModule.default;
+    const { container } = renderSectorsPage(<SectorsPage />);
+
+    const compareLink = await screen.findByTestId(
+      "sectors-compare-top-bottom-link",
+    );
+    const saveBtn = screen.getByTestId("sectors-save-leader-note-btn");
+
+    // Trigger emerald saved state as well to verify both visual states
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
+
+    for (const el of [compareLink, saveBtn]) {
+      expect(el.className).toContain("al-print-hide");
+      expect(el.className).toContain("print:hidden");
+      expect(el.className).toContain("min-w-0");
+      expect(el.className).toContain("max-w-full");
+      expect(el.className).toContain("shrink-0");
+      expect(el.className).toContain("whitespace-nowrap");
+    }
+
+    const actionBar = compareLink.parentElement as HTMLElement;
+    expect(actionBar).toBeTruthy();
+    expect(actionBar.className).toContain("flex-wrap");
+    expect(actionBar.className).toContain("min-w-0");
+    expect(actionBar.className).toContain("max-w-full");
   });
 });

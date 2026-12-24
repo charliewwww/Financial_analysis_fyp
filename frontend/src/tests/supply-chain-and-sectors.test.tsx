@@ -27,6 +27,11 @@ import { MarketProvider } from "@/lib/market-context";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
@@ -292,6 +297,7 @@ const OPTICAL_CHAIN: SupplyChainData = {
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearPinnedTickers();
   clearPortfolioState();
   clearTickerNotes();
   mockedPathname = "/supply-chain";
@@ -300,6 +306,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  clearPinnedTickers();
   clearPortfolioState();
   clearTickerNotes();
   vi.clearAllMocks();
@@ -1984,5 +1991,586 @@ describe("Cycle 92B: Personal-Portfolio-Aware /supply-chain & /sectors", () => {
     expect(hkFinBadge).toHaveTextContent("In Book (1)");
     expect(hkFinBadge).toHaveAttribute("title", "Held: 1299.HK");
     expect(container.querySelector(".al-glass")).toBeNull();
+  });
+});
+
+// ── 4. Cycle 131C: Blitz Shock Exposure & Selected Node Pin Toggle ──────────
+
+describe("Cycle 131C: Supply-Chain Blitz Shock Exposure & Active Node Pin Toggle", () => {
+  beforeEach(() => {
+    clearPinnedTickers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPinnedTickers();
+  });
+
+  it("hides supply-chain-blitz-shock-btn on baseline and when 0 covered nodes are impacted during an active shock", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 301, ticker: "AAPL", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const simulator = await screen.findByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+
+    // Hidden on baseline
+    expect(
+      within(simulator).queryByTestId("supply-chain-blitz-shock-btn"),
+    ).not.toBeInTheDocument();
+
+    // Still hidden on active shocks when 0 chain companies are covered
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+    );
+    expect(screen.getByTestId("ripple-readout-banner")).toBeInTheDocument();
+    expect(
+      within(simulator).queryByTestId("supply-chain-blitz-shock-btn"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /export \/ tariff shock/i }),
+    );
+    expect(
+      within(simulator).queryByTestId("supply-chain-blitz-shock-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders supply-chain-blitz-shock-btn with brushed-gold highlight, Zap icon, print:hidden, and accurate count across active shock scenarios", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 311, ticker: "TSM", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 312, ticker: "NVDA", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 313, ticker: "MSFT", agent_id: 1, signal: "BEARISH" }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const simulator = await screen.findByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+
+    // Hidden on baseline even with covered signals present
+    expect(
+      within(simulator).queryByTestId("supply-chain-blitz-shock-btn"),
+    ).not.toBeInTheDocument();
+
+    // Upstream Bottleneck -> visible with count 3 + brushed-gold highlight + print:hidden + Zap svg
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+    );
+    const blitzBtn = within(simulator).getByTestId("supply-chain-blitz-shock-btn");
+    expect(blitzBtn).toHaveTextContent("Blitz Shock (3)");
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("border-[var(--al-gold)]");
+    expect(blitzBtn.className).toContain("bg-[#fef9eb]");
+    expect(blitzBtn.className).toContain("text-[#7c5a00]");
+    expect(blitzBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(blitzBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(blitzBtn.querySelector("svg")).not.toBeNull();
+
+    // Capex Surge (+15%) -> stays visible with count 3
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /capex surge \(\+15%\)/i }),
+    );
+    expect(
+      within(simulator).getByTestId("supply-chain-blitz-shock-btn"),
+    ).toHaveTextContent("Blitz Shock (3)");
+
+    // Export / Tariff Shock -> stays visible with count 3
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /export \/ tariff shock/i }),
+    );
+    expect(
+      within(simulator).getByTestId("supply-chain-blitz-shock-btn"),
+    ).toHaveTextContent("Blitz Shock (3)");
+
+    // Back to Baseline -> hidden again cleanly
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /^baseline$/i }),
+    );
+    expect(
+      within(simulator).queryByTestId("supply-chain-blitz-shock-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clicks Blitz Shock on Upstream Bottleneck -> plays tick, opens InstantThesisPulseModal on first pressured ticker, steps across pressured-first queue, and restores full queue on close", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 321,
+          ticker: "TSM",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Foundry pricing leverage holds.",
+        }),
+        makeSignalCard({
+          id: 322,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Wafer allocation tightens near-term margins.",
+        }),
+        makeSignalCard({
+          id: 323,
+          ticker: "MSFT",
+          agent_id: 1,
+          signal: "BEARISH",
+          one_line: "Cloud GPU lead times stretch.",
+        }),
+        makeSignalCard({
+          id: 324,
+          ticker: "GOOGL",
+          agent_id: 1,
+          signal: "NEUTRAL",
+          one_line: "Server bottlenecks weigh on external racks.",
+        }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      const simulator = await screen.findByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+      );
+      soundSpy.mockClear();
+
+      const blitzBtn = within(simulator).getByTestId("supply-chain-blitz-shock-btn");
+      expect(blitzBtn).toHaveTextContent("Blitz Shock (4)");
+
+      fireEvent.click(blitzBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Opens on first pressured covered ticker: NVDA (NOT beneficiary TSM!)
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 4");
+
+      // Step Next through entire pressured-first queue: NVDA -> MSFT -> GOOGL -> TSM
+      const nextBtn = within(drawer).getByRole("button", {
+        name: /next stock in brief/i,
+      });
+
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+      });
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("2 / 4");
+
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(within(drawer).getByRole("heading", { name: "GOOGL" })).toBeInTheDocument();
+      });
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("3 / 4");
+
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(within(drawer).getByRole("heading", { name: "TSM" })).toBeInTheDocument();
+      });
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("4 / 4");
+
+      // Closing modal clears shock override queue; regular 30s brief restores chain order (NVDA = 2 / 4)
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+      });
+
+      const rail = screen.getByLabelText("Value-chain position rail");
+      fireEvent.click(within(rail).getByTestId("supply-chain-brief-NVDA"));
+      const reopened = await screen.findByTestId("instant-brief-drawer");
+      expect(within(reopened).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+      expect(
+        within(reopened).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("2 / 4");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("orders pressured Policy Risk names ahead of shielded Substitution Watch nodes when blitzing Export / Tariff Shock", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 331, ticker: "CEG", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 332, ticker: "NVDA", agent_id: 1, signal: "BEARISH" }),
+        makeSignalCard({ id: 333, ticker: "MSFT", agent_id: 1, signal: "NEUTRAL" }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      const simulator = await screen.findByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /export \/ tariff shock/i }),
+      );
+      soundSpy.mockClear();
+
+      const blitzBtn = within(simulator).getByTestId("supply-chain-blitz-shock-btn");
+      expect(blitzBtn).toHaveTextContent("Blitz Shock (3)");
+      fireEvent.click(blitzBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Policy Risk pressured tickers (NVDA, MSFT) come first; shielded CEG is last (3 / 3)
+      const drawer = await screen.findByTestId("instant-brief-drawer");
+      expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("1 / 3");
+
+      const nextBtn = within(drawer).getByRole("button", {
+        name: /next stock in brief/i,
+      });
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+      });
+
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(within(drawer).getByRole("heading", { name: "CEG" })).toBeInTheDocument();
+      });
+      expect(
+        within(drawer).getByTestId("instant-brief-stepper-position"),
+      ).toHaveTextContent("3 / 3");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders supply-chain-pin-active-btn beside Save Risk to Note and toggles active US company in pinned-tickers-store with brushed-gold state, filled star, and tick cue", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 341, ticker: "TSM", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      const saveBtn = await screen.findByTestId("supply-chain-save-note-btn");
+      const pinBtn = screen.getByTestId("supply-chain-pin-active-btn");
+
+      // Placed beside Save Risk to Note in the same action container
+      expect(pinBtn.parentElement).toBe(saveBtn.parentElement);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).toContain("al-print-hide");
+      expect(pinBtn.className).toContain("print:hidden");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+
+      const inactiveStar = pinBtn.querySelector("svg");
+      expect(inactiveStar).not.toBeNull();
+      expect(inactiveStar?.getAttribute("class") ?? "").not.toContain("fill-current");
+
+      // Click to pin default active company (TSM)
+      fireEvent.click(pinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["TSM"]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(pinBtn.className).toContain("bg-[#fef9eb]");
+      expect(pinBtn.className).toContain("text-[#7c5a00]");
+      expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+
+      const activeStar = pinBtn.querySelector("svg");
+      expect(activeStar).not.toBeNull();
+      expect(activeStar?.getAttribute("class") ?? "").toContain("fill-current");
+
+      // Second click unpins TSM cleanly and replays tick
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual([]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).not.toContain("bg-[#fef9eb]");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("toggles HKEX supply-chain nodes (0700.HK and 0981.HK) cleanly via supply-chain-pin-active-btn", async () => {
+    const hkChain: SupplyChainData = {
+      id: "hk_cloud_ai",
+      name: "HK Cloud & AI Ecosystem",
+      description: "Foundry → cloud platforms",
+      chain_layers: [
+        { name: "Domestic Foundry", color: "#90CAF9" },
+        { name: "Cloud Platforms", color: "#CE93D8" },
+      ],
+      companies: [
+        {
+          ticker: "0981.HK",
+          name: "SMIC",
+          layer: "Domestic Foundry",
+          products: ["Mature node wafers"],
+          supplies_to: ["0700.HK"],
+          receives_from: ["equipment_suppliers"],
+          revenue_segments: { Foundry: { pct: 90, description: "Wafer fabrication" } },
+          cost_inputs: { Equipment: { pct: 40, source: "China & Asia" } },
+        },
+        {
+          ticker: "0700.HK",
+          name: "Tencent Holdings",
+          layer: "Cloud Platforms",
+          products: ["Tencent Cloud", "WeChat"],
+          supplies_to: ["end_users"],
+          receives_from: ["0981.HK"],
+          revenue_segments: { VAS: { pct: 50, description: "Gaming & social" } },
+          cost_inputs: { Servers: { pct: 25, source: "Cloud capex" } },
+        },
+      ],
+      key_flows: [{ from: "0981.HK", to: "0700.HK", label: "Silicon", value: 18 }],
+    };
+
+    window.localStorage.setItem("marketpulse-market", "hk");
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue([
+      {
+        id: "hk_cloud_ai",
+        name: "HK Cloud & AI Ecosystem",
+        description: "Foundry → cloud platforms",
+        market: "hk",
+      },
+    ]);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(hkChain);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      // Select 0700.HK node from company cards and pin it
+      const companyGrid = await screen.findByLabelText("Supply chain company cards");
+      fireEvent.click(within(companyGrid).getByRole("button", { name: /0700\.HK/i }));
+
+      const pinBtn = screen.getByTestId("supply-chain-pin-active-btn");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+      fireEvent.click(pinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+
+      // Switch to 0981.HK -> unpinned, click to pin -> both stored in pinned-tickers-store
+      fireEvent.click(within(companyGrid).getByRole("button", { name: /0981\.HK/i }));
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+
+      fireEvent.click(pinBtn);
+      expect(readPinnedTickers()).toEqual(["0981.HK", "0700.HK"]);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("syncs supply-chain-pin-active-btn live when switching selected nodes across rail, cards, and linked peers", async () => {
+    togglePinnedTicker("NVDA");
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    // Default active company is TSM (unpinned)
+    const pinBtn = await screen.findByTestId("supply-chain-pin-active-btn");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveTextContent("Pin");
+
+    // Select NVDA via Value-Chain Position Rail -> immediately Pinned
+    const rail = screen.getByLabelText("Value-chain position rail");
+    fireEvent.click(within(rail).getByRole("button", { name: /NVDA/i }));
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+
+    // Select MSFT via Company Cards -> immediately Pin
+    const companyGrid = screen.getByLabelText("Supply chain company cards");
+    fireEvent.click(within(companyGrid).getByRole("button", { name: /MSFT/i }));
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveTextContent("Pin");
+
+    // Jump back to NVDA via CompanyAtGlance upstream peer pill -> immediately Pinned
+    const glanceSection = pinBtn.closest("section") as HTMLElement;
+    fireEvent.click(within(glanceSection).getByRole("button", { name: /^NVDA$/i }));
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+  });
+
+  it("syncs supply-chain-pin-active-btn live across external togglePinnedTicker updates and InstantThesisPulseModal P hotkey", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 351, ticker: "TSM", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const pinBtn = await screen.findByTestId("supply-chain-pin-active-btn");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+
+    // External togglePinnedTicker("TSM") updates button reactively
+    act(() => {
+      togglePinnedTicker("TSM");
+    });
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveAttribute("data-pinned", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+
+    // External togglePinnedTicker("tsm") unpins reactively
+    act(() => {
+      togglePinnedTicker("tsm");
+    });
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveTextContent("Pin");
+
+    // Pinning via InstantThesisPulseModal 'P' hotkey syncs back to CompanyAtGlance Pin button
+    fireEvent.click(screen.getByTestId("company-glance-brief-btn"));
+    await screen.findByTestId("instant-brief-drawer");
+    fireEvent.keyDown(document, { key: "p" });
+    await waitFor(() => {
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+    });
+  });
+
+  it("enforces strict default-only export, zero .al-glass, zero backdrop-blur, print:hidden, and mobile-safe wrapping with Blitz Shock & Pin active", async () => {
+    const supplyChainModule = await import("@/app/supply-chain/page");
+    expect(Object.keys(supplyChainModule)).toEqual(["default"]);
+    expect(typeof supplyChainModule.default).toBe("function");
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 361, ticker: "TSM", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 362, ticker: "NVDA", agent_id: 1, signal: "BULLISH" }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const SupplyChainPage = supplyChainModule.default;
+    const { container } = renderWithProviders(<SupplyChainPage />);
+
+    const simulator = await screen.findByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+    );
+    const blitzBtn = within(simulator).getByTestId("supply-chain-blitz-shock-btn");
+    const pinBtn = screen.getByTestId("supply-chain-pin-active-btn");
+    fireEvent.click(pinBtn);
+
+    // Zero .al-glass and zero backdrop-blur anywhere in the rendered page DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const allClassStrings = Array.from(container.querySelectorAll("*"))
+      .map((el) =>
+        typeof el.className === "string"
+          ? el.className
+          : el.getAttribute("class") ?? "",
+      )
+      .join(" ");
+    expect(allClassStrings).not.toContain("al-glass");
+    expect(allClassStrings).not.toContain("backdrop-blur");
+
+    // Both controls are print-hidden and mobile-safe (max-w-full + flex-wrap parents with min-w-0)
+    expect(blitzBtn.className).toContain("al-print-hide");
+    expect(blitzBtn.className).toContain("print:hidden");
+    expect(blitzBtn.className).toContain("max-w-full");
+    expect(blitzBtn.parentElement?.className).toContain("min-w-0");
+    expect(blitzBtn.parentElement?.className).toContain("flex-wrap");
+
+    expect(pinBtn.className).toContain("al-print-hide");
+    expect(pinBtn.className).toContain("print:hidden");
+    expect(pinBtn.className).toContain("max-w-full");
+    expect(pinBtn.parentElement?.className).toContain("min-w-0");
+    expect(pinBtn.parentElement?.className).toContain("flex-wrap");
   });
 });
