@@ -56,6 +56,8 @@ export interface AnalystDebateExportOptions {
   dissent?: string;
 }
 
+export type DebateAnalystSortMode = "default" | "conviction" | "dissent";
+
 type NormalizedSignal = "BULLISH" | "BEARISH" | "NEUTRAL";
 type StanceFilter = "ALL" | NormalizedSignal;
 
@@ -84,7 +86,12 @@ function numericConviction(conviction: number | null | undefined): number {
   return Math.max(0, Math.min(5, Math.round(conviction)));
 }
 
-function computeDebateTally(analysts: AnalystDebateItem[]): DebateTally {
+function sortableConviction(conviction: number | null | undefined): number {
+  if (typeof conviction !== "number" || !Number.isFinite(conviction)) return -1;
+  return numericConviction(conviction);
+}
+
+function computeDebateTally(analysts: readonly AnalystDebateItem[]): DebateTally {
   let bullish = 0;
   let bearish = 0;
   let neutral = 0;
@@ -331,6 +338,53 @@ function isDissentingSignal(
   if (majorityPosture === "BULLISH") return signal === "BEARISH";
   if (majorityPosture === "BEARISH") return signal === "BULLISH";
   return signal !== "NEUTRAL";
+}
+
+/**
+ * Pure, non-mutating sorter for AnalystDebateStrip specialist cards.
+ * - "default": preserves original input order.
+ * - "conviction": ranks descending numeric conviction (missing/null = -1), tie-breaking by original index.
+ * - "dissent": floats dissenting analysts relative to the full-panel majority posture first,
+ *   tie-breaking by descending numeric conviction, then original index.
+ */
+export function sortDebateAnalysts(
+  analysts: readonly AnalystDebateItem[],
+  sortBy: DebateAnalystSortMode = "default",
+): AnalystDebateItem[] {
+  if (analysts.length <= 1 || sortBy === "default") {
+    return [...analysts];
+  }
+
+  const tally = computeDebateTally(analysts);
+  const majorityPosture = resolveMajorityPosture(
+    tally.bullish,
+    tally.neutral,
+    tally.bearish,
+    tally.total,
+  );
+
+  return analysts
+    .map((analyst, index) => ({
+      analyst,
+      index,
+      conviction: sortableConviction(analyst.conviction),
+      dissentRank:
+        sortBy === "dissent"
+          ? isDissentingSignal(normalizeSignal(analyst.signal), majorityPosture)
+            ? 0
+            : 1
+          : 0,
+    }))
+    .sort((a, b) => {
+      if (sortBy === "dissent" && a.dissentRank !== b.dissentRank) {
+        return a.dissentRank - b.dissentRank;
+      }
+      if (b.conviction !== a.conviction) {
+        return b.conviction - a.conviction;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.analyst);
 }
 
 function convictionLeanMeta(
@@ -665,6 +719,10 @@ export function AnalystDebateStrip({
     scope: string;
     filter: StanceFilter;
   }>({ scope: scopeKey, filter: "ALL" });
+  const [sortState, setSortState] = React.useState<{
+    scope: string;
+    sortBy: DebateAnalystSortMode;
+  }>({ scope: scopeKey, sortBy: "default" });
   const [copiedScopeKey, setCopiedScopeKey] = React.useState<string | null>(null);
   const [savedNoteScopeKey, setSavedNoteScopeKey] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<number | null>(null);
@@ -688,10 +746,35 @@ export function AnalystDebateStrip({
 
   const stanceFilter: StanceFilter =
     stanceFilterState.scope === scopeKey ? stanceFilterState.filter : "ALL";
+  const requestedSortBy: DebateAnalystSortMode =
+    sortState.scope === scopeKey ? sortState.sortBy : "default";
   const isCopied = copiedScopeKey === scopeKey;
   const isSavedNote = savedNoteScopeKey === scopeKey;
 
   const tally = React.useMemo(() => computeDebateTally(analysts), [analysts]);
+
+  const majorityPosture = resolveMajorityPosture(
+    tally.bullish,
+    tally.neutral,
+    tally.bearish,
+    tally.total,
+  );
+
+  const showSortControls = analysts.length >= 2;
+  const hasDissenters = React.useMemo(
+    () =>
+      analysts.some((analyst) =>
+        isDissentingSignal(normalizeSignal(analyst.signal), majorityPosture),
+      ),
+    [analysts, majorityPosture],
+  );
+
+  const effectiveSortBy: DebateAnalystSortMode =
+    !showSortControls
+      ? "default"
+      : requestedSortBy === "dissent" && !hasDissenters
+        ? "default"
+        : requestedSortBy;
 
   const distinctStances =
     (tally.bullish > 0 ? 1 : 0) +
@@ -710,20 +793,19 @@ export function AnalystDebateStrip({
             ? "ALL"
             : stanceFilter;
 
+  const sortedAnalysts = React.useMemo(
+    () => sortDebateAnalysts(analysts, effectiveSortBy),
+    [analysts, effectiveSortBy],
+  );
+
   const visibleAnalysts = React.useMemo(
     () =>
       activeFilter === "ALL"
-        ? analysts
-        : analysts.filter((a) => normalizeSignal(a.signal) === activeFilter),
-    [analysts, activeFilter],
+        ? sortedAnalysts
+        : sortedAnalysts.filter((a) => normalizeSignal(a.signal) === activeFilter),
+    [sortedAnalysts, activeFilter],
   );
 
-  const majorityPosture = resolveMajorityPosture(
-    tally.bullish,
-    tally.neutral,
-    tally.bearish,
-    tally.total,
-  );
   const lean = convictionLeanMeta(
     tally.bullWeight,
     tally.bearWeight,
@@ -795,13 +877,24 @@ export function AnalystDebateStrip({
     playDeskSound("tick");
   }
 
+  function handleSelectSort(nextSort: DebateAnalystSortMode) {
+    if (nextSort === effectiveSortBy) {
+      if (sortState.scope !== scopeKey || sortState.sortBy !== nextSort) {
+        setSortState({ scope: scopeKey, sortBy: nextSort });
+      }
+      return;
+    }
+    setSortState({ scope: scopeKey, sortBy: nextSort });
+    playDeskSound("tick");
+  }
+
   if (analysts.length === 0) {
     return (
       <section
         data-testid="analyst-debate-strip"
         aria-label="Specialist debate matrix"
         className={cn(
-          "rounded-2xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 text-center",
+          "min-w-0 max-w-full rounded-2xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 text-center",
           className,
         )}
       >
@@ -826,12 +919,27 @@ export function AnalystDebateStrip({
     { key: "BEARISH" as const, label: `Bearish (${tally.bearish})`, count: tally.bearish, dot: "var(--al-bearish)" },
   ].filter((chip) => chip.key === "ALL" || chip.count > 0);
 
+  const sortOptions: ReadonlyArray<{
+    mode: DebateAnalystSortMode;
+    label: string;
+    testId: string;
+  }> = hasDissenters
+    ? [
+        { mode: "default", label: "Default", testId: "debate-sort-default" },
+        { mode: "conviction", label: "Conviction", testId: "debate-sort-conviction" },
+        { mode: "dissent", label: "Dissent First", testId: "debate-sort-dissent" },
+      ]
+    : [
+        { mode: "default", label: "Default", testId: "debate-sort-default" },
+        { mode: "conviction", label: "Conviction", testId: "debate-sort-conviction" },
+      ];
+
   return (
     <section
       data-testid="analyst-debate-strip"
       aria-label={ticker ? `${ticker} specialist debate matrix` : "Specialist debate matrix"}
       className={cn(
-        "rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 sm:p-5",
+        "min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 sm:p-5",
         className,
       )}
     >
@@ -919,40 +1027,80 @@ export function AnalystDebateStrip({
         </div>
       </div>
 
-      {/* Interactive stance filter chips (only when >= 2 distinct stances exist) */}
-      {showStanceFilters && (
-        <div
-          role="group"
-          aria-label="Filter specialists by stance"
-          className="mb-3.5 flex flex-wrap items-center gap-1.5"
-        >
-          {filterChips.map((chip) => {
-            const active = activeFilter === chip.key;
-            return (
-              <button
-                key={chip.key}
-                type="button"
-                aria-pressed={active}
-                data-active={active}
-                onClick={() => handleSelectStanceFilter(chip.key)}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                  active
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-                )}
-              >
-                {chip.dot && (
-                  <span
-                    className="inline-block size-1.5 shrink-0 rounded-full"
-                    style={{ background: chip.dot }}
-                    aria-hidden
-                  />
-                )}
-                <span className="tabular-nums">{chip.label}</span>
-              </button>
-            );
-          })}
+      {/* Controls toolbar: stance filter chips and/or specialist sort pills */}
+      {(showStanceFilters || showSortControls) && (
+        <div className="mb-3.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+          {/* Interactive stance filter chips (only when >= 2 distinct stances exist) */}
+          {showStanceFilters && (
+            <div
+              role="group"
+              aria-label="Filter specialists by stance"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {filterChips.map((chip) => {
+                const active = activeFilter === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    aria-pressed={active}
+                    data-active={active}
+                    onClick={() => handleSelectStanceFilter(chip.key)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {chip.dot && (
+                      <span
+                        className="inline-block size-1.5 shrink-0 rounded-full"
+                        style={{ background: chip.dot }}
+                        aria-hidden
+                      />
+                    )}
+                    <span className="tabular-nums">{chip.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Interactive specialist sort controls (when >= 2 analysts exist) */}
+          {showSortControls && (
+            <div
+              data-testid="debate-sort-group"
+              role="group"
+              aria-label="Sort specialists"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+            >
+              <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                Sort:
+              </span>
+              {sortOptions.map((option) => {
+                const active = effectiveSortBy === option.mode;
+                return (
+                  <button
+                    key={option.mode}
+                    type="button"
+                    data-testid={option.testId}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    onClick={() => handleSelectSort(option.mode)}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1134,6 +1282,7 @@ export function AnalystDebateStrip({
               <Link
                 key={cardKey}
                 href={`/signals/${analyst.card_id}`}
+                data-testid="debate-analyst-card"
                 data-dissent={isDissent ? "true" : undefined}
                 className={cn(
                   baseCardClass,
@@ -1157,6 +1306,7 @@ export function AnalystDebateStrip({
           return (
             <article
               key={cardKey}
+              data-testid="debate-analyst-card"
               data-dissent={isDissent ? "true" : undefined}
               className={cn(
                 baseCardClass,

@@ -90,6 +90,15 @@ export interface SimulatedCallLedgerRow {
   isWin: boolean;
 }
 
+export type SimulatedLedgerOutcomeFilter = "all" | "wins" | "losses";
+
+export type SimulatedLedgerSortMode = "newest" | "best" | "worst";
+
+export interface FilterAndSortSimulatedLedgerOptions {
+  outcome?: SimulatedLedgerOutcomeFilter;
+  sortBy?: SimulatedLedgerSortMode;
+}
+
 export interface PaperEquitySimResult {
   eligibleCount: number;
   winsCount: number;
@@ -177,6 +186,21 @@ const SUBSET_REPORT_LABELS: Record<SimCallSubset, string> = {
   all: "All Directional",
   bullish: "Bullish Only",
   high_conviction: "High Conviction ≥4",
+};
+
+const LEDGER_SORT_OPTIONS: readonly {
+  id: SimulatedLedgerSortMode;
+  label: string;
+}[] = [
+  { id: "newest", label: "Newest" },
+  { id: "best", label: "Best %" },
+  { id: "worst", label: "Worst %" },
+];
+
+const LEDGER_SORT_CAPTION_LABELS: Record<SimulatedLedgerSortMode, string> = {
+  newest: "Newest first",
+  best: "Best % first",
+  worst: "Worst % first",
 };
 
 function normalizeCallDirection(call: SimulatableCall): string {
@@ -515,6 +539,67 @@ export function buildSimulatedCallLedger(
   subsetArg?: SimCallSubset,
 ): SimulatedCallLedgerRow[] {
   return runPaperEquitySimulationCore(input, subsetArg).ledger;
+}
+
+function compareLedgerDateTickerDesc(
+  a: SimulatedCallLedgerRow,
+  b: SimulatedCallLedgerRow,
+): number {
+  const aMs = parseTimestampMs(a.date);
+  const bMs = parseTimestampMs(b.date);
+  if (aMs !== bMs) {
+    return bMs > aMs ? 1 : -1;
+  }
+  if (a.date !== b.date) {
+    return b.date.localeCompare(a.date);
+  }
+  if (a.ticker !== b.ticker) {
+    return b.ticker.localeCompare(a.ticker);
+  }
+  return b.id - a.id;
+}
+
+/**
+ * Pure outcome filter & 3-lens sort helper over chronological (oldest-to-newest)
+ * simulated call ledger rows. Never mutates the input array.
+ */
+export function filterAndSortSimulatedLedgerRows(
+  rows: readonly SimulatedCallLedgerRow[],
+  options: FilterAndSortSimulatedLedgerOptions = {},
+): SimulatedCallLedgerRow[] {
+  const outcome: SimulatedLedgerOutcomeFilter = options.outcome ?? "all";
+  const sortBy: SimulatedLedgerSortMode = options.sortBy ?? "newest";
+
+  const filtered =
+    outcome === "wins"
+      ? rows.filter((row) => row.isWin === true)
+      : outcome === "losses"
+        ? rows.filter((row) => row.isWin === false)
+        : [...rows];
+
+  if (sortBy === "newest") {
+    return filtered.reverse();
+  }
+
+  return filtered.sort((a, b) => {
+    const aRet = Number.isFinite(a.directionalReturnPct)
+      ? a.directionalReturnPct
+      : 0;
+    const bRet = Number.isFinite(b.directionalReturnPct)
+      ? b.directionalReturnPct
+      : 0;
+    if (aRet !== bRet) {
+      return sortBy === "best" ? bRet - aRet : aRet - bRet;
+    }
+
+    const aPnl = Number.isFinite(a.pnlContribution) ? a.pnlContribution : 0;
+    const bPnl = Number.isFinite(b.pnlContribution) ? b.pnlContribution : 0;
+    if (aPnl !== bPnl) {
+      return sortBy === "best" ? bPnl - aPnl : aPnl - bPnl;
+    }
+
+    return compareLedgerDateTickerDesc(a, b);
+  });
 }
 
 /**
@@ -891,6 +976,10 @@ export function PerformanceEquitySimulator({
   const [subset, setSubset] = useState<SimCallSubset>("all");
   const [hideMoney, setHideMoney] = useState<boolean>(false);
   const [ledgerOpen, setLedgerOpen] = useState<boolean>(false);
+  const [ledgerOutcome, setLedgerOutcome] =
+    useState<SimulatedLedgerOutcomeFilter>("all");
+  const [ledgerSortBy, setLedgerSortBy] =
+    useState<SimulatedLedgerSortMode>("newest");
   const [shareSaved, setShareSaved] = useState<boolean>(false);
   const [reportCopied, setReportCopied] = useState<boolean>(false);
   const shareTimerRef = useRef<number | null>(null);
@@ -954,9 +1043,23 @@ export function PerformanceEquitySimulator({
     ],
   );
 
+  const hasMixedLedgerOutcomes =
+    simulation.winsCount > 0 && simulation.lossesCount > 0;
+  const effectiveLedgerOutcome: SimulatedLedgerOutcomeFilter =
+    hasMixedLedgerOutcomes ? ledgerOutcome : "all";
+
+  const filteredSortedLedger = useMemo(
+    () =>
+      filterAndSortSimulatedLedgerRows(ledgerRows, {
+        outcome: effectiveLedgerOutcome,
+        sortBy: ledgerSortBy,
+      }),
+    [ledgerRows, effectiveLedgerOutcome, ledgerSortBy],
+  );
+
   const recentLedgerRows = useMemo(
-    () => [...ledgerRows].reverse().slice(0, LEDGER_PREVIEW_LIMIT),
-    [ledgerRows],
+    () => filteredSortedLedger.slice(0, LEDGER_PREVIEW_LIMIT),
+    [filteredSortedLedger],
   );
 
   const riskMetrics = useMemo(
@@ -1030,6 +1133,22 @@ export function PerformanceEquitySimulator({
   const handleToggleLedger = () => {
     playDeskSound("tick");
     setLedgerOpen((prev) => !prev);
+  };
+
+  const handleSelectLedgerOutcome = (
+    nextOutcome: SimulatedLedgerOutcomeFilter,
+  ) => {
+    if (effectiveLedgerOutcome !== nextOutcome) {
+      playDeskSound("tick");
+    }
+    setLedgerOutcome(nextOutcome);
+  };
+
+  const handleSelectLedgerSort = (nextSort: SimulatedLedgerSortMode) => {
+    if (ledgerSortBy !== nextSort) {
+      playDeskSound("tick");
+    }
+    setLedgerSortBy(nextSort);
   };
 
   const handleCopyReport = async () => {
@@ -1913,20 +2032,110 @@ export function PerformanceEquitySimulator({
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/65 px-3 py-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="al-eyebrow">Simulated Call Ledger</span>
-                {ledgerRows.length > LEDGER_PREVIEW_LIMIT ? (
+                {filteredSortedLedger.length > LEDGER_PREVIEW_LIMIT ? (
                   <span
                     data-testid="perf-sim-ledger-cap-note"
                     className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
                   >
-                    Showing latest {LEDGER_PREVIEW_LIMIT} of {ledgerRows.length}
+                    {ledgerSortBy === "newest"
+                      ? `Showing latest ${LEDGER_PREVIEW_LIMIT} of ${filteredSortedLedger.length}`
+                      : `Showing top ${LEDGER_PREVIEW_LIMIT} of ${filteredSortedLedger.length}`}
                   </span>
                 ) : null}
               </div>
-              <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
-                Newest first · {positionSlicePct}% slice
+              <span
+                data-testid="perf-sim-ledger-sort-caption"
+                className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]"
+              >
+                {LEDGER_SORT_CAPTION_LABELS[ledgerSortBy]} · {positionSlicePct}%
+                slice
                 {includeFees ? ` · Net of ${brokerLabel} fees` : " · Gross"}
               </span>
             </div>
+
+            {ledgerRows.length >= 2 ? (
+              <div
+                data-testid="perf-sim-ledger-controls"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/70 bg-slate-50 dark:bg-[#0f172a] px-3 py-2"
+              >
+                {hasMixedLedgerOutcomes ? (
+                  <div
+                    data-testid="perf-sim-ledger-outcome-group"
+                    role="group"
+                    aria-label="Filter simulated calls by outcome"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  >
+                    {(
+                      [
+                        { id: "all", label: "All", count: ledgerRows.length },
+                        {
+                          id: "wins",
+                          label: "Wins",
+                          count: simulation.winsCount,
+                        },
+                        {
+                          id: "losses",
+                          label: "Losses",
+                          count: simulation.lossesCount,
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const isActive = effectiveLedgerOutcome === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`perf-sim-ledger-filter-${opt.id}`}
+                          aria-pressed={isActive}
+                          data-active={isActive}
+                          onClick={() => handleSelectLedgerOutcome(opt.id)}
+                          className={cn(
+                            "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            isActive
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                          )}
+                        >
+                          <span>{opt.label}</span>{" "}
+                          <span className="font-mono text-[10px] tabular-nums opacity-85">
+                            ({opt.count})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                <div
+                  data-testid="perf-sim-ledger-sort-group"
+                  role="group"
+                  aria-label="Sort simulated calls"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {LEDGER_SORT_OPTIONS.map((opt) => {
+                    const isActive = ledgerSortBy === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`perf-sim-ledger-sort-${opt.id}`}
+                        aria-pressed={isActive}
+                        data-active={isActive}
+                        onClick={() => handleSelectLedgerSort(opt.id)}
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
 
             <ul className="divide-y divide-[var(--al-outline)]/60">
               {recentLedgerRows.map((row, idx) => {

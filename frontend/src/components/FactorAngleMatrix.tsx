@@ -72,7 +72,7 @@ export interface ComputedFactorMatrix {
 export type FactorAxisFilter = "all" | "strengths" | "watch";
 
 export function filterFactorAngleRows(
-  rows: FactorAngleRow[],
+  rows: readonly FactorAngleRow[],
   filter: FactorAxisFilter,
 ): FactorAngleRow[] {
   if (filter === "strengths") {
@@ -82,6 +82,27 @@ export function filterFactorAngleRows(
     return rows.filter((row) => row.score < 65);
   }
   return [...rows];
+}
+
+export type FactorAxisSortMode = "default" | "strongest" | "weakest";
+
+export function sortFactorAngleRows(
+  rows: readonly FactorAngleRow[],
+  sortBy: FactorAxisSortMode = "default",
+): FactorAngleRow[] {
+  if (sortBy === "default" || rows.length <= 1) {
+    return [...rows];
+  }
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const scoreDelta =
+        sortBy === "strongest"
+          ? b.row.score - a.row.score
+          : a.row.score - b.row.score;
+      return scoreDelta !== 0 ? scoreDelta : a.index - b.index;
+    })
+    .map(({ row }) => row);
 }
 
 function collapseWhitespace(text: string): string {
@@ -1040,6 +1061,10 @@ export function FactorAngleMatrix({
     symbol: string;
     filter: FactorAxisFilter;
   }>({ symbol, filter: "all" });
+  const [sortState, setSortState] = useState<{
+    symbol: string;
+    sortBy: FactorAxisSortMode;
+  }>({ symbol, sortBy: "default" });
   const [copiedSymbol, setCopiedSymbol] = useState<string | null>(null);
   const [savedNoteSymbol, setSavedNoteSymbol] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -1066,6 +1091,8 @@ export function FactorAngleMatrix({
     activeAngleState.symbol === symbol ? activeAngleState.angleId : null;
   const axisFilter: FactorAxisFilter =
     axisFilterState.symbol === symbol ? axisFilterState.filter : "all";
+  const axisSort: FactorAxisSortMode =
+    sortState.symbol === symbol ? sortState.sortBy : "default";
   const isCopied = copiedSymbol === symbol;
   const isSavedNote = savedNoteSymbol === symbol;
 
@@ -1100,14 +1127,26 @@ export function FactorAngleMatrix({
   );
 
   const visibleRows = useMemo(
-    () => (matrix ? filterFactorAngleRows(matrix.rows, axisFilter) : []),
-    [matrix, axisFilter],
+    () =>
+      matrix
+        ? sortFactorAngleRows(
+            filterFactorAngleRows(matrix.rows, axisFilter),
+            axisSort,
+          )
+        : [],
+    [matrix, axisFilter, axisSort],
   );
 
   if (!matrix) return null;
 
   function handleSelectFilter(nextFilter: FactorAxisFilter) {
     setAxisFilterState({ symbol, filter: nextFilter });
+    playDeskSound("tick");
+  }
+
+  function handleSelectSort(nextSort: FactorAxisSortMode) {
+    if (axisSort === nextSort) return;
+    setSortState({ symbol, sortBy: nextSort });
     playDeskSound("tick");
   }
 
@@ -1197,6 +1236,34 @@ export function FactorAngleMatrix({
       title: "Focus on watchlist risk axes scoring below 65",
     },
   ];
+
+  const sortOptions: ReadonlyArray<{
+    id: FactorAxisSortMode;
+    testId: string;
+    label: string;
+    title: string;
+  }> = [
+    {
+      id: "default",
+      testId: "factor-sort-default",
+      label: "Default",
+      title: "Show factor axes in canonical institutional order",
+    },
+    {
+      id: "strongest",
+      testId: "factor-sort-strongest",
+      label: "Strongest",
+      title: "Sort factor axes from highest score to lowest",
+    },
+    {
+      id: "weakest",
+      testId: "factor-sort-weakest",
+      label: "Weakest",
+      title: "Sort factor axes from lowest score to highest",
+    },
+  ];
+
+  const showSortGroup = visibleRows.length >= 2 || axisSort !== "default";
 
   return (
     <section
@@ -1362,7 +1429,7 @@ export function FactorAngleMatrix({
         </div>
       ) : null}
 
-      {/* 1-Click Axis Focus Filter */}
+      {/* 1-Click Axis Focus Filter & 3-Lens Axis Sort */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 print:hidden">
         <div
           data-testid="factor-matrix-filter-group"
@@ -1394,13 +1461,55 @@ export function FactorAngleMatrix({
           })}
         </div>
 
-        {axisFilter !== "all" ? (
-          <span
-            className="font-mono text-[11px] tabular-nums"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Showing {visibleRows.length} of {matrix.rows.length} axes
-          </span>
+        {axisFilter !== "all" || showSortGroup ? (
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {axisFilter !== "all" ? (
+              <span
+                className="font-mono text-[11px] tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Showing {visibleRows.length} of {matrix.rows.length} axes
+              </span>
+            ) : null}
+
+            {showSortGroup ? (
+              <div
+                data-testid="factor-matrix-sort-group"
+                role="group"
+                aria-label="Sort factor axes"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1 print:hidden"
+              >
+                <span
+                  className="font-mono text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Sort:
+                </span>
+                {sortOptions.map((option) => {
+                  const active = axisSort === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={option.testId}
+                      data-active={active ? "true" : "false"}
+                      aria-pressed={active}
+                      title={option.title}
+                      onClick={() => handleSelectSort(option.id)}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        active
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
