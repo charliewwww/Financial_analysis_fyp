@@ -98,6 +98,40 @@ const JOURNAL_SORT_OPTIONS: ReadonlyArray<{
   { id: "risk_pct", label: "Risk %" },
 ];
 
+export const JOURNAL_QUICK_LESSON_PRESETS = [
+  {
+    id: "pullback",
+    label: "Waited for pullback",
+    text: "Waited for pullback to key support before entry.",
+  },
+  {
+    id: "honored_stop",
+    label: "Honored hard stop",
+    text: "Honored hard stop without moving risk.",
+  },
+  {
+    id: "scaled_2r",
+    label: "Scaled out at 2R",
+    text: "Scaled partial profits into strength at 2R.",
+  },
+  {
+    id: "earnings_size",
+    label: "Sized for earnings",
+    text: "Halved position size ahead of binary earnings.",
+  },
+  {
+    id: "fomo_chase",
+    label: "Chased — FOMO",
+    text: "Chased extended breakout — wait for retest next time.",
+  },
+] as const;
+
+export function hasJournalLesson(
+  entry: Pick<TradeJournalEntry, "lesson">,
+): boolean {
+  return typeof entry.lesson === "string" && entry.lesson.trim().length > 0;
+}
+
 export interface JournalStreakStats {
   closedCount: number;
   currentStreakType: "win" | "loss" | null;
@@ -3297,6 +3331,42 @@ function ManualTradeEntryModal({
               }
               className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
             />
+            <div
+              data-testid="journal-manual-lesson-presets"
+              role="group"
+              aria-label="Quick post-trade lesson starters"
+              className="mt-2 flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {JOURNAL_QUICK_LESSON_PRESETS.map((preset) => {
+                const active = form.lesson.trim() === preset.text;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`journal-manual-lesson-preset-${preset.id}`}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    title={preset.text}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      setForm((prev) => ({
+                        ...prev,
+                        lesson:
+                          prev.lesson.trim() === preset.text ? "" : preset.text,
+                      }));
+                    }}
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Live Risk & R-Multiple Preview Strip */}
@@ -3480,6 +3550,7 @@ export function TradeJournalPanel() {
   const [hideMoney, setHideMoney] = useState(false);
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [inBookOnly, setInBookOnly] = useState(false);
+  const [withLessonOnly, setWithLessonOnly] = useState(false);
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
   const [outcomeFilter, setOutcomeFilter] =
@@ -3674,6 +3745,18 @@ export function TradeJournalPanel() {
 
   const effectiveInBookOnly = inBookOnly && inBookJournalCount > 0;
 
+  const withLessonCount = useMemo(() => {
+    let count = 0;
+    for (const entry of currencyScopedEntries) {
+      if (hasJournalLesson(entry)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [currencyScopedEntries]);
+
+  const effectiveWithLessonOnly = withLessonOnly && withLessonCount > 0;
+
   const aggregatedOpenPnl = useMemo(
     () => computeAggregatedOpenPnl(currencyScopedEntries, livePricesByTicker),
     [currencyScopedEntries, livePricesByTicker],
@@ -3810,6 +3893,7 @@ export function TradeJournalPanel() {
         matchesFilter(entry, filter) &&
         (!effectiveInBookOnly ||
           heldTickerSet.has(canonicalizeJournalTicker(entry.ticker))) &&
+        (!effectiveWithLessonOnly || hasJournalLesson(entry)) &&
         matchesOutcomeFilter(entry, outcomeFilter) &&
         matchesSearchQuery(entry, normalizedSearchQuery),
     );
@@ -3820,6 +3904,7 @@ export function TradeJournalPanel() {
     currencyScopedEntries,
     filter,
     effectiveInBookOnly,
+    effectiveWithLessonOnly,
     heldTickerSet,
     outcomeFilter,
     normalizedSearchQuery,
@@ -3987,6 +4072,7 @@ export function TradeJournalPanel() {
     setOutcomeFilter("all");
     setSortMode("newest");
     setInBookOnly(false);
+    setWithLessonOnly(false);
     clearTradeJournal();
   }
 
@@ -4012,6 +4098,7 @@ export function TradeJournalPanel() {
     setOutcomeFilter("all");
     setFilter("all");
     setInBookOnly(false);
+    setWithLessonOnly(false);
   }
 
   function handleArmEntryStop(entry: TradeJournalEntry) {
@@ -4070,6 +4157,9 @@ export function TradeJournalPanel() {
       ) {
         setInBookOnly(false);
       }
+      if (effectiveWithLessonOnly && !hasJournalLesson(created)) {
+        setWithLessonOnly(false);
+      }
       if (!matchesOutcomeFilter(created, outcomeFilter)) {
         setOutcomeFilter("all");
       }
@@ -4082,6 +4172,7 @@ export function TradeJournalPanel() {
       currencyFilter,
       filter,
       effectiveInBookOnly,
+      effectiveWithLessonOnly,
       heldTickerSet,
       outcomeFilter,
       searchQuery,
@@ -4673,6 +4764,36 @@ export function TradeJournalPanel() {
               <span>In Book ({inBookJournalCount})</span>
             </button>
           ) : null}
+          {withLessonCount > 0 ? (
+            <button
+              type="button"
+              data-testid="journal-filter-with-lesson"
+              aria-pressed={effectiveWithLessonOnly}
+              data-active={effectiveWithLessonOnly ? "true" : "false"}
+              onClick={() => {
+                playDeskSound("tick");
+                setWithLessonOnly(!effectiveWithLessonOnly);
+              }}
+              title="Filter journal to trades with a logged post-trade lesson"
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                effectiveWithLessonOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <NotebookPen
+                className="size-3 shrink-0"
+                style={
+                  effectiveWithLessonOnly
+                    ? undefined
+                    : { color: "var(--al-gold)" }
+                }
+                aria-hidden="true"
+              />
+              <span>With Lesson ({withLessonCount})</span>
+            </button>
+          ) : null}
         </div>
 
         <div
@@ -4987,9 +5108,13 @@ export function TradeJournalPanel() {
           <span className="min-w-0">
             {hasSearchOrOutcomeFilter
               ? "No trade plans match your current search or outcome filter."
-              : effectiveInBookOnly
-                ? "No In Book trade plans match this status filter yet."
-                : "No plans match this filter yet."}
+              : effectiveInBookOnly && effectiveWithLessonOnly
+                ? "No In Book trade plans with a lesson match this status filter yet."
+                : effectiveInBookOnly
+                  ? "No In Book trade plans match this status filter yet."
+                  : effectiveWithLessonOnly
+                    ? "No trade plans with a lesson match this status filter yet."
+                    : "No plans match this filter yet."}
           </span>
           {hasSearchOrOutcomeFilter ? (
             <button
@@ -5011,6 +5136,7 @@ export function TradeJournalPanel() {
               onClick={() => {
                 setFilter("all");
                 setInBookOnly(false);
+                setWithLessonOnly(false);
               }}
               className="font-semibold hover:underline"
               style={{ color: "var(--al-gold)" }}

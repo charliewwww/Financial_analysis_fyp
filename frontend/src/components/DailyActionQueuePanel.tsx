@@ -22,9 +22,11 @@ import {
   Eye,
   EyeOff,
   Flame,
+  MessageSquareText,
   Moon,
   NotebookPen,
   RotateCcw,
+  Scale,
   ShieldCheck,
   Sparkles,
   Star,
@@ -34,6 +36,10 @@ import {
 import { Pill, type PillVariant } from "@/components/primitives";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import * as api from "@/lib/api";
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -989,6 +995,105 @@ export function buildDailyQueueSetupNoteSummary(
   return `${singleLine.slice(0, TICKER_NOTE_MAX_LENGTH - 1).trimEnd()}…`;
 }
 
+// ── Step 2 Compare & Ask Chat Helpers (Cycle 182B) ───────────────────────────
+
+export interface Step2ComparePair {
+  primary: string;
+  peer: string;
+  href: string;
+  label: string;
+}
+
+const STEP2_ASK_THESIS_MAX_LENGTH = 120;
+
+/**
+ * Resolves the active Step 2 primary setup against the next distinct setup
+ * in circular order for 1-click Decision Desk side-by-side comparison.
+ * Returns `null` when fewer than 2 distinct tickers exist.
+ */
+export function resolveStep2ComparePair(
+  setups: readonly { ticker: string }[],
+  activeIndex: number,
+): Step2ComparePair | null {
+  if (!Array.isArray(setups) || setups.length < 2) return null;
+
+  const len = setups.length;
+  const rawIdx = Number.isFinite(activeIndex) ? Math.trunc(activeIndex) : 0;
+  const safeIdx = ((rawIdx % len) + len) % len;
+
+  const normalized = setups.map((item) => {
+    const raw = typeof item?.ticker === "string" ? item.ticker : "";
+    return normalizeNoteTicker(raw) || raw.trim().toUpperCase();
+  });
+
+  let primaryIdx = -1;
+  let primary = "";
+  for (let offset = 0; offset < len; offset += 1) {
+    const idx = (safeIdx + offset) % len;
+    const candidate = normalized[idx];
+    if (candidate) {
+      primaryIdx = idx;
+      primary = candidate;
+      break;
+    }
+  }
+  if (!primary || primaryIdx < 0) return null;
+
+  let peer = "";
+  for (let offset = 1; offset < len; offset += 1) {
+    const idx = (primaryIdx + offset) % len;
+    const candidate = normalized[idx];
+    if (candidate && candidate !== primary) {
+      peer = candidate;
+      break;
+    }
+  }
+  if (!peer) return null;
+
+  return {
+    primary,
+    peer,
+    href: `/tickers?ticker=${encodeURIComponent(primary)}&compare=${encodeURIComponent(peer)}`,
+    label: `vs ${peer}`,
+  };
+}
+
+/**
+ * Builds a crisp institutional interrogation prompt for Evidence Chat
+ * from the active Step 2 setup, stripping citation tags and newlines cleanly.
+ */
+export function buildStep2AskChatPrompt(setup: {
+  ticker: string;
+  consensusSignal: string;
+  thesisPreview?: string | null;
+}): string {
+  const rawTicker = typeof setup.ticker === "string" ? setup.ticker : "";
+  const ticker =
+    normalizeNoteTicker(rawTicker) || rawTicker.trim().toUpperCase();
+  if (!ticker) return "";
+
+  const rawSignal = (setup.consensusSignal ?? "").trim().toUpperCase();
+  const signal = rawSignal || "NEUTRAL";
+
+  const basePrompt = `Challenge the ${signal} setup on ${ticker}: what is the cleanest entry trigger, primary invalidation risk, and position-sizing caveat today?`;
+
+  const cleanThesis = stripCitationTags(setup.thesisPreview ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleanThesis) {
+    return basePrompt;
+  }
+
+  const boundedThesis =
+    cleanThesis.length <= STEP2_ASK_THESIS_MAX_LENGTH
+      ? cleanThesis
+      : `${cleanThesis.slice(0, STEP2_ASK_THESIS_MAX_LENGTH - 1).trimEnd()}…`;
+
+  return `${basePrompt} Context: ${boundedThesis}`;
+}
+
 // ── Broker Order Checklist Builder & Copy Formatter (Step 3) ─────────────────
 
 function formatPrice(value: number, prefix: "$" | "HK$"): string {
@@ -1719,6 +1824,16 @@ export function DailyActionQueuePanel({
     savedSetupNoteTicker !== null &&
     savedSetupNoteTicker === topSetup.ticker;
 
+  const step2ComparePair = useMemo(
+    () => resolveStep2ComparePair(topSetupList, activeSetupIndex),
+    [topSetupList, activeSetupIndex],
+  );
+
+  const topSetupNormalizedTicker = useMemo(() => {
+    const raw = typeof topSetup.ticker === "string" ? topSetup.ticker : "";
+    return normalizeNoteTicker(raw) || raw.trim().toUpperCase();
+  }, [topSetup.ticker]);
+
   const isHkDisplay = activeMarket === "hk";
   const step1MoneyPrefix: "$" | "HK$" = isHkDisplay ? "HK$" : "$";
   const step1TotalEquity = isHkDisplay
@@ -1949,6 +2064,18 @@ export function DailyActionQueuePanel({
       }
       saveSetupNoteTimerRef.current = null;
     }, DAILY_SETUP_NOTE_FEEDBACK_MS);
+  }
+
+  function handleAskTopSetupChat() {
+    if (!topSetup || !topSetupNormalizedTicker) return;
+    const prompt = buildStep2AskChatPrompt(topSetup);
+    if (!prompt) return;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: topSetupNormalizedTicker,
+      prompt,
+    };
+    openEvidenceChat(detail);
+    playDeskSound("tick");
   }
 
   function handleToggleBrokerItem(itemId: string) {
@@ -2791,6 +2918,42 @@ export function DailyActionQueuePanel({
                           <span>Save Note</span>
                         </>
                       )}
+                    </button>
+                  ) : null}
+
+                  {step2ComparePair ? (
+                    <Link
+                      href={step2ComparePair.href}
+                      data-testid="daily-queue-compare-top2-link"
+                      aria-label={`Compare ${step2ComparePair.primary} vs ${step2ComparePair.peer} on Decision Desk`}
+                      title={`Compare ${step2ComparePair.primary} vs ${step2ComparePair.peer} on Decision Desk`}
+                      onClick={() => playDeskSound("tick")}
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                    >
+                      <Scale
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>{step2ComparePair.label}</span>
+                    </Link>
+                  ) : null}
+
+                  {topSetupNormalizedTicker ? (
+                    <button
+                      type="button"
+                      data-testid="daily-queue-step2-ask-btn"
+                      aria-label={`Ask Evidence Chat about ${topSetup.ticker}`}
+                      title={`Ask Evidence Chat to interrogate the ${topSetup.ticker} setup`}
+                      onClick={handleAskTopSetupChat}
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                    >
+                      <MessageSquareText
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Ask Chat</span>
                     </button>
                   ) : null}
                 </div>

@@ -5135,9 +5135,12 @@ export function CommuteBriefPanel({
       {!isLoading && rows.length > 1 ? (
         <div
           data-testid="commute-search-and-sort"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/60 bg-[var(--al-surface-card)] px-4 py-2 sm:px-5"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/60 bg-[var(--al-surface-card)] px-4 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5"
         >
-          <div className="relative flex min-w-0 max-w-full flex-1 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 sm:max-w-[260px]">
+          <div
+            data-testid="commute-search-wrapper"
+            className="relative flex w-full min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 sm:min-w-[200px] sm:flex-1 sm:max-w-[260px]"
+          >
             <Search
               className="pointer-events-none size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
               aria-hidden="true"

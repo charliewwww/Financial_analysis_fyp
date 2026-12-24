@@ -25,6 +25,7 @@ import {
   Minus,
   Moon,
   Newspaper,
+  NotebookPen,
   Printer,
   RefreshCw,
   Scale,
@@ -79,6 +80,10 @@ import {
   downloadMarkdownFile,
   type DeskTearSheetInput,
 } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
@@ -2502,6 +2507,177 @@ function buildDeskCardChallengePrompt({
   return `Challenge the ${cleanAnalyst}'s ${signal} call on ${ticker} — what evidence or risk could break this call?`;
 }
 
+export type SpecialistLaneSortMode = "default" | "conviction" | "evidence";
+
+function statedCardConviction(card: SignalCard | undefined): number | null {
+  if (!card || card.conviction_stated === false) return null;
+  if (typeof card.conviction !== "number" || !Number.isFinite(card.conviction)) {
+    return null;
+  }
+  return card.conviction;
+}
+
+function cleanSpecialistCardText(raw: string | null | undefined): string | null {
+  const cleaned = stripInlineMarkupAndSourceTags(raw)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  if (PLACEHOLDER_TRIGGER_RE.test(cleaned.replace(/[.!?]+$/, "").trim())) {
+    return null;
+  }
+  return cleaned;
+}
+
+function truncateNoteBudget(
+  text: string,
+  maxLength: number = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const singleLine = text.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLength) return singleLine;
+  if (maxLength <= 1) return singleLine.slice(0, maxLength);
+  return `${singleLine.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+export function sortSpecialistAgentLanes<A extends { id: number; name: string }>(
+  agents: readonly A[],
+  byAgent: ReadonlyMap<number, SignalCard>,
+  sortBy: SpecialistLaneSortMode = "default",
+): A[] {
+  if (agents.length <= 1 || sortBy === "default") {
+    return [...agents];
+  }
+
+  const decorated = agents.map((agent, index) => {
+    const card = byAgent.get(agent.id);
+    const conviction = statedCardConviction(card);
+    const evidencePct = card ? evaluateSignalCard(card).confidencePct : null;
+    return { agent, index, card, conviction, evidencePct };
+  });
+
+  decorated.sort((a, b) => {
+    if (sortBy === "conviction") {
+      const aRank = a.conviction != null ? 0 : a.card ? 1 : 2;
+      const bRank = b.conviction != null ? 0 : b.card ? 1 : 2;
+      if (aRank !== bRank) return aRank - bRank;
+      if (
+        a.conviction != null &&
+        b.conviction != null &&
+        a.conviction !== b.conviction
+      ) {
+        return b.conviction - a.conviction;
+      }
+      return a.index - b.index;
+    }
+
+    const aHasEvidence =
+      typeof a.evidencePct === "number" && Number.isFinite(a.evidencePct);
+    const bHasEvidence =
+      typeof b.evidencePct === "number" && Number.isFinite(b.evidencePct);
+    const aRank = aHasEvidence ? 0 : a.card ? 1 : 2;
+    const bRank = bHasEvidence ? 0 : b.card ? 1 : 2;
+    if (aRank !== bRank) return aRank - bRank;
+    if (aHasEvidence && bHasEvidence && a.evidencePct !== b.evidencePct) {
+      return (b.evidencePct as number) - (a.evidencePct as number);
+    }
+    return a.index - b.index;
+  });
+
+  return decorated.map((item) => item.agent);
+}
+
+export function buildSpecialistCardMarkdown(input: {
+  ticker: string;
+  analystName: string;
+  card: SignalCard;
+  evidencePct: number | null;
+}): string {
+  const ticker =
+    normalizeTicker(input.ticker) ||
+    normalizeTicker(input.card.ticker ?? "") ||
+    "TICKER";
+  const analystName =
+    stripInlineMarkupAndSourceTags(input.analystName).replace(/\s+/g, " ").trim() ||
+    "Specialist Analyst";
+  const signal =
+    (input.card.signal ?? "NEUTRAL").toString().trim().toUpperCase() || "NEUTRAL";
+  const conviction = statedCardConviction(input.card);
+  const evidencePct =
+    typeof input.evidencePct === "number" && Number.isFinite(input.evidencePct)
+      ? Math.max(0, Math.min(100, Math.round(input.evidencePct)))
+      : null;
+
+  const metaParts: string[] = [signal];
+  if (conviction != null) {
+    metaParts.push(`${conviction}/5`);
+  }
+  if (evidencePct != null) {
+    metaParts.push(`${evidencePct}% evidence`);
+  }
+
+  const lines: string[] = [
+    `# ${ticker} · ${analystName} (${metaParts.join(" · ")})`,
+  ];
+
+  const cleanThesis = cleanSpecialistCardText(input.card.one_line);
+  if (cleanThesis) {
+    lines.push("", cleanThesis);
+  }
+
+  const cleanCatalyst = sanitizeDeskTriggerText(input.card.key_catalyst);
+  const cleanInvalidation = sanitizeDeskTriggerText(input.card.key_risk);
+  const bullets: string[] = [];
+  if (cleanCatalyst) {
+    bullets.push(`- Catalyst: ${cleanCatalyst}`);
+  }
+  if (cleanInvalidation) {
+    bullets.push(`- Invalidation: ${cleanInvalidation}`);
+  }
+  if (bullets.length > 0) {
+    lines.push("", ...bullets);
+  }
+
+  lines.push("", `Card #${input.card.id}`);
+  return lines.join("\n");
+}
+
+export function buildSpecialistCardNoteText(input: {
+  analystName: string;
+  card: SignalCard;
+  evidencePct: number | null;
+}): string {
+  const analystName =
+    stripInlineMarkupAndSourceTags(input.analystName).replace(/\s+/g, " ").trim() ||
+    "Specialist";
+  const signal =
+    (input.card.signal ?? "NEUTRAL").toString().trim().toUpperCase() || "NEUTRAL";
+  const conviction = statedCardConviction(input.card);
+  const evidencePct =
+    typeof input.evidencePct === "number" && Number.isFinite(input.evidencePct)
+      ? Math.max(0, Math.min(100, Math.round(input.evidencePct)))
+      : null;
+
+  const metrics: string[] = [];
+  if (conviction != null) {
+    metrics.push(`${conviction}/5`);
+  }
+  if (evidencePct != null) {
+    metrics.push(`${evidencePct}%`);
+  }
+
+  const prefix =
+    metrics.length > 0
+      ? `[Desk · ${analystName}] ${signal} (${metrics.join(", ")})`
+      : `[Desk · ${analystName}] ${signal}`;
+
+  const body =
+    cleanSpecialistCardText(input.card.one_line) ??
+    sanitizeDeskTriggerText(input.card.key_catalyst) ??
+    sanitizeDeskTriggerText(input.card.key_risk);
+
+  const raw = body ? `${prefix}: ${body}` : prefix;
+  return truncateNoteBudget(raw, TICKER_NOTE_MAX_LENGTH);
+}
+
 function AgentLane({
   agent,
   card,
@@ -2519,6 +2695,32 @@ function AgentLane({
   enabled: boolean;
   onToggleEnabled: () => void;
 }) {
+  const [copiedCardId, setCopiedCardId] = useState<number | null>(null);
+  const [savedNoteCardId, setSavedNoteCardId] = useState<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeCardIdRef = useRef<number | null>(card?.id ?? null);
+  const copyTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    activeCardIdRef.current = card?.id ?? null;
+  }, [card?.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+    };
+  }, []);
+
   if (loading) return <Skeleton className="h-80 rounded-lg" />;
 
   const latestRunFailed = Boolean(latestRun?.error) || latestRun?.status === "failed";
@@ -2548,7 +2750,11 @@ function AgentLane({
 
   if (!card) {
     return (
-      <article className={cn("flex min-h-[240px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}>
+      <article
+        data-testid={`desk-lane-card-${agent.id}`}
+        data-agent-name={agent.name}
+        className={cn("flex min-h-[240px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="al-section-title text-base">{agent.name}</div>
@@ -2591,6 +2797,8 @@ function AgentLane({
   const cleanCatalyst = sanitizeDeskTriggerText(card.key_catalyst);
   const cleanRisk = sanitizeDeskTriggerText(card.key_risk);
   const targetTicker = card.ticker?.trim() || normalizeTicker(ticker);
+  const isCopied = copiedCardId === card.id;
+  const isSavedNote = savedNoteCardId === card.id;
 
   const handleAskDesk = () => {
     if (!targetTicker) return;
@@ -2608,8 +2816,68 @@ function AgentLane({
     openEvidenceChat(detail);
   };
 
+  const handleCopyCard = async () => {
+    const requestedCardId = card.id;
+    const markdown = buildSpecialistCardMarkdown({
+      ticker: targetTicker,
+      analystName: agent.name,
+      card,
+      evidencePct: evaluation.confidencePct,
+    });
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      return;
+    }
+    if (!copied || !mountedRef.current || activeCardIdRef.current !== requestedCardId) {
+      return;
+    }
+    playDeskSound("complete");
+    setCopiedCardId(requestedCardId);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedCardId((current) => (current === requestedCardId ? null : current));
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  };
+
+  const handleSaveNote = () => {
+    if (!targetTicker) return;
+    const noteText = buildSpecialistCardNoteText({
+      analystName: agent.name,
+      card,
+      evidencePct: evaluation.confidencePct,
+    });
+    if (!noteText) return;
+    const saved = saveTickerNote(targetTicker, noteText);
+    if (!saved) return;
+    const requestedCardId = card.id;
+    playDeskSound("complete");
+    setSavedNoteCardId(requestedCardId);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteCardId((current) =>
+          current === requestedCardId ? null : current,
+        );
+      }
+      saveNoteTimerRef.current = null;
+    }, 2000);
+  };
+
   return (
-    <article className={cn("flex min-h-[260px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}>
+    <article
+      data-testid={`desk-lane-card-${agent.id}`}
+      data-agent-name={agent.name}
+      className={cn("flex min-h-[260px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="al-section-title text-base">{agent.name}</div>
@@ -2738,6 +3006,60 @@ function AgentLane({
             Card #{card.id}
           </span>
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2.5 gap-y-1.5">
+            <button
+              type="button"
+              data-testid={`desk-card-copy-${card.id}`}
+              data-copied={isCopied ? "true" : "false"}
+              onClick={() => void handleCopyCard()}
+              title={`Copy ${agent.name} card #${card.id} for ${targetTicker} as Markdown`}
+              aria-label={
+                isCopied
+                  ? "Copied specialist card"
+                  : `Copy ${agent.name} card #${card.id} for ${targetTicker} as Markdown`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight",
+                "transition-[border-color,color,background-color,transform] duration-150 active:scale-[0.98]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isCopied
+                  ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-200"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/35 hover:text-[var(--al-gold)] dark:bg-[#0f172a]",
+              )}
+            >
+              {isCopied ? (
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy Card"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid={`desk-card-note-${card.id}`}
+              data-saved={isSavedNote ? "true" : "false"}
+              onClick={handleSaveNote}
+              title={`Save ${agent.name} thesis to private ${targetTicker} note`}
+              aria-label={
+                isSavedNote
+                  ? "Saved specialist note"
+                  : `Save ${agent.name} card #${card.id} to ${targetTicker} note`
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight",
+                "transition-[border-color,color,background-color,transform] duration-150 active:scale-[0.98]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isSavedNote
+                  ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-200"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/35 hover:text-[var(--al-gold)] dark:bg-[#0f172a]",
+              )}
+            >
+              {isSavedNote ? (
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <NotebookPen className="size-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isSavedNote ? "Saved" : "Save Note"}</span>
+            </button>
             <button
               type="button"
               data-testid={`desk-card-ask-${card.id}`}
@@ -3180,6 +3502,8 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   }
   const [selectedSectorId, setSelectedSectorId] = useState(DEFAULT_SECTOR_ID);
   const [sectorFocusTicker, setSectorFocusTicker] = useState("NVDA");
+  const [specialistLaneSort, setSpecialistLaneSort] =
+    useState<SpecialistLaneSortMode>("default");
   const [activeRunsState, setActiveRunsState] = useState<{
     key: string;
     runs: ActiveRunMeta[];
@@ -3771,6 +4095,27 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     () => latestRunsByAgent(recentRuns, agentItems),
     [agentItems, recentRuns]
   );
+  const publishedAgentCount = useMemo(
+    () =>
+      agentItems.reduce(
+        (count, agent) => count + (byAgent.has(agent.id) ? 1 : 0),
+        0,
+      ),
+    [agentItems, byAgent],
+  );
+  const showSpecialistSortBar = publishedAgentCount >= 2;
+  const effectiveSpecialistSort: SpecialistLaneSortMode = showSpecialistSortBar
+    ? specialistLaneSort
+    : "default";
+  const sortedAgentItems = useMemo(
+    () => sortSpecialistAgentLanes(agentItems, byAgent, effectiveSpecialistSort),
+    [agentItems, byAgent, effectiveSpecialistSort],
+  );
+  const handleSelectSpecialistSort = (nextSort: SpecialistLaneSortMode) => {
+    if (nextSort === effectiveSpecialistSort) return;
+    setSpecialistLaneSort(nextSort);
+    playDeskSound("tick");
+  };
   const liveCards = useMemo(() => Array.from(byAgent.values()), [byAgent]);
   const trust = useMemo(
     () => buildTickerTrustSummary(liveCards, agentItems.length),
@@ -4814,12 +5159,69 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   <div className="al-eyebrow">Analyst lanes</div>
                   <h2 className="mt-1 text-xl">{agentItems.length} specialist lenses</h2>
                 </div>
-                <Link href="/agents" className="inline-flex items-center gap-1 text-sm font-semibold hover:underline" style={{ color: "var(--al-gold)" }}>
-                  Manage agents <ArrowRight className="size-4" aria-hidden />
-                </Link>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
+                  {showSpecialistSortBar ? (
+                    <div
+                      data-testid="desk-specialist-sort-bar"
+                      role="group"
+                      aria-label="Sort specialist analyst lanes"
+                      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                    >
+                      <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                        Sort:
+                      </span>
+                      {(
+                        [
+                          {
+                            mode: "default" as const,
+                            label: "Default",
+                            testId: "desk-specialist-sort-default",
+                            title: "Keep default specialist analyst lane order",
+                          },
+                          {
+                            mode: "conviction" as const,
+                            label: "Conviction",
+                            testId: "desk-specialist-sort-conviction",
+                            title: "Sort specialist analyst lanes by highest stated conviction",
+                          },
+                          {
+                            mode: "evidence" as const,
+                            label: "Evidence %",
+                            testId: "desk-specialist-sort-evidence",
+                            title: "Sort specialist analyst lanes by highest evidence score",
+                          },
+                        ] as const
+                      ).map((option) => {
+                        const active = effectiveSpecialistSort === option.mode;
+                        return (
+                          <button
+                            key={option.mode}
+                            type="button"
+                            data-testid={option.testId}
+                            aria-pressed={active}
+                            data-active={active ? "true" : "false"}
+                            title={option.title}
+                            onClick={() => handleSelectSpecialistSort(option.mode)}
+                            className={cn(
+                              "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                              active
+                                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200",
+                            )}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  <Link href="/agents" className="inline-flex shrink-0 items-center gap-1 text-sm font-semibold hover:underline" style={{ color: "var(--al-gold)" }}>
+                    Manage agents <ArrowRight className="size-4" aria-hidden />
+                  </Link>
+                </div>
               </div>
               <div className="grid gap-4 lg:grid-cols-2">
-                {agentItems.map((agent) => (
+                {sortedAgentItems.map((agent) => (
                   <AgentLane
                     key={agent.id}
                     agent={agent}

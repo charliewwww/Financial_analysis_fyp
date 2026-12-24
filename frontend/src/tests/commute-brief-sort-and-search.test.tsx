@@ -883,11 +883,18 @@ describe("Cycle 181 Track 181A — CommuteBriefPanel Live Search & 4-Lens Sort S
       "flex",
       "min-w-0",
       "max-w-full",
-      "flex-wrap",
-      "items-center",
-      "justify-between",
+      "flex-col",
       "gap-2",
+      "sm:flex-row",
+      "sm:flex-wrap",
+      "sm:items-center",
+      "sm:justify-between",
     );
+
+    const searchWrapper = within(strip).getByTestId("commute-search-wrapper");
+    expect(searchWrapper).toHaveClass("w-full", "min-w-0", "max-w-full");
+    expect(searchWrapper.className).toContain("sm:min-w-[200px]");
+    expect(searchWrapper.className).toContain("sm:flex-1");
 
     const priorityBtn = within(strip).getByTestId("commute-sort-priority");
     const moveBtn = within(strip).getByTestId("commute-sort-move");
