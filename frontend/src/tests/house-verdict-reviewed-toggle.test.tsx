@@ -232,15 +232,15 @@ describe("HouseVerdictInspectDrawer Mark Reviewed / Reviewed HKT sync", () => {
     expect(btn.querySelectorAll("svg")).toHaveLength(1);
 
     // Solid Light & Dark emerald surface classes
-    expect(btn.className).toContain("border-emerald-500/45");
+    expect(btn.className).toContain("border-emerald-300");
     expect(btn.className).toContain("bg-emerald-50");
     expect(btn.className).toContain("text-emerald-800");
-    expect(btn.className).toContain("hover:border-emerald-600/65");
+    expect(btn.className).toContain("hover:border-emerald-400");
     expect(btn.className).toContain("hover:bg-emerald-100");
-    expect(btn.className).toContain("dark:border-emerald-400/45");
+    expect(btn.className).toContain("dark:border-emerald-700");
     expect(btn.className).toContain("dark:bg-[#0f2922]");
     expect(btn.className).toContain("dark:text-emerald-200");
-    expect(btn.className).toContain("dark:hover:border-emerald-400/70");
+    expect(btn.className).toContain("dark:hover:border-emerald-600");
     expect(btn.className).toContain("dark:hover:bg-[#14352c]");
 
     expect(readStoredReviewed()).toEqual(["NVDA"]);

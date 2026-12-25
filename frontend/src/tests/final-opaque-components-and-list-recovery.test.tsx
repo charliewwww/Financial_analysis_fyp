@@ -121,25 +121,28 @@ const COMPONENT_PATHS = [
 ] as const;
 
 const PULSE_SOLID_EMERALD_TOKENS = [
-  "border-emerald-600/35",
+  "border-emerald-300",
   "bg-emerald-50",
   "text-emerald-800",
+  "dark:border-emerald-700",
   "dark:bg-[#0d241b]",
   "dark:text-emerald-300",
 ] as const;
 
 const CHAT_SOLID_EMERALD_TOKENS = [
-  "border-emerald-600/35",
+  "border-emerald-300",
   "bg-emerald-50",
   "text-emerald-700",
+  "dark:border-emerald-800",
   "dark:bg-[#0d241b]",
   "dark:text-emerald-300",
 ] as const;
 
 const SOLID_ROSE_ALERT_TOKENS = [
-  "border-rose-500/35",
+  "border-rose-300",
   "bg-rose-50",
   "text-rose-800",
+  "dark:border-rose-800",
   "dark:bg-[#2a1219]",
   "dark:text-rose-200",
 ] as const;

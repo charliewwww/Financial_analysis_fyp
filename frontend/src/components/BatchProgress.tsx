@@ -930,7 +930,7 @@ export function BatchProgress({
                 }
                 title="Copy Digest (.md)"
                 className={cn(
-                  "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   copiedDigest
                     ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                     : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -956,7 +956,7 @@ export function BatchProgress({
                 data-testid="batch-cancel-btn"
                 disabled={batch.status === "cancelling"}
                 onClick={handleCancel}
-                className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 transition-colors hover:border-rose-400 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-200 dark:hover:bg-[#3a1820]"
+                className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 transition-colors hover:border-rose-400 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-200 dark:hover:bg-[#3a1820]"
               >
                 <span>
                   {batch.status === "cancelling" ? "Cancelling…" : "Cancel"}
@@ -969,7 +969,7 @@ export function BatchProgress({
                 type="button"
                 data-testid="batch-retry-failed-btn"
                 onClick={handleRetry}
-                className="print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 transition-colors hover:border-rose-400 hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-200 dark:hover:bg-[#3a1820]"
+                className="print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 transition-colors hover:border-rose-400 hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-200 dark:hover:bg-[#3a1820]"
               >
                 <RotateCcw className="size-3.5 shrink-0" aria-hidden />
                 <span>Retry failed</span>
@@ -1038,7 +1038,7 @@ export function BatchProgress({
             <Link
               href="/settings"
               data-testid="batch-failure-settings-link"
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-2.5 py-0.5 text-xs font-semibold text-rose-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-2.5 py-0.5 text-xs font-semibold text-rose-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
             >
               Settings →
             </Link>
@@ -1049,7 +1049,7 @@ export function BatchProgress({
       {showFailureRecovery && failureHint ? (
         <div
           data-testid="batch-failure-recovery-bar"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs dark:bg-[#2a1219]"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs dark:border-rose-800 dark:bg-[#2a1219]"
         >
           <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 text-rose-900 dark:text-rose-100">
             <AlertCircle
@@ -1071,7 +1071,7 @@ export function BatchProgress({
                 data-testid="batch-retry-failed-btn"
                 disabled={retryingFailed}
                 onClick={() => void handleRetryFailedRuns()}
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fcf2d3] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fcf2d3] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
               >
                 {retryingFailed ? (
                   <>
@@ -1094,7 +1094,7 @@ export function BatchProgress({
               <span
                 data-testid="batch-retry-feedback"
                 role="status"
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-200"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
               >
                 <Check className="size-3.5 shrink-0" aria-hidden />
                 <span className="truncate">{activeRetryFeedback.message}</span>
@@ -1104,7 +1104,7 @@ export function BatchProgress({
             <Link
               href="/settings"
               data-testid="batch-settings-link"
-              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
             >
               Settings →
             </Link>
@@ -1112,7 +1112,7 @@ export function BatchProgress({
             <Link
               href="/observability"
               data-testid="batch-telemetry-link"
-              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
             >
               Telemetry →
             </Link>
@@ -1122,7 +1122,7 @@ export function BatchProgress({
             <div
               data-testid="batch-retry-error"
               role="alert"
-              className="flex w-full min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-500/40 bg-white px-2.5 py-1.5 text-xs text-rose-800 dark:bg-[#161e2e] dark:text-rose-200"
+              className="flex w-full min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200"
             >
               <AlertCircle
                 className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
@@ -1143,7 +1143,7 @@ export function BatchProgress({
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
                 data-testid={`batch-running-link-${item.ticker}`}
-                className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
               >
                 <span
                   className="inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--al-gold)]"
@@ -1176,10 +1176,10 @@ export function BatchProgress({
                   aria-pressed={effectiveKindFilter === "all"}
                   onClick={() => handleSelectKindFilter("all")}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     effectiveKindFilter === "all"
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
                   )}
                 >
                   {`All (${digest.length})`}
@@ -1194,10 +1194,10 @@ export function BatchProgress({
                       aria-pressed={isActive}
                       onClick={() => handleSelectKindFilter(entry.kind)}
                       className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                          : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
                       )}
                     >
                       {`${entry.label} (${entry.count})`}
@@ -1223,7 +1223,7 @@ export function BatchProgress({
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(change.ticker)}`}
                   data-testid={`batch-digest-link-${change.ticker}`}
-                  className="inline-flex items-center gap-0.5 rounded-sm font-mono font-semibold text-foreground transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className="inline-flex items-center gap-0.5 rounded-sm font-mono font-semibold text-foreground transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <span>{change.ticker}</span>
                   <ArrowUpRight className="size-3 shrink-0 opacity-70" aria-hidden />
@@ -1243,7 +1243,7 @@ export function BatchProgress({
                 data-testid="batch-digest-expand-btn"
                 aria-expanded={isDigestExpanded}
                 onClick={handleToggleDigestExpand}
-                className="print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+                className="print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
               >
                 {isDigestExpanded
                   ? "Show fewer"

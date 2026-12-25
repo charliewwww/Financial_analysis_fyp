@@ -844,10 +844,10 @@ function sessionStatusPillClass(
   status: HkexDeskSessionStatus | UsDeskSessionStatus,
 ): string {
   if (status === "live") {
-    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#10261f] dark:text-emerald-300";
   }
   if (status === "lunch" || status === "pre" || status === "after") {
-    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-[#2a2215] dark:text-amber-300";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#2a2215] dark:text-amber-300";
   }
   return "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-300";
 }
@@ -906,7 +906,7 @@ function DualExchangeRowsView({
         className={cn(
           "min-w-0 max-w-full rounded-xl border bg-slate-50 px-3 py-2.5 transition-colors dark:bg-[#1e293b]",
           activeMarket === "hk"
-            ? "border-[var(--al-gold)]/70"
+            ? "border-[var(--al-gold)]"
             : "border-slate-200 dark:border-slate-700",
         )}
       >
@@ -940,7 +940,7 @@ function DualExchangeRowsView({
               }
               onClick={() => onSelectMarket("hk")}
               className={cn(
-                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 activeMarket === "hk"
                   ? "cursor-default border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[#7c5a00] dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-[#f5d57a]",
@@ -972,7 +972,7 @@ function DualExchangeRowsView({
         className={cn(
           "min-w-0 max-w-full rounded-xl border bg-slate-50 px-3 py-2.5 transition-colors dark:bg-[#1e293b]",
           activeMarket === "us"
-            ? "border-[var(--al-gold)]/70"
+            ? "border-[var(--al-gold)]"
             : "border-slate-200 dark:border-slate-700",
         )}
       >
@@ -1006,7 +1006,7 @@ function DualExchangeRowsView({
               }
               onClick={() => onSelectMarket("us")}
               className={cn(
-                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 activeMarket === "us"
                   ? "cursor-default border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[#7c5a00] dark:border-slate-600 dark:bg-[#161e2e] dark:hover:text-[#f5d57a]",
@@ -1368,9 +1368,9 @@ export function MarketSessionPulseBar({
                   aria-label="Copy dual-market desk schedule"
                   onClick={() => void handleCopySchedule()}
                   className={cn(
-                    "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     copiedSchedule
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#10261f] dark:text-emerald-300"
                       : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b]",
                   )}
                 >
@@ -1391,7 +1391,7 @@ export function MarketSessionPulseBar({
                   data-testid="session-clock-close-btn"
                   aria-label="Close desk session clock"
                   onClick={handleCloseButtonClick}
-                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-800"
                 >
                   <X className="size-3.5" aria-hidden="true" />
                 </button>
@@ -1454,10 +1454,10 @@ export function MarketSessionPulseBar({
                     aria-pressed={isSelected}
                     onClick={() => handleSelectRitualTab(item.id)}
                     className={cn(
-                      "flex min-w-0 max-w-full cursor-pointer flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "flex min-w-0 max-w-full cursor-pointer flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isSelected
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b]",
+                        : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b]",
                     )}
                   >
                     <span className="w-full truncate text-[10px] font-bold leading-3.5 tabular-nums">
@@ -1497,12 +1497,12 @@ export function MarketSessionPulseBar({
                 {activeRitual.detail}
               </div>
               {isPreviewing ? (
-                <div className="mt-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-gold)]/30 pt-1.5">
+                <div className="mt-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-amber-300 pt-1.5 dark:border-amber-700">
                   <Link
                     href={activeRitual.href}
                     onClick={closePopover}
                     data-testid="session-ritual-open-link"
-                    className="inline-flex min-w-0 items-center text-[11px] font-bold underline decoration-[var(--al-gold)]/70 underline-offset-2 transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="inline-flex min-w-0 items-center text-[11px] font-bold underline decoration-[var(--al-gold)] underline-offset-2 transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     {activeRitual.href === "/portfolio"
                       ? "Open Portfolio →"
@@ -1513,7 +1513,7 @@ export function MarketSessionPulseBar({
                     data-testid="session-ritual-reset-btn"
                     aria-label="Reset to next desk ritual"
                     onClick={handleResetRitualPreview}
-                    className="inline-flex shrink-0 cursor-pointer items-center rounded-md border border-[var(--al-gold)]/70 bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#7c5a00] transition-colors hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#241d0c]"
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-md border border-[var(--al-gold)] bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#7c5a00] transition-colors hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#241d0c]"
                   >
                     Reset
                   </button>
@@ -1525,7 +1525,7 @@ export function MarketSessionPulseBar({
             {streakSummary.todayCompleted ? (
               <div
                 data-testid="session-popover-checkin-done"
-                className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300"
+                className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-700 dark:bg-[#10261f] dark:text-emerald-300"
               >
                 <CheckCircle2
                   className="size-3.5 shrink-0"
@@ -1541,7 +1541,7 @@ export function MarketSessionPulseBar({
                 type="button"
                 data-testid="session-popover-checkin-btn"
                 onClick={handleCheckInToday}
-                className="mb-3 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-white px-3 py-2 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#241d0c]"
+                className="mb-3 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-white px-3 py-2 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#241d0c]"
               >
                 <CheckCircle2
                   className="size-3.5 shrink-0"
@@ -1557,7 +1557,7 @@ export function MarketSessionPulseBar({
                 href="/"
                 data-testid="session-clock-jump-queue"
                 onClick={closePopover}
-                className="inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b]"
+                className="inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b]"
               >
                 Daily Queue →
               </Link>
@@ -1565,7 +1565,7 @@ export function MarketSessionPulseBar({
                 href="/portfolio"
                 data-testid="session-clock-jump-portfolio"
                 onClick={closePopover}
-                className="inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b]"
+                className="inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b]"
               >
                 Portfolio Co-Pilot →
               </Link>
@@ -1591,11 +1591,11 @@ export function MarketSessionPulseBar({
           aria-controls={popoverId}
           onClick={handleTogglePopover}
           className={cn(
-            "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+            "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
             pulse.isLive
-              ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
               : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300",
-            open && "border-[var(--al-gold)]/70",
+            open && "border-[var(--al-gold)]",
             className,
           )}
         >
@@ -1622,11 +1622,11 @@ export function MarketSessionPulseBar({
         aria-controls={popoverId}
         onClick={handleTogglePopover}
         className={cn(
-          "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+          "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium tabular-nums select-none transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
           pulse.isLive
-            ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#10261f] dark:text-emerald-300"
+            ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-[#10261f] dark:text-emerald-300"
             : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300",
-          open && "border-[var(--al-gold)]/70",
+          open && "border-[var(--al-gold)]",
           className,
         )}
       >

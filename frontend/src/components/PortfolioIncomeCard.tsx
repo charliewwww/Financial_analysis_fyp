@@ -1695,10 +1695,10 @@ export function PortfolioIncomeCard({
                 : "Hide dollar amounts across this card and exported briefs"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
             )}
           >
             {hideMoney ? (
@@ -1725,10 +1725,10 @@ export function PortfolioIncomeCard({
                 : "Copy Passive Income Brief as Markdown"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedBrief
-                ? "border-emerald-600/40 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
             )}
           >
             {copiedBrief ? (
@@ -1761,7 +1761,7 @@ export function PortfolioIncomeCard({
                   : `Save ${topDividendItem.ticker} passive income summary to private ticker note`
               }
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isNoteSaved && "border-emerald-300 dark:border-emerald-800",
               )}
               style={
@@ -1833,10 +1833,10 @@ export function PortfolioIncomeCard({
                 aria-pressed={isActive}
                 onClick={() => handlePresetSelect(preset)}
                 className={cn(
-                  "inline-flex max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-3 py-1.5 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-3 py-1.5 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
               >
                 {preset.label}
@@ -2014,10 +2014,10 @@ export function PortfolioIncomeCard({
               aria-pressed={applyHkResidentTax}
               onClick={handleToggleTaxMode}
               className={cn(
-                "al-print-hide print:hidden inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 applyHkResidentTax
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
               )}
             >
               <Scale className="size-3.5 shrink-0" aria-hidden="true" />
@@ -2139,7 +2139,7 @@ export function PortfolioIncomeCard({
                 aria-expanded={showBreakdown}
                 aria-controls="income-holding-breakdown-panel"
                 onClick={handleToggleBreakdown}
-                className="inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-1.5 text-left text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] dark:bg-[#161e2e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-1.5 text-left text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:bg-[#161e2e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <span className="min-w-0 break-words">
                   {showBreakdown ? "Hide" : "Inspect"} Per-Holding Dividend &amp; Tax Ledger ({perHoldingBreakdown.length})
@@ -2201,10 +2201,10 @@ export function PortfolioIncomeCard({
                                     handleSelectLedgerMarket(option.id)
                                   }
                                   className={cn(
-                                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                                     isActive
                                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                                   )}
                                 >
                                   {option.label}
@@ -2227,10 +2227,10 @@ export function PortfolioIncomeCard({
                                 : "Filter ledger strictly to 0% Hong Kong local tax-free holdings"
                             }
                             className={cn(
-                              "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                              "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                               effectiveTaxFreeOnly
                                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                             )}
                           >
                             <span>0% Tax-Free ({hkLocalCount})</span>
@@ -2251,10 +2251,10 @@ export function PortfolioIncomeCard({
                               : "Sort dividend ledger by effective after-tax net yield %"
                           }
                           className={cn(
-                            "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             ledgerSortBy === "net_yield"
                               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                           )}
                         >
                           <ArrowUpDown
@@ -2322,13 +2322,13 @@ export function PortfolioIncomeCard({
                         type="button"
                         data-testid="income-ledger-reset-btn"
                         onClick={handleResetLedgerFilters}
-                        className="al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        className="al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         Reset Ledger Filters
                       </button>
                     </div>
                   ) : (
-                    <ul className="divide-y divide-[var(--al-outline)]/70">
+                    <ul className="divide-y divide-[var(--al-outline)]">
                       {visibleLedgerRows.map((item, idx) => {
                         const effectiveNetYieldPct =
                           getEffectiveNetYieldPct(item);
@@ -2338,9 +2338,9 @@ export function PortfolioIncomeCard({
                         const pillClassName = !applyHkResidentTax
                           ? "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
                           : item.jurisdiction === "hk_local_0"
-                            ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950 dark:text-emerald-300"
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
                             : item.jurisdiction === "hk_hshare_10"
-                              ? "border-amber-600/40 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950 dark:text-amber-300"
+                              ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-300"
                               : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300";
 
                         return (
@@ -2488,10 +2488,10 @@ export function PortfolioIncomeCard({
                   aria-pressed={isActive}
                   onClick={() => handleSelectDripHorizon(option.years)}
                   className={cn(
-                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                   )}
                 >
                   {option.label}
@@ -2632,7 +2632,7 @@ export function PortfolioIncomeCard({
             className={cn(
               "inline-flex shrink-0 max-w-full items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums whitespace-nowrap",
               milestoneProgress.isFunded
-                ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950 dark:text-emerald-300"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
                 : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
             )}
           >
@@ -2659,10 +2659,10 @@ export function PortfolioIncomeCard({
                 aria-pressed={isActive}
                 onClick={() => handleSelectMilestoneTier(tier.id)}
                 className={cn(
-                  "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1.5 text-left text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1.5 text-left text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
               >
                 {hideMoney ? `${MONEY_MASK}/mo · ${tier.shortLabel}` : tier.label}
@@ -2707,7 +2707,7 @@ export function PortfolioIncomeCard({
       {/* Calm 1-Line Anti-FOMO Psychological Anchor */}
       <p
         data-testid="portfolio-income-anchor"
-        className="min-w-0 break-words border-t border-[var(--al-outline)]/70 pt-3 text-xs italic leading-relaxed"
+        className="min-w-0 break-words border-t border-[var(--al-outline)] pt-3 text-xs italic leading-relaxed"
         style={{ color: "var(--al-on-surface-muted)" }}
       >
         Waiting for A+ pullbacks isn&apos;t wasted time — your dry powder earns

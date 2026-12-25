@@ -1048,7 +1048,7 @@ function CopyAnswerButton({
         "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         copied
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1112,7 +1112,7 @@ function SaveToNoteButton({
         "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         saved
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1182,7 +1182,7 @@ function CopyThreadButton({
         "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         copied
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1246,7 +1246,7 @@ function CopyTranscriptButton({
         "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         copied
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
           : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
@@ -1353,7 +1353,7 @@ function Limitations({ limitations }: { limitations: string[] | undefined }) {
     <div
       data-testid="evidence-chat-limitations"
       data-offline-fallback={hasOfflineFallback ? "true" : "false"}
-      className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900 dark:border-amber-500/30 dark:bg-[#241d0c] dark:text-amber-200"
+      className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
     >
       <div className="min-w-0 max-w-full flex-1 space-y-1">
         {visible.map((limitation, idx) => (
@@ -1803,7 +1803,7 @@ export function SignalEvidenceChat({
         <div
           data-testid="evidence-chat-error-recovery"
           role="alert"
-          className="al-print-hide print:hidden mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+          className="al-print-hide print:hidden mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <div className="flex min-w-0 max-w-full flex-1 items-start gap-2">
             <AlertCircle

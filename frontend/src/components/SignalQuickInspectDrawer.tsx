@@ -617,8 +617,8 @@ export function SignalQuickInspectDrawer({
             className={cn(
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
               "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-              "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-              "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+              "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             )}
           >
             <X className="size-4" aria-hidden="true" />
@@ -965,7 +965,7 @@ export function SignalQuickInspectDrawer({
               className={cn(
                 "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
                 isCopied &&
-                  "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:border-emerald-600/35 hover:bg-emerald-50 hover:text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300",
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300",
               )}
             >
               {isCopied ? (
@@ -1017,8 +1017,8 @@ export function SignalQuickInspectDrawer({
               className={cn(
                 "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50",
                 isReviewedToday
-                  ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)]/60",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-600 dark:hover:bg-[#14352c]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)]",
               )}
             >
               {isReviewedToday ? (
@@ -1103,8 +1103,8 @@ export function SignalQuickInspectDrawer({
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold",
                   "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
-                  "transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)]",
-                  "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
+                  "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 Open Desk →

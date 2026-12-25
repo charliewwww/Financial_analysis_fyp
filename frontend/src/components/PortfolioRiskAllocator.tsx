@@ -3711,16 +3711,16 @@ export function PortfolioRiskAllocator({
           : "var(--al-bullish)";
   const heatKpiSurfaceClass =
     stress.severity === "crimson"
-      ? "border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
+      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
       : stress.severity === "amber"
-        ? "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-300"
+        ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300"
         : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]";
   const hydratingCount = pendingHydrationTargets.length;
 
   const activeGoldPresetPillClass =
-    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]";
+    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]";
   const inactivePresetPillClass =
-    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
+    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]";
 
   const goldBadgeClass =
     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
@@ -3782,7 +3782,7 @@ export function PortfolioRiskAllocator({
               data-testid="allocator-select-all-btn"
               onClick={handleSelectAllTickers}
               title={`Restore all ${excludedCount} excluded ${excludedCount === 1 ? "setup" : "setups"} into basket sizing`}
-              className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               {`Select all (${excludedCount} skipped)`}
             </button>
@@ -3801,7 +3801,7 @@ export function PortfolioRiskAllocator({
                   : `Exclude ${inBookCandidateCount} ${inBookCandidateCount === 1 ? "setup" : "setups"} already held in your portfolio from basket sizing`
               }
               className={cn(
-                "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveSkipInBook
                   ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                   : "al-chip-btn",
@@ -3825,10 +3825,10 @@ export function PortfolioRiskAllocator({
                   : `Exclude ${imminentEarningsTickers.length} imminent-earnings ${imminentEarningsTickers.length === 1 ? "setup" : "setups"} (≤14d) from basket sizing`
               }
               className={cn(
-                "al-chip-btn print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 allImminentExcluded
-                  ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]"
-                  : "border-amber-500/40 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:bg-[#241d0c] dark:text-amber-300 dark:hover:bg-[#312710]",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]"
+                  : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300 dark:hover:bg-[#312710]",
               )}
             >
               {allImminentExcluded ? (
@@ -3846,7 +3846,7 @@ export function PortfolioRiskAllocator({
             <>
               <span
                 data-testid="allocator-earnings-summary-badge"
-                className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-amber-900 dark:bg-[#241d0c] dark:text-amber-300"
+                className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300"
               >
                 <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>
@@ -3873,7 +3873,7 @@ export function PortfolioRiskAllocator({
                     : "Halve target risk budget (0.5×) for setups reporting earnings within 14d"
                 }
                 className={cn(
-                  "min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   halveEarningsRisk
                     ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                     : "al-chip-btn",
@@ -3914,7 +3914,7 @@ export function PortfolioRiskAllocator({
                 : "Mask personal dollar balances with •••• on screen and [Hidden] in copied order tickets"
             }
             className={cn(
-              "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                 : "al-chip-btn",
@@ -3939,7 +3939,7 @@ export function PortfolioRiskAllocator({
               data-testid="allocator-close-btn"
               onClick={onClose}
               aria-label="Close Portfolio Ticket Allocator"
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <X className="size-3.5" aria-hidden />
             </button>
@@ -4011,7 +4011,7 @@ export function PortfolioRiskAllocator({
                     : isHk
                       ? "pl-8"
                       : "pl-5",
-                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 )}
               />
             </label>
@@ -4121,7 +4121,7 @@ export function PortfolioRiskAllocator({
         </div>
 
         {/* Overnight Gap Stress Test Segmented Toggle */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="al-eyebrow">Overnight Gap Stress</span>
             <span
@@ -4186,7 +4186,7 @@ export function PortfolioRiskAllocator({
                   : `Include estimated ${isHk ? "HKEX stamp duty & " : ""}${brokerLabel} basket fees`
               }
               className={cn(
-                "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 includeBasketFees
                   ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:border-[var(--al-gold)] dark:hover:bg-[#2e2510]"
                   : "al-chip-btn",
@@ -4645,7 +4645,7 @@ export function PortfolioRiskAllocator({
                         autoComplete="off"
                         spellCheck={false}
                         className={cn(
-                          "h-8 w-full min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 pl-8 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:bg-[#1e293b]",
+                          "h-8 w-full min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 pl-8 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#1e293b]",
                           effectiveSearchQuery.length > 0 ? "pr-7" : "pr-3",
                         )}
                       />
@@ -4655,7 +4655,7 @@ export function PortfolioRiskAllocator({
                           data-testid="allocator-search-clear"
                           aria-label="Clear candidate search"
                           onClick={handleClearTableSearch}
-                          className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                          className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
                         >
                           <X className="size-3 shrink-0" aria-hidden="true" />
                         </button>
@@ -4694,10 +4694,10 @@ export function PortfolioRiskAllocator({
                                   handleSelectSideFilter(option.side)
                                 }
                                 className={cn(
-                                  "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                  "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                                   isActive
                                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
                                 )}
                               >
                                 {`${option.label} (${count})`}
@@ -4720,10 +4720,10 @@ export function PortfolioRiskAllocator({
                               : `Filter table to only the ${sizedRowCount} sized ${sizedRowCount === 1 ? "setup" : "setups"}`
                           }
                           className={cn(
-                            "inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             effectiveSizedOnly
                               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                              : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
                           )}
                         >
                           <span>{`Sized Only (${sizedRowCount})`}</span>
@@ -4767,10 +4767,10 @@ export function PortfolioRiskAllocator({
                       data-active={isActive ? "true" : "false"}
                       onClick={() => handleSelectTableSort(option.mode)}
                       className={cn(
-                        "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "inline-flex shrink-0 max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
                       )}
                     >
                       {option.label}
@@ -4803,7 +4803,7 @@ export function PortfolioRiskAllocator({
                 type="button"
                 data-testid="allocator-table-reset-btn"
                 onClick={handleResetTableFilters}
-                className="inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-[#7c5a00] transition-colors hover:opacity-90 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                className="inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-[#7c5a00] transition-colors hover:opacity-90 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 Reset Filters
               </button>
@@ -4849,7 +4849,7 @@ export function PortfolioRiskAllocator({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--al-outline)]/75">
+              <tbody className="divide-y divide-[var(--al-outline)]">
                 {visibleAllocatedRows.map((row) => {
                   const isExcluded = excludedByTicker.get(row.ticker) ?? false;
                   const isInBook = inBookCandidateTickers.has(row.ticker);
@@ -4866,7 +4866,7 @@ export function PortfolioRiskAllocator({
                     data-row-status={isExcluded ? "excluded" : row.status}
                     data-excluded={isExcluded ? "true" : "false"}
                     className={cn(
-                      "transition-colors hover:bg-[var(--al-hover)]/45",
+                      "transition-colors hover:bg-[var(--al-surface-elevated)]",
                       isExcluded && "opacity-60",
                     )}
                   >
@@ -4877,7 +4877,7 @@ export function PortfolioRiskAllocator({
                         onChange={() => handleToggleTicker(row.ticker)}
                         data-testid={`allocator-toggle-${row.ticker}`}
                         aria-label={`Include ${row.ticker} in basket sizing`}
-                        className="size-4 cursor-pointer rounded border-[var(--al-outline)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--al-surface-card)]"
+                        className="size-4 cursor-pointer rounded border-[var(--al-outline)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--al-surface-card)]"
                       />
                     </td>
                     <td className="px-3 py-2.5 align-middle">
@@ -5041,7 +5041,7 @@ export function PortfolioRiskAllocator({
                         <div className="inline-flex flex-col items-end gap-0.5">
                           <span
                             data-testid={`allocator-below-lot-badge-${row.ticker}`}
-                            className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:bg-[#241d0c] dark:text-amber-300"
+                            className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300"
                           >
                             <AlertTriangle className="size-2.5 shrink-0" aria-hidden />
                             <span>
@@ -5192,7 +5192,7 @@ export function PortfolioRiskAllocator({
                         onChange={() => handleToggleTicker(row.ticker)}
                         data-testid={`allocator-mobile-toggle-${row.ticker}`}
                         aria-label={`Include ${row.ticker} in basket sizing`}
-                        className="mt-0.5 size-4 shrink-0 cursor-pointer rounded border-[var(--al-outline)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--al-surface-card)]"
+                        className="mt-0.5 size-4 shrink-0 cursor-pointer rounded border-[var(--al-outline)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--al-surface-card)]"
                       />
                       <div className="min-w-0 flex-1">
                         <Link
@@ -5283,7 +5283,7 @@ export function PortfolioRiskAllocator({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 border-t border-[var(--al-outline)]/65 pt-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2 border-t border-[var(--al-outline)] pt-2 text-xs">
                     <div className="min-w-0">
                       <div className="al-eyebrow">Spot / Stop</div>
                       <div className="mt-0.5 whitespace-normal break-words font-mono font-semibold leading-snug tabular-nums text-[var(--al-on-surface)]">
@@ -5378,7 +5378,7 @@ export function PortfolioRiskAllocator({
       )}
 
       {/* Footer Actions */}
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/75 pt-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)] pt-3">
         <div className="min-w-0 flex-1 basis-52 space-y-1">
           <span
             className="block text-[11px] leading-snug"
@@ -5411,7 +5411,7 @@ export function PortfolioRiskAllocator({
               onClick={handleLogSizedPlans}
               title={`Log all ${eligibleStopRows.length} sized ${eligibleStopRows.length === 1 ? "plan" : "plans"} to your personal trade journal`}
               className={cn(
-                "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 showLoggedPlans &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}
@@ -5441,7 +5441,7 @@ export function PortfolioRiskAllocator({
             <Link
               href="/profile#trade-journal"
               data-testid="allocator-journal-link"
-              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap text-xs font-semibold tabular-nums transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap text-xs font-semibold tabular-nums transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               style={{ color: "var(--al-gold)" }}
             >
               {`Journal (${journal.length}) →`}
@@ -5461,7 +5461,7 @@ export function PortfolioRiskAllocator({
                   : `Arm hard-stop price alerts for all ${eligibleStopRows.length} sized setups`
               }
               className={cn(
-                "max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 allStopsArmed
                   ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                   : "al-chip-btn",
@@ -5493,10 +5493,10 @@ export function PortfolioRiskAllocator({
                 : `Download RFC-4180 CSV order basket for ${sizedIncludedRows.length} sized ${sizedIncludedRows.length === 1 ? "setup" : "setups"}`
             }
             className={cn(
-              "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               "disabled:cursor-not-allowed disabled:opacity-50",
               savedCsv &&
-                "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]",
+                "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]",
             )}
           >
             {savedCsv ? (
@@ -5515,10 +5515,10 @@ export function PortfolioRiskAllocator({
             onClick={() => void handleCopyOrderTicket()}
             disabled={allocation.sizedCount === 0}
             className={cn(
-              "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               "disabled:cursor-not-allowed disabled:opacity-50",
               copiedTicket &&
-                "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]",
+                "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]",
             )}
           >
             {copiedTicket ? (
@@ -5548,7 +5548,7 @@ export function PortfolioRiskAllocator({
                   : `Save ${topSizedRow.ticker} risk allocation note`
               }
               className={cn(
-                "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isNoteSaved &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}

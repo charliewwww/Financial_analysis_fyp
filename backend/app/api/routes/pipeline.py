@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import time
 from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncGenerator
@@ -65,8 +66,29 @@ router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 
+def _canonicalize_pipeline_ticker(ticker: str) -> str:
+    """Normalize pipeline tickers, zero-padding 1-4 digit HKEX codes to 4 digits."""
+    sym = ticker.strip().upper().replace(" ", "")
+    match = re.fullmatch(r"(\d{1,4})\.HK", sym)
+    if match:
+        return f"{match.group(1).zfill(4)}.HK"
+    return sym
+
+
 def _normalize_ticker(ticker: str) -> str:
-    return ticker.strip().upper().replace(" ", "")
+    return _canonicalize_pipeline_ticker(ticker)
+
+
+def _deduplicate_pipeline_tickers(tickers: list[str]) -> list[str]:
+    """Canonicalize and deduplicate tickers while preserving first-seen order."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in tickers:
+        sym = _canonicalize_pipeline_ticker(str(raw or ""))
+        if sym and sym not in seen:
+            seen.add(sym)
+            result.append(sym)
+    return result
 
 
 def _sector_constituents(sector_id: str) -> list[str] | None:
@@ -86,9 +108,13 @@ def _sector_constituents(sector_id: str) -> list[str] | None:
 
 
 def _infer_sector_id(ticker: str) -> str | None:
+    canonical = _canonicalize_pipeline_ticker(ticker)
     for sector_id, sector in SECTORS.items():
-        tickers = {str(item).upper() for item in sector.get("tickers", [])}
-        if ticker in tickers:
+        tickers = {
+            _canonicalize_pipeline_ticker(str(item))
+            for item in sector.get("tickers", [])
+        }
+        if canonical in tickers:
             return sector_id
     return None
 
@@ -388,21 +414,22 @@ async def trigger_run(body: RunRequest, db: DB, user: CurrentUser) -> dict:
             model=model_override,
         )
     run_id = str(uuid4())
+    ticker = _canonicalize_pipeline_ticker(body.ticker)
     await signal_repo.create_run(
         db,
         run_id,
-        body.ticker.upper(),
+        ticker,
         body.sector_id,
         agent_id=agent.id,
         agent_name=agent.name,
         user_email=user,
     )
     if body.dry_run:
-        await runner.launch_dry_run(run_id=run_id, ticker=body.ticker.upper())
+        await runner.launch_dry_run(run_id=run_id, ticker=ticker)
     else:
         await runner.launch_run(
             run_id=run_id,
-            ticker=body.ticker.upper(),
+            ticker=ticker,
             sector_id=body.sector_id,
             user_email=user,
             agent_id=agent.id,
@@ -417,6 +444,7 @@ async def trigger_run(body: RunRequest, db: DB, user: CurrentUser) -> dict:
         )
     return {
         "run_id": run_id,
+        "ticker": ticker,
         "status": "pending",
         "dry_run": body.dry_run,
         "agent_id": agent.id,
@@ -438,7 +466,7 @@ async def trigger_run_fanout(
     db: DB,
     user: CurrentUser,
 ) -> RunFanoutResponse:
-    ticker = _normalize_ticker(body.ticker)
+    ticker = _canonicalize_pipeline_ticker(body.ticker)
     # Any ticker is analysable. When it isn't part of a curated sector we fall
     # back to the synthetic "general" sector so the board still runs; the
     # runner builds a lightweight on-the-fly config for it.
@@ -1048,8 +1076,13 @@ async def list_runs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[RunSummary]:
+    clean_ticker = (
+        _canonicalize_pipeline_ticker(ticker)
+        if ticker and ticker.strip()
+        else None
+    )
     items, total = await signal_repo.list_runs(
-        db, ticker=ticker, user_email=user, page=page, page_size=page_size
+        db, ticker=clean_ticker, user_email=user, page=page, page_size=page_size
     )
     return PaginatedResponse(
         items=items,
@@ -1369,7 +1402,7 @@ async def _horizons_after_runs(run_ids: list[str]) -> dict:
 async def preview_batch(body: BatchCreateRequest, user: CurrentUser) -> dict:
     del user
     analysts = len(body.agent_ids or []) or 4
-    stocks = len({t.strip().upper() for t in body.tickers if t.strip()})
+    stocks = len(_deduplicate_pipeline_tickers(body.tickers))
     return batch_preflight(stocks, analysts, body.cost_per_run)
 
 
@@ -1389,7 +1422,8 @@ async def create_pipeline_batch(
     from app.db.engine import get_engine
     from app.services.batches import create_batch
 
-    if not body.tickers:
+    canonical_tickers = _deduplicate_pipeline_tickers(body.tickers)
+    if not canonical_tickers:
         raise HTTPException(status_code=400, detail="Choose at least one stock.")
     model_override = _resolve_model_override(body.model, allow_custom=bool(body.api_key))
     if not body.dry_run:
@@ -1402,12 +1436,14 @@ async def create_pipeline_batch(
         record = await create_batch(
             conn,
             user_email=user,
-            tickers=body.tickers,
+            tickers=canonical_tickers,
             agent_ids=body.agent_ids or [],
             skip_hours=body.skip_if_recent_hours,
             cost_per_run=body.cost_per_run,
         )
-    background.add_task(_execute_batch, record["id"], user, body.model_dump())
+    payload = body.model_dump()
+    payload["tickers"] = canonical_tickers
+    background.add_task(_execute_batch, record["id"], user, payload)
     return _batch_view(record)
 
 

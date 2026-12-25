@@ -91,25 +91,55 @@ vi.mock("@/lib/api", () => ({
 }));
 
 const SOLID_EMERALD_TOKENS = [
-  "border-emerald-600/35",
+  "border-emerald-300",
   "bg-emerald-50",
   "text-emerald-800",
+  "dark:border-emerald-700",
   "dark:bg-[#0d241b]",
   "dark:text-emerald-300",
 ] as const;
 
 const SOLID_AMBER_TOKENS = [
-  "border-amber-500/40",
+  "border-amber-300",
   "bg-amber-50",
   "text-amber-900",
+  "dark:border-amber-700",
   "dark:bg-[#241d0c]",
   "dark:text-amber-300",
 ] as const;
 
 const SOLID_ROSE_TOKENS = [
-  "border-rose-500/35",
+  "border-rose-300",
   "bg-rose-50",
   "text-rose-800",
+  "dark:border-rose-800",
+  "dark:bg-[#2a1219]",
+  "dark:text-rose-300",
+] as const;
+
+const FACTOR_SOLID_EMERALD_TOKENS = [
+  "border-emerald-300",
+  "bg-emerald-50",
+  "text-emerald-800",
+  "dark:border-emerald-700",
+  "dark:bg-[#0d241b]",
+  "dark:text-emerald-300",
+] as const;
+
+const FACTOR_SOLID_AMBER_TOKENS = [
+  "border-amber-300",
+  "bg-amber-50",
+  "text-amber-900",
+  "dark:border-amber-700",
+  "dark:bg-[#241d0c]",
+  "dark:text-amber-300",
+] as const;
+
+const FACTOR_SOLID_ROSE_TOKENS = [
+  "border-rose-300",
+  "bg-rose-50",
+  "text-rose-800",
+  "dark:border-rose-800",
   "dark:bg-[#2a1219]",
   "dark:text-rose-300",
 ] as const;
@@ -702,16 +732,16 @@ describe("FactorAngleMatrix solid opaque semantic surfaces & polish", () => {
     render(<FactorAngleMatrix {...props} />);
 
     // Spectrum bucket pills A/B/C/D carry solid opaque Light & Dark tokens
-    expectTokens(screen.getByTestId("factor-spectrum-bucket-A"), SOLID_EMERALD_TOKENS);
+    expectTokens(screen.getByTestId("factor-spectrum-bucket-A"), FACTOR_SOLID_EMERALD_TOKENS);
     expectTokens(screen.getByTestId("factor-spectrum-bucket-B"), SOLID_GOLD_ACTIVE_TOKENS);
-    expectTokens(screen.getByTestId("factor-spectrum-bucket-C"), SOLID_AMBER_TOKENS);
-    expectTokens(screen.getByTestId("factor-spectrum-bucket-D"), SOLID_ROSE_TOKENS);
+    expectTokens(screen.getByTestId("factor-spectrum-bucket-C"), FACTOR_SOLID_AMBER_TOKENS);
+    expectTokens(screen.getByTestId("factor-spectrum-bucket-D"), FACTOR_SOLID_ROSE_TOKENS);
 
     // Individual row grade pills mirror the exact solid opaque editorial tokens
-    expectTokens(screen.getByTestId("factor-grade-supply-chain"), SOLID_EMERALD_TOKENS);
+    expectTokens(screen.getByTestId("factor-grade-supply-chain"), FACTOR_SOLID_EMERALD_TOKENS);
     expectTokens(screen.getByTestId("factor-grade-risk-invalidation"), SOLID_GOLD_ACTIVE_TOKENS);
-    expectTokens(screen.getByTestId("factor-grade-valuation-margin"), SOLID_AMBER_TOKENS);
-    expectTokens(screen.getByTestId("factor-grade-filing-citations"), SOLID_ROSE_TOKENS);
+    expectTokens(screen.getByTestId("factor-grade-valuation-margin"), FACTOR_SOLID_AMBER_TOKENS);
+    expectTokens(screen.getByTestId("factor-grade-filing-citations"), FACTOR_SOLID_ROSE_TOKENS);
 
     // Composite pill uses solid opaque editorial token class (zero translucent inline rgba)
     const composite = screen.getByTestId("factor-composite-grade");
@@ -733,7 +763,7 @@ describe("FactorAngleMatrix solid opaque semantic surfaces & polish", () => {
       await Promise.resolve();
     });
     expect(copyBtn).toHaveAttribute("data-copied", "true");
-    expectTokens(copyBtn, SOLID_EMERALD_TOKENS);
+    expectTokens(copyBtn, FACTOR_SOLID_EMERALD_TOKENS);
     expect(copyBtn.className).not.toContain("bg-emerald-500/10");
     expect(copyBtn.textContent).not.toContain("✓");
     expect(copyBtn.querySelector("svg")).not.toBeNull();
@@ -952,8 +982,8 @@ describe("FactorAngleMatrix solid opaque semantic surfaces & polish", () => {
     expect(screen.getByTestId("factor-row-risk-invalidation")).toHaveTextContent(
       /HK\$362\.97/,
     );
-    expectTokens(screen.getByTestId("factor-composite-grade"), SOLID_EMERALD_TOKENS);
-    expectTokens(screen.getByTestId("factor-spectrum-bucket-A"), SOLID_EMERALD_TOKENS);
+    expectTokens(screen.getByTestId("factor-composite-grade"), FACTOR_SOLID_EMERALD_TOKENS);
+    expectTokens(screen.getByTestId("factor-spectrum-bucket-A"), FACTOR_SOLID_EMERALD_TOKENS);
     expect(errorSpy).not.toHaveBeenCalled();
   });
 });

@@ -384,7 +384,8 @@ describe("Cycle 205A — BatchProgress failure recovery banner & links", () => {
     renderWithQueryClient(makeBatch({ status: "failed", failed_count: 3 }));
 
     const bar = screen.getByTestId("batch-failure-recovery-bar");
-    expect(bar.className).toContain("border-rose-500/35");
+    expect(bar.className).toContain("border-rose-300");
+    expect(bar.className).toContain("dark:border-rose-800");
     expect(bar.className).toContain("bg-rose-50");
     expect(bar.className).toContain("dark:bg-[#2a1219]");
 

@@ -334,7 +334,7 @@ describe("ProfileNotebookCard interactive sort pill bar", () => {
       expect(inactive.className).toContain("border-[var(--al-outline)]");
       expect(inactive.className).toContain("bg-white");
       expect(inactive.className).toContain("text-[var(--al-on-surface-muted)]");
-      expect(inactive.className).toContain("hover:border-[var(--al-gold)]/50");
+      expect(inactive.className).toContain("hover:border-[var(--al-gold)]");
       expect(inactive.className).toContain("dark:bg-[#161e2e]");
     }
   });

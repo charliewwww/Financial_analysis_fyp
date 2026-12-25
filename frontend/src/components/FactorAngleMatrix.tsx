@@ -188,7 +188,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-emerald-600 dark:bg-emerald-400",
     dotClass: "bg-emerald-600 dark:bg-emerald-400",
     activePillClass:
-      "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+      "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300",
   },
   {
     bucket: "B",
@@ -204,7 +204,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-amber-500 dark:bg-amber-400",
     dotClass: "bg-amber-500 dark:bg-amber-400",
     activePillClass:
-      "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-300",
+      "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300",
   },
   {
     bucket: "D",
@@ -212,7 +212,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-rose-600 dark:bg-rose-400",
     dotClass: "bg-rose-600 dark:bg-rose-400",
     activePillClass:
-      "border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
+      "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
   },
 ];
 
@@ -404,15 +404,15 @@ export function scoreToGrade(score: number): FactorGrade {
 
 function gradePillClass(grade: FactorGrade): string {
   if (grade === "A" || grade === "A-") {
-    return "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (grade === "B+" || grade === "B") {
     return "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
   }
   if (grade === "C+" || grade === "C") {
-    return "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-300";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300";
   }
-  return "border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
+  return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
 }
 
 function progressBarColor(score: number): string {
@@ -1455,7 +1455,7 @@ export function FactorAngleMatrix({
                 data-watch-count={watchRows.length}
                 onClick={handleAskWatchRisks}
                 title={`Ask Evidence Chat about ${watchRows.length} ${symbol} watch-risk ${watchRows.length === 1 ? "axis" : "axes"} scoring below 65`}
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
               >
                 <MessageSquareText className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Ask Watch Risks ({watchRows.length})</span>
@@ -1469,9 +1469,9 @@ export function FactorAngleMatrix({
               onClick={() => void handleCopyScorecard()}
               title={`Copy ${symbol} 6-axis institutional factor matrix as Markdown`}
               className={cn(
-                "max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isCopied
-                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/35 bg-emerald-50 px-2.5 py-1 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                   : "al-chip-btn",
               )}
             >
@@ -1490,7 +1490,7 @@ export function FactorAngleMatrix({
               onClick={handleSaveToNote}
               title={`Save ${symbol} 6-axis factor summary to private ticker notebook`}
               className={cn(
-                "max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isSavedNote
                   ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "al-chip-btn",
@@ -1566,7 +1566,7 @@ export function FactorAngleMatrix({
             type="button"
             data-testid="factor-matrix-ask-debate-btn"
             onClick={handleAskTension}
-            className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-full border border-amber-300 bg-[var(--al-surface-card)] px-2.5 py-1 text-left text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:self-center dark:border-amber-800 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a] print:hidden"
+            className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-full border border-amber-300 bg-[var(--al-surface-card)] px-2.5 py-1 text-left text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:self-center dark:border-amber-800 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a] print:hidden"
           >
             <MessageSquare
               className="size-3 shrink-0"
@@ -1697,10 +1697,10 @@ export function FactorAngleMatrix({
                 title={option.title}
                 onClick={() => handleSelectFilter(option.id)}
                 className={cn(
-                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   active
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 <span>{option.label}</span>
@@ -1745,10 +1745,10 @@ export function FactorAngleMatrix({
                       title={option.title}
                       onClick={() => handleSelectSort(option.id)}
                       className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                       )}
                     >
                       <span>{option.label}</span>
@@ -1791,7 +1791,7 @@ export function FactorAngleMatrix({
               type="button"
               data-testid="factor-filter-reset-btn"
               onClick={() => handleSelectFilter("all")}
-              className="mt-1 inline-flex max-w-full shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              className="mt-1 inline-flex max-w-full shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[var(--al-gold-container)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               Show all {matrix.rows.length} axes
             </button>
@@ -1825,7 +1825,7 @@ export function FactorAngleMatrix({
                     {...magneticAngleProps}
                     className={cn(
                       "al-magnetic-card flex min-w-0 max-w-full flex-col gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 transition-colors sm:grid sm:grid-cols-[180px_92px_108px_1fr_auto] sm:items-center sm:gap-3 sm:px-4",
-                      highlighted && "border-[var(--al-gold)]/55 bg-[var(--al-surface)]",
+                      highlighted && "border-[var(--al-gold)] bg-[var(--al-surface)]",
                     )}
                   >
                     {/* Row top line on mobile / Angle column on desktop */}
@@ -1896,7 +1896,7 @@ export function FactorAngleMatrix({
                             href="/supply-chain"
                             data-testid="factor-supply-chain-map-link"
                             title={`Simulate ${symbol} shock in Supply Chain Map`}
-                            className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] print:hidden"
+                            className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] print:hidden"
                           >
                             Map →
                           </Link>

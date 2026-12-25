@@ -91,11 +91,20 @@ const SOLID_EMERALD_TOKENS = [
   "dark:text-emerald-300",
 ] as const;
 
-const SOLID_REVIEWED_EMERALD_TOKENS = [
-  "border-emerald-500/45",
+const DRAWER_SOLID_EMERALD_TOKENS = [
+  "border-emerald-300",
   "bg-emerald-50",
   "text-emerald-800",
-  "dark:border-emerald-400/45",
+  "dark:border-emerald-700",
+  "dark:bg-[#0d241b]",
+  "dark:text-emerald-300",
+] as const;
+
+const SOLID_REVIEWED_EMERALD_TOKENS = [
+  "border-emerald-300",
+  "bg-emerald-50",
+  "text-emerald-800",
+  "dark:border-emerald-700",
   "dark:bg-[#0f2922]",
   "dark:text-emerald-200",
 ] as const;
@@ -611,7 +620,7 @@ describe("HouseVerdictInspectDrawer solid opaque emerald & brushed-gold sweep", 
       expect(soundSpy).toHaveBeenCalledWith("tick");
       expect(copyBtn).toHaveAttribute("data-copied", "true");
       expect(copyBtn).toHaveTextContent("Copied");
-      expectTokens(copyBtn, SOLID_EMERALD_TOKENS);
+      expectTokens(copyBtn, DRAWER_SOLID_EMERALD_TOKENS);
       expect(copyBtn.className).not.toContain("bg-emerald-500/10");
       expect(copyBtn.textContent).not.toContain("✓");
       expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
@@ -698,7 +707,7 @@ describe("HouseVerdictInspectDrawer solid opaque emerald & brushed-gold sweep", 
       fireEvent.click(copyBtn);
       await Promise.resolve();
     });
-    expectTokens(copyBtn, SOLID_EMERALD_TOKENS);
+    expectTokens(copyBtn, DRAWER_SOLID_EMERALD_TOKENS);
     expect(copySpy.mock.calls[0]?.[0]).toContain("Outcome: HIT +5.20%");
 
     fireEvent.click(within(dialog).getByTestId("house-verdict-reviewed-btn"));
@@ -796,7 +805,7 @@ describe("SignalQuickInspectDrawer solid opaque emerald & brushed-gold sweep", (
       expect(soundSpy).toHaveBeenCalledWith("tick");
       expect(copyBtn).toHaveAttribute("data-copied", "true");
       expect(copyBtn).toHaveTextContent("Copied");
-      expectTokens(copyBtn, SOLID_EMERALD_TOKENS);
+      expectTokens(copyBtn, DRAWER_SOLID_EMERALD_TOKENS);
       expect(copyBtn.className).not.toContain("bg-emerald-500/10");
       expect(copyBtn.textContent).not.toContain("✓");
       expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
@@ -870,7 +879,7 @@ describe("SignalQuickInspectDrawer solid opaque emerald & brushed-gold sweep", (
       fireEvent.click(copyBtn);
       await Promise.resolve();
     });
-    expectTokens(copyBtn, SOLID_EMERALD_TOKENS);
+    expectTokens(copyBtn, DRAWER_SOLID_EMERALD_TOKENS);
     expect(copySpy.mock.calls[0]?.[0]).toContain("700.HK");
 
     fireEvent.click(screen.getByTestId("signal-inspect-reviewed-btn"));

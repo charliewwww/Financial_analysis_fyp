@@ -393,7 +393,7 @@ export function OvernightDock() {
           aria-label="Expand overnight dock"
           aria-expanded={false}
           title="Expand overnight details"
-          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
         >
           <ChevronUp className="size-3.5" aria-hidden />
         </button>
@@ -401,7 +401,7 @@ export function OvernightDock() {
           <button
             type="button"
             onClick={handleStop}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-red-600 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:text-red-400 dark:hover:bg-slate-800"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-red-600 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:text-red-400 dark:hover:bg-slate-800"
             aria-label="Stop overnight session"
           >
             <Square className="size-3" aria-hidden /> Stop
@@ -413,7 +413,7 @@ export function OvernightDock() {
             onClick={handleDismiss}
             aria-label="Dismiss overnight summary"
             title="Dismiss"
-            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
           >
             <X className="size-3.5" aria-hidden />
           </button>
@@ -451,7 +451,7 @@ export function OvernightDock() {
             aria-label="Collapse overnight dock"
             aria-expanded={true}
             title="Compact view"
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
           >
             <ChevronDown className="size-3.5" aria-hidden />
           </button>
@@ -459,7 +459,7 @@ export function OvernightDock() {
             <button
               type="button"
               onClick={handleStop}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-semibold text-red-600 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-red-400"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-semibold text-red-600 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-red-400"
               aria-label="Stop overnight session"
             >
               <Square className="size-3" aria-hidden /> Stop
@@ -471,7 +471,7 @@ export function OvernightDock() {
               onClick={handleDismiss}
               aria-label="Dismiss overnight summary"
               title="Dismiss"
-              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             >
               <X className="size-3.5" aria-hidden />
             </button>
@@ -543,14 +543,14 @@ export function OvernightDock() {
         {status.lastError ? (
           <div
             data-testid="overnight-dock-error"
-            className="mt-1.5 truncate rounded-md border border-amber-500/30 bg-amber-50 px-2 py-1 text-amber-700 dark:border-amber-500/30 dark:bg-[#241d0c] dark:text-amber-300"
+            className="mt-1.5 truncate rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-amber-700 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-300"
             title={status.lastError}
           >
             {status.lastError}
           </div>
         ) : null}
 
-        <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/70 pt-2 print:hidden">
+        <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2 print:hidden">
           <span className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
             {queuePreview}
           </span>
@@ -565,10 +565,10 @@ export function OvernightDock() {
             }
             title="Copy overnight batch summary (.md)"
             className={cn(
-              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedSummary
-                ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
-                : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
             )}
           >
             {copiedSummary ? (

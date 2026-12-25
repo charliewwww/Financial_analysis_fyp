@@ -213,10 +213,10 @@ describe("SignalQuickInspectDrawer Mark Reviewed & Open Desk actions", () => {
     expect(btn.querySelectorAll("svg")).toHaveLength(1);
 
     // Solid emerald editorial surface in Light & Dark modes
-    expect(btn.className).toContain("border-emerald-500/45");
+    expect(btn.className).toContain("border-emerald-300");
     expect(btn.className).toContain("bg-emerald-50");
     expect(btn.className).toContain("text-emerald-800");
-    expect(btn.className).toContain("dark:border-emerald-400/45");
+    expect(btn.className).toContain("dark:border-emerald-700");
     expect(btn.className).toContain("dark:bg-[#0f2922]");
     expect(btn.className).toContain("dark:text-emerald-200");
 

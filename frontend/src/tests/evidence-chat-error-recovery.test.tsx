@@ -650,7 +650,8 @@ describe("SignalEvidenceChat error recovery craft, mobile 390×844 & static guar
     const alert = await screen.findByTestId("evidence-chat-error-recovery");
     expect(alert.className).toContain("al-print-hide");
     expect(alert.className).toContain("print:hidden");
-    expect(alert.className).toContain("border-rose-500/35");
+    expect(alert.className).toContain("border-rose-300");
+    expect(alert.className).toContain("dark:border-rose-800");
     expect(alert.className).toContain("bg-rose-50");
     expect(alert.className).toContain("text-rose-800");
     expect(alert.className).toContain("dark:bg-[#2a1219]");

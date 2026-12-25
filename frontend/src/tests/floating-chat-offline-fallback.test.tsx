@@ -695,10 +695,10 @@ describe("Offline fallback solid Light/Dark craft, mobile wrapping & source hygi
     fireEvent.click(within(dialog).getByRole("button", { name: "What changed?" }));
 
     const box = await within(dialog).findByTestId("evidence-chat-limitations");
-    expect(box.className).toContain("border-amber-500/35");
+    expect(box.className).toContain("border-amber-300");
     expect(box.className).toContain("bg-amber-50");
     expect(box.className).toContain("text-amber-900");
-    expect(box.className).toContain("dark:border-amber-500/30");
+    expect(box.className).toContain("dark:border-amber-700");
     expect(box.className).toContain("dark:bg-[#241d0c]");
     expect(box.className).toContain("dark:text-amber-200");
     expect(box.getAttribute("style") ?? "").not.toContain("color-mix");

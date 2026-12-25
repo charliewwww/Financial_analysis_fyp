@@ -1492,7 +1492,7 @@ export function PerformanceEquitySimulator({
             onClick={handleToggleFees}
             title={`Toggle estimated round-trip ${market === "hk" ? "HKEX stamp duty, levies & " : ""}${brokerLabel} broker fees`}
             className={cn(
-              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               includeFees
                 ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                 : "al-chip-btn",
@@ -1525,10 +1525,10 @@ export function PerformanceEquitySimulator({
                 : "Mask simulated dollar values with •••• on screen and [Hidden] in copied Markdown reports"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)]",
             )}
           >
             {hideMoney ? (
@@ -1557,10 +1557,10 @@ export function PerformanceEquitySimulator({
             }}
             title="Copy Markdown simulation report for Notion, Slack, or WhatsApp"
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
+              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50",
               reportCopied
-                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-500/50 dark:bg-[#0d241b] dark:text-emerald-300"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)]",
             )}
           >
             {reportCopied ? (
@@ -1589,9 +1589,9 @@ export function PerformanceEquitySimulator({
             }}
             title="Export 1200×630 Retina Track Record Proof Card PNG"
             className={cn(
-              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
+              "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50",
               shareSaved
-                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/50 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors dark:border-emerald-500/50 dark:bg-[#0d241b] dark:text-emerald-300"
+                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "al-chip-btn",
             )}
           >
@@ -1615,7 +1615,7 @@ export function PerformanceEquitySimulator({
       </div>
 
       {/* Controls Strip: Starting Capital, Position Slice & Call Subset Filter */}
-      <div className="al-print-hide min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 px-3 py-2.5 print:hidden">
+      <div className="al-print-hide min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 print:hidden">
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3">
           <div
             role="group"
@@ -1633,7 +1633,7 @@ export function PerformanceEquitySimulator({
                   aria-pressed={isActive}
                   data-active={isActive}
                   onClick={() => handleSelectCapital(preset.amount)}
-                  className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   {preset.label}
                 </button>
@@ -1657,7 +1657,7 @@ export function PerformanceEquitySimulator({
                   aria-pressed={isActive}
                   data-active={isActive}
                   onClick={() => handleSelectSlice(slice)}
-                  className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   {slice}%
                 </button>
@@ -1670,7 +1670,7 @@ export function PerformanceEquitySimulator({
           role="group"
           aria-label="Call subset filter"
           data-testid="perf-sim-subset-group"
-          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/60 pt-2.5 print:hidden"
+          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)] pt-2.5 print:hidden"
         >
           <span className="al-eyebrow mr-1 shrink-0">Call Subset</span>
           {SUBSET_OPTIONS.map((opt) => {
@@ -1685,10 +1685,10 @@ export function PerformanceEquitySimulator({
                 data-active={isActive}
                 onClick={() => handleSelectSubset(opt.id)}
                 className={cn(
-                  "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 <span>{opt.pillLabel}</span>{" "}
@@ -1705,7 +1705,7 @@ export function PerformanceEquitySimulator({
         <div
           data-testid="perf-sim-empty-subset"
           role="status"
-          className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-4 py-4 text-sm text-[var(--al-on-surface-muted)]"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-4 text-sm text-[var(--al-on-surface-muted)]"
         >
           <p className="min-w-0 leading-relaxed">
             No resolved calls match this subset — switch back to All Calls
@@ -1714,7 +1714,7 @@ export function PerformanceEquitySimulator({
             type="button"
             data-testid="perf-sim-empty-reset-btn"
             onClick={() => handleSelectSubset("all")}
-            className="al-print-hide inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510] print:hidden"
+            className="al-print-hide inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510] print:hidden"
           >
             All Calls ({subsetCounts.all})
           </button>
@@ -1727,7 +1727,7 @@ export function PerformanceEquitySimulator({
         <div
           data-testid="perf-sim-kpi-equity"
           {...magneticTileProps}
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3 py-2.5 sm:px-3.5 sm:py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 sm:px-3.5 sm:py-3"
         >
           <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
             Simulated Equity
@@ -1775,7 +1775,7 @@ export function PerformanceEquitySimulator({
         <div
           data-testid="perf-sim-kpi-alpha"
           {...magneticTileProps}
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3 py-2.5 sm:px-3.5 sm:py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 sm:px-3.5 sm:py-3"
         >
           <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
             Net Alpha vs {benchmarkSymbol}
@@ -1841,7 +1841,7 @@ export function PerformanceEquitySimulator({
         <div
           data-testid="perf-sim-kpi-drawdown"
           {...magneticTileProps}
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3 py-2.5 sm:px-3.5 sm:py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 sm:px-3.5 sm:py-3"
         >
           <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
             Max Paper Drawdown
@@ -1874,7 +1874,7 @@ export function PerformanceEquitySimulator({
         <div
           data-testid="perf-sim-kpi-winloss"
           {...magneticTileProps}
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3 py-2.5 sm:px-3.5 sm:py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 sm:px-3.5 sm:py-3"
         >
           <div className="truncate text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--al-on-surface-muted)]">
             Win / Loss &amp; Fees
@@ -2102,7 +2102,7 @@ export function PerformanceEquitySimulator({
       {/* 2-Bar Visual Comparison Strip */}
       <div
         data-testid="perf-sim-comparison-strip"
-        className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-3.5 py-3"
+        className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3"
       >
         {/* Row 1: MarketPulse Paper Return */}
         <div className="space-y-1">
@@ -2217,10 +2217,10 @@ export function PerformanceEquitySimulator({
           aria-controls="perf-sim-ledger-panel"
           onClick={handleToggleLedger}
           className={cn(
-            "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             ledgerOpen
               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)]",
           )}
         >
           {ledgerOpen ? (
@@ -2245,7 +2245,7 @@ export function PerformanceEquitySimulator({
             data-testid="perf-sim-ledger"
             className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e]"
           >
-            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/65 px-3 py-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="al-eyebrow">Simulated Call Ledger</span>
                 {canExpandLedger ? (
@@ -2283,10 +2283,10 @@ export function PerformanceEquitySimulator({
                         : "Copy simulated call ledger as Markdown"
                     }
                     className={cn(
-                      "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       ledgerCopied
                         ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)]",
                     )}
                   >
                     {ledgerCopied ? (
@@ -2312,7 +2312,7 @@ export function PerformanceEquitySimulator({
             {ledgerRows.length >= 2 ? (
               <div
                 data-testid="perf-sim-ledger-controls"
-                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col flex-wrap gap-2 border-b border-[var(--al-outline)]/70 bg-slate-50 px-3 py-2 dark:bg-[#0f172a] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col flex-wrap gap-2 border-b border-[var(--al-outline)] bg-slate-50 px-3 py-2 dark:bg-[#0f172a] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
               >
                 {hasMixedLedgerOutcomes ? (
                   <div
@@ -2346,10 +2346,10 @@ export function PerformanceEquitySimulator({
                           data-active={isActive}
                           onClick={() => handleSelectLedgerOutcome(opt.id)}
                           className={cn(
-                            "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             isActive
                               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                           )}
                         >
                           <span>{opt.label}</span>{" "}
@@ -2386,7 +2386,7 @@ export function PerformanceEquitySimulator({
                       }
                       aria-label="Filter simulated calls by ticker"
                       className={cn(
-                        "w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1 pl-7 text-[11px] font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/40",
+                        "w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1 pl-7 text-[11px] font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         ledgerQuery ? "pr-7" : "pr-2.5",
                       )}
                     />
@@ -2396,7 +2396,7 @@ export function PerformanceEquitySimulator({
                         data-testid="perf-sim-ledger-search-clear"
                         aria-label="Clear ticker search"
                         onClick={handleClearLedgerSearch}
-                        className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <X className="size-3" aria-hidden="true" />
                       </button>
@@ -2421,10 +2421,10 @@ export function PerformanceEquitySimulator({
                         data-active={isActive}
                         onClick={() => handleSelectLedgerSort(opt.id)}
                         className={cn(
-                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         {opt.label}
@@ -2461,14 +2461,14 @@ export function PerformanceEquitySimulator({
                   type="button"
                   data-testid="perf-sim-ledger-reset-btn"
                   onClick={handleResetLedgerFilters}
-                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                 >
                   Reset Ledger Filters
                 </button>
               </div>
             ) : (
               <>
-                <ul className="divide-y divide-[var(--al-outline)]/60">
+                <ul className="divide-y divide-[var(--al-outline)]">
                   {visibleLedgerRows.map((row, idx) => {
                     const isUp = UP_DIRECTIONS.has(row.direction);
                     const displayDate = formatLedgerDate(row.date);
@@ -2486,8 +2486,8 @@ export function PerformanceEquitySimulator({
                             className={cn(
                               "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
                               isUp
-                                ? "border-emerald-600/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
-                                : "border-rose-600/30 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-300",
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                                : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
                             )}
                           >
                             {row.direction}
@@ -2550,17 +2550,17 @@ export function PerformanceEquitySimulator({
                 </ul>
 
                 {canExpandLedger ? (
-                  <div className="al-print-hide print:hidden flex min-w-0 max-w-full items-center justify-center border-t border-[var(--al-outline)]/70 bg-slate-50 px-3 py-2 dark:bg-[#0f172a]">
+                  <div className="al-print-hide print:hidden flex min-w-0 max-w-full items-center justify-center border-t border-[var(--al-outline)] bg-slate-50 px-3 py-2 dark:bg-[#0f172a]">
                     <button
                       type="button"
                       data-testid="perf-sim-ledger-expand-btn"
                       aria-expanded={isLedgerExpanded}
                       onClick={handleToggleLedgerExpand}
                       className={cn(
-                        "al-print-hide print:hidden inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "al-print-hide print:hidden inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isLedgerExpanded
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)]",
                       )}
                     >
                       {isLedgerExpanded ? (

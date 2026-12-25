@@ -926,7 +926,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   data-testid="notebook-blitz-btn"
                   onClick={handleStartBlitz}
                   title={`Open 30s Instant Thesis Blitz across ${visibleNoteTickers.length} visible noted ${visibleNoteTickers.length === 1 ? "ticker" : "tickers"}`}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                 >
                   <Zap className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Blitz Noted ({visibleNoteTickers.length})</span>
@@ -939,7 +939,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   data-testid="notebook-compare-top2-btn"
                   onClick={() => playDeskSound("tick")}
                   title={`Open side-by-side Decision Desk comparison: ${notebookComparePair.primary} vs ${notebookComparePair.secondary}`}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   <Scale
                     className="size-3.5 shrink-0"
@@ -955,7 +955,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                 data-testid="notebook-copy-btn"
                 onClick={() => void handleCopyNotebook()}
                 className={cn(
-                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   copiedNotebook &&
                     "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                 )}
@@ -988,10 +988,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                 disabled={notes.length === 0}
                 onClick={handleDownloadNotebook}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50",
+                  "al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50",
                   downloadedNotebook
-                    ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
-                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
               >
                 {downloadedNotebook ? (
@@ -1016,9 +1016,9 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                 data-testid="notebook-clear-all-btn"
                 onClick={handleClearAllClick}
                 className={cn(
-                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   confirmingClear &&
-                    "border-rose-500/45 bg-rose-50 text-rose-700 dark:border-rose-500/45 dark:bg-[#2b141a] dark:text-rose-200",
+                    "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2b141a] dark:text-rose-200",
                 )}
               >
                 <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1031,7 +1031,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   data-testid="notebook-clear-cancel-btn"
                   onClick={handleCancelClearAll}
                   aria-label="Cancel clear all notes"
-                  className="al-chip-btn al-print-hide print:hidden px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  className="al-chip-btn al-print-hide print:hidden px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   Cancel
                 </button>
@@ -1058,7 +1058,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               className={cn(
                 "h-9 w-full min-w-0 shrink-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 font-mono text-xs font-semibold uppercase text-[var(--al-on-surface)] sm:w-32 dark:bg-[#161e2e]",
                 "placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-[var(--al-on-surface-muted)]",
-                "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
               )}
             />
 
@@ -1074,7 +1074,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               className={cn(
                 "h-9 min-h-9 w-full min-w-0 shrink-0 rounded-lg border border-[var(--al-outline)] bg-white px-3 text-xs text-[var(--al-on-surface)] sm:flex-1 sm:shrink dark:bg-[#161e2e]",
                 "placeholder:text-[var(--al-on-surface-muted)]",
-                "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
               )}
             />
 
@@ -1084,7 +1084,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
               disabled={!canSubmitAdd}
               className={cn(
                 "inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-opacity",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 canSubmitAdd
                   ? "al-gold-gradient cursor-pointer shadow-xs"
                   : "cursor-not-allowed border border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] opacity-60 dark:bg-[#161e2e]",
@@ -1113,7 +1113,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                 type="button"
                 data-testid={`notebook-template-${chip.id}`}
                 onClick={() => handleApplyTemplate(chip.prefix)}
-                className="inline-flex max-w-full cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] whitespace-nowrap transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                className="inline-flex max-w-full cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] whitespace-nowrap transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
               >
                 {chip.label}
               </button>
@@ -1165,10 +1165,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                     data-active={isActive ? "true" : "false"}
                     onClick={() => handleSelectMarketFilter(pill.id)}
                     className={cn(
-                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                     )}
                   >
                     {pill.label}
@@ -1190,10 +1190,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                     )
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     effectiveMarketFilter === "pinned"
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                   )}
                 >
                   <Star
@@ -1228,10 +1228,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                     data-active={isActive ? "true" : "false"}
                     onClick={() => handleSelectSortMode(opt.id)}
                     className={cn(
-                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     )}
                   >
                     {opt.label}
@@ -1256,7 +1256,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                 className={cn(
                   "h-9 w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 pl-9 pr-9 text-xs text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                   "placeholder:text-[var(--al-on-surface-muted)]",
-                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 )}
               />
               {searchQuery.length > 0 ? (
@@ -1265,7 +1265,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   data-testid="notebook-search-clear"
                   aria-label="Clear search filter"
                   onClick={handleClearSearch}
-                  className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                  className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-800"
                 >
                   <X className="size-3.5" aria-hidden="true" />
                 </button>
@@ -1332,7 +1332,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   key={entry.ticker}
                   role="listitem"
                   data-testid={`notebook-row-${entry.ticker}`}
-                  className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 transition-colors hover:border-[var(--al-gold)]/45 dark:bg-[#0f172a]"
+                  className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 transition-colors hover:border-[var(--al-gold)] dark:bg-[#0f172a]"
                 >
                   <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
                     {/* Left metadata: ticker badge + market tag + In Book micro-badge + date */}
@@ -1387,10 +1387,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           }
                           onClick={() => handleTogglePin(entry.ticker)}
                           className={cn(
-                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             isPinned
                               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                           )}
                         >
                           <Star
@@ -1413,10 +1413,10 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           }
                           onClick={() => void handleCopyRow(entry)}
                           className={cn(
-                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             isRowCopied
-                              ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-200"
-                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                              : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                           )}
                         >
                           {isRowCopied ? (
@@ -1443,7 +1443,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           data-testid={`notebook-ask-row-${entry.ticker}`}
                           aria-label={`Stress-test ${entry.ticker} note in Evidence Chat`}
                           onClick={() => handleAskRowChat(entry)}
-                          className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] whitespace-nowrap transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                          className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] whitespace-nowrap transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                         >
                           <MessageSquareText
                             className="size-3 shrink-0"
@@ -1458,7 +1458,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           data-testid={`notebook-edit-btn-${entry.ticker}`}
                           aria-label={`Edit ${entry.ticker} note`}
                           onClick={() => handleStartEdit(entry)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                         >
                           <Pencil className="size-3 shrink-0" aria-hidden="true" />
                           <span>Edit</span>
@@ -1469,7 +1469,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           data-testid={`notebook-delete-btn-${entry.ticker}`}
                           aria-label={`Delete ${entry.ticker} note`}
                           onClick={() => handleDeleteRow(entry.ticker)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-500/45 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:text-rose-300"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-300 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:border-rose-800 dark:hover:text-rose-300"
                         >
                           <Trash2 className="size-3 shrink-0" aria-hidden="true" />
                           <span>Delete</span>
@@ -1478,7 +1478,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                         <Link
                           href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}`}
                           data-testid={`notebook-desk-link-${entry.ticker}`}
-                          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/60 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                           style={{ color: "var(--al-gold)" }}
                         >
                           Desk →
@@ -1509,7 +1509,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                         }}
                         className={cn(
                           "h-9 w-full min-w-0 flex-1 rounded-lg border border-[var(--al-gold)] bg-white px-3 text-xs text-[var(--al-on-surface)] dark:bg-[#161e2e]",
-                          "focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35",
+                          "focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                         )}
                       />
 
@@ -1521,7 +1521,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           onClick={() => handleSaveEdit(entry.ticker)}
                           className={cn(
                             "inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-semibold",
-                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             editDraft.trim()
                               ? "al-gold-gradient cursor-pointer"
                               : "cursor-not-allowed border border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] opacity-60 dark:bg-[#161e2e]",
@@ -1540,7 +1540,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                           type="button"
                           data-testid={`notebook-edit-cancel-${entry.ticker}`}
                           onClick={handleCancelEdit}
-                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 text-xs font-semibold text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 text-xs font-semibold text-[var(--al-on-surface)] hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                         >
                           <X className="size-3 shrink-0" aria-hidden="true" />
                           <span>Cancel</span>

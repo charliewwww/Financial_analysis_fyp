@@ -1067,7 +1067,7 @@ function RunRow({
     >
       <Link
         href={`/signals/${line.id}`}
-        className="group flex items-start justify-between gap-3 px-4 py-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
+        className="group flex items-start justify-between gap-3 px-4 py-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]"
       >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -1617,7 +1617,7 @@ export function SpendBoard() {
       <header className="flex min-w-0 max-w-full flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <span
-            className="mt-1 flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
+            className="mt-1 flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]"
             style={{ color: "var(--al-gold)" }}
           >
             <Receipt className="size-5" aria-hidden />
@@ -1667,8 +1667,8 @@ export function SpendBoard() {
             aria-label={hideDollars ? "Show dollar amounts" : "Hide dollar amounts"}
             className={
               hideDollars
-                ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-[var(--al-gold)]/60 dark:hover:text-white"
+                ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
             }
           >
             {hideDollars ? (
@@ -1689,7 +1689,7 @@ export function SpendBoard() {
             onClick={() => void handleCopySpendBrief()}
             disabled={isExportDisabled}
             title="Copy structured Markdown token spend and cost accounting brief"
-            className={`al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60${
+            className={`al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]${
               copiedBrief ? " border-emerald-300 dark:border-emerald-800" : ""
             }`}
             style={
@@ -1716,7 +1716,7 @@ export function SpendBoard() {
             onClick={handlePrintSpend}
             disabled={isExportDisabled}
             title="Print or save Token Spend & Cost Accounting sheet as PDF"
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <Printer className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
@@ -1965,8 +1965,8 @@ export function SpendBoard() {
                   onClick={() => handleSelectWorkspaceTab(tab.id)}
                   className={
                     isActive
-                      ? "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-xl border border-transparent bg-[var(--al-surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm"
+                      ? "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:text-sm dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-xl border border-transparent bg-[var(--al-surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:text-sm"
                   }
                 >
                   {tab.id === "overview" ? (
@@ -2051,13 +2051,13 @@ export function SpendBoard() {
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href="/plans"
-                          className="inline-flex items-center rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/70 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-medium text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                         >
                           Plans &amp; ROI →
                         </Link>
                         <Link
                           href="/settings"
-                          className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                         >
                           Tune Models →
                         </Link>
@@ -2065,7 +2065,7 @@ export function SpendBoard() {
                     </div>
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
+                      <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5">
                         <div
                           className="text-[11px] font-semibold uppercase tracking-wider"
                           style={{ color: "var(--al-on-surface-muted)" }}
@@ -2118,7 +2118,7 @@ export function SpendBoard() {
                         </p>
                       </div>
 
-                      <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
+                      <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5">
                         <div className="flex items-center justify-between gap-2">
                           <div
                             className="text-[11px] font-semibold uppercase tracking-wider"
@@ -2236,8 +2236,8 @@ export function SpendBoard() {
                                 }}
                                 className={
                                   active
-                                    ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                    : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                                    ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                    : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
                                 }
                               >
                                 {opt.label}
@@ -2249,7 +2249,7 @@ export function SpendBoard() {
                     </div>
 
                     {/* Stacked Model Share Bar (aligned with /observability token-bar language) */}
-                    <div className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-3.5 sm:p-4">
+                    <div className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5 sm:p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <Layers
@@ -2327,7 +2327,7 @@ export function SpendBoard() {
                               onBlur={() => setHoveredModel(null)}
                               title={`${item.model}: ${item.totalTokens.toLocaleString("en-US")} tokens (${item.exactSharePct.toFixed(1)}%) — ${item.promptTokens.toLocaleString("en-US")} in / ${item.completionTokens.toLocaleString("en-US")} out · ${costLabel}${qualityLabel ? ` · ${qualityLabel}` : ""}`}
                               aria-label={`${item.model}: ${item.exactSharePct.toFixed(1)}% token share`}
-                              className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
+                              className="h-full cursor-pointer border-r border-white transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900"
                               style={{
                                 width: `${item.exactSharePct.toFixed(2)}%`,
                                 minWidth: item.totalTokens > 0 ? "4px" : undefined,
@@ -2570,8 +2570,8 @@ export function SpendBoard() {
                           title="Copy executive Markdown ROI summary of Local Ollama cloud-API savings"
                           className={
                             copiedSavingsRoi
-                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-200"
-                              : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf2d0] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[var(--al-gold)]/45 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200"
+                              : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf2d0] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                           }
                         >
                           {copiedSavingsRoi ? (
@@ -2594,8 +2594,8 @@ export function SpendBoard() {
                           title="Copy structured Markdown proof of Local Ollama cloud-API savings"
                           className={
                             copiedSavingsProof
-                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-200"
-                              : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
+                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200"
+                              : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
                           }
                         >
                           {copiedSavingsProof ? (
@@ -2636,8 +2636,8 @@ export function SpendBoard() {
                               }}
                               className={
                                 active
-                                  ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                  : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                                  ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
                               }
                             >
                               <span>{rate.label}</span>
@@ -2678,8 +2678,8 @@ export function SpendBoard() {
                                 }}
                                 className={
                                   active
-                                    ? "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                    : "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                                    ? "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                    : "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
                                 }
                               >
                                 {preset}/mo
@@ -2702,8 +2702,8 @@ export function SpendBoard() {
                               placeholder="Custom"
                               className={
                                 isCustomPaceActive
-                                  ? "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] placeholder:text-[#7c5a00]/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:placeholder:text-[#f5d57a]/60"
-                                  : "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:placeholder:text-slate-400 dark:hover:border-slate-600"
+                                  ? "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] placeholder:text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:placeholder:text-[#f5d57a]"
+                                  : "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-200 dark:placeholder:text-slate-400 dark:hover:border-slate-600"
                               }
                             />
                             <span
@@ -2721,7 +2721,7 @@ export function SpendBoard() {
                     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
                       <div
                         data-testid="spend-savings-usd"
-                        className="min-w-0 rounded-xl border border-[var(--al-gold)]/40 bg-[#fefcf5] p-3.5 dark:border-[var(--al-gold)]/35 dark:bg-[#1c1a12]"
+                        className="min-w-0 rounded-xl border border-[var(--al-gold)] bg-[#fefcf5] p-3.5 dark:border-[var(--al-gold)] dark:bg-[#1c1a12]"
                       >
                         <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7c5a00] dark:text-[#f5d57a]">
                           Estimated Saved
@@ -2890,8 +2890,8 @@ export function SpendBoard() {
                                   data-testid={`spend-payback-summary-${tier.id}`}
                                   className={
                                     tier.isFullyCovered
-                                      ? "inline-flex max-w-full items-center rounded-full border border-emerald-600/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-200"
-                                      : "inline-flex max-w-full items-center rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:border-[var(--al-gold)]/40 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                      ? "inline-flex max-w-full items-center rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200"
+                                      : "inline-flex max-w-full items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                                   }
                                 >
                                   {tierSummary}
@@ -2927,7 +2927,7 @@ export function SpendBoard() {
                   data-testid="spend-runs-table"
                   className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
                 >
-                  <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-4 py-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3">
                     <span className="al-eyebrow">Recent runs</span>
                     <span
                       data-testid="spend-runs-count"
@@ -2958,7 +2958,7 @@ export function SpendBoard() {
                           onChange={(event) => setRunsSearch(event.target.value)}
                           aria-label="Filter recent runs"
                           placeholder="Filter ticker or model…"
-                          className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 py-1.5 pl-8 pr-8 text-xs font-medium text-slate-900 placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-400 dark:hover:border-slate-600 [&::-webkit-search-cancel-button]:appearance-none"
+                          className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 py-1.5 pl-8 pr-8 text-xs font-medium text-slate-900 placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-400 dark:hover:border-slate-600 [&::-webkit-search-cancel-button]:appearance-none"
                         />
                         {runsSearch.length > 0 ? (
                           <button
@@ -2969,7 +2969,7 @@ export function SpendBoard() {
                               playDeskSound("tick");
                               setRunsSearch("");
                             }}
-                            className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                            className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
                           >
                             <X className="size-3" aria-hidden="true" />
                           </button>
@@ -3004,8 +3004,8 @@ export function SpendBoard() {
                               }}
                               className={
                                 active
-                                  ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                  : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                                  ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
                               }
                             >
                               {opt.label}
@@ -3031,7 +3031,7 @@ export function SpendBoard() {
                           playDeskSound("tick");
                           setRunsSearch("");
                         }}
-                        className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                        className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                       >
                         Clear search
                       </button>
@@ -3073,7 +3073,7 @@ export function SpendBoard() {
                                   : runsPaginationSignature,
                               );
                             }}
-                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
+                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
                           >
                             <span>
                               {showAllRuns
