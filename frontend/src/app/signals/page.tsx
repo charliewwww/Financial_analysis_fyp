@@ -27,6 +27,7 @@ import {
   ExternalLink,
   Eye,
   FileCheck2,
+  FileText,
   Layers,
   LayoutGrid,
   List,
@@ -58,6 +59,7 @@ import {
   type TickerNoteEntry,
 } from "@/lib/ticker-notes-store";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import { isSafeHttpCitationUrl } from "@/components/CitationDrawer";
 import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
 import { canonicalizeInspectTicker } from "@/components/SignalQuickInspectDrawer";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
@@ -1174,68 +1176,76 @@ function SignalQuickInspectDrawer({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="al-eyebrow">Top Grounded Citations</span>
-              <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
-                {sources.length} {sources.length === 1 ? "source" : "sources"}
+              <span
+                data-testid="signals-drawer-sources-pill"
+                className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+              >
+                <FileText className="size-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {sources.length} {sources.length === 1 ? "source" : "sources"}
+                </span>
               </span>
             </div>
 
             {visibleSources.length > 0 ? (
               <ol className="space-y-2">
-                {visibleSources.map((src, idx) => {
-                  const hasUrl = Boolean(src.url && /^https?:\/\//i.test(src.url));
-                  return (
-                    <li
-                      key={`${src.title}-${src.url}-${idx}`}
-                      className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <span className="inline-flex size-5 shrink-0 items-center justify-center rounded border border-[var(--al-outline)] bg-[var(--al-surface-card)] font-mono text-[10px] font-bold tabular-nums text-[var(--al-on-surface)]">
-                            {idx + 1}
-                          </span>
-                          <span className="min-w-0 break-words text-xs font-semibold text-[var(--al-on-surface)]">
-                            {src.title}
-                          </span>
-                          {src.pageNumber != null ? (
-                            <span
-                              data-testid="signals-drawer-citation-page"
-                              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]"
-                            >
-                              <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
-                              p. {src.pageNumber}
-                            </span>
-                          ) : null}
-                        </div>
-                        {hasUrl ? (
+                {visibleSources.map((src, idx) => (
+                  <li
+                    key={`${src.title}-${src.url}-${idx}`}
+                    className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded border border-[var(--al-outline)] bg-[var(--al-surface-card)] font-mono text-[10px] font-bold tabular-nums text-[var(--al-on-surface)]">
+                          {idx + 1}
+                        </span>
+                        {isSafeHttpCitationUrl(src.url) ? (
                           <a
-                            href={src.url}
+                            href={src.url.trim()}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={`Open external source ${src.title}`}
-                            className="shrink-0 rounded-md p-1 text-[var(--al-gold)] transition-colors hover:bg-[var(--al-hover)]"
+                            className="inline-flex min-w-0 max-w-full items-center gap-1 break-words text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
-                            <ExternalLink className="size-3.5" aria-hidden="true" />
+                            <span className="min-w-0 break-words">{src.title}</span>
+                            <ExternalLink
+                              className="size-3 shrink-0 text-[var(--al-gold)]"
+                              aria-hidden="true"
+                            />
                           </a>
+                        ) : (
+                          <span className="min-w-0 break-words text-xs font-semibold text-[var(--al-on-surface)]">
+                            {src.title}
+                          </span>
+                        )}
+                        {src.pageNumber != null ? (
+                          <span
+                            data-testid="signals-drawer-citation-page"
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]"
+                          >
+                            <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
+                            p. {src.pageNumber}
+                          </span>
                         ) : null}
                       </div>
+                    </div>
 
-                      {src.sectionPath ? (
-                        <p
-                          className="mt-1 break-words text-[11px] font-medium"
-                          style={{ color: "var(--al-gold)" }}
-                        >
-                          {src.sectionPath}
-                        </p>
-                      ) : null}
+                    {src.sectionPath ? (
+                      <p
+                        className="mt-1 break-words text-[11px] font-medium"
+                        style={{ color: "var(--al-gold)" }}
+                      >
+                        {src.sectionPath}
+                      </p>
+                    ) : null}
 
-                      {src.quote ? (
-                        <blockquote className="mt-1.5 line-clamp-3 border-l-2 border-[var(--al-gold)] pl-2.5 break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-[var(--al-on-surface-muted)]">
-                          &ldquo;{src.quote}&rdquo;
-                        </blockquote>
-                      ) : null}
-                    </li>
-                  );
-                })}
+                    {src.quote ? (
+                      <blockquote className="mt-1.5 line-clamp-3 border-l-2 border-[var(--al-gold)] pl-2.5 break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-[var(--al-on-surface-muted)]">
+                        &ldquo;{src.quote}&rdquo;
+                      </blockquote>
+                    ) : null}
+                  </li>
+                ))}
               </ol>
             ) : (
               <p className="text-xs italic text-[var(--al-on-surface-muted)]">

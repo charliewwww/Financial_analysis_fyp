@@ -9,6 +9,7 @@ Operations:
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.tables import ticker_dossiers
+from app.pipeline.signal_extractor import _safe_http_url
 from app.schemas.analysis import (
     DossierAuditClaim,
     DossierEvidenceMathDimension,
@@ -25,6 +27,33 @@ from app.schemas.analysis import (
     SignalSourceSchema,
     TickerDossierResponse,
 )
+from app.services.prediction_resolver import _canonicalize_ticker
+
+
+def _safe_conviction(value: Any) -> float:
+    """Return a finite conviction score clamped to [0.0, 5.0] (default 0.0)."""
+    if value is None or isinstance(value, bool):
+        return 0.0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(numeric):
+        return 0.0
+    return max(0.0, min(5.0, numeric))
+
+
+def _safe_evidence_pct(value: Any) -> int:
+    """Return a finite evidence percentage clamped to [0, 100] (default 0)."""
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(numeric):
+        return 0
+    return max(0, min(100, int(round(numeric))))
 
 
 def _user_scope(user_email: str | None):
@@ -101,11 +130,13 @@ def _row_to_dossier(row: Any) -> TickerDossierResponse:
         for item in (raw_math if isinstance(raw_math, list) else [])
         if isinstance(item, dict)
     ]
-    sources = [
-        SignalSourceSchema.model_validate(item)
-        for item in (raw_sources if isinstance(raw_sources, list) else [])
-        if isinstance(item, dict)
-    ]
+    sources: list[SignalSourceSchema] = []
+    for item in raw_sources if isinstance(raw_sources, list) else []:
+        if not isinstance(item, dict):
+            continue
+        sanitized_source = dict(item)
+        sanitized_source["url"] = _safe_http_url(item.get("url"))
+        sources.append(SignalSourceSchema.model_validate(sanitized_source))
     outcome_receipt = (
         DossierOutcomeReceipt.model_validate(raw_receipt)
         if isinstance(raw_receipt, dict)
@@ -114,15 +145,17 @@ def _row_to_dossier(row: Any) -> TickerDossierResponse:
     source_card_ids = [
         int(cid)
         for cid in (raw_card_ids if isinstance(raw_card_ids, list) else [])
-        if isinstance(cid, (int, float)) and not isinstance(cid, bool)
+        if isinstance(cid, (int, float))
+        and not isinstance(cid, bool)
+        and math.isfinite(cid)
     ]
 
     return TickerDossierResponse(
         id=int(d["id"]),
-        ticker=str(d.get("ticker") or "").strip().upper(),
+        ticker=_canonicalize_ticker(d.get("ticker")),
         consensus_signal=str(d.get("consensus_signal") or "NEUTRAL").strip().upper(),
-        conviction=float(d.get("conviction") or 0.0),
-        evidence_score_pct=max(0, min(100, int(d.get("evidence_score_pct") or 0))),
+        conviction=_safe_conviction(d.get("conviction")),
+        evidence_score_pct=_safe_evidence_pct(d.get("evidence_score_pct")),
         executive_summary=str(d.get("executive_summary") or ""),
         full_markdown=str(d.get("full_markdown") or ""),
         sections=sections,
@@ -141,7 +174,7 @@ def _row_to_dossier(row: Any) -> TickerDossierResponse:
 async def create_dossier(db: AsyncConnection, values: dict[str, Any]) -> int:
     """Persist a newly generated Stage-2 ticker dossier; returns the new PK."""
     payload = dict(values)
-    payload["ticker"] = str(payload.get("ticker") or "").strip().upper()
+    payload["ticker"] = _canonicalize_ticker(payload.get("ticker"))
     payload.setdefault("generated_at", datetime.now(timezone.utc))
     result = await db.execute(
         insert(ticker_dossiers).values(**payload).returning(ticker_dossiers.c.id)
@@ -155,7 +188,9 @@ async def get_latest_dossier(
     user_email: str | None = None,
 ) -> TickerDossierResponse | None:
     """Read-only lookup of the newest persisted dossier for a ticker (user-scoped)."""
-    symbol = ticker.strip().upper()
+    symbol = _canonicalize_ticker(ticker)
+    if not symbol:
+        return None
     query = (
         select(ticker_dossiers)
         .where(ticker_dossiers.c.ticker == symbol)

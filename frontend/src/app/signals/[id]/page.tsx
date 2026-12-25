@@ -141,6 +141,7 @@ import {
   CitationDrawer,
   ProvenanceSummaryBar,
   getSourceCategory,
+  isSafeHttpCitationUrl,
   type ProvenanceCategory,
   type RichSource,
 } from "@/components/CitationDrawer";
@@ -1463,11 +1464,22 @@ function MarkdownBlock({
                 </CitationPillWithPreview>
               );
             }
-            const external = /^https?:\/\//i.test(url);
+            const trimmedUrl = url.trim();
+            const safeExternal = isSafeHttpCitationUrl(trimmedUrl);
+            const safeHash = /^#[a-z0-9_-]+$/i.test(trimmedUrl);
+            if (!safeExternal && !safeHash) {
+              return (
+                <span className="break-words [overflow-wrap:anywhere] font-medium">
+                  {linkChildren}
+                </span>
+              );
+            }
             return (
               <a
-                href={url || "#source-pack"}
-                {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                href={trimmedUrl}
+                {...(safeExternal
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
                 className="break-words [overflow-wrap:anywhere] font-medium no-underline hover:underline"
                 style={{ color: "var(--al-gold)" }}
                 {...rest}
@@ -2544,7 +2556,9 @@ function SourcePackGrid({
       <div className="grid min-w-0 gap-3 md:grid-cols-2">
         {visibleSources.map(({ source, originalIndex, category }) => {
           const snippet = stripInlineMarkupAndSourceTags(source.quote || source.summary);
-          const hasHttpUrl = Boolean(source.url && /^https?:\/\//i.test(source.url));
+          const safeExternalUrl = isSafeHttpCitationUrl(source.url)
+            ? source.url.trim()
+            : null;
           return (
             <article
               key={`${source.id ?? source.url}-${originalIndex}`}
@@ -2577,9 +2591,9 @@ function SourcePackGrid({
                       </span>
                     ) : null}
                   </div>
-                  {hasHttpUrl ? (
+                  {safeExternalUrl ? (
                     <a
-                      href={source.url}
+                      href={safeExternalUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => e.stopPropagation()}
@@ -3157,6 +3171,7 @@ export default function SignalDetailPage() {
   const evidencePct = normalizeEvidencePct(card.confidence);
   const validation = friendlyValidationStatus(card.validation_score);
   const sourceCount = richSources.length;
+  const citedSourcesCount = Array.isArray(card.sources) ? card.sources.length : 0;
   const publisherCount = new Set((card.sources ?? []).map(sourceIdentity).filter(Boolean)).size;
   const tokenUsage = computeTokenUsage(card);
   const showHorizons = hasHorizonCall(card.horizons);
@@ -3492,6 +3507,18 @@ export default function SignalDetailPage() {
                 <span className="font-semibold text-[var(--al-on-surface)]">
                   {ageLabel(card.created_at)}
                 </span>
+                {citedSourcesCount > 0 ? (
+                  <span
+                    data-testid="signal-detail-sources-pill"
+                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                  >
+                    <FileText className="size-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {citedSourcesCount}{" "}
+                      {citedSourcesCount === 1 ? "source" : "sources"}
+                    </span>
+                  </span>
+                ) : null}
               </div>
 
               <button

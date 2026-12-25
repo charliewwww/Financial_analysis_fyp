@@ -104,6 +104,7 @@ import {
   CitationDrawer,
   ProvenanceSummaryBar,
   getSourceCategory,
+  isSafeHttpCitationUrl,
   type ProvenanceCategory,
   type RichSource,
 } from "@/components/CitationDrawer";
@@ -1331,11 +1332,24 @@ const MarkdownBlock = memo(function MarkdownBlock({
             }
             const cleanRest = { ...restRecord };
             delete cleanRest["data-followed-by-punctuation"];
-            const external = /^https?:\/\//i.test(url);
+            const trimmedUrl = url.trim();
+            const safeExternal = isSafeHttpCitationUrl(trimmedUrl);
+            const safeInternal =
+              trimmedUrl.startsWith("#") ||
+              (trimmedUrl.startsWith("/") && !trimmedUrl.startsWith("//"));
+            if (!safeExternal && !safeInternal) {
+              return (
+                <span className="break-words [overflow-wrap:anywhere] font-medium text-[var(--al-on-surface)]">
+                  {linkChildren}
+                </span>
+              );
+            }
             return (
               <a
-                href={url || "#source-pack"}
-                {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                href={trimmedUrl}
+                {...(safeExternal
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
                 className="break-words [overflow-wrap:anywhere] font-medium no-underline hover:underline"
                 style={{ color: "var(--al-gold)" }}
                 {...(cleanRest as React.ComponentPropsWithoutRef<"a">)}
@@ -2464,7 +2478,9 @@ function SourcePackSection({
         <div className="grid min-w-0 gap-3 md:grid-cols-2">
           {visibleSources.map(({ source, originalIndex, category }) => {
             const snippet = (source.quote || source.summary || "").trim();
-            const hasHttpUrl = Boolean(source.url && /^https?:\/\//i.test(source.url));
+            const safeExternalUrl = isSafeHttpCitationUrl(source.url)
+              ? source.url.trim()
+              : null;
             return (
               <article
                 key={`${source.id ?? source.url}-${originalIndex}`}
@@ -2499,9 +2515,9 @@ function SourcePackSection({
                         </span>
                       ) : null}
                     </div>
-                    {hasHttpUrl ? (
+                    {safeExternalUrl ? (
                       <a
-                        href={source.url}
+                        href={safeExternalUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}
@@ -3379,11 +3395,23 @@ export default function ReportDetailPage() {
 
           <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <span className="al-eyebrow">Institutional Sector Tear-Sheet</span>
                 <Pill variant="gray" className="normal-case">
                   {isHkReport ? "HKEX · HKD" : "US · USD"}
                 </Pill>
+                {richSources.length > 0 ? (
+                  <span
+                    data-testid="report-detail-sources-pill"
+                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                  >
+                    <FileText className="size-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {richSources.length}{" "}
+                      {richSources.length === 1 ? "source" : "sources"}
+                    </span>
+                  </span>
+                ) : null}
               </div>
               <h1 className="mt-1.5 break-words text-2xl sm:text-3xl md:text-4xl">
                 {report.sector_name}
