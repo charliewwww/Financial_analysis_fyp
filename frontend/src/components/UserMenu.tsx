@@ -204,6 +204,10 @@ export function UserMenu() {
     window.location.href = "/login";
   }
 
+  const closeMenu = React.useCallback(() => {
+    setOpen(false);
+  }, []);
+
   // Close on outside click, and on Escape (restoring focus to the trigger).
   React.useEffect(() => {
     if (!open) return;
@@ -217,12 +221,12 @@ export function UserMenu() {
         (target !== null && container.contains(target)) ||
         path.includes(container);
       if (!clickedInside) {
-        setOpen(false);
+        closeMenu();
       }
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        setOpen(false);
+        closeMenu();
         triggerRef.current?.focus();
       }
     }
@@ -232,16 +236,16 @@ export function UserMenu() {
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, closeMenu]);
 
   const email = data?.email ?? null;
   const initial = (data?.username ?? email ?? "?").charAt(0).toUpperCase();
   const admin = isAdminRole(data?.role);
 
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="al-print-hide print:hidden flex min-w-0 max-w-full items-center gap-1.5">
       <ThemeToggle />
-      <div className="relative" ref={ref}>
+      <div className="relative min-w-0" ref={ref}>
         <button
           type="button"
           ref={triggerRef}
@@ -254,7 +258,7 @@ export function UserMenu() {
           }
           title={email ?? "guest"}
           onClick={() => setOpen((v) => !v)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background/60 p-1 transition-colors hover:bg-muted/40 2xl:px-2 2xl:py-1"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-white p-1 transition-colors hover:border-[var(--al-gold)] hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b] 2xl:px-2 2xl:py-1"
         >
           <span
             className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
@@ -280,14 +284,14 @@ export function UserMenu() {
             role="menu"
             aria-label="Account menu"
             data-testid="user-menu-dropdown"
-            className="absolute right-0 z-50 mt-2 w-64 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-sm text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+            className="al-print-hide print:hidden absolute right-0 z-50 mt-2 w-64 min-w-0 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-sm text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
             style={{ opacity: 1, isolation: "isolate" }}
           >
             <div
               role="group"
               aria-label="Personal workspace snapshot"
               data-testid="user-menu-workspace-pulse"
-              className="mb-1.5 grid min-w-0 max-w-full grid-cols-2 gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-2 dark:border-slate-700/80 dark:bg-[#0f172a]"
+              className="mb-1.5 grid min-w-0 max-w-full grid-cols-2 gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-2 dark:border-slate-700 dark:bg-[#0f172a]"
             >
               <Link
                 href="/profile"
@@ -296,8 +300,8 @@ export function UserMenu() {
                 onClick={() => setOpen(false)}
                 className={
                   streakDays > 0
-                    ? "flex min-w-0 items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:border-[var(--al-gold)]/70 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f2610]"
-                    : "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
+                    ? "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f2610]"
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
                 }
               >
                 <Flame
@@ -318,8 +322,8 @@ export function UserMenu() {
                 onClick={() => setOpen(false)}
                 className={
                   holdingsCount > 0
-                    ? "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
-                    : "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
+                    ? "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b]"
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
                 }
               >
                 <Briefcase
@@ -340,8 +344,8 @@ export function UserMenu() {
                 onClick={() => setOpen(false)}
                 className={
                   pinnedCount > 0
-                    ? "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
-                    : "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
+                    ? "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b]"
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
                 }
               >
                 <Star
@@ -362,8 +366,8 @@ export function UserMenu() {
                 onClick={() => setOpen(false)}
                 className={
                   notesCount > 0
-                    ? "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
-                    : "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
+                    ? "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b]"
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
                 }
               >
                 <NotebookPen
@@ -384,8 +388,8 @@ export function UserMenu() {
                 onClick={() => setOpen(false)}
                 className={
                   alertsCount > 0
-                    ? "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
-                    : "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
+                    ? "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b]"
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
                 }
               >
                 <Bell
@@ -406,8 +410,8 @@ export function UserMenu() {
                 onClick={() => setOpen(false)}
                 className={
                   reviewedTodayCount > 0
-                    ? "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
-                    : "flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
+                    ? "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b]"
+                    : "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-slate-600 dark:hover:bg-[#1e293b]"
                 }
               >
                 <CheckCircle2
@@ -425,7 +429,7 @@ export function UserMenu() {
             <Link
               href="/profile"
               role="menuitem"
-              className="block rounded-xl px-3 py-2 text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:hover:bg-[#1e293b]"
+              className="block min-w-0 max-w-full truncate rounded-xl px-3 py-2 text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               Profile
@@ -434,7 +438,7 @@ export function UserMenu() {
               <Link
                 href="/admin"
                 role="menuitem"
-                className="block rounded-xl px-3 py-2 text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:hover:bg-[#1e293b]"
+                className="block min-w-0 max-w-full truncate rounded-xl px-3 py-2 text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
                 onClick={() => setOpen(false)}
               >
                 <span className="al-eyebrow mr-2">admin</span>
@@ -448,30 +452,30 @@ export function UserMenu() {
             <Link
               href="/agents"
               role="menuitem"
-              className="flex items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
+              className="flex min-w-0 max-w-full items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               <Users className="size-3.5 shrink-0" aria-hidden />
-              <span>Analysts</span>
+              <span className="truncate">Analysts</span>
             </Link>
             <Link
               href="/settings"
               role="menuitem"
-              className="flex items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
+              className="flex min-w-0 max-w-full items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               <Settings className="size-3.5 shrink-0" aria-hidden />
-              <span>Model Settings</span>
+              <span className="truncate">Model Settings</span>
             </Link>
             <Link
               href="/profile#workspace-backup"
               data-testid="user-menu-backup-link"
               role="menuitem"
-              className="flex items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
+              className="flex min-w-0 max-w-full items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               <HardDriveDownload className="size-3.5 shrink-0" aria-hidden />
-              <span>Workspace Backup</span>
+              <span className="truncate">Workspace Backup</span>
             </Link>
             <button
               type="button"
@@ -481,8 +485,8 @@ export function UserMenu() {
               onClick={handleToggleDeskAudio}
               className={
                 audioEnabled
-                  ? "mt-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-medium text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f2610]"
-                  : "mt-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
+                  ? "mt-1 flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-medium text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f2610]"
+                  : "mt-1 flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
               }
             >
               <span className="flex min-w-0 items-center gap-2">
@@ -523,8 +527,8 @@ export function UserMenu() {
               onClick={() => void handleCopyWorkspacePulse()}
               className={
                 copiedPulse
-                  ? "mt-1 flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-2 text-left text-xs font-semibold text-white transition-colors hover:bg-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-600"
-                  : "mt-1 flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#1e293b]"
+                  ? "mt-1 flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-2 text-left text-xs font-semibold text-white transition-colors hover:bg-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-500 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-600"
+                  : "mt-1 flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b]"
               }
             >
               {copiedPulse ? (
@@ -555,7 +559,7 @@ export function UserMenu() {
               type="button"
               role="menuitem"
               onClick={handleSignOut}
-              className="block w-full cursor-pointer rounded-xl px-3 py-2 text-left text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:hover:bg-[#1e293b]"
+              className="block w-full min-w-0 max-w-full cursor-pointer rounded-xl px-3 py-2 text-left text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
             >
               Sign out
             </button>

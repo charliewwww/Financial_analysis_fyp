@@ -348,8 +348,14 @@ export async function removeFromWatchlist(ticker: string): Promise<void> {
   }
 }
 
-export function fetchAccuracyStats(): Promise<AccuracyStats> {
-  return apiFetch("/signals/accuracy");
+export function fetchAccuracyStats(market?: string): Promise<AccuracyStats> {
+  const normalized =
+    typeof market === "string" ? market.trim().toLowerCase() : "";
+  const qs =
+    normalized && normalized !== "all"
+      ? `?market=${encodeURIComponent(normalized)}`
+      : "";
+  return apiFetch(`/signals/accuracy${qs}`);
 }
 
 export function fetchSignalPredictions(cardId: number): Promise<Prediction[]> {

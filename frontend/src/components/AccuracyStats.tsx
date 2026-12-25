@@ -435,6 +435,22 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                   {`Early sample · ${stats.checked} checked`}
                 </span>
               )}
+              {isFiniteNumber(stats.scored_rate_pct) && (
+                <span
+                  data-testid="accuracy-scored-rate-pill"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold tracking-tight tabular-nums text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                >
+                  {`${formatOneDecimalPct(stats.scored_rate_pct)} scored`}
+                </span>
+              )}
+              {isFiniteNumber(stats.directional_share_pct) && (
+                <span
+                  data-testid="accuracy-directional-share-pill"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold tracking-tight tabular-nums text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                >
+                  {`${formatOneDecimalPct(stats.directional_share_pct)} directional`}
+                </span>
+              )}
             </div>
 
             <button

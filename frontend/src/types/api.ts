@@ -531,6 +531,9 @@ export interface AccuracyStats {
   direction_accuracy_pct: number | null;
   avg_absolute_error_pct: number | null;
   by_signal_type: Record<string, SignalTypeBreakdown>;
+  scored_rate_pct?: number | null;
+  pending_predictions?: number;
+  directional_share_pct?: number | null;
 }
 
 // ── User Profile ─────────────────────────────────────────────────────────────

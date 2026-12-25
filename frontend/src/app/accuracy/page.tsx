@@ -209,14 +209,32 @@ function buildAccuracyAuditMarkdown(params: {
     (chiefVerdict?.recent ?? []).filter((rec) =>
       matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
     );
+  const pendingTotal = stats
+    ? typeof stats.pending_predictions === "number" &&
+      Number.isFinite(stats.pending_predictions)
+      ? stats.pending_predictions
+      : stats.unchecked
+    : 0;
+  const scoredSuffix =
+    stats &&
+    typeof stats.scored_rate_pct === "number" &&
+    Number.isFinite(stats.scored_rate_pct)
+      ? ` · ${stats.scored_rate_pct.toFixed(1)}% scored`
+      : "";
+  const directionalSuffix =
+    stats &&
+    typeof stats.directional_share_pct === "number" &&
+    Number.isFinite(stats.directional_share_pct)
+      ? ` · ${stats.directional_share_pct.toFixed(1)}% directional`
+      : "";
   const lines: string[] = [
     "# MarketPulse Institutional Accuracy Audit",
     "",
     `**Market:** ${marketScopeLabel} · **Date:** ${snapshotDate} · **Outcome Filter:** ${filterLabel}${scopeHeaderSuffix}`,
     "",
     "## Overall Prediction Accuracy",
-    `- **Overall Accuracy:** ${fmtPct(stats?.direction_accuracy_pct)}${stats ? ` (${stats.direction_correct.toLocaleString("en-US")} correct)` : ""}`,
-    `- **Checked / Total Calls:** ${stats ? `${stats.checked.toLocaleString("en-US")}/${stats.total.toLocaleString("en-US")} (${stats.unchecked.toLocaleString("en-US")} pending)` : "-"}`,
+    `- **Overall Accuracy:** ${fmtPct(stats?.direction_accuracy_pct)}${stats ? ` (${stats.direction_correct.toLocaleString("en-US")} correct${directionalSuffix})` : ""}`,
+    `- **Checked / Total Calls:** ${stats ? `${stats.checked.toLocaleString("en-US")}/${stats.total.toLocaleString("en-US")} (${pendingTotal.toLocaleString("en-US")} pending${scoredSuffix})` : "-"}`,
     `- **Avg Abs Error (1W):** ${fmtPct(stats?.avg_absolute_error_pct, 2)}`,
   ];
 
@@ -554,7 +572,7 @@ function MagneticAccuracyKpiCard({
     <div
       data-testid="accuracy-kpi-card"
       {...magneticProps}
-      className="al-metric-chip al-magnetic-card min-w-0 border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
+      className="al-metric-chip al-magnetic-card min-w-0 max-w-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <span className="al-metric-chip-label">{label}</span>
       <span className="al-metric-chip-value">{value}</span>
@@ -1580,7 +1598,16 @@ export default function AccuracyPage() {
     };
   }, []);
 
-  const stats = useQuery({ queryKey: ["accuracy"], queryFn: fetchAccuracyStats });
+  const marketScope =
+    (market as string) === "all" || !market ? undefined : market;
+  const stats = useQuery({
+    queryKey: ["accuracy", marketScope ?? "all"],
+    queryFn: () =>
+      marketScope !== undefined
+        ? fetchAccuracyStats(marketScope)
+        : fetchAccuracyStats(),
+    placeholderData: (previousData) => previousData,
+  });
   const chiefVerdict = useQuery({
     queryKey: ["chief-verdict-accuracy", market],
     queryFn: () => fetchChiefVerdictAccuracy(market),
@@ -1818,6 +1845,21 @@ export default function AccuracyPage() {
     chiefVerdict.data && chiefVerdict.data.hit_rate != null && Number.isFinite(chiefVerdict.data.hit_rate)
       ? chiefVerdict.data.hit_rate * 100
       : null;
+  const pendingCount =
+    typeof stats.data?.pending_predictions === "number" &&
+    Number.isFinite(stats.data.pending_predictions)
+      ? stats.data.pending_predictions
+      : (stats.data?.unchecked ?? 0);
+  const scoredRatePct =
+    typeof stats.data?.scored_rate_pct === "number" &&
+    Number.isFinite(stats.data.scored_rate_pct)
+      ? stats.data.scored_rate_pct
+      : null;
+  const directionalSharePct =
+    typeof stats.data?.directional_share_pct === "number" &&
+    Number.isFinite(stats.data.directional_share_pct)
+      ? stats.data.directional_share_pct
+      : null;
 
   return (
     <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
@@ -2009,10 +2051,42 @@ export default function AccuracyPage() {
       ) : null}
 
       <section className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
-        <MagneticAccuracyKpiCard label="Total predictions" value={(stats.data?.total ?? 0).toLocaleString("en-US")} sub="tracked calls" />
-        <MagneticAccuracyKpiCard label="Matured checks" value={stats.data ? `${stats.data.checked}/${stats.data.total}` : "-"} sub={`${stats.data?.unchecked ?? 0} pending`} />
-        <MagneticAccuracyKpiCard label="Direction accuracy" value={fmtPct(stats.data?.direction_accuracy_pct)} sub={`${stats.data?.direction_correct ?? 0} correct`} />
-        <MagneticAccuracyKpiCard label="Avg abs error" value={fmtPct(stats.data?.avg_absolute_error_pct, 2)} sub="1W realized move" />
+        <MagneticAccuracyKpiCard
+          label="Total predictions"
+          value={(stats.data?.total ?? 0).toLocaleString("en-US")}
+          sub="tracked calls"
+        />
+        <MagneticAccuracyKpiCard
+          label="Matured checks"
+          value={stats.data ? `${stats.data.checked}/${stats.data.total}` : "-"}
+          sub={
+            scoredRatePct != null ? (
+              <span data-testid="accuracy-page-scored-rate" className="tabular-nums">
+                {`${scoredRatePct.toFixed(1)}% scored · ${pendingCount.toLocaleString("en-US")} pending`}
+              </span>
+            ) : (
+              `${pendingCount.toLocaleString("en-US")} pending`
+            )
+          }
+        />
+        <MagneticAccuracyKpiCard
+          label="Direction accuracy"
+          value={fmtPct(stats.data?.direction_accuracy_pct)}
+          sub={
+            directionalSharePct != null ? (
+              <span data-testid="accuracy-page-directional-share" className="tabular-nums">
+                {`${stats.data?.direction_correct ?? 0} correct · ${directionalSharePct.toFixed(1)}% directional`}
+              </span>
+            ) : (
+              `${stats.data?.direction_correct ?? 0} correct`
+            )
+          }
+        />
+        <MagneticAccuracyKpiCard
+          label="Avg abs error"
+          value={fmtPct(stats.data?.avg_absolute_error_pct, 2)}
+          sub="1W realized move"
+        />
       </section>
 
       {stats.data && stats.data.checked > 0 && stats.data.checked < ACCURACY_SIGNIFICANCE_MIN ? (

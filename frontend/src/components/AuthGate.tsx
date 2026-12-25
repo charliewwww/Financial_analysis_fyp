@@ -44,7 +44,11 @@ export function isPublicAuthPath(pathname: string | null): boolean {
  */
 function AppSkeleton() {
   return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading…">
+    <div
+      className="min-w-0 max-w-full space-y-6"
+      aria-busy="true"
+      aria-label="Loading…"
+    >
       <div className="space-y-3">
         <Skeleton className="h-3.5 w-32" />
         <Skeleton className="h-9 w-2/3 max-w-md" />
@@ -113,12 +117,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   if (unauthenticated) {
     return (
-      <div className="flex min-h-[40vh] w-full min-w-0 items-center justify-center px-4">
+      <div className="flex min-h-[40vh] w-full min-w-0 max-w-full items-center justify-center px-4">
         <div
           data-testid="auth-gate-redirect"
           role="status"
           aria-live="polite"
-          className="inline-flex min-w-0 max-w-full items-center gap-2.5 rounded-full border border-[var(--al-outline)] bg-white px-5 py-3 text-sm font-medium text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+          className="inline-flex min-w-0 max-w-full items-center gap-2.5 rounded-full border border-[var(--al-outline)] bg-white px-5 py-3 text-sm font-medium text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
         >
           <BrandMark size={20} className="shrink-0" />
           <span className="truncate">Redirecting to sign in…</span>
@@ -148,11 +152,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     };
 
     return (
-      <div className="flex min-h-[45vh] w-full min-w-0 items-center justify-center px-4 py-8">
+      <div className="flex min-h-[45vh] w-full min-w-0 max-w-full items-center justify-center px-4 py-8">
         <div
           data-testid="auth-gate-error-card"
           role="alert"
-          className="w-full min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 text-center shadow-[var(--al-shadow-premium)] sm:max-w-md sm:p-8 dark:bg-[#161e2e]"
+          className="w-full min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 text-center shadow-[var(--al-shadow-premium)] sm:max-w-md sm:p-8 dark:border-slate-700 dark:bg-[#161e2e]"
         >
           <div className="mx-auto inline-flex size-14 items-center justify-center rounded-2xl border border-[var(--al-gold)] bg-[#fef9eb] shadow-[var(--al-shadow-gold)] dark:bg-[#241d0c]">
             <BrandMark size={32} />
@@ -160,12 +164,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
           <div className="mt-4 space-y-1.5">
             <p className="al-eyebrow">Session status</p>
-            <h2 className="font-heading text-lg font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            <h2 className="font-heading break-words text-lg font-extrabold tracking-tight text-[var(--al-on-surface)]">
               Session check interrupted
             </h2>
           </div>
 
-          <p className="mt-2.5 text-sm leading-6 text-[var(--al-on-surface-muted)]">
+          <p className="mt-2.5 break-words text-sm leading-6 text-[var(--al-on-surface-muted)]">
             Couldn&apos;t verify your session. Retry below or refresh the page
             to try again.
           </p>
@@ -173,7 +177,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           {errorDetail ? (
             <p
               data-testid="auth-gate-error-detail"
-              className="mt-4 rounded-xl border border-[var(--al-outline)] bg-[#f8fafc] px-3.5 py-2.5 text-xs leading-5 text-[var(--al-on-surface-muted)] break-words dark:bg-[#0f172a]"
+              className="mt-4 rounded-xl border border-[var(--al-outline)] bg-[#f8fafc] px-3.5 py-2.5 text-xs leading-5 text-[var(--al-on-surface-muted)] break-words dark:border-slate-700 dark:bg-[#0f172a]"
             >
               {errorDetail}
             </p>
@@ -187,11 +191,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               aria-busy={retrying}
               onClick={handleRetry}
               className={cn(
-                "inline-flex min-w-0 max-w-full cursor-pointer items-center justify-center gap-2 rounded-full border px-5 py-2.5 text-sm font-semibold shadow-xs",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full cursor-pointer items-center justify-center gap-2 rounded-full border px-5 py-2.5 text-sm font-semibold shadow-xs",
                 "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d0]",
-                "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]",
+                "dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]",
                 "transition-all duration-150 active:scale-[0.985]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 "disabled:cursor-not-allowed disabled:opacity-65",
               )}
             >

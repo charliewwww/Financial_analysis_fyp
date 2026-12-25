@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -9,6 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Briefcase,
   Check,
   ChevronDown,
@@ -68,6 +69,31 @@ import { cn } from "@/lib/utils";
 
 type PerformanceReportWithHorizon = PerformanceReport & {
   by_horizon?: PerformanceBreakdown[];
+};
+
+type ResolveOutcomePayload = Awaited<ReturnType<typeof resolveOutcomes>> & {
+  partial_error?: boolean;
+  errors?: string[];
+};
+
+type ResolveFeedbackTone = "emerald" | "slate" | "amber" | "rose";
+
+interface ResolveFeedbackState {
+  tone: ResolveFeedbackTone;
+  text: string;
+}
+
+const RESOLVE_FEEDBACK_CLEAR_MS = 6000;
+
+const RESOLVE_FEEDBACK_STYLES: Record<ResolveFeedbackTone, string> = {
+  emerald:
+    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+  slate:
+    "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
+  amber:
+    "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#2a1f0b] dark:text-amber-200",
+  rose:
+    "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
 };
 
 const TICKER_COMPANY_LABELS: Record<string, string> = {
@@ -2144,31 +2170,39 @@ export default function PerformancePage() {
   const csvExportTimerRef = useRef<number | null>(null);
   const [recordCopied, setRecordCopied] = useState(false);
   const copyRecordTimerRef = useRef<number | null>(null);
+  const [resolveFeedback, setResolveFeedback] =
+    useState<ResolveFeedbackState | null>(null);
+  const resolveFeedbackTimerRef = useRef<number | null>(null);
+  const resolveRequestSeqRef = useRef(0);
   const isMountedRef = useRef(true);
   const [showDeepAnalytics, setShowDeepAnalytics] = useState(false);
   const [expandedCallsForFilter, setExpandedCallsForFilter] = useState<
     string | null
   >(null);
 
+  const syncAgentFromUrl = useCallback(() => {
+    const fromUrl = readAnalystFromLocation();
+    if (fromUrl) {
+      setAgent((prev) => (prev === fromUrl ? prev : fromUrl));
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     isMountedRef.current = true;
 
-    const syncFromUrl = () => {
+    const handleLocationSync = () => {
       if (cancelled) return;
-      const fromUrl = readAnalystFromLocation();
-      if (fromUrl) {
-        setAgent((prev) => (prev === fromUrl ? prev : fromUrl));
-      }
+      syncAgentFromUrl();
     };
 
-    queueMicrotask(syncFromUrl);
-    window.addEventListener("popstate", syncFromUrl);
+    queueMicrotask(handleLocationSync);
+    window.addEventListener("popstate", handleLocationSync);
 
     return () => {
       cancelled = true;
       isMountedRef.current = false;
-      window.removeEventListener("popstate", syncFromUrl);
+      window.removeEventListener("popstate", handleLocationSync);
       if (auditExportTimerRef.current !== null) {
         window.clearTimeout(auditExportTimerRef.current);
       }
@@ -2179,8 +2213,12 @@ export default function PerformancePage() {
         window.clearTimeout(copyRecordTimerRef.current);
         copyRecordTimerRef.current = null;
       }
+      if (resolveFeedbackTimerRef.current !== null) {
+        window.clearTimeout(resolveFeedbackTimerRef.current);
+        resolveFeedbackTimerRef.current = null;
+      }
     };
-  }, []);
+  }, [syncAgentFromUrl]);
 
   const selectedTicker =
     tickerSelection && tickerSelection.market === market
@@ -2203,12 +2241,81 @@ export default function PerformancePage() {
     placeholderData: keepPreviousData,
   });
 
+  const scheduleResolveFeedbackClear = useCallback(() => {
+    if (resolveFeedbackTimerRef.current !== null) {
+      window.clearTimeout(resolveFeedbackTimerRef.current);
+    }
+    resolveFeedbackTimerRef.current = window.setTimeout(() => {
+      resolveFeedbackTimerRef.current = null;
+      if (isMountedRef.current) {
+        setResolveFeedback(null);
+      }
+    }, RESOLVE_FEEDBACK_CLEAR_MS);
+  }, []);
+
   const resolve = useMutation({
-    mutationFn: resolveOutcomes,
-    onSuccess: () => {
+    mutationFn: async (): Promise<ResolveOutcomePayload> =>
+      (await resolveOutcomes()) as ResolveOutcomePayload,
+    onMutate: () => {
+      resolveRequestSeqRef.current += 1;
+      if (resolveFeedbackTimerRef.current !== null) {
+        window.clearTimeout(resolveFeedbackTimerRef.current);
+        resolveFeedbackTimerRef.current = null;
+      }
+      setResolveFeedback(null);
+      return { requestSeq: resolveRequestSeqRef.current };
+    },
+    onSuccess: (payload, _variables, context) => {
       queryClient.invalidateQueries({ queryKey: ["performance"] });
       queryClient.invalidateQueries({ queryKey: ["performance-latest"] });
       queryClient.invalidateQueries({ queryKey: ["accuracy"] });
+      if (
+        !isMountedRef.current ||
+        (context && context.requestSeq !== resolveRequestSeqRef.current)
+      ) {
+        return;
+      }
+
+      const predCount = Math.max(0, Number(payload?.predictions_resolved ?? 0));
+      const verdictCount = Math.max(0, Number(payload?.verdicts_resolved ?? 0));
+      const totalScored = predCount + verdictCount;
+
+      if (payload?.partial_error) {
+        setResolveFeedback({
+          tone: "amber",
+          text:
+            totalScored > 0
+              ? `Partial sync — some market quotes unavailable (${totalScored} scored)`
+              : "Partial sync — some market quotes unavailable",
+        });
+      } else if (totalScored > 0) {
+        playDeskSound("complete");
+        setResolveFeedback({
+          tone: "emerald",
+          text: `Scored ${totalScored} ${totalScored === 1 ? "call" : "calls"} (${predCount} analyst · ${verdictCount} house)`,
+        });
+      } else {
+        playDeskSound("tick");
+        setResolveFeedback({
+          tone: "slate",
+          text: "All due calls up to date",
+        });
+      }
+
+      scheduleResolveFeedbackClear();
+    },
+    onError: (_error, _variables, context) => {
+      if (
+        !isMountedRef.current ||
+        (context && context.requestSeq !== resolveRequestSeqRef.current)
+      ) {
+        return;
+      }
+      setResolveFeedback({
+        tone: "rose",
+        text: "Could not score due calls. Try again shortly.",
+      });
+      scheduleResolveFeedbackClear();
     },
   });
 
@@ -2774,21 +2881,40 @@ export default function PerformancePage() {
         </div>
         <button
           type="button"
+          data-testid="performance-resolve-btn"
           onClick={() => resolve.mutate()}
           disabled={resolve.isPending}
-          className="al-gold-gradient al-print-hide shrink-0 self-start rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-60 md:self-auto print:hidden"
+          className="al-gold-gradient al-print-hide shrink-0 cursor-pointer self-start rounded-full px-5 py-2 text-sm font-semibold transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-60 md:self-auto print:hidden"
         >
-          {resolve.isPending ? "Scoring…" : "Resolve now"}
+          {resolve.isPending ? "Scoring…" : "Score due calls"}
         </button>
       </header>
 
-      {resolve.isError ? (
-        <p className="text-sm text-red-600">Scoring failed. Try again.</p>
-      ) : null}
-      {resolve.data ? (
-        <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          Scored {resolve.data.predictions_resolved} analyst · {resolve.data.verdicts_resolved} house calls.
-        </p>
+      {resolveFeedback ? (
+        <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          <span
+            data-testid="performance-resolve-status"
+            data-tone={resolveFeedback.tone}
+            role={
+              resolveFeedback.tone === "amber" || resolveFeedback.tone === "rose"
+                ? "alert"
+                : "status"
+            }
+            aria-live="polite"
+            className={cn(
+              "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums",
+              RESOLVE_FEEDBACK_STYLES[resolveFeedback.tone],
+            )}
+          >
+            {resolveFeedback.tone === "amber" ||
+            resolveFeedback.tone === "rose" ? (
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0 break-words">{resolveFeedback.text}</span>
+          </span>
+        </div>
       ) : null}
 
       <section

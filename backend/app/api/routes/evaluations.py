@@ -6,6 +6,7 @@ simple. The frontend calls them lazily from the Accuracy → "Ablation" tab.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, is_dataclass
 from typing import Annotated, Any
 
@@ -18,9 +19,24 @@ from app.pipeline import runner as _runner  # noqa: F401 — sys.path patch
 from app.services import accuracy_resolver, prediction_resolver
 from app.services.performance import build_performance
 
+logger = logging.getLogger(__name__)
+
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 router = APIRouter(tags=["evaluations"])
+
+
+def _concise_error_summary(exc: Exception, *, max_len: int = 160) -> str:
+    """Return a single-line, traceback-free summary for client-visible error notes."""
+    first_line = next(
+        (line.strip() for line in str(exc).splitlines() if line.strip()),
+        "",
+    )
+    if not first_line or "traceback" in first_line.lower():
+        return type(exc).__name__
+    if len(first_line) > max_len:
+        return f"{first_line[: max_len - 1].rstrip()}…"
+    return first_line
 
 
 def _to_dict(obj: Any) -> Any:
@@ -79,10 +95,13 @@ async def get_performance(
     date_to: str | None = Query(default=None, description="YYYY-MM-DD"),
     horizon: str | None = Query(default="all", description="5 | 63 | 252 | all"),
 ) -> dict[str, Any]:
+    clean_market = market.strip().lower() if market and market.strip() else None
+    if clean_market == "all":
+        clean_market = None
     return await build_performance(
         db,
         user_email=user,
-        market=market,
+        market=clean_market,
         source=source,
         agent=agent,
         date_from=date_from,
@@ -98,10 +117,31 @@ async def get_performance(
 async def resolve_now(db: DB, user: CurrentUser) -> dict[str, Any]:
     """Backfill missing directions, then score predictions and house verdicts."""
     del user  # auth gate; resolution itself is global for this local desk
-    predictions_resolved = await prediction_resolver.resolve_predictions(db)
-    verdicts = await accuracy_resolver.run_resolution(db)
+    errors: list[str] = []
+
+    predictions_resolved = 0
+    try:
+        raw_predictions = await prediction_resolver.resolve_predictions(db)
+        predictions_resolved = int(raw_predictions or 0)
+    except Exception as exc:
+        logger.warning("Prediction resolution failed: %s", exc)
+        errors.append(f"Prediction scoring skipped: {_concise_error_summary(exc)}")
+
+    verdicts_resolved = 0
+    lessons_updated = False
+    try:
+        verdicts = await accuracy_resolver.run_resolution(db)
+        if isinstance(verdicts, dict):
+            verdicts_resolved = int(verdicts.get("resolved", 0) or 0)
+            lessons_updated = bool(verdicts.get("lessons_updated", False))
+    except Exception as exc:
+        logger.warning("House verdict resolution failed: %s", exc)
+        errors.append(f"House verdict scoring skipped: {_concise_error_summary(exc)}")
+
     return {
         "predictions_resolved": predictions_resolved,
-        "verdicts_resolved": int(verdicts.get("resolved", 0)),
-        "lessons_updated": bool(verdicts.get("lessons_updated", False)),
+        "verdicts_resolved": verdicts_resolved,
+        "lessons_updated": lessons_updated,
+        "partial_error": bool(errors),
+        "errors": errors,
     }

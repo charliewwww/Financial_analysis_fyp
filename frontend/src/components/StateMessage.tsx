@@ -22,7 +22,13 @@ const EDITORIAL_SURFACE_BASE =
   "border border-[var(--al-outline)] bg-[var(--al-surface-card)] [--al-surface-card:#ffffff] dark:[--al-surface-card:#161e2e]";
 
 const RECOVERY_LINK_CLASS =
-  "inline-flex min-w-0 max-w-full items-center justify-center rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]";
+  "inline-flex min-w-0 max-w-full items-center justify-center rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]";
+
+const SOLID_HINT_ROSE_CLASS =
+  "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
+
+const SOLID_HINT_AMBER_CLASS =
+  "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#2a1f0a] dark:text-amber-200";
 
 interface RecoveryLinkProps {
   href: "/settings" | "/observability";
@@ -248,13 +254,13 @@ export function ErrorState({
       <span
         data-testid="error-state-medallion"
         aria-hidden="true"
-        className="inline-flex size-11 items-center justify-center rounded-full border border-rose-500/30 bg-rose-50 text-rose-600 dark:bg-[#2a1219] dark:text-rose-300"
+        className="inline-flex size-11 items-center justify-center rounded-full border border-rose-500/30 bg-rose-50 text-rose-600 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
       >
         <AlertTriangle className="size-5" aria-hidden="true" />
       </span>
 
       <div className="min-w-0 max-w-md">
-        <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+        <p className="break-words text-sm font-semibold text-rose-700 dark:text-rose-300">
           {title}
         </p>
         {hasDetail ? (
@@ -270,7 +276,13 @@ export function ErrorState({
           <p
             data-testid="error-state-hint"
             data-error-category={classified.category ?? undefined}
-            className="mt-2 inline-flex min-w-0 max-w-full flex-wrap items-center justify-center rounded-full border border-rose-500/35 bg-rose-50 px-3 py-1 text-xs font-medium leading-4 break-words text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+            className={cn(
+              "mt-2 inline-flex min-w-0 max-w-full flex-wrap items-center justify-center rounded-full border px-3 py-1 text-xs font-medium leading-4 break-words",
+              classified.category === "rate_limit" ||
+                classified.category === "timeout"
+                ? SOLID_HINT_AMBER_CLASS
+                : SOLID_HINT_ROSE_CLASS,
+            )}
           >
             {classified.hint}
           </p>
@@ -285,7 +297,7 @@ export function ErrorState({
               variant="outline"
               size="sm"
               data-testid="error-state-retry-btn"
-              className="al-print-hide print:hidden rounded-full border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-medium text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf2d4] hover:text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#332910] dark:hover:text-[#f5d57a]"
+              className="al-print-hide print:hidden min-w-0 max-w-full rounded-full border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-medium text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf2d4] hover:text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#332910] dark:hover:text-[#f5d57a]"
               onClick={handleRetry}
             >
               <RotateCw data-icon="inline-start" className="size-3.5" aria-hidden="true" />
@@ -300,10 +312,10 @@ export function ErrorState({
               size="sm"
               data-testid="error-state-copy-btn"
               className={cn(
-                "al-print-hide print:hidden rounded-full px-3.5 text-xs transition-colors",
+                "al-print-hide print:hidden min-w-0 max-w-full rounded-full px-3.5 text-xs transition-colors",
                 copied
-                  ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-600/50 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-600/50 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
-                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                  ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
               onClick={handleCopyDetails}
             >
@@ -374,13 +386,13 @@ export function EmptyState({ title, detail, action, className }: EmptyStateProps
       <span
         data-testid="empty-state-medallion"
         aria-hidden="true"
-        className="inline-flex size-11 items-center justify-center rounded-full border border-[var(--al-gold)]/40 bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+        className="inline-flex size-11 items-center justify-center rounded-full border border-[var(--al-gold)]/40 bg-[#fef9eb] text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
       >
         <Inbox className="size-5" aria-hidden="true" />
       </span>
 
       <div className="min-w-0 max-w-md">
-        <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+        <p className="break-words text-sm font-semibold text-[var(--al-on-surface)]">
           {title}
         </p>
         {trimmedDetail.length > 0 ? (
