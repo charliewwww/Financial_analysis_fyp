@@ -437,6 +437,102 @@ function latestCardsByAgent(cards: SignalCard[], agents: AgentSummary[]): Map<nu
   return byAgent;
 }
 
+export type BoardCoverageTier = "complete" | "partial" | "empty";
+
+export interface BoardCoverageSummary {
+  coveredDesks: number;
+  totalDesks: number;
+  avgEvidencePct: number | null;
+  totalCitedSources: number;
+  tier: BoardCoverageTier;
+}
+
+export function summarizeBoardCoverage(
+  cards: readonly SignalCard[] | null | undefined,
+  totalDesks?: number,
+): BoardCoverageSummary {
+  const byDesk = new Map<string, SignalCard>();
+
+  for (let i = 0; i < (cards?.length ?? 0); i += 1) {
+    const card = cards?.[i];
+    if (!card) continue;
+    const rawStatus =
+      typeof card.status === "string" ? card.status.trim().toLowerCase() : "";
+    if (rawStatus && rawStatus !== "active") continue;
+
+    const deskKey =
+      card.agent_id != null ? `agent:${card.agent_id}` : `card:${card.id ?? i}`;
+    const existing = byDesk.get(deskKey);
+    if (!existing || compareCardsNewestFirst(card, existing) < 0) {
+      byDesk.set(deskKey, card);
+    }
+  }
+
+  const activeCards = Array.from(byDesk.values());
+  const coveredDesks = activeCards.length;
+  const resolvedTotalDesks =
+    typeof totalDesks === "number" &&
+    Number.isFinite(totalDesks) &&
+    totalDesks > 0
+      ? Math.max(Math.round(totalDesks), coveredDesks)
+      : Math.max(4, coveredDesks);
+
+  const evidenceSamples: number[] = [];
+  let totalCitedSources = 0;
+
+  for (const card of activeCards) {
+    if (
+      typeof card.confidence === "number" &&
+      Number.isFinite(card.confidence)
+    ) {
+      const scaled =
+        card.confidence <= 1
+          ? card.confidence * 100
+          : card.confidence <= 10
+            ? card.confidence * 10
+            : card.confidence;
+      evidenceSamples.push(Math.max(0, Math.min(100, scaled)));
+    }
+    if (Array.isArray(card.sources)) {
+      totalCitedSources += card.sources.length;
+    }
+  }
+
+  const avgEvidencePct =
+    evidenceSamples.length > 0
+      ? Math.round(
+          evidenceSamples.reduce((sum, pct) => sum + pct, 0) /
+            evidenceSamples.length,
+        )
+      : null;
+
+  const tier: BoardCoverageTier =
+    coveredDesks === 0
+      ? "empty"
+      : coveredDesks >= resolvedTotalDesks && (avgEvidencePct ?? 0) >= 75
+        ? "complete"
+        : "partial";
+
+  return {
+    coveredDesks,
+    totalDesks: resolvedTotalDesks,
+    avgEvidencePct,
+    totalCitedSources,
+    tier,
+  };
+}
+
+function formatBoardCoverageLabel(summary: BoardCoverageSummary): string {
+  const parts = [`${summary.coveredDesks}/${summary.totalDesks} desks`];
+  if (summary.avgEvidencePct !== null) {
+    parts.push(`${summary.avgEvidencePct}% avg evid.`);
+  }
+  if (summary.totalCitedSources > 0) {
+    parts.push(`${summary.totalCitedSources} sources`);
+  }
+  return parts.join(" · ");
+}
+
 function buildDeskRoster(
   allCards: SignalCard[],
   agents: AgentSummary[],
@@ -4457,6 +4553,14 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     playDeskSound("tick");
   };
   const liveCards = useMemo(() => Array.from(byAgent.values()), [byAgent]);
+  const boardCoverage = useMemo(
+    () =>
+      summarizeBoardCoverage(
+        liveCards,
+        agentItems.length > 0 ? agentItems.length : undefined,
+      ),
+    [liveCards, agentItems.length],
+  );
   const trust = useMemo(
     () => buildTickerTrustSummary(liveCards, agentItems.length),
     [agentItems.length, liveCards]
@@ -4978,9 +5082,27 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   return (
     <div className="space-y-6 pb-14 sm:pb-0">
       <header className="al-print-hide flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between print:hidden">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Single-stock desk</div>
-          <h1 className="text-3xl md:text-4xl">Stocks</h1>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+            <h1 className="text-3xl md:text-4xl">Stocks</h1>
+            {!boardLoading &&
+            scope === "ticker" &&
+            boardCoverage.coveredDesks > 0 ? (
+              <span
+                data-testid="ticker-board-coverage-pill"
+                data-coverage-tier={boardCoverage.tier}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight tabular-nums",
+                  boardCoverage.tier === "complete"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                )}
+              >
+                {formatBoardCoverageLabel(boardCoverage)}
+              </span>
+            ) : null}
+          </div>
           <p className="mt-1.5 max-w-xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
             Evidence-gated verdict and specialist lenses.{" "}
             <Link href="/list" className="font-semibold underline underline-offset-2" style={{ color: "var(--al-gold)" }}>

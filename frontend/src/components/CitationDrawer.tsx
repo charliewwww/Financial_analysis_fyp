@@ -205,8 +205,46 @@ function sourceKey(src: RichSource, idx: number): string {
   return `src-${idx}`;
 }
 
-function isValidHttpUrl(url: string | undefined | null): boolean {
-  return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+const UNSAFE_URI_SCHEME_RE = /^(?:javascript|data|vbscript|file|blob):/i;
+
+function hasWhitespaceOrControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /\s/.test(value);
+}
+
+/**
+ * Pure URL safety guard for external citation links and exported Markdown.
+ * Trims strings and verifies `new URL(trimmed)` has protocol `http:` or `https:`
+ * with a valid alphanumeric hostname and zero embedded whitespace/control chars,
+ * rejecting `javascript:`, `data:`, `vbscript:`, `file:`, relative/malformed
+ * paths, and blank inputs.
+ */
+export function isSafeHttpCitationUrl(
+  raw: string | null | undefined,
+): boolean {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (hasWhitespaceOrControlChar(trimmed)) return false;
+  if (!/^https?:\/\/[^/\s]/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    return /[a-z0-9]/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeCitationDomain(domain: string | null | undefined): string {
+  const trimmed = (domain ?? "").trim();
+  if (!trimmed || UNSAFE_URI_SCHEME_RE.test(trimmed)) return "";
+  return trimmed;
 }
 
 function classifySourceType(src: RichSource): NormalizedSourceType {
@@ -507,7 +545,7 @@ export function buildCitationsBundleMarkdown(
     const sourceType = classifySourceType(src);
     const retrievalMethod = normalizeRetrievalMethod(src, sourceType);
     const verificationBadge = src.verified === false ? "Unverified" : "Grounded";
-    const domain = (src.domain ?? "").trim();
+    const domain = sanitizeCitationDomain(src.domain);
     const published = (src.published ?? "").trim();
     const title = (src.title ?? "").trim() || domain || "Untitled source";
     const breadcrumbs = parseSectionBreadcrumb(src.section_path);
@@ -516,7 +554,7 @@ export function buildCitationsBundleMarkdown(
     const quote = (src.quote ?? src.summary ?? "")
       .replace(/\r?\n+/g, " ")
       .trim();
-    const validUrl = isValidHttpUrl(src.url) ? src.url.trim() : "";
+    const validUrl = isSafeHttpCitationUrl(src.url) ? src.url.trim() : "";
 
     const metaSegments = [`[${sourceType}]`, retrievalMethod, verificationBadge];
     const originSegments = [domain, published].filter(Boolean);
@@ -645,13 +683,13 @@ export function buildSingleCitationQuoteMarkdown(
 ): string {
   const displayIndex =
     Number.isFinite(index) && index >= 0 ? Math.floor(index) + 1 : 1;
-  const domain = cleanSingleLine(source.domain);
+  const domain = cleanSingleLine(sanitizeCitationDomain(source.domain));
   const title = cleanSingleLine(source.title) || domain || "Untitled source";
   const breadcrumbs = parseSectionBreadcrumb(source.section_path);
   const hasPage =
     typeof source.page_number === "number" && Number.isFinite(source.page_number);
   const quote = cleanSingleLine(source.quote ?? source.summary);
-  const validUrl = isValidHttpUrl(source.url) ? source.url.trim() : "";
+  const validUrl = isSafeHttpCitationUrl(source.url) ? source.url.trim() : "";
 
   const locationParts: string[] = [];
   if (breadcrumbs.length > 0) {
@@ -1518,9 +1556,9 @@ export function CitationDrawer({
                   <span>Ask Chat on Source</span>
                 </button>
 
-                {isValidHttpUrl(activeEntry.src.url) && (
+                {isSafeHttpCitationUrl(activeEntry.src.url) && (
                   <a
-                    href={activeEntry.src.url}
+                    href={activeEntry.src.url.trim()}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={cn(

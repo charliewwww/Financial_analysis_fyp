@@ -34,6 +34,8 @@ from app.db.repositories import chief_verdicts as verdict_repo
 from app.db.repositories import dossiers as dossier_repo
 from app.db.repositories import signals as signal_repo
 from app.db.tables import chief_verdicts, predictions, signal_cards
+from app.pipeline.signal_extractor import _safe_http_url
+from app.services.prediction_resolver import _canonicalize_ticker
 from app.schemas.analysis import (
     ChiefVerdictResponse,
     DossierAuditClaim,
@@ -133,6 +135,36 @@ _SK_SPLIT_PREFIX_RE = re.compile(
     r"^(hynix|telecom)\b[\s—–\-:·•|▼▲◆]*",
     re.IGNORECASE,
 )
+_UNSAFE_OR_HTTP_URI_RE = re.compile(
+    r"^(?:https?://|(?:javascript|data|vbscript|file|blob|ftp)\s*:)",
+    re.IGNORECASE,
+)
+_INLINE_UNSAFE_URI_RE = re.compile(
+    r"\b(?:javascript|data|vbscript|file)\s*:[^\s)\]]*",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_domain_field(raw: Any) -> str:
+    """Preserve clean domain labels while stripping unsafe URI schemes."""
+    cleaned = _clean_text(raw)
+    if not cleaned:
+        return ""
+    if _UNSAFE_OR_HTTP_URI_RE.match(cleaned):
+        return ""
+    return cleaned
+
+
+def _sanitize_claim_source(raw: Any, fallback: str = "") -> str:
+    """Sanitize audit-claim source values: keep plain labels and safe http(s) URLs, stripping unsafe URI schemes."""
+    cleaned = _clean_text(raw)
+    if not cleaned:
+        return fallback
+    if _UNSAFE_OR_HTTP_URI_RE.match(cleaned):
+        safe = _safe_http_url(cleaned)
+        return safe or fallback
+    stripped = _INLINE_UNSAFE_URI_RE.sub("", cleaned).strip(" \t\r\n—–-:·•|.,;")
+    return stripped or fallback
 
 
 # ── Small value & formatting helpers ──────────────────────────────
@@ -428,15 +460,15 @@ def _card_snapshot_row(
     ticker: str,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Return (row, target_ticker_match) for a single card's snapshot list."""
-    target = ticker.strip().upper()
-    card_matches_target = (card.ticker or "").strip().upper() == target
+    target = _canonicalize_ticker(ticker)
+    card_matches_target = _canonicalize_ticker(card.ticker) == target
     rows = getattr(card, attr, None) or []
     untagged: dict[str, Any] | None = None
     first_any: dict[str, Any] | None = None
     for row in rows:
         if not isinstance(row, dict) or not row:
             continue
-        row_ticker = str(row.get("ticker") or row.get("symbol") or "").strip().upper()
+        row_ticker = _canonicalize_ticker(row.get("ticker") or row.get("symbol") or "")
         if row_ticker == target:
             return row, True
         if untagged is None and not row_ticker:
@@ -642,7 +674,7 @@ def _extract_invalidation_level(
     candidates: list[float] = []
     for card in cards:
         # Ignore dollar stops authored under a stale/divergent price regime (>15% from spot)
-        target_ticker = (ticker or card.ticker or "").strip().upper()
+        target_ticker = _canonicalize_ticker(ticker or card.ticker or "")
         if target_ticker:
             p_row, _ = _card_snapshot_row(card, "price_snapshot", target_ticker)
             t_row, _ = _card_snapshot_row(card, "technical_snapshot", target_ticker)
@@ -684,18 +716,25 @@ def _build_unified_sources(
 
     for card in cards:
         for src in card.sources or []:
+            safe_url = _safe_http_url(src.url)
+            safe_domain = _sanitize_domain_field(src.domain)
             clean_title = _clean_text(src.title)
-            key = f"{(src.url or '').strip().lower()}|{clean_title.lower()}"
+            key = f"{safe_url.lower()}|{clean_title.lower()}"
             if not key.strip("|") or key in seen:
                 continue
             seen.add(key)
-            bucket = _source_bucket(src)
-            buckets[bucket].append(src)
+            safe_src = (
+                src
+                if src.url == safe_url and src.domain == safe_domain
+                else src.model_copy(update={"url": safe_url, "domain": safe_domain})
+            )
+            bucket = _source_bucket(safe_src)
+            buckets[bucket].append(safe_src)
 
         for idx, art in enumerate(card.article_evidence or [], start=1):
             if not isinstance(art, dict):
                 continue
-            url = str(art.get("link") or art.get("url") or "").strip()
+            url = _safe_http_url(art.get("link")) or _safe_http_url(art.get("url"))
             title = _clean_text(art.get("title") or art.get("source") or f"Article {idx}")
             key = f"{url.lower()}|{title.lower()}"
             if key in seen:
@@ -707,7 +746,7 @@ def _build_unified_sources(
                     id=f"art-{len(buckets['market_news']) + 1}",
                     url=url,
                     title=title,
-                    domain=str(art.get("source") or art.get("domain") or "news").strip(),
+                    domain=_sanitize_domain_field(art.get("source") or art.get("domain") or "news") or "news",
                     summary=summary,
                     quote=summary or None,
                     source_type="web_news",
@@ -725,7 +764,7 @@ def _build_unified_sources(
             if bucket_name not in first_index:
                 first_index[bucket_name] = len(ordered)
 
-    # Ensure every source carries a stable non-empty id and sanitized text fields
+    # Ensure every source carries a stable non-empty id, safe http(s) URL, and sanitized text fields
     normalized: list[SignalSourceSchema] = []
     for idx, src in enumerate(ordered, start=1):
         data = src.model_dump()
@@ -733,6 +772,8 @@ def _build_unified_sources(
             data["id"] = f"src-{idx}"
         if data.get("verified") is None:
             data["verified"] = True
+        data["url"] = _safe_http_url(data.get("url"))
+        data["domain"] = _sanitize_domain_field(data.get("domain"))
         data["title"] = _clean_text(data.get("title"))
         data["summary"] = _clean_text(data.get("summary"))
         if data.get("quote") is not None:
@@ -868,7 +909,10 @@ def _build_audit_claims(
                 continue
             seen_claims.add(key)
 
-            src_label = _clean_text(nc.source) or ("HKEX Filing" if is_hk else "SEC 10-Q")
+            src_label = _sanitize_claim_source(
+                nc.source,
+                fallback="HKEX Filing" if is_hk else "SEC 10-Q",
+            )
             lower = text.lower()
 
             # Attempt deterministic numeric cross-check against observed snapshots
@@ -977,7 +1021,7 @@ def _build_audit_claims(
             observed_value=_clean_text(c.observed_value),
             delta=_clean_text(c.delta),
             tolerance_rule=_clean_text(c.tolerance_rule),
-            source=_clean_text(c.source),
+            source=_sanitize_claim_source(c.source),
             status=c.status,
         )
         for c in claims
@@ -1340,8 +1384,8 @@ def _build_raw_data_locker(
             "citation_index": idx,
             "id": src.id,
             "title": clean_title,
-            "domain": src.domain,
-            "url": src.url,
+            "domain": _sanitize_domain_field(src.domain),
+            "url": _safe_http_url(src.url),
             "source_type": src.source_type,
             "section_path": clean_section_path,
             "page_number": src.page_number,
@@ -1394,7 +1438,9 @@ async def _fetch_outcome_receipt(
     specialist card. Falls back to resolved `predictions` rows, preferring one that
     aligns with `preferred_signal` when available.
     """
-    symbol = ticker.upper()
+    symbol = _canonicalize_ticker(ticker)
+    if not symbol:
+        return None
     default_bench = "^HSI" if symbol.endswith(".HK") else "SPY"
 
     # 1. Canonical House Verdict row (most aligned with a ticker-wide dossier)
@@ -2940,7 +2986,8 @@ def _compose_full_markdown(
             clean_sec = _clean_text(src.section_path) if src.section_path else ""
             loc = f" — {clean_sec}" if clean_sec else ""
             pg = f" (p. {src.page_number})" if src.page_number is not None else ""
-            url = f" — {src.url}" if src.url else ""
+            safe_url = _safe_http_url(src.url)
+            url = f" — {safe_url}" if safe_url else ""
             lines.append(f"- **[{idx}]** {clean_title or src.domain}{loc}{pg}{url}")
         lines.append("")
 
@@ -3072,7 +3119,7 @@ async def generate_ticker_dossier(
     Returns ``None`` when no Stage-1 specialist signal cards exist for ``ticker``
     (Stage 1 must run first).
     """
-    symbol = ticker.strip().upper()
+    symbol = _canonicalize_ticker(ticker)
     if not symbol:
         return None
 

@@ -66,6 +66,7 @@ import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
+import { canonicalizeLogoTicker, TickerLogo } from "@/components/TickerLogo";
 import {
   PortfolioRiskAllocator,
   type AllocatorWatchlistRow,
@@ -5041,61 +5042,6 @@ function SortChip({
   );
 }
 
-const logoMemory = new Map<string, string | null>();
-const logoLoads = new Map<string, Promise<string | null>>();
-
-function loadLogo(ticker: string): Promise<string | null> {
-  if (logoMemory.has(ticker)) return Promise.resolve(logoMemory.get(ticker) ?? null);
-  const pending = logoLoads.get(ticker);
-  if (pending) return pending;
-  const next = fetch(api.logoUrl(ticker))
-    .then((res) => (res.ok ? res.blob() : null))
-    .then((blob) => {
-      const url = blob && blob.size > 0 ? URL.createObjectURL(blob) : null;
-      logoMemory.set(ticker, url);
-      return url;
-    })
-    .catch(() => {
-      logoMemory.set(ticker, null);
-      return null;
-    })
-    .finally(() => logoLoads.delete(ticker));
-  logoLoads.set(ticker, next);
-  return next;
-}
-
-function CompanyLogo({ ticker }: { ticker: string }) {
-  const cached = logoMemory.get(ticker);
-  const [src, setSrc] = useState<string | null>(cached ?? null);
-  useEffect(() => {
-    let gone = false;
-    void loadLogo(ticker).then((url) => {
-      if (!gone) setSrc(url);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [ticker]);
-  if (!src) {
-    return (
-      <span
-        aria-hidden
-        className="flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-mono text-[10px] font-bold text-[var(--al-on-surface)]"
-      >
-        {ticker.slice(0, 1)}
-      </span>
-    );
-  }
-  return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={src}
-      alt=""
-      className="size-6 shrink-0 rounded-md border border-[var(--al-outline)] bg-white object-contain p-0.5"
-    />
-  );
-}
-
 function OutcomeMark({ outcome }: { outcome?: OutcomeBadge }) {
   if (!outcome) return null;
   const variant: PillVariant =
@@ -5589,6 +5535,9 @@ function QuoteLine({
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const tickerKey = row.ticker.trim().toUpperCase();
+  const canonicalTicker = canonicalizeLogoTicker(row.ticker);
+  const companyDisplayName =
+    TICKER_COMPANY_NAMES[canonicalTicker] ?? TICKER_COMPANY_NAMES[tickerKey];
   const resolvedSetupCue =
     setupCue !== undefined ? setupCue : deriveWeeklySetupCue(row.change_1w_pct, desk);
   const gapBadge = deriveListGapBadge(row.change_1d_pct);
@@ -5609,7 +5558,7 @@ function QuoteLine({
     >
       <TickerHoverPeek
         ticker={row.ticker}
-        displayName={TICKER_COMPANY_NAMES[tickerKey] ?? null}
+        displayName={companyDisplayName ?? null}
         market={marketForTicker(row.ticker)}
         signal={desk?.consensus ?? null}
         conviction={desk?.avgConviction ?? null}
@@ -5631,7 +5580,12 @@ function QuoteLine({
         >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
           <span className="order-1 flex min-w-0 flex-1 items-center gap-1.5 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2 lg:w-36">
-            <CompanyLogo ticker={row.ticker} />
+            <TickerLogo
+              ticker={row.ticker}
+              name={companyDisplayName}
+              size="sm"
+              decorative
+            />
             <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span className="max-w-full truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
                 {row.ticker}
