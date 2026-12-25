@@ -108,7 +108,8 @@ function stanceVisualMeta(stance: string | undefined): {
   bg: string;
   fg: string;
   accent: string;
-  border: string;
+  borderClass: string;
+  dotRingClass: string;
   signal: IntuitionSignal;
   icon: LucideIcon;
 } {
@@ -117,7 +118,8 @@ function stanceVisualMeta(stance: string | undefined): {
       bg: "var(--al-green-bg)",
       fg: "var(--al-green-fg)",
       accent: "var(--al-bullish)",
-      border: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+      borderClass: "border-emerald-300 dark:border-emerald-800",
+      dotRingClass: "ring-2 ring-emerald-200 dark:ring-emerald-900",
       signal: "BULLISH",
       icon: TrendingUp,
     };
@@ -127,7 +129,8 @@ function stanceVisualMeta(stance: string | undefined): {
       bg: "var(--al-red-bg)",
       fg: "var(--al-red-fg)",
       accent: "var(--al-bearish)",
-      border: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+      borderClass: "border-rose-300 dark:border-rose-800",
+      dotRingClass: "ring-2 ring-rose-200 dark:ring-rose-900",
       signal: "BEARISH",
       icon: TrendingDown,
     };
@@ -137,7 +140,8 @@ function stanceVisualMeta(stance: string | undefined): {
       bg: "var(--al-amber-bg)",
       fg: "var(--al-amber-fg)",
       accent: "var(--al-amber-bold)",
-      border: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+      borderClass: "border-amber-300 dark:border-amber-800",
+      dotRingClass: "ring-2 ring-amber-200 dark:ring-amber-900",
       signal: "NEUTRAL",
       icon: Minus,
     };
@@ -146,7 +150,8 @@ function stanceVisualMeta(stance: string | undefined): {
     bg: "var(--al-gray-bg)",
     fg: "var(--al-gray-fg)",
     accent: "var(--al-on-surface-muted)",
-    border: "var(--al-outline)",
+    borderClass: "border-[var(--al-outline)]",
+    dotRingClass: "ring-2 ring-[var(--al-outline)]",
     signal: "NEUTRAL",
     icon: HelpCircle,
   };
@@ -198,11 +203,13 @@ export function HorizonBadges({ horizons }: { horizons?: HorizonMap | null }) {
           <span
             key={key}
             title={`${letter} (${call.window || fullWindow}): ${stanceLabel(call.stance)}${convSuffix}`}
-            className="inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-md border px-1.5 font-mono text-[10px] font-bold leading-none"
+            className={cn(
+              "inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-md border px-1.5 font-mono text-[10px] font-bold leading-none",
+              meta.borderClass,
+            )}
             style={{
               backgroundColor: meta.bg,
               color: meta.fg,
-              borderColor: meta.border,
             }}
           >
             {letter}
@@ -446,7 +453,7 @@ export function HorizonCard({
   return (
     <section
       data-testid="horizon-card"
-      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-4 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] sm:p-5"
     >
       {/* Header + Trajectory Summary Badge + Action Controls */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
@@ -476,11 +483,11 @@ export function HorizonCard({
                   : "Copy multi-horizon stance matrix as Markdown (.md)"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isCopied
                   ? "border-emerald-600 bg-emerald-600 text-white hover:border-emerald-600 hover:bg-emerald-600 hover:text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950 dark:hover:border-emerald-500 dark:hover:bg-emerald-500 dark:hover:text-slate-950"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
             >
               {isCopied ? (
@@ -499,11 +506,11 @@ export function HorizonCard({
                 onClick={handleSaveHorizonNote}
                 title={`Save ${cleanTicker} multi-horizon summary to private ticker notebook`}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isSavedNote
                     ? "border-emerald-600 bg-emerald-600 text-white hover:border-emerald-600 hover:bg-emerald-600 hover:text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950 dark:hover:border-emerald-500 dark:hover:bg-emerald-500 dark:hover:text-slate-950"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                 )}
               >
                 {isSavedNote ? (
@@ -536,10 +543,12 @@ export function HorizonCard({
                 <div className="flex min-w-0 items-center gap-2">
                   <span
                     aria-hidden="true"
-                    className="inline-block size-2.5 shrink-0 rounded-full"
+                    className={cn(
+                      "inline-block size-2.5 shrink-0 rounded-full",
+                      meta.dotRingClass,
+                    )}
                     style={{
                       backgroundColor: meta.accent,
-                      boxShadow: `0 0 0 3px color-mix(in srgb, ${meta.accent} 18%, transparent)`,
                     }}
                   />
                   <span className="font-mono text-[11px] font-bold text-[var(--al-on-surface)]">
@@ -580,8 +589,8 @@ export function HorizonCard({
             onClick={() => handleSelectFocus("all")}
             title={`Show all ${activeEntries.length} active horizons`}
             className={cn(
-              "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               effectiveFocus === "all"
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
@@ -601,8 +610,8 @@ export function HorizonCard({
                 onClick={() => handleSelectFocus(entry.key)}
                 title={`Focus ${entry.fullWindow} (${stanceLabel(entry.call.stance)}) horizon`}
                 className={cn(
-                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
@@ -645,11 +654,13 @@ export function HorizonCard({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--al-on-surface-muted)]">
                   <span
-                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold"
+                    className={cn(
+                      "inline-flex size-5 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold",
+                      meta.borderClass,
+                    )}
                     style={{
                       backgroundColor: meta.bg,
                       color: meta.fg,
-                      borderColor: meta.border,
                     }}
                   >
                     {letter}
@@ -669,11 +680,13 @@ export function HorizonCard({
               {/* Stance pill badge + ConvictionPips */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-extrabold tracking-tight"
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-extrabold tracking-tight",
+                    meta.borderClass,
+                  )}
                   style={{
                     backgroundColor: meta.bg,
                     color: meta.fg,
-                    borderColor: meta.border,
                   }}
                 >
                   <StanceIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -691,28 +704,24 @@ export function HorizonCard({
 
               {/* Concise rationale */}
               {cleanWhy ? (
-                <p className="text-xs leading-relaxed text-[var(--al-on-surface)] sm:text-[13px]">
+                <p className="min-w-0 break-words text-xs leading-relaxed text-[var(--al-on-surface)] sm:text-[13px]">
                   {cleanWhy}
                 </p>
               ) : null}
 
-              {/* Styled Invalidated-if callout pill + per-horizon Ask Chat micro-button */}
+              {/* Solid opaque rose Invalidated-if callout + per-horizon Ask Chat micro-button */}
               {cleanInvalidation ? (
                 <div
-                  className="mt-auto flex min-w-0 max-w-full flex-col gap-2 rounded-lg border px-2.5 py-2 text-xs leading-relaxed"
-                  style={{
-                    borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
-                    backgroundColor: "color-mix(in srgb, var(--al-red-bg) 42%, transparent)",
-                  }}
+                  data-testid={`horizon-invalidation-${key}`}
+                  className="mt-auto flex min-w-0 max-w-full flex-col gap-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-2 text-xs leading-relaxed dark:border-rose-800 dark:bg-[#2a1219]"
                 >
-                  <div className="flex items-start gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
                     <ShieldAlert
-                      className="mt-0.5 size-3.5 shrink-0"
-                      style={{ color: "var(--al-bearish)" }}
+                      className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
                       aria-hidden="true"
                     />
-                    <p className="min-w-0 text-[var(--al-on-surface)]">
-                      <span className="font-bold" style={{ color: "var(--al-red-fg)" }}>
+                    <p className="min-w-0 break-words text-slate-900 dark:text-slate-100">
+                      <span className="font-bold text-rose-700 dark:text-rose-300">
                         Invalidated if{" "}
                       </span>
                       {cleanInvalidation}
@@ -730,10 +739,10 @@ export function HorizonCard({
                         }}
                         title={`Ask Evidence Chat about ${cleanTicker} ${fullWindow} invalidation`}
                         className={cn(
-                          "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
-                          "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
-                          "hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+                          "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         )}
                       >
                         <MessageSquareText

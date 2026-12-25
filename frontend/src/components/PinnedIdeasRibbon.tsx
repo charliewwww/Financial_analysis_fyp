@@ -786,12 +786,7 @@ export function PinnedIdeasRibbon({
             <Link
               href={`/tickers?ticker=${encodeURIComponent(topTwoTickers[0])}&compare=${encodeURIComponent(topTwoTickers[1])}`}
               data-testid="pinned-ribbon-compare-top2"
-              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-              style={{
-                backgroundColor: "var(--al-gold-container)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-              }}
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
             >
               <ArrowLeftRight
                 className="size-3 shrink-0"
@@ -834,16 +829,15 @@ export function PinnedIdeasRibbon({
             title="Copy pinned stalking ideas as Markdown"
             className={cn(
               "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-              !copiedList &&
-                "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+              copiedList
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
             )}
             style={
               copiedList
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -1085,7 +1079,7 @@ export function PinnedIdeasRibbon({
                         <span
                           data-testid={`pinned-in-book-${ticker}`}
                           title={`${ticker} held in Personal Portfolio (${ownedShares.toLocaleString("en-US")} shares)`}
-                          className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                          className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-300"
                         >
                           {`In Book · ${ownedShares.toLocaleString("en-US")} sh`}
                         </span>
@@ -1117,7 +1111,7 @@ export function PinnedIdeasRibbon({
                           }
                           aria-label={`Open 30s brief for ${ticker}`}
                           title={`Open 30-second instant brief for ${ticker}`}
-                          className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                          className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 font-mono text-[10px] font-bold leading-none text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
                         >
                           <Zap
                             className="size-2.5 shrink-0"
@@ -1152,7 +1146,7 @@ export function PinnedIdeasRibbon({
                         aria-label={`Unpin ${ticker}`}
                         title={`Unpin ${ticker}`}
                         onClick={() => handleUnpin(ticker)}
-                        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
+                        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700"
                       >
                         <X className="size-3 shrink-0" aria-hidden="true" />
                       </button>
@@ -1163,7 +1157,7 @@ export function PinnedIdeasRibbon({
                     <div
                       data-testid={`pinned-idea-note-${ticker}`}
                       title={noteEntry.note}
-                      className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
+                      className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)] pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
                     >
                       <NotebookPen
                         className="size-3 shrink-0"

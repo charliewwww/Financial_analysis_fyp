@@ -372,7 +372,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
             {health.ok && healthModel ? (
               <span
                 data-testid="pipeline-runner-health-model"
-                className="inline-flex min-w-0 max-w-full truncate rounded-full border border-emerald-600/30 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-800 dark:border-emerald-600/40 dark:bg-[#0b1f1a] dark:text-emerald-200"
+                className="inline-flex min-w-0 max-w-full truncate rounded-full border border-emerald-300 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-800 dark:border-emerald-700 dark:bg-[#0b1f1a] dark:text-emerald-200"
               >
                 {healthModel}
               </span>
@@ -388,7 +388,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
                 data-testid="pipeline-runner-health-settings"
                 className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
               >
-                Settings
+                Settings →
               </Link>
             ) : null}
           </div>
@@ -456,7 +456,7 @@ function TriggerForm({ onRun }: TriggerFormProps) {
         </div>
         <Button
           type="submit"
-          className="h-10 rounded-full px-5"
+          className="h-10 max-w-full rounded-full px-5"
           disabled={mutation.isPending || !ticker.trim() || !sectorId.trim()}
         >
           {mutation.isPending ? (
@@ -839,7 +839,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
         void qc.invalidateQueries({ queryKey: ["pipeline-trust"] });
         onRetryRun?.(nextRunId);
       } else {
-        setRetryError("No replacement run queued. Check Engine Health in Settings.");
+        setRetryError("No replacement run queued. Check Settings.");
       }
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -924,7 +924,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
               data-testid="pipeline-runner-copy-trace-btn"
@@ -936,7 +936,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               }
               title="Copy Trace (.md)"
               className={cn(
-                "print:hidden inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex h-9 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 copiedTrace
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                   : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -958,7 +958,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               <Link
                 href={`/signals/${signalCardId}`}
                 data-testid="pipeline-runner-signal-card-link"
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="inline-flex h-9 max-w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
               >
                 <FileText className="size-3.5 shrink-0" aria-hidden />
                 Open signal card
@@ -967,7 +967,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
           </div>
         </div>
 
-        <div className="mt-4 grid min-w-0 gap-3 md:grid-cols-4">
+        <div className="mt-4 grid min-w-0 max-w-full gap-3 md:grid-cols-4">
           <RunMetric
             label="Current stage"
             value={
@@ -1037,7 +1037,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
       {streamIssue ? (
         <div
           data-testid="pipeline-runner-stream-issue"
-          className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-[#2a2110] dark:text-amber-200"
+          className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-[#2a2110] dark:text-amber-200"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span className="min-w-0 break-words">{streamIssue}</span>
@@ -1046,7 +1046,10 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
 
       {effectiveStatus === "failed" ? (
         <div className="min-w-0 max-w-full space-y-2">
-          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200">
+          <div
+            data-testid="pipeline-runner-error-banner"
+            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+          >
             <div
               data-testid="pipeline-runner-error-hint"
               className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5"
@@ -1059,25 +1062,34 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               <span aria-hidden>·</span>
               <span className="min-w-0 break-words">{errorDiagnosis.hint}</span>
             </div>
-            <button
-              type="button"
-              data-testid="pipeline-runner-retry-btn"
-              disabled={retryingRun}
-              onClick={() => void handleRetryRun()}
-              className="al-print-hide print:hidden inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
-            >
-              {retryingRun ? (
-                <>
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
-                  <span>Retrying…</span>
-                </>
-              ) : (
-                <>
-                  <RotateCcw className="size-3.5 shrink-0" aria-hidden />
-                  <span>Retry Run</span>
-                </>
-              )}
-            </button>
+            <div className="al-print-hide print:hidden flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+              <Link
+                href="/settings"
+                data-testid="pipeline-runner-error-settings"
+                className="inline-flex h-8 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-rose-700 dark:bg-[#161e2e] dark:text-rose-100 dark:hover:border-[var(--al-gold)] dark:hover:text-[#f5d57a]"
+              >
+                Settings →
+              </Link>
+              <button
+                type="button"
+                data-testid="pipeline-runner-retry-btn"
+                disabled={retryingRun}
+                onClick={() => void handleRetryRun()}
+                className="al-print-hide print:hidden inline-flex h-8 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+              >
+                {retryingRun ? (
+                  <>
+                    <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                    <span>Retrying…</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="size-3.5 shrink-0" aria-hidden />
+                    <span>Retry Run</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
           {retryError ? (
             <div
@@ -1146,7 +1158,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
               return (
                 <div
                   key={stage.id}
-                  className="flex min-w-0 max-w-full items-start justify-between gap-3 rounded-xl border border-[var(--al-outline)]/60 bg-slate-50 px-3 py-2 text-sm dark:bg-[#0f172a]"
+                  className="flex min-w-0 max-w-full items-start justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm dark:bg-[#0f172a]"
                 >
                   <div className="min-w-0">
                     <div className="font-medium text-foreground">{stage.label}</div>
@@ -1191,7 +1203,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
                   return (
                     <div
                       key={`${nodeId}-${node.status}-${index}`}
-                      className="flex min-w-0 max-w-full items-center gap-3 rounded-xl border border-[var(--al-outline)]/60 bg-slate-50 px-3 py-2 text-sm dark:bg-[#0f172a]"
+                      className="flex min-w-0 max-w-full items-center gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm dark:bg-[#0f172a]"
                     >
                       <span
                         className={cn(
@@ -1220,7 +1232,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
                   );
                 })
             ) : (
-              <div className="rounded-xl border border-[var(--al-outline)]/60 bg-slate-50 px-3 py-4 text-sm text-muted-foreground dark:bg-[#0f172a]">
+              <div className="min-w-0 max-w-full break-words rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-4 text-sm text-muted-foreground dark:bg-[#0f172a]">
                 Waiting for first node event.
               </div>
             )}
@@ -1288,14 +1300,14 @@ export function PipelineRunner() {
           <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Session runs
           </div>
-          <div className="mt-3 flex min-w-0 flex-wrap gap-2">
+          <div className="mt-3 flex min-w-0 max-w-full flex-wrap gap-2">
             {otherRuns.map((id) => (
               <button
                 key={id}
                 type="button"
                 data-testid={`pipeline-runner-session-run-${id}`}
                 onClick={() => handleSelectHistoryRun(id)}
-                className="cursor-pointer rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
+                className="max-w-full cursor-pointer rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
               >
                 {id.slice(0, 8)}
               </button>

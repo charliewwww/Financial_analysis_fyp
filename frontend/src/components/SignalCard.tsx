@@ -58,16 +58,16 @@ import {
 
 const SIGNAL_COLORS: Record<string, string> = {
   BULLISH:
-    "bg-[var(--al-green-bg)] text-[var(--al-green-fg)] border-[color-mix(in_srgb,var(--al-bullish)_26%,transparent)]",
+    "bg-[var(--al-green-bg)] text-[var(--al-green-fg)] border-emerald-300 dark:border-emerald-800",
   BEARISH:
-    "bg-[var(--al-red-bg)] text-[var(--al-red-fg)] border-[color-mix(in_srgb,var(--al-bearish)_26%,transparent)]",
+    "bg-[var(--al-red-bg)] text-[var(--al-red-fg)] border-rose-300 dark:border-rose-800",
   NEUTRAL:
-    "bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)] border-[var(--al-outline)] group-hover:border-amber-500/20",
+    "bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)] border-[var(--al-outline)] group-hover:border-amber-400 dark:group-hover:border-amber-700",
 };
 
 const SIGNAL_ACCENT: Record<string, string> = {
-  BULLISH: "bg-[var(--al-bullish)]/70",
-  BEARISH: "bg-[var(--al-bearish)]/70",
+  BULLISH: "bg-[var(--al-bullish)]",
+  BEARISH: "bg-[var(--al-bearish)]",
   NEUTRAL: "bg-[var(--al-outline)]",
 };
 
@@ -144,10 +144,10 @@ function normalizeSupplyChainItem(item: SupplyChainImpactLike): SupplyChainImpac
 
 function supplyChainBadgeClass(direction: string): string {
   if (direction === "▲") {
-    return "border-[color-mix(in_srgb,var(--al-bullish)_22%,var(--al-outline))] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]";
+    return "border-emerald-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] dark:border-emerald-800";
   }
   if (direction === "▼") {
-    return "border-[color-mix(in_srgb,var(--al-bearish)_22%,var(--al-outline))] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]";
+    return "border-rose-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] dark:border-rose-800";
   }
   return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]";
 }
@@ -155,7 +155,7 @@ function supplyChainBadgeClass(direction: string): string {
 function evidenceBarColor(pct: number): string {
   if (pct >= 75) return "var(--al-gold)";
   if (pct >= 50) return "var(--al-on-surface-muted)";
-  return "color-mix(in srgb, var(--al-on-surface-muted) 65%, var(--al-outline))";
+  return "var(--al-outline)";
 }
 
 function canonicalSignalTicker(raw: string | null | undefined): string {
@@ -228,8 +228,8 @@ export function buildSignalCardBriefMarkdown(
     lines.push("", thesis);
   }
 
-  const catalyst = stripInlineMarkupAndSourceTags(card.key_catalyst);
-  const risk = stripInlineMarkupAndSourceTags(card.key_risk);
+  const catalyst = sanitizeThesisPreview(card.key_catalyst);
+  const risk = sanitizeThesisPreview(card.key_risk);
   const bullets: string[] = [];
   if (catalyst) {
     bullets.push(`- Catalyst: ${catalyst}`);
@@ -415,33 +415,17 @@ function consensusDotStyle(kind: ConsensusDotKind): CSSProperties {
   };
 }
 
-function consensusPillStyle(tone: ConsensusTone): CSSProperties {
+function consensusPillClass(tone: ConsensusTone): string {
   if (tone === "split") {
-    return {
-      borderColor: "color-mix(in srgb, var(--al-amber-bold) 26%, var(--al-outline))",
-      backgroundColor: "var(--al-surface-elevated)",
-      color: "var(--al-on-surface-muted)",
-    };
+    return "border-amber-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] dark:border-amber-800";
   }
   if (tone === "bullish") {
-    return {
-      borderColor: "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))",
-      backgroundColor: "var(--al-surface-elevated)",
-      color: "var(--al-on-surface-muted)",
-    };
+    return "border-emerald-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] dark:border-emerald-800";
   }
   if (tone === "bearish") {
-    return {
-      borderColor: "color-mix(in srgb, var(--al-bearish) 22%, var(--al-outline))",
-      backgroundColor: "var(--al-surface-elevated)",
-      color: "var(--al-on-surface-muted)",
-    };
+    return "border-rose-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] dark:border-rose-800";
   }
-  return {
-    borderColor: "var(--al-outline)",
-    backgroundColor: "var(--al-surface-elevated)",
-    color: "var(--al-on-surface-muted)",
-  };
+  return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]";
 }
 
 export function DeskConsensusStrip({
@@ -463,12 +447,11 @@ export function DeskConsensusStrip({
       data-testid="desk-consensus-strip"
       title={summary.tooltip}
       aria-label={summary.tooltip}
-      className={
+      className={`${
         compact
           ? "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none tabular-nums"
           : "inline-flex w-fit items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold leading-none tabular-nums"
-      }
-      style={consensusPillStyle(summary.tone)}
+      } ${consensusPillClass(summary.tone)}`}
     >
       <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
         {visibleDots.map((kind, idx) => (
@@ -652,10 +635,16 @@ export function SignalCardItem({
       const sym = item.ticker.trim().toUpperCase();
       return arr.findIndex((other) => other.ticker.trim().toUpperCase() === sym) === idx;
     });
-  const displayThesis = sanitizeThesisPreview(card.one_line, card.key_catalyst);
+  const displayCatalyst = sanitizeThesisPreview(card.key_catalyst);
+  const displayRisk = sanitizeThesisPreview(card.key_risk);
+  const displayThesis = sanitizeThesisPreview(
+    card.one_line,
+    displayCatalyst,
+    displayRisk,
+  );
   const showHorizons = hasHorizonCall(card.horizons);
   const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
-  const hasCatalystOrRisk = Boolean(card.key_catalyst || card.key_risk);
+  const hasCatalystOrRisk = Boolean(displayCatalyst || displayRisk);
   const showDeskSplit =
     deskSplit != null &&
     Math.max(0, Math.floor(deskSplit.bullish)) +
@@ -666,11 +655,11 @@ export function SignalCardItem({
   return (
     <Card
       {...magneticCardProps}
-      className="al-card-interactive al-magnetic-card group relative flex h-full min-w-0 flex-col gap-0 overflow-hidden border border-border/80 bg-card py-0 has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]/50"
+      className="al-card-interactive al-magnetic-card group relative flex h-full min-w-0 max-w-full flex-col gap-0 overflow-hidden border border-[var(--al-outline)] bg-card py-0 has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]"
     >
       <Link
         href={`/signals/${card.id}`}
-        className="flex min-w-0 flex-1 flex-col gap-4 focus-visible:outline-none"
+        className="flex min-w-0 max-w-full flex-1 flex-col gap-4 focus-visible:outline-none"
       >
         <div
           className={`h-[2px] w-full ${accentClass} transition-opacity group-hover:opacity-100`}
@@ -686,7 +675,7 @@ export function SignalCardItem({
                 <span
                   data-testid={`signal-card-in-book-${card.id}`}
                   title="Held in personal portfolio"
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-600/35 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-200"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200"
                 >
                   <span
                     aria-hidden="true"
@@ -752,9 +741,15 @@ export function SignalCardItem({
           )}
 
           {hasCatalystOrRisk && (
-            <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-              {card.key_catalyst && (
-                <div className="min-w-0 rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
+            <div
+              className={`grid min-w-0 max-w-full gap-2 text-xs text-muted-foreground ${
+                displayCatalyst && displayRisk
+                  ? "grid-cols-1 sm:grid-cols-2"
+                  : "grid-cols-1"
+              }`}
+            >
+              {displayCatalyst && (
+                <div className="min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-2">
                   <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                     <span
                       className="inline-block size-1.5 rounded-full"
@@ -764,12 +759,12 @@ export function SignalCardItem({
                     Catalyst
                   </span>
                   <p className="mt-0.5 line-clamp-2 break-words">
-                    {stripInlineMarkupAndSourceTags(card.key_catalyst)}
+                    {displayCatalyst}
                   </p>
                 </div>
               )}
-              {card.key_risk && (
-                <div className="min-w-0 rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
+              {displayRisk && (
+                <div className="min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-2">
                   <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                     <span
                       className="inline-block size-1.5 rounded-full"
@@ -779,7 +774,7 @@ export function SignalCardItem({
                     Risk
                   </span>
                   <p className="mt-0.5 line-clamp-2 break-words">
-                    {stripInlineMarkupAndSourceTags(card.key_risk)}
+                    {displayRisk}
                   </p>
                 </div>
               )}
@@ -833,7 +828,7 @@ export function SignalCardItem({
                           ? `PageIndex: ${pageIndexSource.section_path}`
                           : `PageIndex page ${pageIndexSource.page_number}`
                       }
-                      className="inline-flex items-center gap-1 rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/65 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     >
                       <BookOpen className="size-2.5 shrink-0" aria-hidden />
                       p. {pageIndexSource.page_number}
@@ -869,7 +864,7 @@ export function SignalCardItem({
               />
             </div>
           ) : (
-            <div className="h-px w-full bg-border/60" aria-hidden />
+            <div className="h-px w-full bg-[var(--al-outline)]" aria-hidden />
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -890,7 +885,7 @@ export function SignalCardItem({
             </div>
             <div className="flex items-center gap-2 tabular-nums">
               {evidencePct != null && (
-                <span className="font-medium text-foreground/85">{evidencePct}% evidence</span>
+                <span className="font-medium text-foreground">{evidencePct}% evidence</span>
               )}
               <span>{formatDateTime(card.created_at)}</span>
             </div>
@@ -899,9 +894,9 @@ export function SignalCardItem({
       </Link>
 
       {/* Non-link sibling action bar: interactive controls NEVER nested inside <a> */}
-      <div className="flex min-w-0 max-w-full flex-col gap-2 rounded-b-xl border-t border-border/60 bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">
+      <div className="flex min-w-0 max-w-full flex-col gap-2 rounded-b-xl border-t border-[var(--al-outline)] bg-[var(--al-surface)] px-4 py-2.5 text-xs text-muted-foreground">
         {onQuickInspect ? (
-          <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-[11px] text-muted-foreground">
               #{card.id}
             </span>
@@ -910,7 +905,7 @@ export function SignalCardItem({
               onClick={() => onQuickInspect(card)}
               aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
               title={`Quick inspect ${card.ticker} signal #${card.id}`}
-              className="inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex h-[26px] min-w-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[#7c5a00] dark:hover:text-[#f5d57a] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Eye className="size-3 shrink-0" aria-hidden="true" />
               <span>Quick Inspect</span>
@@ -943,10 +938,10 @@ export function SignalCardItem({
                 ? `Unpin ${card.ticker}`
                 : `Pin ${card.ticker} to pinned ideas`
             }
-            className={`al-print-hide print:hidden inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
               isPinned
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[#7c5a00] dark:hover:text-[#f5d57a]"
             }`}
           >
             <Star
@@ -974,10 +969,10 @@ export function SignalCardItem({
                 ? "Copied Markdown brief"
                 : `Copy ${card.ticker} signal #${card.id} Markdown brief`
             }
-            className={`al-print-hide print:hidden inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
               isCopied
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[#7c5a00] dark:hover:text-[#f5d57a]"
             }`}
           >
             {isCopied ? (
@@ -1006,10 +1001,10 @@ export function SignalCardItem({
                 ? `Saved ${card.ticker} signal #${card.id} to private notebook`
                 : `Save ${card.ticker} signal #${card.id} thesis to private notebook`
             }
-            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
               isSavedNote
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[#7c5a00] dark:hover:text-[#f5d57a]"
             }`}
           >
             {isSavedNote ? (
@@ -1039,10 +1034,10 @@ export function SignalCardItem({
                 ? `Unmark ${card.ticker} reviewed today`
                 : `Mark ${card.ticker} reviewed today (syncs across Home & Watchlist)`
             }
-            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+            className={`al-print-hide print:hidden inline-flex h-[26px] min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
               effectiveReviewed
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[#7c5a00] dark:hover:text-[#f5d57a]"
             }`}
           >
             {effectiveReviewed ? (
@@ -1063,7 +1058,7 @@ export function SignalCardItem({
             }
             aria-label={`Ask desk about ${card.ticker} signal #${card.id}`}
             title={`Ask the Evidence Desk about ${card.ticker} (#${card.id})`}
-            className="group/ask inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="group/ask inline-flex h-[26px] min-w-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[#7c5a00] dark:hover:text-[#f5d57a] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <MessageSquareText
               className="size-3 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover/ask:text-[var(--al-gold)]"
@@ -1078,7 +1073,7 @@ export function SignalCardItem({
               onClick={() => onQuickBrief(card.ticker)}
               aria-label={`Open 30-second instant brief for ${card.ticker}`}
               title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
-              className="inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex h-[26px] min-w-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf3d0] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#31260f] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Zap
                 className="size-3 shrink-0"

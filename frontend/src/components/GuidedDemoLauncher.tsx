@@ -80,7 +80,7 @@ export function GuidedDemoLauncher({
       className={cn(
         "al-print-hide print:hidden relative min-w-0 max-w-full overflow-hidden rounded-2xl border bg-white text-[var(--al-on-surface)] shadow-2xs dark:bg-[#161e2e]",
         demoActive
-          ? "border-[var(--al-bullish)]/40"
+          ? "border-emerald-400 dark:border-emerald-700"
           : "border-[var(--al-outline)]",
         className,
       )}
@@ -111,12 +111,10 @@ export function GuidedDemoLauncher({
               <div className="flex min-w-0 flex-1 items-start gap-2.5">
                 <span
                   aria-hidden="true"
-                  className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/30"
+                  data-testid="guided-demo-icon-medallion"
+                  className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 >
-                  <Sparkles
-                    className="size-3.5"
-                    style={{ color: "var(--al-gold)" }}
-                  />
+                  <Sparkles className="size-3.5" />
                 </span>
                 <div className="min-w-0 space-y-0.5">
                   {variant === "banner" ? (
@@ -140,7 +138,10 @@ export function GuidedDemoLauncher({
               </button>
             </div>
 
-            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2.5">
+            <div
+              data-testid="guided-demo-persona-bar"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5"
+            >
               <div
                 role="group"
                 aria-label="Choose demo investor persona"
@@ -161,7 +162,7 @@ export function GuidedDemoLauncher({
                         "inline-flex max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                         isSelected
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                       )}
                     >
                       {persona.shortLabel}
@@ -199,7 +200,7 @@ export function GuidedDemoLauncher({
                 </span>
                 <span
                   data-testid="guided-demo-active-subtitle"
-                  className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+                  className="min-w-0 max-w-full break-words text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
                 >
                   {activePersonaMeta.subtitle}
                 </span>
@@ -210,7 +211,7 @@ export function GuidedDemoLauncher({
                   <Link
                     key={item.href}
                     href={item.href}
-                    className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="inline-flex max-w-full items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   >
                     {item.label}
                   </Link>
@@ -228,7 +229,7 @@ export function GuidedDemoLauncher({
                   type="button"
                   data-testid="reset-guided-demo-btn"
                   onClick={handleResetDemo}
-                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-transparent px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
                 >
                   <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
                   <span>Reset Demo</span>
@@ -240,7 +241,7 @@ export function GuidedDemoLauncher({
               role="group"
               aria-label="Switch active demo persona"
               data-testid="guided-demo-active-persona-switcher"
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/60 pt-2.5"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)] pt-2.5"
             >
               <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
                 Switch persona:
@@ -264,7 +265,7 @@ export function GuidedDemoLauncher({
                       "inline-flex max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {persona.shortLabel}

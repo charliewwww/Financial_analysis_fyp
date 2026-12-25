@@ -203,10 +203,10 @@ export interface WatchlistRiskGuardNoteSummaryInput {
 }
 
 const HEALTH_GRADE_PILL_CLASSES: Record<WatchlistHealthGrade, string> = {
-  A: "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300",
+  A: "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
   B: "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
-  C: "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#2a1f0b] dark:text-amber-300",
-  D: "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-[#261116] dark:text-rose-300",
+  C: "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
+  D: "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
 };
 
 const HEALTH_PILLAR_STATUS_META: Record<
@@ -221,7 +221,7 @@ const HEALTH_PILLAR_STATUS_META: Record<
     label: "Strong",
     dotClass: "bg-emerald-500 dark:bg-emerald-400",
     badgeClass:
-      "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300",
+      "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
   },
   watch: {
     label: "Watch",
@@ -233,7 +233,7 @@ const HEALTH_PILLAR_STATUS_META: Record<
     label: "Risk",
     dotClass: "bg-rose-500 dark:bg-rose-400",
     badgeClass:
-      "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-[#261116] dark:text-rose-300",
+      "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
   },
 };
 
@@ -756,10 +756,10 @@ export function buildWatchlistHealthPillars(
         : "strong";
   const sectorTip =
     sectorStatus === "risk"
-      ? `Heavy concentration in ${summary.topSector.sector} — add an uncorrelated sector or trim overlap.`
+      ? `Heavy ${summary.topSector.sector} weight — add an uncorrelated sector or trim.`
       : sectorStatus === "watch"
-        ? `Elevated ${summary.topSector.sector} share — diversify beyond this theme before adding.`
-        : `Healthy spread across ${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"} with no dominant theme.`;
+        ? `Elevated ${summary.topSector.sector} share — diversify before adding.`
+        : `Healthy spread across ${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"}.`;
 
   const crowdingMetric =
     summary.signalCoveredCount > 0
@@ -772,11 +772,11 @@ export function buildWatchlistHealthPillars(
       ? "watch"
       : "strong";
   const crowdingTip = summary.isBullishCrowded
-    ? "One-sided bullish lean — pair a defensive or bearish hedge before sizing up."
+    ? "One-sided bullish lean — pair a hedge before sizing up."
     : summary.isBearishCrowded
-      ? "One-sided bearish lean — verify rebound risk before adding short exposure."
+      ? "One-sided bearish lean — check rebound risk before shorting."
       : summary.signalCoveredCount === 0
-        ? "Scan names to check bullish vs. bearish crowding before sizing."
+        ? "Scan names to check directional crowding before sizing."
         : `Balanced stance across ${summary.signalCoveredCount} covered ${summary.signalCoveredCount === 1 ? "name" : "names"}.`;
 
   const evidenceMetric =
@@ -791,12 +791,12 @@ export function buildWatchlistHealthPillars(
           : "risk";
   const evidenceTip =
     summary.avgEvidence == null
-      ? "Run analyst scans to verify audited citation backing."
+      ? "Run scans to audit citation backing."
       : summary.avgEvidence >= 80
-        ? "Strong audited citation depth across active desk memos."
+        ? "Strong citation depth across active desk memos."
         : summary.avgEvidence >= 65
-          ? "Moderate audit depth — verify lower-conviction citations before sizing."
-          : "Thin evidence backing — inspect primary citations before deploying risk.";
+          ? "Moderate depth — check lower-conviction citations."
+          : "Thin backing — review primary citations before sizing.";
 
   const heatMetric =
     heatBudget.activeSetups > 0
@@ -810,12 +810,12 @@ export function buildWatchlistHealthPillars(
         : "strong";
   const heatTip =
     heatBudget.status === "elevated"
-      ? `Over ${heatBudget.ceilingPct}% ceiling — cap at ${heatBudget.maxSafePositions} ${heatBudget.maxSafePositions === 1 ? "trade" : "trades"} or cut risk/trade to 0.5%.`
+      ? `Over ${heatBudget.ceilingPct}% cap — limit to ${heatBudget.maxSafePositions} ${heatBudget.maxSafePositions === 1 ? "trade" : "trades"} or cut to 0.5%.`
       : heatBudget.utilizationPct >= 80
-        ? `Near ceiling (${heatBudget.utilizationPct}% used) — keep buffer before adding another setup.`
+        ? `Near cap (${heatBudget.utilizationPct}% used) — leave buffer before adding.`
         : heatBudget.activeSetups > 0
-          ? `Within ${heatBudget.ceilingPct}% Sleep-Well cap across ${heatBudget.activeSetups} active ${heatBudget.activeSetups === 1 ? "setup" : "setups"}.`
-          : "Zero overnight directional heat — budget ready for high-conviction entries.";
+          ? `Within ${heatBudget.ceilingPct}% cap across ${heatBudget.activeSetups} active ${heatBudget.activeSetups === 1 ? "setup" : "setups"}.`
+          : "Zero overnight heat — budget open for high-conviction entries.";
 
   return [
     {
@@ -1399,39 +1399,20 @@ export function WatchlistRiskGuard({
   const regimePillText = isDefensiveRegime
     ? `${regimeBaseText} — consider 0.5% risk/trade`
     : regimeBaseText;
-  const regimePillStyle =
+  const regimePillClassName =
     regimeData?.regime === "risk_off"
-      ? {
-          borderColor:
-            "color-mix(in srgb, var(--al-red-bold) 36%, var(--al-outline))",
-          backgroundColor: "var(--al-red-bg)",
-          color: "var(--al-red-fg)",
-        }
+      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
       : regimeData?.regime === "cautious"
-        ? {
-            borderColor:
-              "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
-            backgroundColor: "var(--al-amber-bg)",
-            color: "var(--al-amber-fg)",
-          }
+        ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
         : regimeData?.regime === "risk_on"
-          ? {
-              borderColor:
-                "color-mix(in srgb, var(--al-green-bold) 30%, var(--al-outline))",
-              backgroundColor: "var(--al-green-bg)",
-              color: "var(--al-green-fg)",
-            }
-          : {
-              borderColor: "var(--al-outline)",
-              backgroundColor: "var(--al-surface-card)",
-              color: "var(--al-on-surface-muted)",
-            };
+          ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
+          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]";
 
   return (
     <section
       data-testid="watchlist-risk-guard"
       aria-label="Portfolio guard: concentration and directional exposure"
-      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] sm:px-4 sm:py-4"
+      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-3.5 shadow-[var(--al-shadow-premium)] sm:px-4 sm:py-4 dark:bg-[#161e2e]"
     >
       {/* Header */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
@@ -1577,7 +1558,7 @@ export function WatchlistRiskGuard({
               type="button"
               data-testid="risk-guard-health-drawer-close"
               onClick={handleToggleHealthDrawer}
-              className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a]"
             >
               Hide
             </button>
@@ -1591,7 +1572,7 @@ export function WatchlistRiskGuard({
                   key={pillar.id}
                   data-testid={`risk-guard-pillar-${pillar.id}`}
                   data-status={pillar.status}
-                  className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-2.5"
+                  className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 p-2.5 dark:bg-[#0f172a]"
                 >
                   <div className="flex min-w-0 items-center justify-between gap-2">
                     <span className="al-eyebrow truncate">{pillar.label}</span>
@@ -1641,7 +1622,7 @@ export function WatchlistRiskGuard({
               key={segment.key}
               title={`${segment.label}: ${segment.pct}% (${segment.count} of ${summary.totalStocks})`}
               className={cn(
-                "h-full border-r border-white/30 transition-all duration-200 last:border-r-0 dark:border-slate-900/40",
+                "h-full border-r border-white transition-all duration-200 last:border-r-0 dark:border-slate-900",
                 segment.toneClass,
               )}
               style={{
@@ -1686,8 +1667,8 @@ export function WatchlistRiskGuard({
                     "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
                     "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                     isActive
-                      ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 text-[var(--al-on-surface)] shadow-2xs"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
                   )}
                 >
                   <span
@@ -1715,8 +1696,8 @@ export function WatchlistRiskGuard({
                 className={cn(
                   "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums",
                   isActive
-                    ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 font-semibold text-[var(--al-on-surface)]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 text-[var(--al-on-surface-muted)]",
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]",
                 )}
               >
                 <span
@@ -1729,7 +1710,7 @@ export function WatchlistRiskGuard({
           })}
 
           {summary.otherCount > 0 ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/55 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]">
               <span
                 aria-hidden
                 className={cn("size-2 shrink-0 rounded-full", SECTOR_BAR_TONES[3])}
@@ -1747,20 +1728,12 @@ export function WatchlistRiskGuard({
         <div
           data-testid="watchlist-heat-budget"
           data-heat-status={heatBudget.status}
-          className="min-w-0 max-w-full space-y-2 rounded-xl border px-3 py-2.5"
-          style={
+          className={cn(
+            "min-w-0 max-w-full space-y-2 rounded-xl border px-3 py-2.5",
             heatBudget.status === "elevated"
-              ? {
-                  borderColor:
-                    "color-mix(in srgb, var(--al-red-bold) 34%, var(--al-outline))",
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-red-bg) 48%, var(--al-surface-elevated))",
-                }
-              : {
-                  borderColor: "var(--al-outline)",
-                  backgroundColor: "var(--al-surface-elevated)",
-                }
-          }
+              ? "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]"
+              : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#0f172a]",
+          )}
         >
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             {/* Left: Shield + Label + Heat Formula + Status Pill */}
@@ -1904,7 +1877,7 @@ export function WatchlistRiskGuard({
                         "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                         selected
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                       )}
                     >
                       {preset}%
@@ -1945,8 +1918,10 @@ export function WatchlistRiskGuard({
                 data-testid="risk-guard-regime-pill"
                 data-regime={regimeData.regime}
                 title={regimeData.regime_note || undefined}
-                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-xl border px-2.5 py-0.5 text-[11px] font-medium leading-snug tabular-nums sm:rounded-full"
-                style={regimePillStyle}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-xl border px-2.5 py-0.5 text-[11px] font-medium leading-snug tabular-nums sm:rounded-full",
+                  regimePillClassName,
+                )}
               >
                 <Activity className="size-3 shrink-0" aria-hidden="true" />
                 <span className="whitespace-normal break-words">
@@ -1973,7 +1948,7 @@ export function WatchlistRiskGuard({
                     playDeskSound("tick");
                   }}
                   title="Switch overnight risk budget to 0.5% per trade for elevated volatility"
-                  className="al-chip-btn shrink-0 px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                 >
                   Set 0.5%
                 </button>
@@ -1988,20 +1963,12 @@ export function WatchlistRiskGuard({
         {/* Tile 1: Top Sector Weight */}
         <div
           data-testid="risk-tile-sector"
-          className="min-w-0 rounded-xl border p-3"
-          style={
+          className={cn(
+            "min-w-0 rounded-xl border p-3",
             summary.isConcentrated
-              ? {
-                  borderColor:
-                    "color-mix(in srgb, var(--al-amber-bold) 36%, var(--al-outline))",
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-amber-bg) 55%, var(--al-surface-elevated))",
-                }
-              : {
-                  borderColor: "var(--al-outline)",
-                  backgroundColor: "var(--al-surface-elevated)",
-                }
-          }
+              ? "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]"
+              : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#0f172a]",
+          )}
         >
           <div className="al-eyebrow">Top Sector Weight</div>
           <div className="mt-1 flex items-baseline gap-1.5 truncate text-sm font-bold tabular-nums text-[var(--al-on-surface)]">
@@ -2035,7 +2002,7 @@ export function WatchlistRiskGuard({
         {/* Tile 2: Directional Crowding */}
         <div
           data-testid="risk-tile-crowding"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]"
         >
           <div className="al-eyebrow">Directional Crowding</div>
           <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-sm font-bold tabular-nums">
@@ -2069,7 +2036,7 @@ export function WatchlistRiskGuard({
             }}
           >
             {summary.isBullishCrowded
-              ? "One-sided bullish bias — consider pairing a hedge or defensive name."
+              ? "One-sided bullish bias — consider adding a hedge."
               : summary.isBearishCrowded
                 ? "One-sided bearish bias across covered names."
                 : summary.signalCoveredCount > 0
@@ -2081,7 +2048,7 @@ export function WatchlistRiskGuard({
         {/* Tile 3: Avg Evidence Backing */}
         <div
           data-testid="risk-tile-evidence"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]"
         >
           <div className="al-eyebrow">Avg Evidence Backing</div>
           <div className="mt-1 flex items-baseline gap-1.5 text-sm font-bold tabular-nums text-[var(--al-on-surface)]">
@@ -2112,18 +2079,13 @@ export function WatchlistRiskGuard({
       </div>
 
       {/* Actionable 1-Click Footer Links */}
-      <div
-        className="flex min-w-0 max-w-full flex-wrap items-center gap-2 border-t pt-2.5"
-        style={{
-          borderColor: "color-mix(in srgb, var(--al-outline) 75%, transparent)",
-        }}
-      >
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 border-t border-[var(--al-outline)] pt-2.5">
         <Link
           href="/supply-chain"
           data-testid="risk-guard-supply-chain-link"
           className={cn(
-            "inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150",
-            "hover:border-[var(--al-gold)]/60 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 dark:bg-[#0f172a]",
+            "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
           )}
         >
           <Network
@@ -2140,16 +2102,9 @@ export function WatchlistRiskGuard({
             data-testid="risk-guard-compare-link"
             data-compare-kind={summary.comparePair.kind}
             className={cn(
-              "inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
-              "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a]",
+              "hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-[#312811]",
             )}
-            style={{
-              backgroundColor:
-                "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 44%, var(--al-outline))",
-              color: "var(--al-on-surface)",
-            }}
           >
             <Scale
               className="size-3.5 shrink-0"
@@ -2176,7 +2131,7 @@ export function WatchlistRiskGuard({
             "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
             copiedBrief
               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+              : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
           )}
         >
           {copiedBrief ? (
@@ -2208,8 +2163,8 @@ export function WatchlistRiskGuard({
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
               "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               savedGuardNote
-                ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
             )}
           >
             {savedGuardNote ? (
