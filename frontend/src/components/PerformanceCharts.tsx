@@ -583,14 +583,12 @@ export function EquityCurveChart({
               className={cn(
                 "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 startingCapital === null
-                  ? "text-[var(--al-on-surface)]"
+                  ? "bg-[#fef9eb] text-[var(--al-on-surface)] dark:bg-[#241d0c]"
                   : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
               )}
               style={
                 startingCapital === null
                   ? {
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
                       boxShadow:
                         "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
                     }
@@ -613,14 +611,12 @@ export function EquityCurveChart({
                   className={cn(
                     "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                     isActive
-                      ? "text-[var(--al-on-surface)]"
+                      ? "bg-[#fef9eb] text-[var(--al-on-surface)] dark:bg-[#241d0c]"
                       : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
                   )}
                   style={
                     isActive
                       ? {
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
                           boxShadow:
                             "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
                         }
@@ -1148,19 +1144,19 @@ export function BaselineComparisonChart({
       id: "coin-flip",
       label: `Coin Flip (${Math.round(coinFlipPct)}%)`,
       value: coinFlip,
-      barBackground: "color-mix(in srgb, var(--al-on-surface-muted) 52%, transparent)",
+      barBackground: "var(--al-on-surface-muted)",
     },
     {
       id: "always-bullish",
       label: "Always-Bullish",
       value: baselines.always_up,
-      barBackground: "color-mix(in srgb, var(--al-amber-bold) 68%, transparent)",
+      barBackground: "var(--al-amber-bold)",
     },
     {
       id: "momentum",
       label: "Prior-1W Momentum",
       value: baselines.momentum,
-      barBackground: "color-mix(in srgb, var(--al-sector-ai) 72%, transparent)",
+      barBackground: "var(--al-sector-ai)",
     },
   ];
 
@@ -2193,10 +2189,8 @@ export function OutcomeStreakRibbon({
           {activeFilterLabel ? (
             <span
               data-testid="streak-filter-badge"
-              className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
+              className="inline-flex items-center rounded-full border bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold dark:bg-[#241d0c]"
               style={{
-                backgroundColor:
-                  "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
                 borderColor:
                   "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
                 color: "var(--al-on-surface)",

@@ -984,17 +984,14 @@ export default function ObservabilityPage() {
       <div
         key={stage.node_name}
         data-testid={`obs-stage-row-${stage.node_name}`}
-        className="min-w-0 space-y-2.5 rounded-xl border p-3.5 transition-colors"
-        style={{
-          borderColor: isBottleneck
-            ? "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))"
+        className={cn(
+          "min-w-0 space-y-2.5 rounded-xl border p-3.5 transition-colors",
+          isBottleneck
+            ? "border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]"
             : failures > 0
-              ? "color-mix(in srgb, var(--al-bearish) 35%, var(--al-outline))"
-              : "var(--al-outline)",
-          backgroundColor: isBottleneck
-            ? "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface-elevated))"
-            : "color-mix(in srgb, var(--al-surface-elevated) 72%, transparent)",
-        }}
+              ? "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]"
+              : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#0f172a]",
+        )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1727,11 +1724,7 @@ export default function ObservabilityPage() {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:shrink-0">
             <div
               {...waterfallKpiMagneticProps}
-              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border px-3.5 py-2.5"
-              style={{
-                borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                backgroundColor: "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
-              }}
+              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 dark:bg-[#241d0c]"
             >
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em]" style={{ color: "var(--al-gold)" }}>
                 <Clock className="size-3 shrink-0" aria-hidden />
@@ -2059,13 +2052,13 @@ export default function ObservabilityPage() {
                           onFocus={() => setHoveredTokenStage(item.node_name)}
                           onBlur={() => setHoveredTokenStage(null)}
                           title={`Prompt: ${item.prompt.toLocaleString("en-US")} · Completion: ${item.completion.toLocaleString("en-US")}`}
-                          className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors"
-                          style={{
-                            borderColor: active ? item.color : "var(--al-outline)",
-                            backgroundColor: active
-                              ? "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))"
-                              : "var(--al-surface-card)",
-                          }}
+                          className={cn(
+                            "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors",
+                            active
+                              ? "bg-[#fef9eb] dark:bg-[#241d0c]"
+                              : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
+                          )}
+                          style={active ? { borderColor: item.color } : undefined}
                         >
                           <span
                             className="size-2 shrink-0 rounded-full"

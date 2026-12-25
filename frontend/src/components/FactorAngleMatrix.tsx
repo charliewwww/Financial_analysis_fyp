@@ -417,7 +417,7 @@ function gradePillClass(grade: FactorGrade): string {
 
 function progressBarColor(score: number): string {
   if (score >= 80) return "var(--al-gold)";
-  if (score >= 60) return "color-mix(in srgb, var(--al-on-surface) 60%, transparent)";
+  if (score >= 60) return "var(--al-on-surface)";
   return "var(--al-on-surface-muted)";
 }
 
@@ -1516,7 +1516,12 @@ export function FactorAngleMatrix({
         <div
           data-testid="factor-matrix-tension-strip"
           data-tension-mode={tension.mode}
-          className="flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-l-[3px] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+          className={cn(
+            "flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-l-[3px] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between",
+            tension.mode === "split"
+              ? "bg-[#fef9eb] dark:bg-[#241d0c]"
+              : "bg-[var(--al-surface-elevated)]",
+          )}
           style={
             tension.mode === "split"
               ? {
@@ -1524,7 +1529,6 @@ export function FactorAngleMatrix({
                   borderRightColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
                   borderBottomColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
                   borderLeftColor: "var(--al-gold)",
-                  background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface-elevated))",
                 }
               : {
                   borderTopColor: "var(--al-outline)",
@@ -1534,7 +1538,6 @@ export function FactorAngleMatrix({
                     tension.mode === "caution"
                       ? "var(--al-on-surface-muted)"
                       : "var(--al-gold)",
-                  background: "var(--al-surface-elevated)",
                 }
           }
         >

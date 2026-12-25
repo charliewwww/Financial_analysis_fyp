@@ -378,47 +378,48 @@ interface RippleStyleSpec {
   badgeFg: string;
   badgeBorder: string;
   accentBorder: string;
-  surfaceTint: string;
+  surfaceClass: string;
 }
 
 const RIPPLE_STYLES: Record<RippleTone, RippleStyleSpec> = {
   pricing_power: {
     badgeBg: "var(--al-green-bg)",
     badgeFg: "var(--al-green-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
-    accentBorder: "color-mix(in srgb, var(--al-bullish) 36%, var(--al-outline))",
-    surfaceTint:
-      "color-mix(in srgb, var(--al-green-bg) 32%, var(--al-surface-elevated))",
+    badgeBorder: "var(--al-bullish)",
+    accentBorder: "var(--al-bullish)",
+    surfaceClass:
+      "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]",
   },
   high_beta_tailwind: {
     badgeBg: "var(--al-green-bg)",
     badgeFg: "var(--al-green-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
-    accentBorder: "color-mix(in srgb, var(--al-bullish) 44%, var(--al-outline))",
-    surfaceTint:
-      "color-mix(in srgb, var(--al-green-bg) 42%, var(--al-surface-elevated))",
+    badgeBorder: "var(--al-bullish)",
+    accentBorder: "var(--al-bullish)",
+    surfaceClass:
+      "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]",
   },
   volume_tailwind: {
     badgeBg: "var(--al-surface-elevated)",
     badgeFg: "var(--al-on-surface-muted)",
     badgeBorder: "var(--al-outline)",
     accentBorder: "var(--al-outline)",
-    surfaceTint: "var(--al-surface-elevated)",
+    surfaceClass: "border-[var(--al-outline)] bg-slate-50 dark:bg-[#0f172a]",
   },
   amber_warning: {
     badgeBg: "var(--al-surface-elevated)",
     badgeFg: "var(--al-amber-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-amber-bold) 32%, var(--al-outline))",
-    accentBorder: "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
-    surfaceTint: "var(--al-surface-elevated)",
+    badgeBorder: "var(--al-amber-bold)",
+    accentBorder: "var(--al-amber-bold)",
+    surfaceClass:
+      "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]",
   },
   crimson_risk: {
     badgeBg: "var(--al-red-bg)",
     badgeFg: "var(--al-red-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
-    accentBorder: "color-mix(in srgb, var(--al-bearish) 46%, var(--al-outline))",
-    surfaceTint:
-      "color-mix(in srgb, var(--al-red-bg) 42%, var(--al-surface-elevated))",
+    badgeBorder: "var(--al-bearish)",
+    accentBorder: "var(--al-bearish)",
+    surfaceClass:
+      "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]",
   },
 };
 
@@ -1055,11 +1056,7 @@ function CrossMarketBridgeStrip({
   return (
     <div
       data-testid="supply-chain-hkex-bridge"
-      className="flex min-w-0 flex-col gap-2.5 rounded-xl border px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between"
-      style={{
-        borderColor: "var(--al-outline)",
-        background: "color-mix(in srgb, var(--al-surface-card) 82%, transparent)",
-      }}
+      className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-[var(--al-outline)] bg-white px-3.5 py-2.5 dark:bg-[#161e2e] lg:flex-row lg:items-center lg:justify-between"
     >
       <div className="min-w-0 space-y-0.5">
         <div className="al-eyebrow inline-flex items-center gap-1.5">
@@ -1570,10 +1567,10 @@ function RippleImpactSimulator({
           role="status"
           aria-live="polite"
           data-testid="ripple-readout-banner"
-          className="flex min-w-0 flex-col gap-3 rounded-xl border px-3.5 py-3"
+          className="flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 dark:bg-[#0f172a]"
           style={{
-            borderColor: `color-mix(in srgb, ${activeMeta.accentColor} 30%, var(--al-outline))`,
-            background: `color-mix(in srgb, ${activeMeta.accentColor} 5%, var(--al-surface-elevated))`,
+            borderLeftWidth: "3px",
+            borderLeftColor: activeMeta.accentColor,
           }}
         >
           <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1872,11 +1869,7 @@ function ValueChainPositionRail({
   return (
     <div
       aria-label="Value-chain position rail"
-      className="rounded-xl border p-3.5 sm:p-4 space-y-3"
-      style={{
-        borderColor: "var(--al-outline)",
-        background: "color-mix(in srgb, var(--al-surface) 72%, transparent)",
-      }}
+      className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#0f172a] sm:p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -1885,14 +1878,7 @@ function ValueChainPositionRail({
             Value-chain position
           </span>
           {activeIndex >= 0 ? (
-            <span
-              className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums"
-              style={{
-                color: "var(--al-gold)",
-                background: "color-mix(in srgb, var(--al-gold) 12%, transparent)",
-                border: "1px solid color-mix(in srgb, var(--al-gold) 30%, transparent)",
-              }}
-            >
+            <span className="rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
               Stage {activeIndex + 1} of {layers.length}
             </span>
           ) : null}
@@ -1917,28 +1903,14 @@ function ValueChainPositionRail({
             <li
               key={layer.name}
               aria-current={isActiveLayer ? "step" : undefined}
-              className="min-w-0 rounded-xl border p-3 space-y-2 transition-all"
-              style={
-                isActiveLayer
-                  ? {
-                      borderColor: stageStyleSpec
-                        ? stageStyleSpec.accentBorder
-                        : "var(--al-gold)",
-                      background: stageStyleSpec
-                        ? stageStyleSpec.surfaceTint
-                        : "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated)) 0%, color-mix(in srgb, var(--al-gold-light) 8%, var(--al-surface-elevated)) 100%)",
-                      boxShadow:
-                        "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 28%, transparent)",
-                    }
-                  : {
-                      borderColor: stageStyleSpec
-                        ? stageStyleSpec.accentBorder
-                        : "var(--al-outline)",
-                      background: stageStyleSpec
-                        ? stageStyleSpec.surfaceTint
-                        : "var(--al-surface-card)",
-                    }
-              }
+              className={cn(
+                "min-w-0 space-y-2 rounded-xl border p-3 transition-all",
+                stageStyleSpec
+                  ? stageStyleSpec.surfaceClass
+                  : isActiveLayer
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)]/40 dark:bg-[#241d0c]"
+                    : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
+              )}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -2015,22 +1987,14 @@ function ValueChainPositionRail({
                                 ? `${company.ticker} (${company.name}) · ${impact.label}: ${impact.rationale}`
                                 : `${company.ticker} — ${company.name}`
                             }
-                            className="inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
-                            style={{
-                              borderColor: impactStyle
-                                ? impactStyle.accentBorder
+                            className={cn(
+                              "inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                              impactStyle
+                                ? impactStyle.surfaceClass
                                 : isSelectedCompany
-                                  ? "var(--al-gold)"
-                                  : "var(--al-outline)",
-                              background: impactStyle
-                                ? impactStyle.surfaceTint
-                                : isSelectedCompany
-                                  ? "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))"
-                                  : "var(--al-surface-elevated)",
-                              boxShadow: isSelectedCompany
-                                ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 55%, transparent)"
-                                : undefined,
-                            }}
+                                  ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)]/50 dark:bg-[#241d0c]"
+                                  : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
+                            )}
                           >
                             {companySignal ? (
                               <LiveSignalDot
@@ -2389,12 +2353,10 @@ function CompanyAtGlance({
 
       {companyImpact && companyImpactStyle ? (
         <div
-          className="rounded-xl border px-3.5 py-2.5 text-xs leading-5"
-          style={{
-            borderColor: companyImpactStyle.badgeBorder,
-            background: companyImpactStyle.surfaceTint,
-            color: "var(--al-on-surface)",
-          }}
+          className={cn(
+            "rounded-xl border px-3.5 py-2.5 text-xs leading-5 text-[var(--al-on-surface)]",
+            companyImpactStyle.surfaceClass,
+          )}
         >
           <span className="font-semibold">{companyImpact.label}:</span>{" "}
           <span style={{ color: "var(--al-on-surface-muted)" }}>
@@ -3176,14 +3138,7 @@ export default function SupplyChainPage() {
                 <Link
                   href="/portfolio"
                   data-testid="supply-chain-portfolio-link"
-                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                  style={{
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                    background:
-                      "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
-                  }}
+                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                 >
                   <span>Portfolio →</span>
                 </Link>
@@ -3510,25 +3465,16 @@ export default function SupplyChainPage() {
                     data-supply-chain-card={key}
                     {...magneticCardProps}
                     className={cn(
-                      "al-magnetic-card al-stagger-in al-card-interactive flex min-w-0 flex-col justify-between rounded-xl border bg-[var(--al-surface-elevated)] px-3 py-2.5 transition-all",
-                      isSelected && "shadow-sm",
+                      "al-magnetic-card al-stagger-in al-card-interactive flex min-w-0 flex-col justify-between rounded-xl border px-3 py-2.5 transition-all",
+                      impactStyle
+                        ? impactStyle.surfaceClass
+                        : isSelected
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] shadow-sm ring-1 ring-[var(--al-gold)]/45 dark:bg-[#241d0c]"
+                          : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
                     )}
                     style={
                       {
                         "--stagger-idx": cappedStaggerIdx,
-                        borderColor: impactStyle
-                          ? impactStyle.accentBorder
-                          : isSelected
-                            ? "var(--al-gold)"
-                            : "var(--al-outline)",
-                        background: impactStyle
-                          ? impactStyle.surfaceTint
-                          : isSelected
-                            ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))"
-                            : "var(--al-surface-elevated)",
-                        boxShadow: isSelected
-                          ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 45%, transparent)"
-                          : undefined,
                       } as CSSProperties
                     }
                   >
@@ -3572,14 +3518,7 @@ export default function SupplyChainPage() {
                               <span
                                 data-testid={`supply-chain-in-book-${key}`}
                                 title={`Held in portfolio (${formatSharesLabel(ownedHolding.shares)})`}
-                                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
-                                style={{
-                                  color: "var(--al-gold)",
-                                  borderColor:
-                                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                                  background:
-                                    "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                                }}
+                                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                               >
                                 In Book
                               </span>

@@ -587,7 +587,7 @@ export function CatalystRiskBalance({
           aria-hidden="true"
           className="absolute inset-x-0 top-0 h-[1.5px]"
           style={{
-            backgroundColor: "color-mix(in srgb, var(--al-bullish) 52%, transparent)",
+            backgroundColor: "var(--al-bullish)",
           }}
         />
         <div className="flex items-center gap-1.5">
@@ -632,7 +632,7 @@ export function CatalystRiskBalance({
           aria-hidden="true"
           className="absolute inset-x-0 top-0 h-[1.5px]"
           style={{
-            backgroundColor: "color-mix(in srgb, var(--al-bearish) 52%, transparent)",
+            backgroundColor: "var(--al-bearish)",
           }}
         />
         <div className="flex items-center gap-1.5">
@@ -1107,7 +1107,7 @@ export function PriceLevelRuler({
       ? {
           left: Math.min(trendAnchor.pct, spotEntry.pct),
           width: Math.abs(spotEntry.pct - trendAnchor.pct),
-          color: "color-mix(in srgb, var(--al-neutral) 18%, transparent)",
+          color: "var(--al-outline)",
         }
       : null;
 
@@ -1286,12 +1286,10 @@ export function PriceLevelRuler({
                 {riskZone && riskZone.width > 0 ? (
                   <div
                     data-testid="price-ruler-risk-zone"
-                    className="absolute inset-y-0"
+                    className="absolute inset-y-0 bg-rose-200 dark:bg-[#5c232d]"
                     style={{
                       left: `${riskZone.left.toFixed(2)}%`,
                       width: `${riskZone.width.toFixed(2)}%`,
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
                     }}
                   />
                 ) : null}
@@ -1717,11 +1715,9 @@ export function PriceLevelRuler({
               role="presentation"
             >
               <div
-                className="absolute inset-y-0 left-0 rounded-full"
+                className="absolute inset-y-0 left-0 rounded-full bg-[#e5cf8e] dark:bg-[#6b5317]"
                 style={{
                   width: `${week52MarkerPct.toFixed(2)}%`,
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-gold) 36%, transparent)",
                 }}
               />
               <span

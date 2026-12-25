@@ -2114,11 +2114,9 @@ function DecisionHero({
     <section className="al-print-block overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]">
       {liveCards.length > 0 && exportInput ? (
         <div
-          className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5 md:px-6 print:hidden"
+          className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 border-b bg-[var(--al-surface-elevated)] px-5 py-2.5 md:px-6 print:hidden"
           style={{
             borderColor: "var(--al-outline)",
-            background:
-              "color-mix(in srgb, var(--al-surface-elevated) 72%, var(--al-surface-card))",
           }}
         >
           <div className="flex min-w-0 items-center gap-1.5">
@@ -2238,12 +2236,10 @@ function DecisionHero({
           </div>
 
           <div
-            className="rounded-xl border border-l-[3px] px-4 py-3"
+            className="rounded-xl border border-l-[3px] bg-[#fef9eb] px-4 py-3 dark:bg-[#241d0c]"
             style={{
               borderColor: "var(--al-outline)",
               borderLeftColor: "var(--al-gold)",
-              background:
-                "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-elevated)) 0%, var(--al-surface-card) 100%)",
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2294,14 +2290,16 @@ function DecisionHero({
           </div>
 
           <div
-            className="mt-5 rounded-xl border p-4"
+            className={cn(
+              "mt-5 rounded-xl border p-4",
+              recommendationOpen
+                ? "bg-emerald-50 dark:bg-[#0d241b]"
+                : "bg-amber-50 dark:bg-[#241d0c]",
+            )}
             style={{
               borderColor: recommendationOpen
                 ? "color-mix(in srgb, var(--al-bullish) 35%, var(--al-outline))"
                 : "color-mix(in srgb, var(--al-amber-bold) 35%, var(--al-outline))",
-              background: recommendationOpen
-                ? "color-mix(in srgb, var(--al-green-bg) 35%, transparent)"
-                : "color-mix(in srgb, var(--al-amber-bg) 30%, transparent)",
             }}
           >
             <div className="flex items-center gap-2 text-sm font-semibold">
@@ -3447,7 +3445,7 @@ function BoardControlPanel({
 
   return (
     <div className="grid gap-4 rounded-xl border border-border bg-background/70 p-3 md:grid-cols-3">
-      <div className="space-y-2 rounded-xl border-2 p-2" style={{ borderColor: "var(--al-gold)", background: "color-mix(in srgb, var(--al-gold) 6%, transparent)" }}>
+      <div className="space-y-2 rounded-xl border-2 border-[var(--al-gold)] bg-[#fef9eb] p-2 dark:bg-[#241d0c]">
         <div className="flex items-center gap-1.5 al-eyebrow" style={{ color: "var(--al-gold)" }}>
           <Cpu className="size-3.5" aria-hidden /> Model (next run)
         </div>

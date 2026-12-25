@@ -1168,13 +1168,7 @@ export default function SettingsPage() {
       <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
 
       <header className="flex min-w-0 items-start gap-3">
-        <div
-          className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl border"
-          style={{
-            borderColor: "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-            background: "color-mix(in srgb, var(--al-gold) 10%, transparent)",
-          }}
-        >
+        <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]">
           <KeyRound className="size-5" style={{ color: "var(--al-gold)" }} aria-hidden />
         </div>
         <div className="min-w-0">
@@ -1597,13 +1591,7 @@ export default function SettingsPage() {
             {/* Zero-Key $0.00 Local Proof & Quick-Copy Strip */}
             <div
               data-testid="settings-ollama-proof-strip"
-              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-green-bold) 32%, var(--al-outline))",
-                background:
-                  "color-mix(in srgb, var(--al-green-bold) 6%, var(--al-surface-card))",
-              }}
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 dark:border-emerald-800 dark:bg-[#0d241b]"
             >
               <p
                 className="min-w-[min(100%,14rem)] max-w-full flex-1 break-words text-xs leading-relaxed"
@@ -1758,12 +1746,7 @@ export default function SettingsPage() {
                 <div
                   role="status"
                   aria-live="polite"
-                  className="flex items-start gap-2 rounded-xl border px-3.5 py-2 text-xs"
-                  style={{
-                    borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-                    background: "color-mix(in srgb, var(--al-gold) 10%, transparent)",
-                    color: "var(--al-on-surface)",
-                  }}
+                  className="flex items-start gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs text-[var(--al-on-surface)] dark:bg-[#241d0c]"
                 >
                   <KeyRound
                     className="mt-0.5 size-3.5 shrink-0"
@@ -2073,15 +2056,11 @@ export default function SettingsPage() {
                 role="region"
                 aria-label="Configuration verification results"
                 aria-live="polite"
-                className="mt-3 rounded-xl border px-3 py-2.5"
-                style={{
-                  borderColor: readiness.allPassed
-                    ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
-                    : "color-mix(in srgb, var(--al-amber-bold) 45%, var(--al-outline))",
-                  background: readiness.allPassed
-                    ? "color-mix(in srgb, var(--al-green-bold) 7%, transparent)"
-                    : "color-mix(in srgb, var(--al-amber-bold) 8%, transparent)",
-                }}
+                className={`mt-3 rounded-xl border px-3 py-2.5 ${
+                  readiness.allPassed
+                    ? "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]"
+                    : "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Pill

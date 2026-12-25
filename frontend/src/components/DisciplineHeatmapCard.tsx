@@ -322,8 +322,8 @@ const HEATMAP_GRID_COLS_CLASS: Readonly<
 
 const CELL_LEVEL_CLASS: Readonly<Record<0 | 1 | 2 | 3, string>> = {
   0: "bg-[var(--al-surface-elevated)] border border-[var(--al-outline)]",
-  1: "bg-[color-mix(in_srgb,var(--al-gold)_22%,var(--al-surface-elevated))] border border-[color-mix(in_srgb,var(--al-gold)_38%,var(--al-outline))]",
-  2: "bg-[color-mix(in_srgb,var(--al-gold)_55%,var(--al-surface-elevated))] border border-[color-mix(in_srgb,var(--al-gold)_68%,var(--al-outline))]",
+  1: "bg-[#fef9eb] border border-[#e6cc80] dark:bg-[#241d0c] dark:border-[#6e5415]",
+  2: "bg-[#f6e09e] border border-[var(--al-gold)] dark:bg-[#3f2f0d] dark:border-[var(--al-gold)]",
   3: "bg-[var(--al-gold)] border border-[var(--al-gold)]",
 };
 
@@ -763,14 +763,15 @@ export function DisciplineHeatmapCard({
               data-testid="discipline-share-streak-btn"
               onClick={() => void handleShareStreak()}
               title="Download 1200×630 institutional Discipline Streak PNG certificate"
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap bg-[var(--al-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap bg-[var(--al-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                savedShareCard && "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 savedShareCard
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -1274,7 +1275,7 @@ export function DisciplineHeatmapCard({
                 className={cn(
                   "flex min-w-0 flex-col justify-between gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
                   item.unlocked
-                    ? "border-[color-mix(in_srgb,var(--al-gold)_55%,var(--al-outline))] bg-[color-mix(in_srgb,var(--al-gold)_12%,var(--al-surface-elevated))] text-[var(--al-on-surface)]"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]",
                 )}
               >
@@ -1305,7 +1306,7 @@ export function DisciplineHeatmapCard({
                     className={cn(
                       "rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide",
                       item.unlocked
-                        ? "bg-[color-mix(in_srgb,var(--al-gold)_18%,var(--al-surface-elevated))] text-[var(--al-gold)]"
+                        ? "border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         : "bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)]",
                     )}
                   >

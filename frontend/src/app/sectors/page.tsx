@@ -1168,19 +1168,8 @@ function SectorRotationLeaderboard({
                   onClick={() => handleHorizonSelect(option)}
                   className={
                     active
-                      ? "cursor-pointer rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                       : "cursor-pointer rounded-full border border-transparent px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                  }
-                  style={
-                    active
-                      ? {
-                          color: "var(--al-gold)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                          background:
-                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
-                        }
-                      : undefined
                   }
                 >
                   {HORIZON_META[option].shortLabel}
@@ -1288,14 +1277,7 @@ function SectorRotationLeaderboard({
               data-testid="sectors-compare-top-bottom-link"
               onClick={() => playDeskSound("tick")}
               title={`Compare #1 sector (${topRow?.sector.name ?? "Leader"}: ${topSectorRepTicker}) vs laggard (${bottomRow?.sector.name ?? "Laggard"}: ${bottomSectorRepTicker})`}
-              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={{
-                color: "var(--al-gold)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                background:
-                  "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
-              }}
+              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
             >
               <ArrowLeftRight className="size-3 shrink-0" aria-hidden="true" />
               <span>
@@ -1433,14 +1415,7 @@ function SectorRotationLeaderboard({
               href={`/tickers?ticker=${encodeURIComponent(leaderVsLaggard.leader)}&compare=${encodeURIComponent(leaderVsLaggard.laggard)}`}
               data-testid="sector-compare-leader-laggard"
               title={`Compare leading sector (${leaderVsLaggard.leaderSector}: ${leaderVsLaggard.leader}) vs lagging sector (${leaderVsLaggard.laggardSector}: ${leaderVsLaggard.laggard})`}
-              className="al-chip-btn max-w-full shrink-0 sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={{
-                color: "var(--al-gold)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                background:
-                  "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
-              }}
+              className="al-chip-btn max-w-full shrink-0 border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
             >
               <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
               <span>Compare Leader vs Laggard →</span>
@@ -1584,18 +1559,14 @@ function SectorRotationLeaderboard({
                           style={{
                             width: `${barWidthPct}%`,
                             background:
-                              "linear-gradient(270deg, var(--al-bearish), color-mix(in srgb, var(--al-bearish) 75%, #fb7185))",
+                              "linear-gradient(270deg, var(--al-bearish), #fb7185)",
                           }}
                         />
                       ) : null}
                     </div>
                     <span
                       aria-hidden
-                      className="z-10 h-full w-[2px] shrink-0"
-                      style={{
-                        background:
-                          "color-mix(in srgb, var(--al-on-surface-muted) 45%, transparent)",
-                      }}
+                      className="z-10 h-full w-[2px] shrink-0 bg-slate-300 dark:bg-slate-600"
                     />
                     <div className="flex h-full w-1/2 justify-start pl-px">
                       {isPositive ? (
@@ -1604,7 +1575,7 @@ function SectorRotationLeaderboard({
                           style={{
                             width: `${barWidthPct}%`,
                             background:
-                              "linear-gradient(90deg, var(--al-bullish), color-mix(in srgb, var(--al-bullish) 75%, #34d399))",
+                              "linear-gradient(90deg, var(--al-bullish), #34d399)",
                           }}
                         />
                       ) : null}
@@ -1779,14 +1750,7 @@ function SectorPulseCard({
                 <span
                   data-testid={`sector-in-book-badge-${sector.id}`}
                   title={`Held: ${ownedTickersInSector.join(", ")}`}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold tracking-tight"
-                  style={{
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                    background:
-                      "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                  }}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold tracking-tight text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 >
                   <Briefcase className="size-3 shrink-0" aria-hidden="true" />
                   <span>In Book ({formatInt(ownedTickersInSector.length)})</span>
@@ -1801,12 +1765,7 @@ function SectorPulseCard({
           <Link
             href={`/tickers?ticker=${encodeURIComponent(deskTicker)}`}
             aria-label={`Open Decision Desk for ${deskTicker}`}
-            className="al-chip-btn shrink-0 whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-            style={{
-              color: "var(--al-gold)",
-              borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-              background: "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-card))",
-            }}
+            className="al-chip-btn shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
           >
             Open Desk →
           </Link>
@@ -1842,13 +1801,7 @@ function SectorPulseCard({
         </div>
 
         {/* Visual Breadth Ratio Bar */}
-        <div
-          className="rounded-xl border px-3 py-2.5 space-y-2"
-          style={{
-            borderColor: "var(--al-outline)",
-            background: "color-mix(in srgb, var(--al-surface) 65%, transparent)",
-          }}
-        >
+        <div className="space-y-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2.5 dark:bg-[#0f172a]">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
@@ -1887,11 +1840,8 @@ function SectorPulseCard({
             ) : null}
             {flatWidthPct > 0 ? (
               <span
-                className="al-bar-fill-smooth h-full first:rounded-l-full last:rounded-r-full"
-                style={{
-                  width: `${flatWidthPct}%`,
-                  background: "color-mix(in srgb, var(--al-on-surface-muted) 35%, transparent)",
-                }}
+                className="al-bar-fill-smooth h-full bg-slate-300 first:rounded-l-full last:rounded-r-full dark:bg-slate-600"
+                style={{ width: `${flatWidthPct}%` }}
               />
             ) : null}
             {decWidthPct > 0 ? (
@@ -1924,16 +1874,11 @@ function SectorPulseCard({
                     ? "var(--al-on-surface-muted)"
                     : "var(--al-bullish)"
                   : "var(--al-on-surface-muted)";
-              const borderColor = isNegative
-                ? "color-mix(in srgb, var(--al-bearish) 30%, var(--al-outline))"
+              const moverSurfaceClass = isNegative
+                ? "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]"
                 : isPositive && !isMutedPositiveLaggard
-                  ? "color-mix(in srgb, var(--al-bullish) 30%, var(--al-outline))"
-                  : "var(--al-outline)";
-              const background = isNegative
-                ? "color-mix(in srgb, var(--al-bearish) 8%, var(--al-surface-card))"
-                : isPositive && !isMutedPositiveLaggard
-                  ? "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))"
-                  : "var(--al-surface-card)";
+                  ? "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]"
+                  : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]";
               const coverage = getSignalConsensus(signalMap, m.ticker);
               const polarity = isNegative ? "negative" : isPositive ? "positive" : "flat";
               const normTicker = m.ticker.trim().toUpperCase();
@@ -1960,17 +1905,10 @@ function SectorPulseCard({
                       ? `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W) · ${m.ticker} · ${coverage.signal} consensus${inBookTitleSuffix}`
                       : `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)${inBookTitleSuffix}`
                   }
-                  className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                  style={{
-                    color: toneColor,
-                    borderColor: isOwnedMover
-                      ? "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))"
-                      : borderColor,
-                    background,
-                    boxShadow: isOwnedMover
-                      ? "0 0 0 1px color-mix(in srgb, var(--al-gold) 32%, transparent)"
-                      : undefined,
-                  }}
+                  className={`al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${moverSurfaceClass} ${
+                    isOwnedMover ? "border-[var(--al-gold)] ring-1 ring-[var(--al-gold)]/40" : ""
+                  }`}
+                  style={{ color: toneColor }}
                 >
                   {coverage ? (
                     <LiveDeskDot ticker={m.ticker} consensus={coverage} />
@@ -2044,14 +1982,7 @@ function SectorPulseCard({
                     onClick={() => onOpenBrief(normTicker)}
                     aria-label={`Open 30-second instant brief for ${normTicker}${reviewed ? " (reviewed today)" : ""}`}
                     title={`Open 30s instant brief for ${normTicker}${reviewed ? " · Reviewed today" : ""}`}
-                    className="inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border px-2 font-mono text-[10px] font-semibold transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                    style={{
-                      color: "var(--al-gold)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 38%, var(--al-outline))",
-                      background:
-                        "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-card))",
-                    }}
+                    className="inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 font-mono text-[10px] font-semibold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                   >
                     {reviewed ? (
                       <span
@@ -2083,12 +2014,7 @@ function SectorPulseCard({
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(leader.ticker)}&compare=${encodeURIComponent(laggard.ticker)}`}
                 title={`Compare ${leader.ticker} vs ${laggard.ticker} in the Head-to-Head Compare Cockpit`}
-                className="al-chip-btn max-w-full shrink-0 sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                style={{
-                  color: "var(--al-gold)",
-                  borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                  background: "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
-                }}
+                className="al-chip-btn max-w-full shrink-0 border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
               >
                 <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
                 <span>Compare Leader vs Laggard →</span>

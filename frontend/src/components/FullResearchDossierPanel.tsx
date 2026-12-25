@@ -1589,17 +1589,10 @@ function TearSheetSectionBody({
       {/* Bottom-Line Takeaway Banner */}
       {keyTakeaway ? (
         <div
-          className="al-print-block rounded-r-xl border border-l-[3px] px-3.5 py-2.5 text-xs leading-5"
-          style={{
-            borderColor: "var(--al-outline)",
-            borderLeftColor: "var(--al-gold)",
-            background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface))",
-          }}
+          data-testid="dossier-section-bottom-line"
+          className="al-print-block rounded-r-xl border border-[var(--al-outline)] border-l-[3px] border-l-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs leading-5 dark:bg-[#241d0c]"
         >
-          <span
-            className="mr-2 font-mono text-[10px] font-bold uppercase tracking-wider"
-            style={{ color: "var(--al-gold)" }}
-          >
+          <span className="mr-2 font-mono text-[10px] font-bold uppercase tracking-wider text-[#7c5a00] dark:text-[#f5d57a]">
             Bottom Line
           </span>
           <span className="font-medium text-foreground">
@@ -1835,20 +1828,12 @@ function ScenarioMatrixTable({
               data-testid="dossier-arm-scenario-alerts-btn"
               data-armed={isArmedFeedback ? "true" : "false"}
               onClick={() => onArmScenarioAlerts(alertLevels)}
-              className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-              style={
+              className={cn(
+                "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
                 isArmedFeedback
-                  ? {
-                      borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                      background: "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                      color: "var(--al-gold)",
-                    }
-                  : {
-                      borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      background: "color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-card))",
-                      color: "var(--al-gold)",
-                    }
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[#d4b054] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] dark:border-[#6e5415] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[var(--al-gold)]",
+              )}
               title={
                 alertLevels.bullTarget != null && alertLevels.bearTarget != null
                   ? `Arm price alerts at Bull target ${fmtPrice(alertLevels.bullTarget, prefix)} (above) & Bear stop ${fmtPrice(alertLevels.bearTarget, prefix)} (below)`
@@ -1875,20 +1860,19 @@ function ScenarioMatrixTable({
             data-testid="dossier-copy-scenarios-btn"
             data-copied={isScenariosCopied ? "true" : "false"}
             onClick={onCopyScenarios}
-            className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+            className={cn(
+              "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+              isScenariosCopied
+                ? "border-emerald-300 dark:border-emerald-800"
+                : "border-[#d4b054] text-[var(--al-on-surface)] dark:border-[#6e5415]",
+            )}
             style={
               isScenariosCopied
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
-                : {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                    color: "var(--al-on-surface)",
-                  }
+                : undefined
             }
             title={`Copy ${ticker} Bull / Base / Bear Scenario Matrix as Markdown`}
           >
@@ -3954,19 +3938,12 @@ export function FullResearchDossierPanel({
             type="button"
             data-testid="dossier-copy-exec-memo"
             onClick={handleCopyExecMemo}
-            className="al-chip-btn al-print-hide text-xs print:hidden"
-            style={
+            className={cn(
+              "al-chip-btn al-print-hide text-xs print:hidden",
               execMemoCopied
-                ? {
-                    borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                    background: "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                    color: "var(--al-gold)",
-                  }
-                : {
-                    borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                    color: "var(--al-on-surface)",
-                  }
-            }
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[#d4b054] text-[var(--al-on-surface)] dark:border-[#6e5415]",
+            )}
             title={`Copy 60s structured Executive Memo for ${dossier.ticker}`}
           >
             {execMemoCopied ? (
@@ -3983,19 +3960,12 @@ export function FullResearchDossierPanel({
             data-testid="dossier-save-note-btn"
             data-saved={isNoteSaved ? "true" : "false"}
             onClick={handleSaveDossierNote}
-            className="al-chip-btn al-print-hide text-xs print:hidden"
-            style={
+            className={cn(
+              "al-chip-btn al-print-hide text-xs print:hidden",
               isNoteSaved
-                ? {
-                    borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                    background: "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                    color: "var(--al-gold)",
-                  }
-                : {
-                    borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                    color: "var(--al-on-surface)",
-                  }
-            }
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[#d4b054] text-[var(--al-on-surface)] dark:border-[#6e5415]",
+            )}
             title={`Save ${dossier.ticker} Stage-2 dossier takeaway to private ticker notebook`}
           >
             {isNoteSaved ? (
@@ -4052,11 +4022,7 @@ export function FullResearchDossierPanel({
             href="#trade-discipline-planner"
             data-testid="dossier-open-trade-plan-btn"
             onClick={handleOpenTradePlanLink}
-            className="al-chip-btn al-print-hide text-xs no-underline print:hidden"
-            style={{
-              borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-              color: "var(--al-on-surface)",
-            }}
+            className="al-chip-btn al-print-hide border-[#d4b054] text-xs text-[var(--al-on-surface)] no-underline dark:border-[#6e5415] print:hidden"
             title={`Jump to Sleep-Well Trade Plan & Position Sizer for ${dossier.ticker}`}
           >
             <span>
@@ -4085,14 +4051,10 @@ export function FullResearchDossierPanel({
       >
         {dossier.executive_summary ? (
           <div
-            className="rounded-r-xl border border-l-[3px] px-3.5 py-2.5 text-xs leading-5"
-            style={{
-              borderColor: "var(--al-outline)",
-              borderLeftColor: "var(--al-gold)",
-              background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface))",
-            }}
+            data-testid="dossier-executive-summary-banner"
+            className="rounded-r-xl border border-[var(--al-outline)] border-l-[3px] border-l-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs leading-5 dark:bg-[#241d0c]"
           >
-            <div className="al-eyebrow mb-0.5" style={{ color: "var(--al-gold)" }}>
+            <div className="al-eyebrow mb-0.5 text-[#7c5a00] dark:text-[#f5d57a]">
               Executive Bottom Line
             </div>
             <p
@@ -4199,7 +4161,10 @@ export function FullResearchDossierPanel({
         >
           <ShieldCheck className="size-3.5" aria-hidden />
           Audit Proof &amp; Raw Data
-          <span className="ml-1 rounded-full bg-black/10 px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/15">
+          <span
+            data-testid="dossier-audit-tab-count"
+            className="ml-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-[var(--al-on-surface)] dark:bg-[#0f172a]"
+          >
             {verifiedClaimsCount}/{dossier.audit_claims.length}
           </span>
         </button>
@@ -4234,19 +4199,11 @@ export function FullResearchDossierPanel({
                     aria-current={isActive ? "location" : undefined}
                     onClick={() => handleJumpSection(item.id)}
                     title={`Jump to Section ${item.number}: ${item.title}`}
-                    className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden"
-                    style={
-                      isActive
-                        ? {
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                            background:
-                              "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                            color: "var(--al-on-surface)",
-                            boxShadow: "none",
-                          }
-                        : undefined
-                    }
+                    className={cn(
+                      "al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden",
+                      isActive &&
+                        "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                    )}
                   >
                     <span
                       className="font-mono text-[10px] font-bold tabular-nums"
@@ -4274,19 +4231,11 @@ export function FullResearchDossierPanel({
                       ? "Switch dossier sections back to full desk width"
                       : "Switch dossier sections to comfortable ~72ch editorial reading width"
                   }
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-                  style={
-                    focusWidth
-                      ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                          background:
-                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                          color: "var(--al-on-surface)",
-                          boxShadow: "none",
-                        }
-                      : undefined
-                  }
+                  className={cn(
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                    focusWidth &&
+                      "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                  )}
                 >
                   {focusWidth ? (
                     <>
@@ -4315,19 +4264,11 @@ export function FullResearchDossierPanel({
                       ? "Expand all narrative dossier sections"
                       : "Collapse all narrative dossier sections"
                   }
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-                  style={
-                    allCollapsed
-                      ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                          background:
-                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                          color: "var(--al-on-surface)",
-                          boxShadow: "none",
-                        }
-                      : undefined
-                  }
+                  className={cn(
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                    allCollapsed &&
+                      "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                  )}
                 >
                   {allCollapsed ? (
                     <>
@@ -4544,19 +4485,19 @@ export function FullResearchDossierPanel({
                         type="button"
                         data-testid={`dossier-copy-section-${sectionKey}`}
                         onClick={() => void handleCopySection(section, originalIndex)}
-                        className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] print:hidden"
+                        className={cn(
+                          "al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] print:hidden",
+                          isSectionCopied
+                            ? "border-emerald-300 dark:border-emerald-800"
+                            : "border-[var(--al-outline)] text-[var(--al-on-surface-muted)]",
+                        )}
                         style={
                           isSectionCopied
                             ? {
                                 backgroundColor: "var(--al-green-bg)",
                                 color: "var(--al-green-fg)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                               }
-                            : {
-                                borderColor: "var(--al-outline)",
-                                color: "var(--al-on-surface-muted)",
-                              }
+                            : undefined
                         }
                         title={`Copy Section ${sectionNumber}: ${section.title} as Markdown`}
                       >

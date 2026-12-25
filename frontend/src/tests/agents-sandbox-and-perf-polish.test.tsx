@@ -1401,7 +1401,9 @@ describe("Cycle 77B: /sectors and /supply-chain default-only exports, specular c
 
       cards.forEach((card, idx) => {
         expect(card).toHaveClass("al-magnetic-card", "al-stagger-in");
-        expect(card.className).toContain("bg-[var(--al-surface-elevated)]");
+        expect(card.className).toMatch(
+          /bg-\[#fef9eb\]|bg-white|bg-\[var\(--al-surface-elevated\)\]/,
+        );
         expect(card).not.toHaveClass("al-glass");
         expect(card.style.getPropertyValue("--stagger-idx")).toBe(
           String(Math.min(idx, 8)),
