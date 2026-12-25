@@ -784,10 +784,10 @@ class TestEnsureLlmReadyAndBatchFailure:
 
         monkeypatch.setattr(llm_client, "check_llm_health", full_mock)
 
-        # No BYO creds -> only timeout=10 passed
+        # No BYO creds -> only timeout=5 passed
         await pipeline_routes._ensure_llm_ready()
         assert captured[-1] == {
-            "timeout": 10,
+            "timeout": 5,
             "api_key": "",
             "base_url": "",
             "model": "",
@@ -804,17 +804,17 @@ class TestEnsureLlmReadyAndBatchFailure:
         assert captured[-1]["base_url"] == "https://api.example/v1"
         assert captured[-1]["model"] == "my-model"
 
-        # Simple legacy monkeypatch lambda that only accepts timeout=10 still works!
+        # Simple legacy monkeypatch lambda that only accepts timeout=5 still works!
         simple_calls: list[int] = []
         monkeypatch.setattr(
             llm_client,
             "check_llm_health",
-            lambda timeout=10: simple_calls.append(timeout) or True,
+            lambda timeout=5: simple_calls.append(timeout) or True,
         )
         await pipeline_routes._ensure_llm_ready(
             api_key="sk-user", base_url="https://api.example/v1", model="my-model"
         )
-        assert simple_calls == [10]
+        assert simple_calls == [5]
 
     @pytest.mark.asyncio
     async def test_execute_batch_marks_item_failed_when_all_runs_fail(
@@ -2408,4 +2408,352 @@ class TestCycle221CPipelineReliabilityAndTransparency:
             ).mappings().all()
         assert {r["run_id"] for r in pending_rows} == {r["run_id"] for r in body["runs"]}
         assert {r["ticker"] for r in pending_rows} == {"0700.HK", "NVDA"}
+
+
+# ══════════════════════════════════════════════════════════════════
+# 9. Cycle 222C — Batch reliability_pct, top_failure diagnosis & 5s
+#    fail-fast preflight across pipeline launch/retry routes
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestCycle222CBatchReliabilityAndFastPreflight:
+    @pytest.mark.asyncio
+    async def test_ensure_llm_ready_passes_5s_timeout_across_launch_and_retry_preflight(
+        self,
+        engine: AsyncEngine,
+        api_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """_ensure_llm_ready passes timeout=5 across launch and retry endpoints."""
+        async with engine.begin() as conn:
+            await agent_repo.ensure_builtin_agents(conn)
+            all_agents = await agent_repo.list_agents(conn, user_email=TEST_USER)
+            a1 = all_agents[0]
+            seeded_batch = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "0700.HK"],
+                agent_ids=[a1.id],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(
+                conn,
+                seeded_batch["id"],
+                "0700.HK",
+                status="failed",
+                error="Request timed out",
+            )
+            await batch_svc.refresh_counts(conn, seeded_batch["id"], status="completed")
+
+        await _insert_run(
+            engine,
+            run_id="c222-failed-run",
+            ticker="NVDA",
+            sector_id="ai_semiconductors",
+            agent_id=a1.id,
+            agent_name=a1.name,
+            status="failed",
+            error="Request timed out",
+        )
+
+        observed_timeouts: list[int] = []
+
+        def spy_health(
+            timeout: int = 15,
+            *,
+            api_key: str = "",
+            base_url: str = "",
+            model: str = "",
+            force: bool = False,
+        ) -> bool:
+            del api_key, base_url, model, force
+            observed_timeouts.append(timeout)
+            return True
+
+        monkeypatch.setattr(llm_client, "check_llm_health", spy_health)
+
+        # Direct call
+        await pipeline_routes._ensure_llm_ready()
+        assert observed_timeouts == [5]
+
+        # Launch & retry HTTP routes all pass timeout=5 to check_llm_health
+        with (
+            patch(
+                "app.api.routes.pipeline.runner.launch_run",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "app.api.routes.pipeline._execute_batch",
+                new_callable=AsyncMock,
+            ),
+        ):
+            r1 = api_client.post(
+                "/api/v1/pipeline/runs",
+                json={"ticker": "NVDA", "sector_id": "ai_semiconductors"},
+            )
+            assert r1.status_code == 202
+
+            r2 = api_client.post(
+                "/api/v1/pipeline/runs/fanout",
+                json={"ticker": "NVDA", "agent_ids": [a1.id]},
+            )
+            assert r2.status_code == 202
+
+            r3 = api_client.post(
+                "/api/v1/pipeline/batches",
+                json={"tickers": ["NVDA"], "agent_ids": [a1.id], "skip_if_recent_hours": 0},
+            )
+            assert r3.status_code == 202
+
+            r4 = api_client.post(
+                "/api/v1/pipeline/runs/retry-failed",
+                json={"run_ids": ["c222-failed-run"]},
+            )
+            assert r4.status_code == 202
+
+            r5 = api_client.post(
+                f"/api/v1/pipeline/batches/{seeded_batch['id']}/retry",
+                json={"dry_run": False},
+            )
+            assert r5.status_code == 200
+
+        assert observed_timeouts == [5, 5, 5, 5, 5, 5]
+
+    @pytest.mark.asyncio
+    async def test_get_batch_returns_reliability_pct_for_partial_full_and_running_batches(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        """GET /pipeline/batches/{id} returns 66.7 for 2/3, 100.0 for all completed, None when 0 terminal."""
+        async with engine.begin() as conn:
+            partial = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "0700.HK", "AMD"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(conn, partial["id"], "NVDA", status="completed")
+            await batch_svc.mark_item(conn, partial["id"], "0700.HK", status="completed")
+            await batch_svc.mark_item(
+                conn, partial["id"], "AMD", status="failed", error="Read timeout"
+            )
+            await batch_svc.refresh_counts(conn, partial["id"], status="completed")
+
+            full = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "MSFT", "0700.HK"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            for sym in ("NVDA", "MSFT", "0700.HK"):
+                await batch_svc.mark_item(conn, full["id"], sym, status="completed")
+            await batch_svc.refresh_counts(conn, full["id"], status="completed")
+
+            running = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "0700.HK"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(conn, running["id"], "NVDA", status="running")
+            await batch_svc.refresh_counts(conn, running["id"], status="running")
+
+        r_partial = api_client.get(f"/api/v1/pipeline/batches/{partial['id']}")
+        assert r_partial.status_code == 200
+        assert r_partial.json()["reliability_pct"] == 66.7
+
+        r_full = api_client.get(f"/api/v1/pipeline/batches/{full['id']}")
+        assert r_full.status_code == 200
+        assert r_full.json()["reliability_pct"] == 100.0
+
+        r_running = api_client.get(f"/api/v1/pipeline/batches/{running['id']}")
+        assert r_running.status_code == 200
+        assert r_running.json()["reliability_pct"] is None
+
+    @pytest.mark.asyncio
+    async def test_get_batch_classifies_top_failure_label_and_hint_by_highest_frequency(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        """GET /pipeline/batches/{id} picks the highest-frequency classified error across failed items."""
+        async with engine.begin() as conn:
+            rate_batch = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "0700.HK", "AMD", "MSFT"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(conn, rate_batch["id"], "NVDA", status="completed")
+            await batch_svc.mark_item(
+                conn,
+                rate_batch["id"],
+                "0700.HK",
+                status="failed",
+                error="Error code: 429 - Rate limit exceeded",
+            )
+            await batch_svc.mark_item(
+                conn,
+                rate_batch["id"],
+                "AMD",
+                status="failed",
+                error="Monthly quota reached for provider",
+            )
+            await batch_svc.mark_item(
+                conn,
+                rate_batch["id"],
+                "MSFT",
+                status="failed",
+                error="APITimeoutError: Read timeout after 90s",
+            )
+            await batch_svc.refresh_counts(conn, rate_batch["id"], status="completed")
+
+            offline_batch = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["AAPL", "TSM", "9988.HK"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(
+                conn,
+                offline_batch["id"],
+                "AAPL",
+                status="failed",
+                error="[WinError 10061] Connection refused to http://127.0.0.1:11434/v1",
+            )
+            await batch_svc.mark_item(
+                conn,
+                offline_batch["id"],
+                "TSM",
+                status="failed",
+                error="httpx.ConnectError: All connection attempts failed",
+            )
+            await batch_svc.mark_item(
+                conn,
+                offline_batch["id"],
+                "9988.HK",
+                status="failed",
+                error="Error code: 401 - Invalid API key",
+            )
+            await batch_svc.refresh_counts(conn, offline_batch["id"], status="completed")
+
+        b1 = api_client.get(f"/api/v1/pipeline/batches/{rate_batch['id']}").json()
+        assert b1["reliability_pct"] == 25.0
+        assert b1["top_failure_label"] == "Rate limit / quota"
+        assert b1["top_failure_hint"] == "Wait 30s or switch to a free/local model."
+
+        b2 = api_client.get(f"/api/v1/pipeline/batches/{offline_batch['id']}").json()
+        assert b2["reliability_pct"] == 0.0
+        assert b2["top_failure_label"] == "Engine offline"
+        assert b2["top_failure_hint"] == "Start Ollama or switch provider in Settings."
+
+    @pytest.mark.asyncio
+    async def test_get_batch_returns_none_top_failure_fields_when_zero_failed_items(
+        self, engine: AsyncEngine, api_client: TestClient
+    ) -> None:
+        """GET /pipeline/batches/{id} returns top_failure_label=None and top_failure_hint=None at 0 failures."""
+        async with engine.begin() as conn:
+            clean_batch = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "0700.HK", "MSFT"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(conn, clean_batch["id"], "NVDA", status="completed")
+            await batch_svc.mark_item(conn, clean_batch["id"], "0700.HK", status="completed")
+            await batch_svc.mark_item(
+                conn,
+                clean_batch["id"],
+                "MSFT",
+                status="skipped",
+                error="Scanned in the last 12 hours",
+            )
+            await batch_svc.refresh_counts(conn, clean_batch["id"], status="completed")
+
+        resp = api_client.get(f"/api/v1/pipeline/batches/{clean_batch['id']}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["failed_count"] == 0
+        assert body["done_count"] == 2
+        assert body["skipped_count"] == 1
+        assert body["reliability_pct"] == 100.0
+        assert body["top_failure_label"] is None
+        assert body["top_failure_hint"] is None
+
+    @pytest.mark.asyncio
+    async def test_retry_batch_503_preflight_uses_5s_timeout_and_preserves_failed_items_unmutated(
+        self,
+        engine: AsyncEngine,
+        api_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """POST /pipeline/batches/{id}/retry fails fast 503 with timeout=5 and preserves failed items/counts."""
+        async with engine.begin() as conn:
+            seeded = await batch_svc.create_batch(
+                conn,
+                user_email=TEST_USER,
+                tickers=["NVDA", "0700.HK", "AMD"],
+                agent_ids=[1],
+                skip_hours=0,
+            )
+            await batch_svc.mark_item(conn, seeded["id"], "NVDA", status="completed")
+            await batch_svc.mark_item(
+                conn,
+                seeded["id"],
+                "0700.HK",
+                status="failed",
+                error="Connection refused to http://127.0.0.1:11434/v1",
+            )
+            await batch_svc.mark_item(
+                conn,
+                seeded["id"],
+                "AMD",
+                status="failed",
+                error="Connection refused to http://127.0.0.1:11434/v1",
+            )
+            await batch_svc.refresh_counts(conn, seeded["id"], status="completed")
+
+        observed_timeouts: list[int] = []
+
+        def offline_probe(timeout: int = 15, **_kwargs: Any) -> bool:
+            observed_timeouts.append(timeout)
+            root = ConnectionRefusedError("[WinError 10061] Connection refused")
+            err = LLMHealthCheckError("Cannot connect to local engine at http://127.0.0.1:11434/v1")
+            err.__cause__ = root
+            raise err
+
+        monkeypatch.setattr(llm_client, "check_llm_health", offline_probe)
+
+        with patch(
+            "app.api.routes.pipeline._execute_batch",
+            new_callable=AsyncMock,
+        ) as exec_mock:
+            retry_resp = api_client.post(
+                f"/api/v1/pipeline/batches/{seeded['id']}/retry",
+                json={"dry_run": False},
+            )
+
+        assert retry_resp.status_code == 503
+        assert observed_timeouts == [5]
+        assert "Start Ollama or switch provider in Settings." in retry_resp.json()["detail"]
+        exec_mock.assert_not_awaited()
+
+        # Existing failed items, counts, and diagnostics remain strictly unmutated
+        after = api_client.get(f"/api/v1/pipeline/batches/{seeded['id']}").json()
+        assert after["status"] == "completed"
+        assert after["done_count"] == 1
+        assert after["failed_count"] == 2
+        assert after["queued_count"] == 0
+        assert after["reliability_pct"] == 33.3
+        assert after["top_failure_label"] == "Engine offline"
+        assert after["top_failure_hint"] == "Start Ollama or switch provider in Settings."
+        by_ticker = {item["ticker"]: item for item in after["items"]}
+        assert by_ticker["NVDA"]["status"] == "completed"
+        assert by_ticker["0700.HK"]["status"] == "failed"
+        assert by_ticker["AMD"]["status"] == "failed"
+        assert "11434" in (by_ticker["0700.HK"]["error"] or "")
+
 

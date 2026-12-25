@@ -890,7 +890,7 @@ export function TickerDeskJumpBar({
               href="/portfolio"
               data-testid="jumpbar-in-book-badge"
               title={`View ${normalizedTicker} (${ownedHolding.shares.toLocaleString("en-US")} sh) in Personal Portfolio Co-Pilot`}
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-800 transition-colors hover:border-emerald-600/55 hover:bg-emerald-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/55 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/60 dark:hover:bg-[#14352c]"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-800 transition-colors hover:border-emerald-600/55 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/55 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/60 dark:hover:bg-[#14352c]"
             >
               {`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}
             </Link>

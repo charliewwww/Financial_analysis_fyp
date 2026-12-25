@@ -1868,7 +1868,7 @@ export default function ObservabilityPage() {
             {/* Legend strip */}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
               <span className="inline-flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-3.5 rounded-sm bg-slate-500/80 dark:bg-slate-400/75" aria-hidden />
+                <span className="inline-block h-2.5 w-3.5 rounded-sm bg-slate-500 dark:bg-slate-400" aria-hidden />
                 Stage compute
               </span>
               <span className="inline-flex items-center gap-1.5">

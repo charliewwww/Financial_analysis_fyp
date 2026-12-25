@@ -19,6 +19,23 @@ import { playDeskSound } from "@/lib/desk-audio";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { formatCostUsd } from "@/lib/token-cost";
 import { cn } from "@/lib/utils";
+import type { PipelineBatchDiagnostics } from "@/types/api";
+
+export type BatchProgressView = PipelineBatchView & PipelineBatchDiagnostics;
+
+export interface BatchTopFailureDiagnosis {
+  category:
+    | "provider_offline"
+    | "rate_limit"
+    | "auth"
+    | "timeout"
+    | "data_fetch"
+    | "validation"
+    | "other";
+  label: string;
+  hint: string;
+  showSettings: boolean;
+}
 
 export const ACTIVE_BATCH_KEY = "marketpulse-active-batch";
 const ACTIVE_BATCH_EVENT = "marketpulse-active-batch-change";
@@ -126,6 +143,242 @@ export function deriveBatchFailureHint(
   }
 
   return HINT_GENERIC;
+}
+
+function classifyBatchTopFailureError(errorText: string): BatchTopFailureDiagnosis {
+  const msg = errorText.trim().toLowerCase();
+  if (!msg) {
+    return {
+      category: "other",
+      label: "Pipeline error",
+      hint: "Retry failed runs or check engine health.",
+      showSettings: false,
+    };
+  }
+  if (
+    /yfinance|yahoo|edgar|sec filing|market data|fetch failed/.test(msg)
+  ) {
+    return {
+      category: "data_fetch",
+      label: "Market data fetch",
+      hint: "Upstream quote or news feed timed out; retry.",
+      showSettings: false,
+    };
+  }
+  if (/validation failed|needs_review|claim check/.test(msg)) {
+    return {
+      category: "validation",
+      label: "Claim validation",
+      hint: "Verification flagged numbers; rerun to refresh.",
+      showSettings: false,
+    };
+  }
+  if (
+    /\b429\b|rate[\s_-]?limit|too many requests|quota|key limit exceeded|credit|overloaded/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "rate_limit",
+      label: "Rate limit / quota",
+      hint: "Wait 30s or switch to a free/local model.",
+      showSettings: true,
+    };
+  }
+  if (
+    /\b401\b|\b403\b|unauthorized|forbidden|api[\s_-]?key|invalid key|authentication|auth failed|auth issue|disable_deepseek/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "auth",
+      label: "Auth / API key",
+      hint: "Verify your API key in Settings.",
+      showSettings: true,
+    };
+  }
+  if (
+    /cannot connect to local engine|engine offline|provider offline|ollama.*(?:offline|down|unreachable|not running)|(?:offline|unreachable).*ollama|connection refused|econnrefused|winerror 10061|connecterror|connection error|cannot reach|11434|name resolution/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "provider_offline",
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+      showSettings: true,
+    };
+  }
+  if (/timeout|timed out|deadline|\b504\b/.test(msg)) {
+    return {
+      category: "timeout",
+      label: "Model timeout",
+      hint: "Retry or choose a faster model.",
+      showSettings: true,
+    };
+  }
+  if (/ollama|offline/.test(msg)) {
+    return {
+      category: "provider_offline",
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+      showSettings: true,
+    };
+  }
+  return {
+    category: "other",
+    label: "Pipeline error",
+    hint: "Retry failed runs or check engine health.",
+    showSettings: false,
+  };
+}
+
+function inferDiagnosisCategoryFromLabel(
+  label: string,
+): BatchTopFailureDiagnosis["category"] {
+  const norm = label.trim().toLowerCase();
+  if (/market data|data fetch/.test(norm)) return "data_fetch";
+  if (/claim validation|validation/.test(norm)) return "validation";
+  if (/rate[\s_-]?limit|quota|credit/.test(norm)) return "rate_limit";
+  if (/auth|api[\s_-]?key/.test(norm)) return "auth";
+  if (/engine offline|provider offline|ollama/.test(norm)) {
+    return "provider_offline";
+  }
+  if (/timeout/.test(norm)) return "timeout";
+  return "other";
+}
+
+function isSettingsRelatedDiagnosis(label: string, hint: string): boolean {
+  const normLabel = label.trim().toLowerCase();
+  if (
+    /market data|data fetch|claim validation|validation|pipeline error/.test(
+      normLabel,
+    )
+  ) {
+    return false;
+  }
+  const combined = `${normLabel} ${hint.trim().toLowerCase()}`;
+  return /engine offline|provider offline|ollama|auth|api[\s_-]?key|model timeout|timeout|rate[\s_-]?limit|quota|credit|switch provider|settings/.test(
+    combined,
+  );
+}
+
+/**
+ * Pure reliability percentage helper for terminal batches (`0..100`, 1 decimal).
+ * Returns `null` while the batch is active or when there are 0 terminal items.
+ */
+export function deriveBatchReliabilityPct(
+  batch: Pick<
+    BatchProgressView,
+    "status" | "done_count" | "failed_count" | "reliability_pct"
+  >,
+): number | null {
+  if (ACTIVE.has(batch.status)) {
+    return null;
+  }
+  if (
+    typeof batch.reliability_pct === "number" &&
+    Number.isFinite(batch.reliability_pct)
+  ) {
+    return Math.max(
+      0,
+      Math.min(100, Math.round(batch.reliability_pct * 10) / 10),
+    );
+  }
+  const doneCount = Number.isFinite(batch.done_count)
+    ? Math.max(0, batch.done_count)
+    : 0;
+  const failedCount = Number.isFinite(batch.failed_count)
+    ? Math.max(0, batch.failed_count)
+    : 0;
+  const terminal = doneCount + failedCount;
+  if (terminal <= 0) return null;
+  return Math.round((doneCount / terminal) * 1000) / 10;
+}
+
+/**
+ * Resolves the single-line top failure diagnosis from server-provided
+ * `top_failure_label`/`top_failure_hint` or client-side frequency fallback
+ * across failed items. Returns `null` when there are 0 failed items.
+ */
+export function deriveBatchTopFailure(
+  batch: Pick<
+    BatchProgressView,
+    | "failed_count"
+    | "items"
+    | "failures"
+    | "top_failure_label"
+    | "top_failure_hint"
+  >,
+): BatchTopFailureDiagnosis | null {
+  const failedItems = Array.isArray(batch.items)
+    ? batch.items.filter((item) => item?.status === "failed")
+    : [];
+  const hasFailures =
+    (Number.isFinite(batch.failed_count) && batch.failed_count > 0) ||
+    failedItems.length > 0 ||
+    (Array.isArray(batch.failures) && batch.failures.length > 0);
+  if (!hasFailures) return null;
+
+  const serverLabel =
+    typeof batch.top_failure_label === "string"
+      ? batch.top_failure_label.trim()
+      : "";
+  const serverHint =
+    typeof batch.top_failure_hint === "string"
+      ? batch.top_failure_hint.trim()
+      : "";
+  if (serverLabel) {
+    return {
+      category: inferDiagnosisCategoryFromLabel(serverLabel),
+      label: serverLabel,
+      hint: serverHint,
+      showSettings: isSettingsRelatedDiagnosis(serverLabel, serverHint),
+    };
+  }
+
+  const rawErrors: string[] = [];
+  for (const item of failedItems) {
+    if (typeof item.error === "string" && item.error.trim()) {
+      rawErrors.push(item.error.trim());
+    }
+  }
+  if (rawErrors.length === 0 && Array.isArray(batch.failures)) {
+    for (const failure of batch.failures) {
+      if (typeof failure?.error === "string" && failure.error.trim()) {
+        rawErrors.push(failure.error.trim());
+      }
+    }
+  }
+  if (rawErrors.length === 0) return null;
+
+  const buckets = new Map<
+    BatchTopFailureDiagnosis["category"],
+    { count: number; diagnosis: BatchTopFailureDiagnosis }
+  >();
+  for (const raw of rawErrors) {
+    const diagnosis = classifyBatchTopFailureError(raw);
+    const existing = buckets.get(diagnosis.category);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      buckets.set(diagnosis.category, { count: 1, diagnosis });
+    }
+  }
+
+  let best: { count: number; diagnosis: BatchTopFailureDiagnosis } | null = null;
+  for (const entry of buckets.values()) {
+    if (
+      !best ||
+      entry.count > best.count ||
+      (entry.count === best.count &&
+        best.diagnosis.category === "other" &&
+        entry.diagnosis.category !== "other")
+    ) {
+      best = entry;
+    }
+  }
+  return best ? best.diagnosis : null;
 }
 
 let memoryFallbackBatchId: string | null = null;
@@ -339,9 +592,11 @@ export function buildBatchProgressMarkdown(
 export function BatchProgress({
   batch,
   onRetry,
+  onCancel,
 }: {
-  batch: PipelineBatchView;
+  batch: BatchProgressView;
   onRetry?: () => void;
+  onCancel?: () => void;
 }) {
   const ambientQueryClient = useContext(QueryClientContext);
   const [copiedBatchId, setCopiedBatchId] = useState<string | null>(null);
@@ -463,6 +718,20 @@ export function BatchProgress({
   const showFailureRecovery =
     !active && (batch.failed_count > 0 || batch.status === "failed");
   const failureHint = showFailureRecovery ? deriveBatchFailureHint(batch) : null;
+  const reliabilityPct = deriveBatchReliabilityPct(batch);
+  const reliabilityTone: "emerald" | "gold" | "rose" | null =
+    reliabilityPct == null
+      ? null
+      : reliabilityPct >= 90
+        ? "emerald"
+        : reliabilityPct >= 70
+          ? "gold"
+          : "rose";
+  const reliabilityLabel =
+    reliabilityPct == null
+      ? null
+      : `${Number.isInteger(reliabilityPct) ? reliabilityPct : reliabilityPct.toFixed(1)}% reliable`;
+  const topFailure = deriveBatchTopFailure(batch);
   const retryLimit = Math.max(1, batch.failed_count);
   const hasRetryApi = getRetryFailedPipelineRuns() !== null;
   const canSelfRetry = !onRetry && Boolean(ambientQueryClient) && hasRetryApi;
@@ -512,6 +781,12 @@ export function BatchProgress({
     if (!onRetry) return;
     playDeskSound("tick");
     onRetry();
+  }
+
+  function handleCancel() {
+    if (!onCancel || batch.status === "cancelling") return;
+    playDeskSound("tick");
+    onCancel();
   }
 
   async function handleRetryFailedRuns() {
@@ -588,7 +863,7 @@ export function BatchProgress({
       aria-live="polite"
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 max-w-full items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {active ? (
             <Loader2
               className="size-4 shrink-0 animate-spin"
@@ -621,9 +896,27 @@ export function BatchProgress({
             {active && eta ? ` · about ${eta} left` : ""}
             {batch.spend_usd != null ? ` · ${formatCostUsd(batch.spend_usd)}` : ""}
           </p>
+          {reliabilityLabel && reliabilityTone ? (
+            <span
+              data-testid="batch-reliability-pill"
+              data-tone={reliabilityTone}
+              className={cn(
+                "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums leading-tight",
+                reliabilityTone === "emerald"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200"
+                  : reliabilityTone === "gold"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
+              )}
+            >
+              {reliabilityLabel}
+            </span>
+          ) : null}
         </div>
 
-        {canCopyDigest || (onRetry && batch.failed_count > 0 && !active) ? (
+        {canCopyDigest ||
+        (onRetry && batch.failed_count > 0 && !active) ||
+        (onCancel && active) ? (
           <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 print:hidden">
             {canCopyDigest ? (
               <button
@@ -654,6 +947,20 @@ export function BatchProgress({
                     <span>Copy Digest</span>
                   </>
                 )}
+              </button>
+            ) : null}
+
+            {onCancel && active ? (
+              <button
+                type="button"
+                data-testid="batch-cancel-btn"
+                disabled={batch.status === "cancelling"}
+                onClick={handleCancel}
+                className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 transition-colors hover:border-rose-400 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-200 dark:hover:bg-[#3a1820]"
+              >
+                <span>
+                  {batch.status === "cancelling" ? "Cancelling…" : "Cancel"}
+                </span>
               </button>
             ) : null}
 
@@ -704,6 +1011,40 @@ export function BatchProgress({
           </span>
         </div>
       </div>
+
+      {topFailure ? (
+        <div
+          data-testid="batch-top-failure-banner"
+          role="status"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-100"
+        >
+          <div className="flex min-w-0 max-w-full flex-1 items-center gap-2">
+            <AlertCircle
+              className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+              aria-hidden
+            />
+            <p className="min-w-0 break-words leading-snug">
+              <span className="font-semibold">
+                {`Top error: ${topFailure.label}`}
+              </span>
+              {topFailure.hint ? (
+                <span className="text-rose-800 dark:text-rose-200">
+                  {` — ${topFailure.hint}`}
+                </span>
+              ) : null}
+            </p>
+          </div>
+          {topFailure.showSettings ? (
+            <Link
+              href="/settings"
+              data-testid="batch-failure-settings-link"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-2.5 py-0.5 text-xs font-semibold text-rose-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+            >
+              Settings →
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
 
       {showFailureRecovery && failureHint ? (
         <div

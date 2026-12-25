@@ -466,7 +466,7 @@ function InsightPulseCard({
             href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}&compare=${encodeURIComponent(comparePeer)}`}
             aria-label={`Compare ${summary.ticker} with ${comparePeer}`}
             title={`Compare ${summary.ticker} vs ${comparePeer}`}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-slate-900/60"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
           >
             <Scale className="size-3 shrink-0" aria-hidden />
             <span>Compare</span>
@@ -538,13 +538,13 @@ function CompactTickerPreview({
 
       {summary.catalyst || summary.risk ? (
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50/80 p-3 dark:bg-slate-900/60">
+          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]">
             <div className="al-eyebrow">Key Catalyst</div>
             <p className="mt-1 text-xs leading-5 text-[var(--al-on-surface)]">
               {summary.catalyst || "No catalyst logged."}
             </p>
           </div>
-          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50/80 p-3 dark:bg-slate-900/60">
+          <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]">
             <div className="al-eyebrow">Key Risk</div>
             <p className="mt-1 text-xs leading-5 text-[var(--al-on-surface)]">
               {summary.risk || "No risk logged."}
@@ -856,7 +856,7 @@ export default function HomePage() {
                   href={`/tickers?ticker=${encodeURIComponent(sym)}`}
                   onClick={() => setMarket(marketForTicker(sym))}
                   title={name ? `Get insight for ${sym} (${name})` : `Get insight for ${sym}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-slate-900/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   <span className="font-mono font-bold">{sym}</span>
                   {name ? (
@@ -1028,7 +1028,7 @@ export default function HomePage() {
               "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
               showWorkspaceTools
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-slate-900/60",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#0f172a]",
             )}
           >
             <span>{showWorkspaceTools ? "Hide" : "Expand"}</span>

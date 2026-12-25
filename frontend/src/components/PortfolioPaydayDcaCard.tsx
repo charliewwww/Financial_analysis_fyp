@@ -2054,7 +2054,7 @@ export function PortfolioPaydayDcaCard({
             className={cn(
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               buyRows.length === 0
-                ? "cursor-not-allowed border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] opacity-55 dark:bg-slate-800/60"
+                ? "cursor-not-allowed border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] opacity-55 dark:bg-[#1e293b]"
                 : "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]",
             )}
           >

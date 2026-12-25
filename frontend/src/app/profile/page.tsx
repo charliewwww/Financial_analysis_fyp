@@ -546,7 +546,7 @@ function signalDotClass(signal: Signal | undefined): string {
   if (signal === "BULLISH") return "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]";
   if (signal === "BEARISH") return "bg-rose-500 shadow-[0_0_0_3px_rgba(244,63,94,0.18)]";
   if (signal === "NEUTRAL") return "bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.2)]";
-  return "bg-slate-400/70 dark:bg-slate-500/70";
+  return "bg-slate-400 dark:bg-slate-500";
 }
 
 function escapeMarkdownTableCell(value: string): string {

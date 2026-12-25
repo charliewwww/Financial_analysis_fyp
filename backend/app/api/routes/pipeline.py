@@ -138,7 +138,7 @@ async def _ensure_llm_ready(
     try:
         from agents.llm_client import check_llm_health
 
-        kwargs: dict[str, Any] = {"timeout": 10}
+        kwargs: dict[str, Any] = {"timeout": 5}
         if api_key or base_url or model:
             try:
                 sig = inspect.signature(check_llm_health)
@@ -1162,6 +1162,8 @@ class BatchCreateRequest(BaseModel):
 
 
 def _batch_view(record: dict) -> dict:
+    from agents.llm_client import classify_llm_error
+
     items = record.get("items") or []
 
     def _count(status: str) -> int:
@@ -1172,6 +1174,48 @@ def _batch_view(record: dict) -> dict:
     done = _count("completed") if items else int(record.get("done_count") or 0)
     failed = _count("failed") if items else int(record.get("failed_count") or 0)
     skipped = _count("skipped") if items else int(record.get("skipped_count") or 0)
+
+    terminal = done + failed
+    reliability_pct = round((done / terminal) * 100, 1) if terminal > 0 else None
+
+    failed_errors: list[Any] = [
+        item.get("error") for item in items if item.get("status") == "failed"
+    ]
+    if not failed_errors and (record.get("failures") or []):
+        failed_errors = [
+            f.get("error")
+            for f in (record.get("failures") or [])
+            if isinstance(f, dict)
+        ]
+    if not failed_errors and failed > 0:
+        failed_errors = [None]
+
+    top_failure_label: str | None = None
+    top_failure_hint: str | None = None
+    if failed_errors:
+        buckets: dict[str, dict[str, Any]] = {}
+        for raw_error in failed_errors:
+            info = classify_llm_error(raw_error)
+            category = info["category"]
+            if category not in buckets:
+                buckets[category] = {
+                    "category": category,
+                    "label": info["label"],
+                    "hint": info["hint"],
+                    "count": 0,
+                }
+            buckets[category]["count"] += 1
+        top_bucket = min(
+            buckets.values(),
+            key=lambda entry: (
+                -entry["count"],
+                entry["category"] == "other",
+                entry["category"],
+            ),
+        )
+        top_failure_label = str(top_bucket["label"])
+        top_failure_hint = str(top_bucket["hint"])
+
     return {
         "id": record.get("id"),
         "status": record.get("status"),
@@ -1183,6 +1227,9 @@ def _batch_view(record: dict) -> dict:
         "queued_count": queued,
         "eta_seconds": record.get("eta_seconds"),
         "spend_usd": record.get("spend_usd"),
+        "reliability_pct": reliability_pct,
+        "top_failure_label": top_failure_label,
+        "top_failure_hint": top_failure_hint,
         "preflight": record.get("preflight") or {},
         "digest": record.get("digest") or [],
         "failures": record.get("failures") or [],

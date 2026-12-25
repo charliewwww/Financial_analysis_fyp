@@ -992,7 +992,7 @@ function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalT
                 <span
                   aria-hidden="true"
                   title="50% coin-flip reference"
-                  className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-slate-400/50 dark:bg-slate-500/60"
+                  className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-slate-300 dark:bg-slate-600"
                 />
               </div>
             </div>

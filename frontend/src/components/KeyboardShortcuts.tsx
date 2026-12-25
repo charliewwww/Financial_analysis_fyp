@@ -817,7 +817,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
-      {/* Crisp solid translucent scrim — zero backdrop-blur */}
+      {/* Crisp modal backdrop dimmer scrim */}
       <button
         type="button"
         aria-label="Close keyboard shortcuts backdrop"
@@ -916,8 +916,8 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
                 }}
                 className={cn(
                   "absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md",
-                  "text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--al-on-surface)]",
-                  "dark:hover:bg-slate-700/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)]",
+                  "dark:hover:bg-[#1e293b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 )}
               >
                 <X className="size-3.5" aria-hidden="true" />

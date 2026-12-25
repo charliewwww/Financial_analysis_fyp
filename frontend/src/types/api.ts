@@ -403,6 +403,42 @@ export interface RetryFailedRunsResponse {
   }>;
 }
 
+export interface BatchItemStatus {
+  ticker: string;
+  status: string;
+  error?: string | null;
+}
+
+export interface PipelineBatchDiagnostics {
+  reliability_pct?: number | null;
+  top_failure_label?: string | null;
+  top_failure_hint?: string | null;
+}
+
+export interface BatchStatus extends PipelineBatchDiagnostics {
+  id: string;
+  status: string;
+  stock_count: number;
+  running_count: number;
+  done_count: number;
+  failed_count: number;
+  skipped_count: number;
+  queued_count?: number;
+  eta_seconds: number | null;
+  spend_usd: number | null;
+  digest: Array<{
+    ticker: string;
+    horizon: string;
+    from: string | null;
+    to: string;
+    kind: string;
+  }>;
+  failures: Array<{ ticker: string; error: string }>;
+  items: BatchItemStatus[];
+}
+
+export type PipelineBatch = BatchStatus;
+
 // ── Agents ──────────────────────────────────────────────────────────────────
 
 export interface AgentSummary {

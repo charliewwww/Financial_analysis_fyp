@@ -1719,7 +1719,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                         href="/observability"
                         data-testid="app-nav-tools-engine-link"
                         onClick={() => setOpenedPath(null)}
-                        className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 hover:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-emerald-300 dark:hover:bg-emerald-900/60 dark:hover:text-emerald-100"
+                        className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 hover:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-emerald-300 dark:hover:bg-[#14352c] dark:hover:text-emerald-100"
                       >
                         Telemetry →
                       </Link>

@@ -1322,13 +1322,13 @@ export function MarketSessionPulseBar({
       aria-hidden="true"
       className="relative inline-flex size-2 shrink-0 items-center justify-center"
     >
-      <span className="motion-safe:animate-pulse absolute inline-flex size-2 rounded-full bg-emerald-500/45 dark:bg-emerald-400/45" />
+      <span className="motion-safe:animate-pulse absolute inline-flex size-2 rounded-full bg-emerald-300 dark:bg-emerald-700" />
       <span className="relative inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
     </span>
   ) : (
     <span
       aria-hidden="true"
-      className="inline-flex size-1.5 shrink-0 rounded-full bg-slate-400/80 dark:bg-slate-500"
+      className="inline-flex size-1.5 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500"
     />
   );
 

@@ -3858,7 +3858,7 @@ export function PortfolioCopilotPanel() {
       {/* 1-Click Futu / IBKR / Excel CSV Import Modal (100% solid opaque Light/Dark surface) */}
       {importModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 print:hidden"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 dark:bg-black/70 p-4 print:hidden"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setImportModalOpen(false);
