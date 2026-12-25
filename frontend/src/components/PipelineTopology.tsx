@@ -39,9 +39,9 @@ const STATUS_STYLE: Record<NodeStatus, string> = {
   running:
     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   completed:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
+    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
   failed:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+    "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
 };
 
 const SUMMARY_STATUS_PILL_STYLE: Record<NodeStatus, string> = {
@@ -50,9 +50,9 @@ const SUMMARY_STATUS_PILL_STYLE: Record<NodeStatus, string> = {
   running:
     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   completed:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
+    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
   failed:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+    "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
 };
 
 const STAGE_ACCENT_BORDER_STYLE: Record<NodeStatus, string> = {

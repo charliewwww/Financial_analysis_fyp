@@ -1134,7 +1134,7 @@ describe("MobileNav personal workspace quick-pills & zero-blur overlay (Cycle 13
 
     // Solid non-glass brushed-gold pill styling & gold SVG icons
     for (const pill of [portfolioPill, pinnedPill, notesPill]) {
-      expect(pill.className).toContain("border-[var(--al-gold)]/45");
+      expect(pill.className).toContain("border-[var(--al-gold)]");
       expect(pill.className).toContain("bg-[#fef9eb]");
       expect(pill.className).toContain("dark:bg-[#241d0c]");
       expect(pill.className).toContain("tabular-nums");

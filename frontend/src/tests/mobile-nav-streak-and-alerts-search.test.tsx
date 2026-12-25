@@ -440,7 +440,7 @@ describe("MobileNav live Streak & Triaged personal workspace pills", () => {
     const streakPill = within(pillsRow).getByTestId("mobile-nav-pill-streak");
     expect(streakPill).toHaveTextContent("Streak (4d)");
     expect(streakPill).toHaveAttribute("href", "/profile#discipline-heatmap");
-    expect(streakPill.className).toContain("border-[var(--al-gold)]/45");
+    expect(streakPill.className).toContain("border-[var(--al-gold)]");
     expect(streakPill.className).toContain("bg-[#fef9eb]");
     expect(streakPill.className).toContain("dark:bg-[#241d0c]");
     expect(streakPill.className).toContain("tabular-nums");
@@ -469,7 +469,7 @@ describe("MobileNav live Streak & Triaged personal workspace pills", () => {
     expect(triagedPill).toHaveTextContent("Triaged (3)");
     expect(triagedPill).toHaveAttribute("href", "/");
     expect(triagedPill.textContent).not.toContain("✓");
-    expect(triagedPill.className).toContain("border-[var(--al-gold)]/45");
+    expect(triagedPill.className).toContain("border-[var(--al-gold)]");
     expect(triagedPill.className).toContain("bg-[#fef9eb]");
 
     const icon = triagedPill.querySelector("svg");

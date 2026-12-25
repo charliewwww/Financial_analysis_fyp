@@ -2052,7 +2052,7 @@ export function PortfolioPaydayDcaCard({
             }
             aria-label="Record Payday Fill into portfolio holdings"
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               buyRows.length === 0
                 ? "cursor-not-allowed border-[var(--al-outline)] bg-slate-100 text-[var(--al-on-surface-muted)] opacity-55 dark:bg-[#1e293b]"
                 : "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]",
@@ -2079,10 +2079,10 @@ export function PortfolioPaydayDcaCard({
                   : `Arm ${trapSpecs.length} Limit ${trapSpecs.length === 1 ? "Trap" : "Traps"}`
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isTrapsArmed
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#1e293b]",
               )}
             >
               {isTrapsArmed ? (
@@ -2120,10 +2120,10 @@ export function PortfolioPaydayDcaCard({
                 : "Hide dollar amounts across this payday plan and exported Markdown"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#1e293b]",
             )}
           >
             {hideMoney ? (
@@ -2150,7 +2150,7 @@ export function PortfolioPaydayDcaCard({
                 : "Copy Payday Plan as Markdown"
             }
             className={cn(
-              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedPlan && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -2194,7 +2194,7 @@ export function PortfolioPaydayDcaCard({
                   : `Save ${topBuyRow.ticker} payday DCA plan summary to private ticker note`
               }
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isNoteSaved && "border-emerald-300 dark:border-emerald-800",
               )}
               style={
@@ -2255,7 +2255,7 @@ export function PortfolioPaydayDcaCard({
             type="button"
             data-testid="payday-undo-btn"
             onClick={handleUndoPaydayFill}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
           >
             <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Undo</span>
@@ -2274,7 +2274,7 @@ export function PortfolioPaydayDcaCard({
             >
               Payday Deposit
             </label>
-            <div className="inline-flex min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2.5 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25">
+            <div className="inline-flex min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2.5 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]">
               <span
                 className="mr-1.5 font-mono text-xs font-semibold select-none"
                 style={{ color: "var(--al-on-surface-muted)" }}
@@ -2310,10 +2310,10 @@ export function PortfolioPaydayDcaCard({
                   aria-pressed={isActive}
                   onClick={() => handleDepositPresetClick(preset.amount)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                   )}
                 >
                   {preset.label}
@@ -2324,7 +2324,7 @@ export function PortfolioPaydayDcaCard({
         </div>
 
         {/* Strategy Selector Pills + Conditional Skip Reset */}
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-3">
           <span
             className="text-[11px] font-semibold uppercase tracking-wide"
             style={{ color: "var(--al-on-surface-muted)" }}
@@ -2348,10 +2348,10 @@ export function PortfolioPaydayDcaCard({
                     aria-pressed={isActive}
                     onClick={() => handleStrategySelect(option.id)}
                     className={cn(
-                      "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     )}
                   >
                     {option.label}
@@ -2366,7 +2366,7 @@ export function PortfolioPaydayDcaCard({
                 data-testid="payday-skip-reset-btn"
                 onClick={handleResetSkippedHoldings}
                 title="Re-include all skipped holdings in this payday plan"
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
               >
                 <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Include All ({skippedCount} skipped)</span>
@@ -2525,10 +2525,10 @@ export function PortfolioPaydayDcaCard({
                       aria-pressed={isActive}
                       onClick={() => handleSelectMarketFilter(option.id)}
                       className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                       )}
                     >
                       {option.label} ({option.count})
@@ -2546,10 +2546,10 @@ export function PortfolioPaydayDcaCard({
                 aria-pressed={effectiveBuysOnly}
                 onClick={handleToggleBuysOnly}
                 className={cn(
-                  "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   effectiveBuysOnly
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
               >
                 Buys Only ({buyCount})
@@ -2587,7 +2587,7 @@ export function PortfolioPaydayDcaCard({
               type="button"
               data-testid="payday-list-reset-btn"
               onClick={handleResetListFilters}
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
             >
               <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Reset Filters</span>
@@ -2621,7 +2621,7 @@ export function PortfolioPaydayDcaCard({
                       "inline-flex max-w-full items-center truncate rounded-md border px-2 py-0.5 text-[10px] font-semibold",
                       row.isTechCluster
                         ? "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)]"
-                        : "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300",
+                        : "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300",
                     )}
                   >
                     {row.sectorLabel}
@@ -2778,10 +2778,10 @@ export function PortfolioPaydayDcaCard({
                   }
                   onClick={() => handleToggleSkipHolding(row.ticker)}
                   className={cn(
-                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     row.status === "skipped"
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                      : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                   )}
                 >
                   {row.status === "skipped" ? "Include" : "Skip"}
@@ -2828,10 +2828,10 @@ export function PortfolioPaydayDcaCard({
                     aria-pressed={isActive}
                     onClick={() => handleCadenceSelect(opt.id)}
                     className={cn(
-                      "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                     )}
                   >
                     {opt.label}
@@ -2905,7 +2905,7 @@ export function PortfolioPaydayDcaCard({
       {/* 1-Line Broker Fee Awareness Footer */}
       <div
         data-testid="payday-fee-footer"
-        className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-3 text-xs leading-relaxed"
+        className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)] pt-3 text-xs leading-relaxed"
         style={{ color: "var(--al-on-surface-muted)" }}
       >
         <Receipt

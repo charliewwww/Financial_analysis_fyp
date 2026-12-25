@@ -328,7 +328,7 @@ function KeyCap({
       className={cn(
         "inline-flex min-w-[1.5rem] items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none shadow-2xs",
         accent
-          ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+          ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
           : "border-slate-200 bg-white text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
       )}
     >
@@ -678,7 +678,7 @@ export function KeyboardShortcutsModal({
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-700 dark:bg-[#161e2e]">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]">
               <Keyboard className="size-4" aria-hidden />
             </span>
             <div className="min-w-0">
@@ -700,8 +700,8 @@ export function KeyboardShortcutsModal({
             className={cn(
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700",
               "bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors duration-150 dark:bg-[#1e293b]",
-              "hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
+              "hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
             )}
           >
             <X className="size-4" aria-hidden />
@@ -733,7 +733,7 @@ export function KeyboardShortcutsModal({
                 "h-9 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 text-xs text-[var(--al-on-surface)]",
                 "placeholder:text-[var(--al-on-surface-muted)] transition-colors duration-150",
                 "dark:border-slate-700 dark:bg-[#1e293b]",
-                "focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:focus:bg-[#0f172a]",
+                "focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:focus:bg-[#0f172a]",
               )}
             />
             {filterQuery.length > 0 ? (
@@ -748,7 +748,7 @@ export function KeyboardShortcutsModal({
                 className={cn(
                   "absolute right-2 inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors duration-150",
                   "hover:bg-slate-200 hover:text-[var(--al-on-surface)] dark:hover:bg-slate-700",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <X className="size-3.5" aria-hidden />
@@ -784,8 +784,8 @@ export function KeyboardShortcutsModal({
                     "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
                   )}
                 >
                   {option.label}
@@ -802,7 +802,7 @@ export function KeyboardShortcutsModal({
                 !isFiltered
                   ? "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#1e293b]"
                   : totalVisibleShortcuts === 0
-                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-[#2b141a] dark:text-rose-300"
+                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700 dark:bg-[#2b141a] dark:text-rose-300"
                     : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
               )}
             >
@@ -834,9 +834,9 @@ export function KeyboardShortcutsModal({
                 }}
                 className={cn(
                   "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors duration-150 active:scale-[0.985]",
-                  "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]",
-                  "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/15",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                  "hover:bg-[#fdf2cc] dark:hover:bg-[#312810]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 Reset filter
@@ -917,9 +917,9 @@ export function KeyboardShortcutsModal({
                 totalVisibleShortcuts === 0
                   ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-500"
                   : copied
-                    ? "cursor-pointer border-emerald-600/40 bg-emerald-50 text-emerald-700 active:scale-[0.985] dark:border-emerald-500/45 dark:bg-[#0f2922] dark:text-emerald-300"
-                    : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.985] dark:border-slate-700 dark:bg-[#1e293b]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
+                    ? "cursor-pointer border-emerald-300 bg-emerald-50 text-emerald-700 active:scale-[0.985] dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-300"
+                    : "cursor-pointer border-slate-200 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.985] dark:border-slate-700 dark:bg-[#1e293b]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
               )}
             >
               {copied ? (
@@ -944,9 +944,9 @@ export function KeyboardShortcutsModal({
               onClick={handleLaunchCommandPalette}
               className={cn(
                 "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
-                "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]",
-                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/15",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
+                "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                "hover:bg-[#fdf2cc] dark:hover:bg-[#312810]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
               )}
             >
               <Search className="size-3 shrink-0" aria-hidden />

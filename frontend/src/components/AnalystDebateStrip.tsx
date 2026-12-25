@@ -266,7 +266,7 @@ function ClashCaseSide({
       ? "border-l-[3px] border-l-[var(--al-bullish)] bg-emerald-50 dark:bg-[#0d241b]"
       : "border-r-[3px] border-r-[var(--al-bearish)] bg-rose-50 dark:bg-[#2a1219]",
     hasLink &&
-      "cursor-pointer hover:bg-[var(--al-surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50",
+      "cursor-pointer hover:bg-[var(--al-surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]",
   );
 
   const inner = (
@@ -955,7 +955,7 @@ export function AnalystDebateStrip({
       {/* Matrix header */}
       <div className="mb-4 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
+          <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]">
             <Users className="size-3.5" aria-hidden />
           </span>
           <div className="min-w-0">
@@ -964,7 +964,7 @@ export function AnalystDebateStrip({
                 Specialist Debate Matrix
               </h3>
               {ticker && (
-                <span className="rounded-md border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] px-2 py-0.5 font-mono text-[11px] font-bold text-[var(--al-gold)]">
+                <span className="rounded-md border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-2 py-0.5 font-mono text-[11px] font-bold text-[var(--al-gold)]">
                   {ticker}
                 </span>
               )}
@@ -994,9 +994,9 @@ export function AnalystDebateStrip({
                   : "Copy specialist debate brief as Markdown"
               }
               className={cn(
-                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isCopied &&
-                  "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:border-emerald-600/35 hover:bg-emerald-50 hover:text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300",
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300",
               )}
             >
               {isCopied ? (
@@ -1015,7 +1015,7 @@ export function AnalystDebateStrip({
                 onClick={handleSaveToNote}
                 title={`Save ${normalizedTicker} debate takeaway to private ticker notebook`}
                 className={cn(
-                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isSavedNote &&
                     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                 )}
@@ -1056,10 +1056,10 @@ export function AnalystDebateStrip({
                     data-active={active}
                     onClick={() => handleSelectStanceFilter(chip.key)}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {chip.dot && (
@@ -1098,10 +1098,10 @@ export function AnalystDebateStrip({
                     data-active={active ? "true" : "false"}
                     onClick={() => handleSelectSort(option.mode)}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {option.label}
@@ -1120,7 +1120,7 @@ export function AnalystDebateStrip({
           aria-label="Bull vs Bear Clash"
           className="mb-3.5 min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
         >
-          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-card)] px-3.5 py-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-1.5">
             <span className="al-eyebrow inline-flex items-center gap-1.5">
               <Scale className="size-3 text-[var(--al-gold)]" aria-hidden />
               Bull vs Bear Clash
@@ -1149,8 +1149,8 @@ export function AnalystDebateStrip({
                   className={cn(
                     "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight transition-all duration-150 active:scale-[0.97] print:hidden",
                     "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                    "hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   <MessageSquareText
@@ -1162,7 +1162,7 @@ export function AnalystDebateStrip({
               ) : null}
             </div>
           </div>
-          <div className="grid grid-cols-1 divide-y divide-[var(--al-outline)]/70 md:grid-cols-2 md:divide-x md:divide-y-0">
+          <div className="grid grid-cols-1 divide-y divide-[var(--al-outline)] md:grid-cols-2 md:divide-x md:divide-y-0">
             <ClashCaseSide side="bull" analyst={clashPair.topBull} />
             <ClashCaseSide side="bear" analyst={clashPair.topBear} />
           </div>
@@ -1261,7 +1261,7 @@ export function AnalystDebateStrip({
               </div>
 
               {/* Conviction meter & optional memo cue */}
-              <div className="space-y-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+              <div className="space-y-2 border-t border-[var(--al-outline)] pt-2.5">
                 <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
                   <span>Conviction</span>
                   {hasLink && (
@@ -1296,8 +1296,8 @@ export function AnalystDebateStrip({
                 data-dissent={isDissent ? "true" : undefined}
                 className={cn(
                   baseCardClass,
-                  "cursor-pointer hover:-translate-y-0.5 hover:border-[var(--al-gold)]/45 hover:shadow-[var(--al-shadow-glass)]",
-                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "cursor-pointer hover:-translate-y-0.5 hover:border-[var(--al-gold)] hover:shadow-[var(--al-shadow-glass)]",
+                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <span
@@ -1320,7 +1320,7 @@ export function AnalystDebateStrip({
               data-dissent={isDissent ? "true" : undefined}
               className={cn(
                 baseCardClass,
-                "hover:border-[var(--al-gold)]/35",
+                "hover:border-[var(--al-gold)]",
               )}
             >
               <span

@@ -334,7 +334,7 @@ describe("Track 174C — ReportTable amber warning badges, Warnings (N) filter p
         expect(badge.className).toContain("border-amber-300");
         expect(badge.className).toContain("bg-amber-50");
         expect(badge.className).toContain("text-amber-900");
-        expect(badge.className).toContain("dark:border-amber-700/80");
+        expect(badge.className).toContain("dark:border-amber-700");
         expect(badge.className).toContain("dark:bg-[#2a1f0b]");
         expect(badge.className).toContain("dark:text-amber-300");
       }

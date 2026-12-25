@@ -575,7 +575,8 @@ describe("PortfolioRebalanceCard 1-click Arm Limit Alert component", () => {
     expect(armBtn).toHaveAttribute("data-armed", "true");
     expect(armBtn.textContent).not.toContain("\u2713");
     expect(armBtn.querySelectorAll("svg")).toHaveLength(1);
-    expect(armBtn.className).toContain("border-emerald-600/50");
+    expect(armBtn.className).toContain("border-emerald-300");
+    expect(armBtn.className).toContain("dark:border-emerald-700");
     expect(armBtn.className).toContain("bg-emerald-50");
     expect(armBtn.className).toContain("text-emerald-700");
     expect(armBtn.className).toContain("dark:bg-[#0d241b]");

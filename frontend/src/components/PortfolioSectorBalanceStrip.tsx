@@ -1084,10 +1084,10 @@ export function PortfolioSectorBalanceStrip({
             }
             aria-label={hideMoney ? "Show dollar amounts" : "Hide dollar amounts"}
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
             )}
           >
             {hideMoney ? (
@@ -1114,7 +1114,7 @@ export function PortfolioSectorBalanceStrip({
                 : "Copy sector mix as Markdown"
             }
             className={cn(
-              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedMix &&
                 "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
             )}
@@ -1159,7 +1159,7 @@ export function PortfolioSectorBalanceStrip({
                   : `Save ${leadTicker} sector mix summary to private ticker note`
               }
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isNoteSaved &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}
@@ -1208,7 +1208,7 @@ export function PortfolioSectorBalanceStrip({
             <Link
               href="/sectors"
               data-testid="sector-explore-link"
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
             >
               <span>Explore Sectors →</span>
             </Link>
@@ -1266,7 +1266,7 @@ export function PortfolioSectorBalanceStrip({
                 onClick={() => handleToggleSector(bucket.slug)}
                 className={cn(
                   "h-full min-w-0 shrink-0 cursor-pointer border-0 p-0 transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]",
-                  isSelected && "ring-1 ring-inset ring-white/70",
+                  isSelected && "ring-1 ring-inset ring-white",
                 )}
                 title={`${bucket.sector}: ${bucket.weightPct.toFixed(1)}% (${bucket.tickers.join(", ")})`}
               />
@@ -1302,10 +1302,10 @@ export function PortfolioSectorBalanceStrip({
                   aria-pressed={isActive}
                   onClick={() => handleSelectSectorCap(pct)}
                   className={cn(
-                    "inline-flex shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "inline-flex shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                   )}
                 >
                   {pct}%
@@ -1338,10 +1338,10 @@ export function PortfolioSectorBalanceStrip({
                     aria-pressed={isActive}
                     onClick={() => handleSelectLegendSort(option.mode)}
                     className={cn(
-                      "inline-flex shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                     )}
                   >
                     {option.label}
@@ -1373,10 +1373,10 @@ export function PortfolioSectorBalanceStrip({
                 onBlur={() => setHoveredSlug(null)}
                 onClick={() => handleToggleSector(bucket.slug)}
                 className={cn(
-                  "inline-flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "inline-flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isSelected
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                    : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
                 )}
               >
                 <span
@@ -1452,7 +1452,7 @@ export function PortfolioSectorBalanceStrip({
                     <Link
                       href={`/tickers?ticker=${encodeURIComponent(selectedBucket.holdingDetails[0].ticker)}&compare=${encodeURIComponent(selectedBucket.holdingDetails[1].ticker)}`}
                       data-testid="sector-balance-compare-btn"
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                     >
                       <ArrowLeftRight
                         className="size-3 shrink-0"
@@ -1470,7 +1470,7 @@ export function PortfolioSectorBalanceStrip({
                     data-testid="sector-inspector-close-btn"
                     onClick={handleCloseInspector}
                     aria-label={`Close ${selectedBucket.sector} inspector`}
-                    className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <X className="size-3 shrink-0" aria-hidden="true" />
                     <span>Close</span>
@@ -1485,7 +1485,7 @@ export function PortfolioSectorBalanceStrip({
                     key={holding.ticker}
                     href={`/tickers?ticker=${encodeURIComponent(holding.ticker)}`}
                     data-testid={`sector-inspector-holding-${holding.ticker}`}
-                    className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <span className="font-bold">{holding.ticker}</span>
                     <span

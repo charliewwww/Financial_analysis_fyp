@@ -257,9 +257,10 @@ const GOLD_ACTIVE_CLASSES = [
 ] as const;
 
 const SOLID_EMERALD_DEBATE_CLASSES = [
-  "border-emerald-600/35",
+  "border-emerald-300",
   "bg-emerald-50",
   "text-emerald-800",
+  "dark:border-emerald-700",
   "dark:bg-[#0d241b]",
   "dark:text-emerald-300",
 ] as const;

@@ -1317,7 +1317,7 @@ export function PortfolioRecoveryStrip({
               onClick={handleArmAllBreakeven}
               title={`Arm breakeven exit alerts for all ${unarmedBreakevenEntries.length} unarmed underwater holdings`}
               aria-label={`Arm breakeven exit alerts for all ${unarmedBreakevenEntries.length} unarmed underwater holdings`}
-              className="al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+              className="al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
             >
               <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Arm All Breakeven ({unarmedBreakevenEntries.length})</span>
@@ -1326,7 +1326,7 @@ export function PortfolioRecoveryStrip({
             <span
               role="status"
               data-testid="recovery-arm-all-done-badge"
-              className="al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 whitespace-nowrap dark:bg-[#0d241b] dark:text-emerald-300"
+              className="al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 whitespace-nowrap dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
             >
               <Check className="size-3.5 shrink-0" aria-hidden="true" />
               <span>All Breakeven Armed</span>
@@ -1345,10 +1345,10 @@ export function PortfolioRecoveryStrip({
                 : "Hide dollar break-even gaps and extra capital in recovery rows and exported plan"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#1e293b]",
             )}
           >
             {hideMoney ? (
@@ -1375,7 +1375,7 @@ export function PortfolioRecoveryStrip({
                 : "Copy recovery plan as Markdown"
             }
             className={cn(
-              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedPlan && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -1424,10 +1424,10 @@ export function PortfolioRecoveryStrip({
                 handleTargetFractionChange(DEFAULT_HALVE_BREAKEVEN_FRACTION)
               }
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isHalveMode
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
               )}
             >
               Halve Rebound (-50%)
@@ -1440,10 +1440,10 @@ export function PortfolioRecoveryStrip({
                 handleTargetFractionChange(TRIM_ONE_THIRD_PAIN_FRACTION)
               }
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 !isHalveMode
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
               )}
             >
               Trim 1/3 Pain
@@ -1493,10 +1493,10 @@ export function PortfolioRecoveryStrip({
                   data-active={active ? "true" : "false"}
                   onClick={() => handleMarketFilterChange(filter)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                   )}
                 >
                   {label}
@@ -1548,10 +1548,10 @@ export function PortfolioRecoveryStrip({
                   data-active={active ? "true" : "false"}
                   onClick={() => handleSortModeChange(mode)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                   )}
                 >
                   {label}
@@ -1578,7 +1578,7 @@ export function PortfolioRecoveryStrip({
                 : `Arm breakeven exit alerts for all ${unarmedVisiblePayloads.length} visible unarmed underwater holdings`
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               batchArmedCount !== null
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
                 : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d0] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]",
@@ -1764,7 +1764,7 @@ export function PortfolioRecoveryStrip({
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
                   data-testid={`recovery-plan-${row.ticker}`}
-                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <span>Plan →</span>
                 </Link>
@@ -1773,7 +1773,7 @@ export function PortfolioRecoveryStrip({
                   type="button"
                   data-testid={`recovery-avg-down-${row.ticker}`}
                   onClick={() => handleAvgDownClick(row.ticker)}
-                  className="inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+                  className="inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] whitespace-nowrap transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
                 >
                   <Calculator className="size-3 shrink-0" aria-hidden="true" />
                   <span>Avg-Down Sim</span>
@@ -1798,10 +1798,10 @@ export function PortfolioRecoveryStrip({
                       : `Arm ${row.ticker} breakeven exit alert`
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isBreakevenArmed
-                      ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
                     !breakevenPayload && "cursor-not-allowed opacity-45",
                   )}
                 >
@@ -1838,10 +1838,10 @@ export function PortfolioRecoveryStrip({
                       : `Save ${row.ticker} recovery math to private note`
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isNoteSaved
-                      ? "border-emerald-600/40 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:bg-[#161e2e]",
                   )}
                 >
                   {isNoteSaved ? (

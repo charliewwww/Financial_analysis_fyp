@@ -852,14 +852,14 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
 
     const rebalanceCard = screen.getByTestId("portfolio-rebalance-card");
     expect(rebalanceCard.className).toContain("ring-2");
-    expect(rebalanceCard.className).toContain("ring-[var(--al-gold)]/55");
+    expect(rebalanceCard.className).toContain("ring-[var(--al-gold)]");
 
     // Highlight ring auto-clears cleanly after 1.2s
     await waitFor(
       () => {
         expect(
           screen.getByTestId("portfolio-rebalance-card").className,
-        ).not.toContain("ring-[var(--al-gold)]/55");
+        ).not.toContain("ring-[var(--al-gold)]");
       },
       { timeout: 2500 },
     );
@@ -945,14 +945,14 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
 
     const rebalanceCard = screen.getByTestId("portfolio-rebalance-card");
     expect(rebalanceCard.className).toContain("ring-2");
-    expect(rebalanceCard.className).toContain("ring-[var(--al-gold)]/55");
+    expect(rebalanceCard.className).toContain("ring-[var(--al-gold)]");
 
     // Highlight ring auto-clears cleanly after 1.2s
     await waitFor(
       () => {
         expect(
           screen.getByTestId("portfolio-rebalance-card").className,
-        ).not.toContain("ring-[var(--al-gold)]/55");
+        ).not.toContain("ring-[var(--al-gold)]");
       },
       { timeout: 2500 },
     );

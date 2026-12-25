@@ -314,7 +314,7 @@ describe("PipelineTopology concise copy diet, brushed-gold contrast & mobile wra
     expect(failedSummaryPill).toHaveTextContent("Failed: Claim validation");
 
     for (const el of [failedCard, failedSummaryPill]) {
-      expect(el.className).toContain("border-rose-500/45");
+      expect(el.className).toContain("border-rose-300");
       expect(el.className).toContain("bg-rose-50");
       expect(el.className).toContain("text-rose-800");
       expect(el.className).toContain("dark:bg-[#2c1419]");
@@ -329,7 +329,7 @@ describe("PipelineTopology concise copy diet, brushed-gold contrast & mobile wra
     expect(completedSummaryPill).toHaveTextContent("Pipeline complete");
 
     for (const el of [completedCard, completedSummaryPill]) {
-      expect(el.className).toContain("border-emerald-500/45");
+      expect(el.className).toContain("border-emerald-300");
       expect(el.className).toContain("bg-emerald-50");
       expect(el.className).toContain("text-emerald-800");
       expect(el.className).toContain("dark:bg-[#0f2922]");

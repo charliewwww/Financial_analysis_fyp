@@ -204,7 +204,7 @@ describe("<ErrorState />", () => {
       "bg-rose-50",
       "text-rose-600",
     );
-    expect(medallion.className).toContain("border-rose-500/30");
+    expect(medallion.className).toContain("border-rose-300");
     expect(medallion.className).toContain("dark:bg-[#2a1219]");
     expect(medallion.className).toContain("dark:text-rose-300");
     expect(medallion.querySelectorAll("svg")).toHaveLength(1);
@@ -311,7 +311,7 @@ describe("<ErrorState />", () => {
     expect(copyBtn).toHaveTextContent("Copied");
     expect(copyBtn.textContent).not.toContain("✓");
     expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
-    expect(copyBtn.className).toContain("border-emerald-600/50");
+    expect(copyBtn.className).toContain("border-emerald-300");
     expect(copyBtn.className).toContain("bg-emerald-50");
     expect(copyBtn.className).toContain("text-emerald-700");
     expect(copyBtn.className).toContain("dark:bg-[#0d241b]");
@@ -419,7 +419,7 @@ describe("<EmptyState />", () => {
       "bg-[#fef9eb]",
       "text-[#7c5a00]",
     );
-    expect(medallion.className).toContain("border-[var(--al-gold)]/40");
+    expect(medallion.className).toContain("border-[var(--al-gold)]");
     expect(medallion.className).toContain("dark:bg-[#241d0c]");
     expect(medallion.className).toContain("dark:text-[#f5d57a]");
     expect(medallion.querySelectorAll("svg")).toHaveLength(1);

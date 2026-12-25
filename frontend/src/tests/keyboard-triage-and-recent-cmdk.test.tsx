@@ -2074,7 +2074,7 @@ describe("Cycle 138A: KeyboardShortcutsModal zero-blur backdrop, Blitz P/B docs 
     const buyCheckCard = workspaceItems[6];
     const buyKeyCap = within(buyCheckCard).getByText("B");
     expect(buyKeyCap.tagName).toBe("KBD");
-    expect(buyKeyCap.className).toContain("border-[var(--al-gold)]/45");
+    expect(buyKeyCap.className).toContain("border-[var(--al-gold)]");
     expect(buyCheckCard).toHaveTextContent(
       "Open Anti-FOMO Buy Check Inside 30s Blitz",
     );

@@ -64,7 +64,7 @@ type AlertMarketFilter = "all" | "hk" | "us";
 export type MobileAlertSortMode = "nearest" | "alpha";
 
 const PERSONAL_WORKSPACE_PILL_CLASS =
-  "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
+  "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]";
 
 function mobileAlertStatusBadgeClass(alert: EvaluatedLevelAlert): string {
   if (alert.status === "triggered") {
@@ -581,7 +581,7 @@ export function MobileNav() {
           setAlertSort("nearest");
           setOpenedPath(pathname);
         }}
-        className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-white transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:bg-slate-100 active:scale-95 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
+        className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-white transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-slate-100 active:scale-95 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
       >
         <Menu className="size-5" aria-hidden />
         {evaluatedAlerts.totalCount > 0 && (
@@ -618,7 +618,7 @@ export function MobileNav() {
                   type="button"
                   aria-label="Close navigation menu"
                   onClick={closeDrawer}
-                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-white transition-all hover:border-[var(--al-gold)]/50 hover:bg-slate-100 active:scale-95 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-white transition-all hover:border-[var(--al-gold)] hover:bg-slate-100 active:scale-95 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
                 >
                   <X className="size-5" aria-hidden />
                 </button>
@@ -631,7 +631,7 @@ export function MobileNav() {
                   data-testid="mobile-nav-search-btn"
                   title="Search stocks, notes, alerts (⌘K)"
                   onClick={handleOpenSearch}
-                  className="flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.99] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                  className="flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] active:scale-[0.99] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <Search
@@ -741,7 +741,7 @@ export function MobileNav() {
                       : "Enable subtle desk audio cues"
                   }
                   onClick={handleToggleDeskSound}
-                  className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-700 dark:bg-[#1e293b]"
+                  className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b]"
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     {soundOn ? (
@@ -807,7 +807,7 @@ export function MobileNav() {
                         href="/portfolio"
                         data-testid="mobile-nav-alerts-portfolio-jump"
                         onClick={closeDrawer}
-                        className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60"
+                        className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]"
                       >
                         Portfolio →
                       </Link>
@@ -815,7 +815,7 @@ export function MobileNav() {
                         href={alertsTradePlanHref}
                         data-testid="mobile-nav-alerts-trade-plan-jump"
                         onClick={closeDrawer}
-                        className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60"
+                        className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]"
                       >
                         Trade Plan →
                       </Link>
@@ -911,7 +911,7 @@ export function MobileNav() {
                               : "Copy broker-ready Markdown checklist of armed alerts"
                         }
                         onClick={() => void handleCopyAlerts()}
-                        className={`al-chip-btn shrink-0 whitespace-nowrap px-2 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                        className={`al-chip-btn shrink-0 whitespace-nowrap px-2 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                           alertsCopied
                             ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                             : "bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#1e293b]"
@@ -940,7 +940,7 @@ export function MobileNav() {
                           data-testid="mobile-nav-alerts-clear-triggered-btn"
                           title={`Dismiss ${evaluatedAlerts.triggeredCount} triggered alert${evaluatedAlerts.triggeredCount === 1 ? "" : "s"} while keeping active levels`}
                           onClick={handleClearTriggeredAlerts}
-                          className="min-w-0 shrink-0 cursor-pointer whitespace-nowrap rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 transition-colors hover:border-[var(--al-gold)]/60 hover:bg-amber-100 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-amber-500/35 dark:bg-[#2a2215] dark:text-amber-300 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#342a18] dark:hover:text-amber-200"
+                          className="min-w-0 shrink-0 cursor-pointer whitespace-nowrap rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 transition-colors hover:border-[var(--al-gold)] hover:bg-amber-100 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-amber-700 dark:bg-[#2a2215] dark:text-amber-300 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#342a18] dark:hover:text-amber-200"
                         >
                           {`Clear Triggered (${evaluatedAlerts.triggeredCount})`}
                         </button>
@@ -949,7 +949,7 @@ export function MobileNav() {
                         type="button"
                         data-testid="mobile-nav-alerts-clear-all"
                         onClick={handleClearAllAlerts}
-                        className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-800"
+                        className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-800"
                       >
                         Clear all
                       </button>
@@ -990,10 +990,10 @@ export function MobileNav() {
                             data-testid={chip.testId}
                             aria-pressed={isActive}
                             onClick={() => handleSelectMarketFilter(chip.id)}
-                            className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                            className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                               isActive
                                 ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                                : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                             }`}
                           >
                             {chip.label}
@@ -1008,7 +1008,7 @@ export function MobileNav() {
                       data-testid="mobile-nav-alerts-search-sort"
                       className="flex min-w-0 max-w-full flex-col gap-1.5 px-1 pb-2 print:hidden"
                     >
-                      <div className="relative flex w-full min-w-0 max-w-full items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/40 dark:border-slate-700 dark:bg-[#0f172a]">
+                      <div className="relative flex w-full min-w-0 max-w-full items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]">
                         <Search
                           className="mr-1.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
                           aria-hidden="true"
@@ -1034,7 +1034,7 @@ export function MobileNav() {
                             aria-label="Clear alert search"
                             title="Clear search"
                             onClick={handleClearAlertSearch}
-                            className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                            className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
                           >
                             <X className="size-2.5" aria-hidden="true" />
                           </button>
@@ -1063,10 +1063,10 @@ export function MobileNav() {
                               : "Sorted by nearest · tap to sort A–Z"
                           }
                           onClick={handleToggleAlertSort}
-                          className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                          className={`inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                             alertSort === "alpha"
                               ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                              : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                           }`}
                         >
                           <ArrowUpDown
@@ -1094,7 +1094,7 @@ export function MobileNav() {
                         type="button"
                         data-testid="mobile-nav-alerts-clear-search"
                         onClick={handleClearAlertSearch}
-                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold text-[#7c5a00] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold text-[#7c5a00] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       >
                         Clear search
                       </button>
@@ -1147,7 +1147,7 @@ export function MobileNav() {
                                   aria-label={`Open ${alert.ticker} Trade Plan`}
                                   title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
                                   onClick={closeDrawer}
-                                  className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                  className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                                 >
                                   Plan →
                                 </Link>
@@ -1166,7 +1166,7 @@ export function MobileNav() {
                                 data-testid={`mobile-nav-alert-dismiss-${alert.id}`}
                                 aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
                                 onClick={() => handleDismissAlert(alert.id)}
-                                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
                               >
                                 <X className="size-3.5" aria-hidden />
                               </button>

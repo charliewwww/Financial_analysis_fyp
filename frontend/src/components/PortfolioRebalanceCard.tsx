@@ -1758,7 +1758,7 @@ export function PortfolioRebalanceCard({
               type="button"
               data-testid="rebalance-undo-btn"
               onClick={handleUndoClick}
-              className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Undo</span>
@@ -2186,7 +2186,7 @@ export function PortfolioRebalanceCard({
       aria-label="Position Trim & Add Rebalance Simulator"
       className={cn(
         "al-print-hide print:hidden min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4 transition-shadow duration-300",
-        isFocusHighlighted && "ring-2 ring-[var(--al-gold)]/55",
+        isFocusHighlighted && "ring-2 ring-[var(--al-gold)]",
       )}
     >
       {/* Header Row */}
@@ -2234,10 +2234,10 @@ export function PortfolioRebalanceCard({
                 : "Hide dollar cash, P&L, and fee totals for screenshots"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:bg-[#1e293b]",
             )}
           >
             {hideMoney ? (
@@ -2290,10 +2290,10 @@ export function PortfolioRebalanceCard({
                   aria-pressed={isActive}
                   onClick={() => handleSelectHoldingMarket(option.id)}
                   className={cn(
-                    "inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                   )}
                 >
                   {option.label}
@@ -2319,7 +2319,7 @@ export function PortfolioRebalanceCard({
                 aria-pressed={isSelected}
                 onClick={() => handleSelectHolding(holding)}
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isSelected
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -2354,7 +2354,7 @@ export function PortfolioRebalanceCard({
           aria-pressed={mode === "trim"}
           onClick={() => handleSwitchMode("trim")}
           className={cn(
-            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             mode === "trim"
               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
               : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -2370,7 +2370,7 @@ export function PortfolioRebalanceCard({
           aria-pressed={mode === "add"}
           onClick={() => handleSwitchMode("add")}
           className={cn(
-            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             mode === "add"
               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
               : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -2392,7 +2392,7 @@ export function PortfolioRebalanceCard({
                     type="button"
                     data-testid={`rebalance-preset-trim-${preset.id}`}
                     onClick={() => handleTrimPreset(preset.pct)}
-                    className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     {preset.label}
                   </button>
@@ -2403,7 +2403,7 @@ export function PortfolioRebalanceCard({
                     type="button"
                     data-testid={`rebalance-preset-add-${preset.id}`}
                     onClick={() => handleAddCashPreset(preset.pct)}
-                    className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     {preset.label}
                   </button>
@@ -2471,7 +2471,7 @@ export function PortfolioRebalanceCard({
               setActiveTargetPreset(null);
               setSharesInput(e.target.value);
             }}
-            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
           />
           {mode === "add" && preview.wasSnappedToBoardLot && (
             <span
@@ -2540,10 +2540,10 @@ export function PortfolioRebalanceCard({
                       : undefined
                   }
                   className={cn(
-                    "inline-flex shrink-0 items-center justify-center rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex shrink-0 items-center justify-center rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     presetPrice === null && "cursor-not-allowed opacity-45",
                   )}
                 >
@@ -2574,7 +2574,7 @@ export function PortfolioRebalanceCard({
               type="button"
               data-testid="rebalance-limit-price-reset"
               onClick={handleResetLimitPrice}
-              className="al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>Use Spot</span>
@@ -2585,7 +2585,7 @@ export function PortfolioRebalanceCard({
         <div className="flex min-w-0 max-w-full flex-col gap-1 sm:items-end">
           <div
             className={cn(
-              "flex h-9 w-full min-w-0 max-w-full items-center overflow-hidden rounded-lg border bg-white dark:bg-[#161e2e] focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25 sm:w-52",
+              "flex h-9 w-full min-w-0 max-w-full items-center overflow-hidden rounded-lg border bg-white dark:bg-[#161e2e] focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)] sm:w-52",
               resolvedLimit.isCustomLimit
                 ? "border-[var(--al-gold)]"
                 : "border-[var(--al-outline)]",
@@ -2616,7 +2616,7 @@ export function PortfolioRebalanceCard({
                 clearSaveNoteFeedback();
                 clearArmAlertFeedback();
               }}
-              className="h-full w-full min-w-0 bg-transparent px-2.5 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/70 focus:outline-none"
+              className="h-full w-full min-w-0 bg-transparent px-2.5 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none"
             />
           </div>
           {resolvedLimit.wasTickSnapped && (
@@ -2662,10 +2662,10 @@ export function PortfolioRebalanceCard({
                 aria-pressed={isActive}
                 onClick={() => handleTargetWeightPreset(preset)}
                 className={cn(
-                  "inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 {preset.label}
@@ -3023,7 +3023,7 @@ export function PortfolioRebalanceCard({
             type="button"
             data-testid="rebalance-undo-btn"
             onClick={handleUndoClick}
-            className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn shrink-0 whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Undo</span>
@@ -3032,7 +3032,7 @@ export function PortfolioRebalanceCard({
       )}
 
       {/* Footer CTA Row */}
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)]/70 pt-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)] pt-3">
         <span
           data-testid="rebalance-footer-summary"
           className="min-w-0 flex-1 basis-56 break-words font-mono text-[11px] tabular-nums"
@@ -3054,10 +3054,10 @@ export function PortfolioRebalanceCard({
             disabled={!preview.canApply || preview.actionShares <= 0}
             onClick={handleCopyBrokerOrder}
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               orderCopied
                 ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
               (!preview.canApply || preview.actionShares <= 0) &&
                 "cursor-not-allowed opacity-45",
             )}
@@ -3087,10 +3087,10 @@ export function PortfolioRebalanceCard({
             onClick={handleSaveTicketToNote}
             title={`Save ${preview.ticker} rebalance ticket summary to private ticker notebook`}
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50",
+              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               noteSaved
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
               (!preview.canApply || preview.actionShares <= 0) &&
                 "cursor-not-allowed opacity-45",
             )}
@@ -3124,10 +3124,10 @@ export function PortfolioRebalanceCard({
                 : "Enter a share quantity above 0 to arm a limit alert"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50",
+              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isAlertArmed
-                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
               !alertPayload && "cursor-not-allowed opacity-45",
             )}
           >
@@ -3156,7 +3156,7 @@ export function PortfolioRebalanceCard({
             disabled={!preview.canApply}
             onClick={handleApplyClick}
             className={cn(
-              "al-gold-gradient inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              "al-gold-gradient inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               !preview.canApply && "cursor-not-allowed opacity-45",
             )}
           >

@@ -3156,7 +3156,7 @@ function DossierGenerateErrorRecovery({
       data-testid="dossier-generate-error-recovery"
       role="alert"
       className={cn(
-        "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
+        "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
         className,
       )}
     >

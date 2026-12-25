@@ -255,7 +255,7 @@ describe("KeyboardShortcutsModal live match counter pill", () => {
     expect(counter.className).toContain("border-rose-300");
     expect(counter.className).toContain("bg-rose-50");
     expect(counter.className).toContain("text-rose-700");
-    expect(counter.className).toContain("dark:border-rose-500/40");
+    expect(counter.className).toContain("dark:border-rose-700");
     expect(counter.className).toContain("dark:bg-[#2b141a]");
     expect(counter.className).toContain("dark:text-rose-300");
     expect(counter.className).not.toContain("bg-[#fef9eb]");
@@ -854,7 +854,7 @@ describe("UnifiedKeyboardShortcutsHost live-host parity", () => {
     expect(counter.className).toContain("border-rose-300");
     expect(counter.className).toContain("bg-rose-50");
     expect(counter.className).toContain("text-rose-700");
-    expect(counter.className).toContain("dark:border-rose-500/40");
+    expect(counter.className).toContain("dark:border-rose-700");
     expect(counter.className).toContain("dark:bg-[#2b141a]");
     expect(counter.className).toContain("dark:text-rose-300");
 

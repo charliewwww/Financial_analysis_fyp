@@ -2014,7 +2014,7 @@ export function AgentGallery() {
   const inputClass = cn(
     "h-10 w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 text-sm",
     "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-    "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+    "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
   );
 
   return (
@@ -2141,10 +2141,10 @@ export function AgentGallery() {
               data-active={isActive ? "true" : "false"}
               onClick={() => handleSelectWorkspaceTab(tab.id)}
               className={cn(
-                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm",
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:text-sm",
                 isActive
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-transparent bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-transparent bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {tab.id === "analysts" ? (
@@ -2232,10 +2232,10 @@ export function AgentGallery() {
                         onClick={() => handleSelectAgentFilter(option.id)}
                         className={cn(
                           "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                            : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                         )}
                       >
                         {option.label}
@@ -2277,10 +2277,10 @@ export function AgentGallery() {
                       onClick={() => handleSelectAgentSort(option.id)}
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                          : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                       )}
                     >
                       {option.label}
@@ -2642,7 +2642,7 @@ export function AgentGallery() {
                         }
                         className={cn(
                           "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors duration-150 active:scale-[0.98]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isPlaybookOpen
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
@@ -2667,7 +2667,7 @@ export function AgentGallery() {
                         className={cn(
                           "inline-flex cursor-pointer items-center gap-1 rounded-full border border-transparent px-2.5 py-1 text-xs font-semibold text-destructive",
                           "transition-colors duration-150 hover:border-rose-300 hover:bg-rose-50 dark:hover:border-rose-800 dark:hover:bg-[#2a1219] active:scale-[0.985]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 disabled:pointer-events-none disabled:opacity-50",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:pointer-events-none disabled:opacity-50",
                         )}
                         aria-label={`Delete ${agent.name}`}
                       >
@@ -2680,8 +2680,8 @@ export function AgentGallery() {
                       data-testid={`agent-track-record-link-${slug}`}
                       className={cn(
                         "inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold",
-                        "text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       )}
                     >
                       Track Record →
@@ -2690,8 +2690,8 @@ export function AgentGallery() {
                       href="/tickers"
                       className={cn(
                         "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold",
-                        "transition-all duration-150 hover:bg-[var(--al-gold-container)]/60",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "transition-all duration-150 hover:bg-[#fef9eb] dark:hover:bg-[#241d0c]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       )}
                       style={{ color: "var(--al-gold)" }}
                     >
@@ -2776,10 +2776,10 @@ export function AgentGallery() {
                 onClick={() => handleApplyStarterTemplate(tpl)}
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 <Sparkles className="size-3 shrink-0" aria-hidden="true" />
@@ -2843,7 +2843,7 @@ export function AgentGallery() {
                 className={cn(
                   "min-h-32 w-full resize-y rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5 text-sm leading-6",
                   "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 )}
                 placeholder="Describe focus signals, catalysts, and invalidation rules."
               />
@@ -2972,7 +2972,7 @@ export function AgentGallery() {
                     autoComplete="off"
                     spellCheck={false}
                     className={cn(
-                      "h-8 w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 pl-8 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 dark:bg-[#1e293b]",
+                      "h-8 w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 pl-8 text-xs font-medium text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#1e293b]",
                       effectiveSandboxQuery.length > 0 ? "pr-7" : "pr-3",
                     )}
                   />
@@ -2982,7 +2982,7 @@ export function AgentGallery() {
                       data-testid="agent-sandbox-search-clear"
                       aria-label="Clear covered ticker search"
                       onClick={handleClearSandboxSearch}
-                      className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                      className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
                     >
                       <X className="size-3 shrink-0" aria-hidden="true" />
                     </button>
@@ -3004,7 +3004,7 @@ export function AgentGallery() {
                     type="button"
                     data-testid="agent-sandbox-search-reset-btn"
                     onClick={handleClearSandboxSearch}
-                    className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[10px] font-bold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[10px] font-bold text-[#7c5a00] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
                     Reset
                   </button>
@@ -3034,10 +3034,10 @@ export function AgentGallery() {
                   }}
                   className={cn(
                     "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98] print:hidden",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     effectiveSandboxInBookOnly
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                   )}
                 >
                   <span
@@ -3046,7 +3046,7 @@ export function AgentGallery() {
                       "inline-block size-1.5 shrink-0 rounded-full",
                       effectiveSandboxInBookOnly
                         ? "bg-[var(--al-gold)]"
-                        : "bg-[var(--al-gold)]/70",
+                        : "bg-[var(--al-gold)]",
                     )}
                   />
                   <span>In Book ({inBookCoveredCount})</span>
@@ -3159,7 +3159,7 @@ export function AgentGallery() {
                   onClick={handleSaveDeskWeights}
                   title="Save current 4-desk weights to this browser for future sessions"
                   className={cn(
-                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     savedWeightsFeedback &&
                       "border-emerald-300 dark:border-emerald-800",
                   )}
@@ -3190,7 +3190,7 @@ export function AgentGallery() {
                     data-testid="agents-reset-weights-btn"
                     onClick={handleResetSavedWeights}
                     title="Clear saved desk weights and restore balanced 1.00× defaults"
-                    className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Reset Saved</span>
@@ -3202,7 +3202,7 @@ export function AgentGallery() {
                   onClick={handleCopyDeskWeights}
                   title={`Copy ${activeTickerEntry.ticker} ${activePresetLabel} desk weighting snapshot as Markdown`}
                   className={cn(
-                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     copiedWeights &&
                       "border-emerald-300 dark:border-emerald-800",
                   )}
@@ -3229,7 +3229,7 @@ export function AgentGallery() {
                   data-testid="agents-print-btn"
                   onClick={handlePrintSheet}
                   title="Print or save Specialist Analyst Board & Weight Sandbox as PDF"
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <Printer className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Print / PDF</span>
@@ -3348,7 +3348,7 @@ export function AgentGallery() {
                         }
                         aria-label={`${desk.shortLabel} weight`}
                         aria-valuetext={`${weight.toFixed(2)}x`}
-                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--al-bar-track)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--al-bar-track)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       />
                       <div
                         aria-hidden="true"
@@ -3430,7 +3430,7 @@ export function AgentGallery() {
                 >
                   <span
                     aria-hidden="true"
-                    className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-on-surface-muted)]/45"
+                    className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-outline)]"
                   />
                   {sandboxVerdicts.weighted.score !== 0 ? (
                     <div
@@ -3471,7 +3471,7 @@ export function AgentGallery() {
                 href={`/tickers?ticker=${encodeURIComponent(activeTickerEntry.ticker)}`}
                 className={cn(
                   "al-gold-gradient inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <span>Open on Decision Desk</span>
@@ -3520,10 +3520,10 @@ export function AgentGallery() {
                     }
                     className={cn(
                       "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97] print:hidden",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActiveTickerPinned
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     <Star
@@ -3549,7 +3549,7 @@ export function AgentGallery() {
                     title={`Save ${activeTickerEntry.ticker} ${activePresetLabel} regime summary to private ticker notebook`}
                     className={cn(
                       "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97] print:hidden",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isRegimeNoteSaved
                         ? "border-emerald-300 dark:border-emerald-800"
                         : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
@@ -3647,12 +3647,12 @@ export function AgentGallery() {
                         onClick={() => handlePresetSelect(targetPreset)}
                         className={cn(
                           "flex min-w-0 max-w-full cursor-pointer flex-col justify-between gap-2 rounded-lg border p-2.5 text-left transition-colors duration-150",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           row.isMatched
                             ? activeHighlightClasses
                             : cn(
                                 inactiveCardClasses,
-                                "hover:border-[var(--al-gold)]/55",
+                                "hover:border-[var(--al-gold)]",
                               ),
                         )}
                       >

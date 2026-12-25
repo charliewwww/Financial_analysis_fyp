@@ -720,7 +720,7 @@ describe("Cycle 195 Track 195C: PortfolioCopilotPanel 4-Tab Progressive Disclosu
     fireEvent.click(screen.getByTestId("portfolio-tab-risk"));
     fireEvent.click(await screen.findByTestId("recovery-avg-down-1299.HK"));
     expect(screen.getByTestId("portfolio-rebalance-card").className).toContain(
-      "ring-[var(--al-gold)]/55",
+      "ring-[var(--al-gold)]",
     );
 
     // Manually switch to Holdings, then manually back to Rebalance & DCA -> no stale highlight replay
@@ -728,7 +728,7 @@ describe("Cycle 195 Track 195C: PortfolioCopilotPanel 4-Tab Progressive Disclosu
     fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     expect(
       screen.getByTestId("portfolio-rebalance-card").className,
-    ).not.toContain("ring-[var(--al-gold)]/55");
+    ).not.toContain("ring-[var(--al-gold)]");
   });
 
   it("14. stays cleanly on Rebalance & DCA with 5s Undo reachable even when Trim 100% closes the sole holding", async () => {

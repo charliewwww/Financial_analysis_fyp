@@ -244,7 +244,7 @@ describe("Track 148A — PipelineTopology component craft, summary bar & duratio
 
     const completedCard = screen.getByTestId("topology-stage-fetch");
     expect(completedCard).toHaveAttribute("data-status", "completed");
-    expect(completedCard.className).toContain("border-emerald-500/45");
+    expect(completedCard.className).toContain("border-emerald-300");
     expect(completedCard.className).toContain("bg-emerald-50");
     expect(completedCard.className).toContain("text-emerald-800");
     expect(completedCard.className).toContain("dark:bg-[#0f2922]");
@@ -252,7 +252,7 @@ describe("Track 148A — PipelineTopology component craft, summary bar & duratio
 
     const failedCard = screen.getByTestId("topology-stage-summarize");
     expect(failedCard).toHaveAttribute("data-status", "failed");
-    expect(failedCard.className).toContain("border-rose-500/45");
+    expect(failedCard.className).toContain("border-rose-300");
     expect(failedCard.className).toContain("bg-rose-50");
     expect(failedCard.className).toContain("text-rose-800");
     expect(failedCard.className).toContain("dark:bg-[#2c1419]");

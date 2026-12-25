@@ -5781,10 +5781,10 @@ describe("Cycle 106 Track 106C — CommuteBriefPanel Personal In Book & Note Ove
     const nvdaRow = within(panel).getByTestId("commute-row-NVDA");
     const nvdaInBook = within(nvdaRow).getByTestId("commute-in-book-NVDA");
     expect(nvdaInBook).toHaveTextContent("In Book · 15 sh");
-    expect(nvdaInBook.className).toContain("border-emerald-500/35");
+    expect(nvdaInBook.className).toContain("border-emerald-300");
     expect(nvdaInBook.className).toContain("bg-emerald-50");
     expect(nvdaInBook.className).toContain("text-emerald-800");
-    expect(nvdaInBook.className).toContain("dark:border-emerald-400/35");
+    expect(nvdaInBook.className).toContain("dark:border-emerald-700");
     expect(nvdaInBook.className).toContain("dark:bg-[#0f2922]");
     expect(nvdaInBook.className).toContain("dark:text-emerald-200");
 

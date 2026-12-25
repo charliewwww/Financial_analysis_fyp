@@ -1747,10 +1747,10 @@ export function ScaledEntryTrancheCard({
                   title={item.description}
                   onClick={() => handleSelectPreset(item.id)}
                   className={cn(
-                    "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
                   )}
                 >
                   {item.label}
@@ -1776,10 +1776,10 @@ export function ScaledEntryTrancheCard({
                 : "Mask personal dollar capital and risk amounts with •••• on screen and [Hidden] in copied sheets"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
             )}
           >
             {hideMoney ? (
@@ -2027,10 +2027,10 @@ export function ScaledEntryTrancheCard({
                     title={option.description}
                     onClick={() => handleSelectSpacingMode(option.id)}
                     className={cn(
-                      "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
                     )}
                   >
                     {option.label}
@@ -2085,10 +2085,10 @@ export function ScaledEntryTrancheCard({
                         data-active={chipActive ? "true" : "false"}
                         onClick={() => handleSelectPartialFill(count)}
                         className={cn(
-                          "inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          "inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           chipActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-white text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] dark:bg-[#161e2e]",
+                            : "border-[var(--al-outline)] bg-white text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] dark:bg-[#161e2e]",
                         )}
                       >
                         {chipLabel}
@@ -2103,10 +2103,10 @@ export function ScaledEntryTrancheCard({
                     data-active={!isPartialFillActive ? "true" : "false"}
                     onClick={() => handleSelectPartialFill(null)}
                     className={cn(
-                      "inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       !isPartialFillActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] dark:bg-[#161e2e]",
                     )}
                   >
                     All Filled
@@ -2399,10 +2399,10 @@ export function ScaledEntryTrancheCard({
                       : `Arm live ${pullbackAlertDirection === "above" ? "bounce" : "pullback"} entry alerts for all ${armableLegStates.length} active tranches`
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     allTranchesArmed
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
                   )}
                 >
                   {allTranchesArmed ? (
@@ -2438,7 +2438,7 @@ export function ScaledEntryTrancheCard({
                       : `Arm live ${pullbackAlertDirection === "above" ? "bounce" : "pullback"} entry alert for ${pullbackTranche.label} at ${fmtPrice(pullbackTranche.limitPrice, resolvedCurrencyPrefix)}`
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isPullbackAlertArmed
                       ? "cursor-default border-emerald-300 dark:border-emerald-800"
                       : "al-gold-gradient cursor-pointer border-transparent text-[var(--al-gold-on)]",
@@ -2484,11 +2484,11 @@ export function ScaledEntryTrancheCard({
                     : `Log ${normalizedTicker} ${plan.presetLabel} scaled plan to Trade Journal`
                 }
                 className={cn(
-                  "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
                   isLogged
-                    ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
                 )}
               >
                 {isLogged ? (
@@ -2515,11 +2515,11 @@ export function ScaledEntryTrancheCard({
                 onClick={handleSaveLadderToNote}
                 title={`Save ${normalizedTicker} scaled entry ladder summary to private ticker notebook`}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
                   isNoteSaved
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
                 )}
                 style={
                   isNoteSaved
@@ -2553,11 +2553,11 @@ export function ScaledEntryTrancheCard({
                 onClick={() => void handleCopyBrokerLadder()}
                 title={`Copy compact ${effectiveBroker} limit-order ladder ticket`}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
                   isLadderCopied
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
                 )}
                 style={
                   isLadderCopied
@@ -2588,7 +2588,7 @@ export function ScaledEntryTrancheCard({
                 onClick={() => void handleCopyLimitSheet()}
                 title={`Copy ${effectiveBroker} multi-tranche GTC limit order sheet`}
                 className={cn(
-                  "al-chip-btn shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-chip-btn shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
                   isCopied && "border-emerald-300 dark:border-emerald-800",
                 )}

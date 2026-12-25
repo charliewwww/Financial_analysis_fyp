@@ -687,7 +687,8 @@ describe("PortfolioRecoveryStrip 1-click Arm All Breakeven (N) batch action", ()
     expect(badge.textContent).toBe("All Breakeven Armed");
     expect(badge.textContent).not.toContain("\u2713");
     expect(badge.querySelectorAll("svg")).toHaveLength(1);
-    expect(badge.className).toContain("border-emerald-600/50");
+    expect(badge.className).toContain("border-emerald-300");
+    expect(badge.className).toContain("dark:border-emerald-700");
     expect(badge.className).toContain("bg-emerald-50");
     expect(badge.className).toContain("text-emerald-700");
     expect(badge.className).toContain("dark:bg-[#0d241b]");

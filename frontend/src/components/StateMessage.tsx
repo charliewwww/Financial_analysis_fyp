@@ -254,7 +254,7 @@ export function ErrorState({
       <span
         data-testid="error-state-medallion"
         aria-hidden="true"
-        className="inline-flex size-11 items-center justify-center rounded-full border border-rose-500/30 bg-rose-50 text-rose-600 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
+        className="inline-flex size-11 items-center justify-center rounded-full border border-rose-300 bg-rose-50 text-rose-600 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
       >
         <AlertTriangle className="size-5" aria-hidden="true" />
       </span>
@@ -314,7 +314,7 @@ export function ErrorState({
               className={cn(
                 "al-print-hide print:hidden min-w-0 max-w-full rounded-full px-3.5 text-xs transition-colors",
                 copied
-                  ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
                   : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
               onClick={handleCopyDetails}
@@ -386,7 +386,7 @@ export function EmptyState({ title, detail, action, className }: EmptyStateProps
       <span
         data-testid="empty-state-medallion"
         aria-hidden="true"
-        className="inline-flex size-11 items-center justify-center rounded-full border border-[var(--al-gold)]/40 bg-[#fef9eb] text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+        className="inline-flex size-11 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
       >
         <Inbox className="size-5" aria-hidden="true" />
       </span>

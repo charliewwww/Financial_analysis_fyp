@@ -1204,7 +1204,7 @@ function StreamView({ runId, onRetryRun }: StreamViewProps) {
       {streamIssue ? (
         <div
           data-testid="pipeline-runner-stream-issue"
-          className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-[#2a2110] dark:text-amber-200"
+          className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-[#2a2110] dark:text-amber-200"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span className="min-w-0 break-words">{streamIssue}</span>

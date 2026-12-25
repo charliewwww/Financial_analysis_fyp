@@ -740,7 +740,8 @@ describe("Cycle 206A — Solid Light/Dark contrast, print, mobile 390x844 & craf
     const alert = await screen.findByTestId("dossier-generate-error-recovery");
     expect(alert.className).toContain("al-print-hide");
     expect(alert.className).toContain("print:hidden");
-    expect(alert.className).toContain("border-rose-500/35");
+    expect(alert.className).toContain("border-rose-300");
+    expect(alert.className).toContain("dark:border-rose-800");
     expect(alert.className).toContain("bg-rose-50");
     expect(alert.className).toContain("text-rose-800");
     expect(alert.className).toContain("dark:bg-[#2a1219]");

@@ -421,9 +421,10 @@ describe("ScaledEntryTrancheCard 1-Click Log Tranche to Trade Journal", () => {
     expect(logBtn.textContent).not.toContain("✓");
     expect(logBtn.querySelectorAll("svg")).toHaveLength(1);
     expect(logBtn).toHaveClass(
-      "border-emerald-600/50",
+      "border-emerald-300",
       "bg-emerald-50",
       "text-emerald-700",
+      "dark:border-emerald-700",
       "dark:bg-[#0d241b]",
       "dark:text-emerald-300",
     );
@@ -688,9 +689,10 @@ describe("ScaledEntryTrancheCard 1-Click Log Tranche to Trade Journal", () => {
       "print:hidden",
       "min-w-0",
       "max-w-full",
-      "border-emerald-600/50",
+      "border-emerald-300",
       "bg-emerald-50",
       "text-emerald-700",
+      "dark:border-emerald-700",
       "dark:bg-[#0d241b]",
       "dark:text-emerald-300",
     );

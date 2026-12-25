@@ -511,7 +511,8 @@ describe("PortfolioRecoveryStrip 1-click Arm Breakeven component", () => {
     expect(hkBtn.textContent).toBe("Armed");
     expect(hkBtn.textContent).not.toContain("\u2713");
     expect(hkBtn.querySelectorAll("svg")).toHaveLength(1);
-    expect(hkBtn.className).toContain("border-emerald-600/50");
+    expect(hkBtn.className).toContain("border-emerald-300");
+    expect(hkBtn.className).toContain("dark:border-emerald-700");
     expect(hkBtn.className).toContain("bg-emerald-50");
     expect(hkBtn.className).toContain("text-emerald-700");
     expect(hkBtn.className).toContain("dark:bg-[#0d241b]");

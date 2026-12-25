@@ -258,7 +258,7 @@ function validationPillClass(tone: ValidationTone): string {
     return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (tone === "amber") {
-    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/80 dark:bg-[#2a1f0b] dark:text-amber-300";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#2a1f0b] dark:text-amber-300";
   }
   if (tone === "rose") {
     return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";

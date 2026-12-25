@@ -842,7 +842,7 @@ describe("Track 149A — PipelineRunner component UI, SSE, Copy Trace, audio & c
 
     const issue = await screen.findByTestId("pipeline-runner-stream-issue");
     expect(issue).toHaveTextContent(/polling run status/i);
-    expect(issue.className).toContain("border-amber-500/40");
+    expect(issue.className).toContain("border-amber-300");
     expect(issue.className).toContain("bg-amber-50");
     expect(issue.className).toContain("text-amber-900");
     expect(issue.className).toContain("dark:bg-[#2a2110]");
