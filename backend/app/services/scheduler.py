@@ -5,9 +5,10 @@ Once a day (configurable) it matures outstanding calls into verified outcomes:
   * per-ticker analyst predictions  → ``prediction_resolver.resolve_predictions``
   * Chief Strategist house verdicts  → ``accuracy_resolver.run_resolution``
 
-The job opens its own short-lived transactional connection from the engine,
-runs both resolvers, and logs a summary. Any failure is swallowed and logged so
-a transient data-source outage never takes the API process down.
+Each resolver runs inside its own isolated short-lived transactional connection
+from the engine, and logs a combined summary. Any failure in one step is caught,
+logged, and recorded in ``errors`` so it never blocks or rolls back the other
+step or takes the API process down.
 
 Wired into the FastAPI lifespan (see app.main). Disabled in tests via
 ``settings.scheduler_enabled = False``.
@@ -34,16 +35,38 @@ _JOB_ID = "resolve_outcomes"
 _REAPER_JOB_ID = "reap_stale_runs"
 
 
-async def run_resolution_cycle() -> dict[str, int | bool]:
-    """Resolve predictions and house verdicts in one transactional pass."""
+async def run_resolution_cycle() -> dict[str, int | bool | list[str]]:
+    """Resolve predictions and house verdicts in two isolated transactions."""
     engine = get_engine()
-    async with engine.begin() as db:
-        predictions_resolved = await prediction_resolver.resolve_predictions(db)
-        verdicts = await accuracy_resolver.run_resolution(db)
-    summary: dict[str, int | bool] = {
+    predictions_resolved = 0
+    verdicts_resolved = 0
+    lessons_updated = False
+    errors: list[str] = []
+
+    try:
+        async with engine.begin() as db:
+            predictions_resolved = int(
+                await prediction_resolver.resolve_predictions(db)
+            )
+    except Exception as exc:
+        logger.exception("Prediction resolution step failed")
+        errors.append(f"predictions: {type(exc).__name__}")
+
+    try:
+        async with engine.begin() as db:
+            verdicts = await accuracy_resolver.run_resolution(db)
+        if isinstance(verdicts, dict):
+            verdicts_resolved = int(verdicts.get("resolved", 0))
+            lessons_updated = bool(verdicts.get("lessons_updated", False))
+    except Exception as exc:
+        logger.exception("Verdict resolution step failed")
+        errors.append(f"verdicts: {type(exc).__name__}")
+
+    summary: dict[str, int | bool | list[str]] = {
         "predictions_resolved": predictions_resolved,
-        "verdicts_resolved": int(verdicts.get("resolved", 0)),
-        "lessons_updated": bool(verdicts.get("lessons_updated", False)),
+        "verdicts_resolved": verdicts_resolved,
+        "lessons_updated": lessons_updated,
+        "errors": errors,
     }
     logger.info("Outcome resolution complete: %s", summary)
     return summary
@@ -59,14 +82,15 @@ async def _safe_cycle() -> None:
 async def _safe_reap() -> None:
     """Fail runs that have been in-flight too long (hung-worker safety net)."""
     try:
+        timeout_minutes = max(1, int(settings.stale_run_timeout_minutes or 1))
         engine = get_engine()
         async with engine.begin() as db:
             reaped = await signal_repo.fail_stale_runs(
                 db,
-                older_than_minutes=settings.stale_run_timeout_minutes,
+                older_than_minutes=timeout_minutes,
                 reason=(
                     "This run sat on one stage longer than "
-                    f"{settings.stale_run_timeout_minutes} minutes, so it was stopped. "
+                    f"{timeout_minutes} minutes, so it was stopped. "
                     "Start it again."
                 ),
             )
@@ -114,7 +138,12 @@ def start_scheduler(app: FastAPI) -> None:
 def stop_scheduler(app: FastAPI) -> None:
     """Shut the scheduler down if it is running."""
     scheduler = getattr(app.state, "scheduler", None)
-    if scheduler is not None:
+    if scheduler is None:
+        return
+    try:
         scheduler.shutdown(wait=False)
-        app.state.scheduler = None
         logger.info("Outcome-resolution scheduler stopped.")
+    except Exception:
+        logger.exception("Error while shutting down outcome-resolution scheduler")
+    finally:
+        app.state.scheduler = None

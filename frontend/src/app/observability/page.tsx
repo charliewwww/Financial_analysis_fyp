@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -79,6 +80,181 @@ const CUSTOM_SLA_STEP_SECONDS = 5;
 
 function escapeMarkdownCell(text: string): string {
   return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+interface ObservabilityErrorBreakdownItem {
+  error_class: string;
+  count: number;
+}
+
+type ObservabilityStageWithPercentiles =
+  ObservabilitySummary["stages"][number] & {
+    p50_seconds?: number | null;
+    p95_seconds?: number | null;
+  };
+
+type ObservabilitySummaryWithErrors = Omit<ObservabilitySummary, "stages"> & {
+  error_breakdown?: ObservabilityErrorBreakdownItem[] | null;
+  stages: ObservabilityStageWithPercentiles[];
+};
+
+const PRIVATE_PATH_RE =
+  /(?:[A-Za-z]:\\Users\\[^\s"'`,;)]+|\/(?:Users|home)\/[^\s"'`,;)]+)/g;
+const SECRET_TOKEN_RE =
+  /(?:Bearer\s+[A-Za-z0-9._-]{8,}|(?:sk|pk|rk|ghp|gho|AIza)[A-Za-z0-9_-]{8,})/gi;
+
+function sanitizeObservabilityReportText(raw: string): string {
+  return raw
+    .replace(PRIVATE_PATH_RE, "[redacted-path]")
+    .replace(SECRET_TOKEN_RE, "[redacted-secret]")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeErrorBreakdown(
+  summary: ObservabilitySummaryWithErrors,
+): ObservabilityErrorBreakdownItem[] {
+  const raw = summary.error_breakdown;
+  if (!Array.isArray(raw)) return [];
+  const items: ObservabilityErrorBreakdownItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const label =
+      typeof entry.error_class === "string" && entry.error_class.trim()
+        ? sanitizeObservabilityReportText(entry.error_class)
+        : "unknown";
+    const count =
+      typeof entry.count === "number" && Number.isFinite(entry.count)
+        ? Math.max(0, Math.round(entry.count))
+        : 0;
+    if (count > 0) {
+      items.push({ error_class: label || "unknown", count });
+    }
+  }
+  return items.sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return a.error_class.localeCompare(b.error_class);
+  });
+}
+
+function formatOptionalStageDuration(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return "—";
+  }
+  return formatStageDuration(value);
+}
+
+function buildObservabilityErrorReportMarkdown(
+  summary: ObservabilitySummaryWithErrors,
+  slaTargetSeconds: number,
+): string {
+  const snapshotDate = new Date().toISOString().slice(0, 10);
+  const stages = summary.stages ?? [];
+  const errorBreakdown = normalizeErrorBreakdown(summary);
+
+  const failingStages = stages
+    .map((stage) => {
+      const errors =
+        typeof stage.failures === "number" && Number.isFinite(stage.failures)
+          ? Math.max(0, Math.round(stage.failures))
+          : 0;
+      const runs =
+        typeof stage.n === "number" && Number.isFinite(stage.n)
+          ? Math.max(0, Math.round(stage.n))
+          : 0;
+      const errorRatePct = runs > 0 ? Math.round((errors / runs) * 1000) / 10 : 0;
+      return { stage, errors, runs, errorRatePct };
+    })
+    .filter((entry) => entry.errors > 0)
+    .sort((a, b) => {
+      if (b.errors !== a.errors) return b.errors - a.errors;
+      if (b.errorRatePct !== a.errorRatePct) return b.errorRatePct - a.errorRatePct;
+      return a.stage.node_name.localeCompare(b.stage.node_name);
+    });
+
+  const stageErrorSum = failingStages.reduce((sum, entry) => sum + entry.errors, 0);
+  const breakdownErrorSum = errorBreakdown.reduce((sum, item) => sum + item.count, 0);
+  const reportedFailures =
+    typeof summary.total_stage_failures === "number" &&
+    Number.isFinite(summary.total_stage_failures)
+      ? Math.max(0, Math.round(summary.total_stage_failures))
+      : 0;
+  const totalStageErrors = Math.max(
+    stageErrorSum,
+    breakdownErrorSum,
+    reportedFailures,
+  );
+  const reliabilityPct = resolveStageReliabilityPct(summary);
+  const activePreset = PIPELINE_SLA_PRESETS.find(
+    (preset) => preset.seconds === slaTargetSeconds,
+  );
+  const slaTargetText = activePreset
+    ? activePreset.label
+    : `${slaTargetSeconds}s Custom`;
+
+  const failingStagesSummary =
+    stages.length > 0
+      ? `${failingStages.length.toLocaleString("en-US")} of ${stages.length.toLocaleString("en-US")} ${stages.length === 1 ? "stage" : "stages"}`
+      : failingStages.length.toLocaleString("en-US");
+
+  const lines: string[] = [
+    `# MarketPulse Pipeline Error Report (${ACTIVE_WINDOW_LABEL} · ${snapshotDate})`,
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Total Stage Errors | ${totalStageErrors.toLocaleString("en-US")} |`,
+    `| Failing Stages | ${escapeMarkdownCell(failingStagesSummary)} |`,
+    `| Stage Reliability | ${reliabilityPct != null ? formatCompactPct(reliabilityPct) : "—"} |`,
+    `| Active SLA Target | ${escapeMarkdownCell(slaTargetText)} |`,
+    "",
+    "## Top Error Classes",
+    "",
+  ];
+
+  if (errorBreakdown.length > 0) {
+    lines.push(
+      "| Error Class | Count | Share |",
+      "| --- | --- | --- |",
+    );
+    const shareDenominator = Math.max(breakdownErrorSum, totalStageErrors, 1);
+    for (const item of errorBreakdown) {
+      const sharePct = Math.round((item.count / shareDenominator) * 100);
+      lines.push(
+        `| \`${escapeMarkdownCell(item.error_class)}\` | ${item.count.toLocaleString("en-US")} | ${sharePct}% |`,
+      );
+    }
+  } else {
+    lines.push("_No error class breakdown recorded._");
+  }
+
+  lines.push("", "## Failing Stages", "");
+
+  if (failingStages.length > 0) {
+    lines.push(
+      "| Stage | Errors | Runs | Error Rate | Avg | p50 | p95 |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+    );
+    for (const entry of failingStages) {
+      const stageName = escapeMarkdownCell(
+        sanitizeObservabilityReportText(formatStageLabel(entry.stage.node_name)),
+      );
+      const avgText = formatOptionalStageDuration(entry.stage.avg_seconds);
+      const p50Text = formatOptionalStageDuration(entry.stage.p50_seconds);
+      const p95Text = formatOptionalStageDuration(entry.stage.p95_seconds);
+      lines.push(
+        `| ${stageName} | ${entry.errors.toLocaleString("en-US")} | ${entry.runs.toLocaleString("en-US")} | ${formatCompactPct(entry.errorRatePct)} | ${avgText} | ${p50Text} | ${p95Text} |`,
+      );
+    }
+  } else {
+    lines.push("_No failing stage rows recorded._");
+  }
+
+  lines.push(
+    "",
+    "> Generated by MarketPulse · Live Pipeline Observability & Error Telemetry.",
+  );
+
+  return lines.join("\n");
 }
 
 type StageFilterMode = "all" | "llm" | "slow" | "errors";
@@ -784,7 +960,9 @@ export default function ObservabilityPage() {
   const [slaTargetSeconds, setSlaTargetSeconds] = useState<number>(DEFAULT_SLA_TARGET_SECONDS);
   const [customSlaDraft, setCustomSlaDraft] = useState<string | null>(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [copiedErrors, setCopiedErrors] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const copyErrorsTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const diagnosisMagneticProps = useMagneticPointerProps<HTMLElement>();
   const waterfallKpiMagneticProps = useMagneticPointerProps<HTMLDivElement>();
@@ -799,6 +977,10 @@ export default function ObservabilityPage() {
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
         copyBriefTimerRef.current = null;
+      }
+      if (copyErrorsTimerRef.current !== null) {
+        window.clearTimeout(copyErrorsTimerRef.current);
+        copyErrorsTimerRef.current = null;
       }
     };
   }, []);
@@ -822,8 +1004,23 @@ export default function ObservabilityPage() {
     return <ErrorState detail="The operator report could not be loaded." onRetry={() => report.refetch()} />;
   }
 
-  const data = report.data;
+  const data = report.data as ObservabilitySummaryWithErrors;
   const stages = data.stages;
+  const errorBreakdown = normalizeErrorBreakdown(data);
+  const stageFailuresSum = stages.reduce(
+    (sum, s) =>
+      sum +
+      (typeof s.failures === "number" && Number.isFinite(s.failures)
+        ? Math.max(0, Math.round(s.failures))
+        : 0),
+    0,
+  );
+  const totalStageErrors =
+    typeof data.total_stage_failures === "number" &&
+    Number.isFinite(data.total_stage_failures)
+      ? Math.max(stageFailuresSum, Math.max(0, Math.round(data.total_stage_failures)))
+      : stageFailuresSum;
+  const hasCopyableErrors = totalStageErrors > 0 || errorBreakdown.length > 0;
   const healthGauges = buildHealthGauges(data);
   const diagnosis = diagnosePipelineBottleneck(data);
   const slaForecast = computePipelineSlaForecast(stages, slaTargetSeconds);
@@ -905,6 +1102,34 @@ export default function ObservabilityPage() {
       if (!isMountedRef.current) return;
       setCopiedBrief(false);
       copyBriefTimerRef.current = null;
+    }, 2000);
+  }
+
+  async function handleCopyErrors() {
+    if (isExportDisabled || !hasCopyableErrors) return;
+    const markdown = buildObservabilityErrorReportMarkdown(
+      data,
+      slaTargetSeconds,
+    );
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedErrors(true);
+    if (copyErrorsTimerRef.current !== null) {
+      window.clearTimeout(copyErrorsTimerRef.current);
+    }
+    copyErrorsTimerRef.current = window.setTimeout(() => {
+      copyErrorsTimerRef.current = null;
+      if (!isMountedRef.current) return;
+      setCopiedErrors(false);
     }, 2000);
   }
 
@@ -1342,6 +1567,38 @@ export default function ObservabilityPage() {
             <Download className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Run Stats CSV</span>
           </button>
+          {hasCopyableErrors ? (
+            <button
+              type="button"
+              data-testid="observability-copy-errors-btn"
+              onClick={handleCopyErrors}
+              disabled={isExportDisabled}
+              aria-label={
+                copiedErrors
+                  ? "Copied pipeline error report"
+                  : "Copy pipeline error report"
+              }
+              title="Copy structured Markdown pipeline error report"
+              className={cn(
+                "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                copiedErrors
+                  ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                  : "border-rose-300 bg-rose-50 text-rose-800 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {copiedErrors ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied Errors</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Errors</span>
+                </>
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="observability-copy-brief-btn"

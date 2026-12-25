@@ -33,6 +33,12 @@ export interface PipelineTopologyProps {
   durationsByNode?: Readonly<Record<string, number | null | undefined>>;
 }
 
+export interface TopologySummaryPillModel {
+  tone: NodeStatus;
+  label: string;
+  totalDurationSeconds: number | null;
+}
+
 const STATUS_STYLE: Record<NodeStatus, string> = {
   pending:
     "border-[var(--al-outline)] bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-300",
@@ -53,6 +59,17 @@ const SUMMARY_STATUS_PILL_STYLE: Record<NodeStatus, string> = {
     "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
   failed:
     "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+};
+
+const STAGE_SUMMARY_PILL_STYLE: Record<NodeStatus, string> = {
+  pending:
+    "border-[var(--al-outline)] bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-200",
+  running:
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+  completed:
+    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
+  failed:
+    "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
 };
 
 const STAGE_ACCENT_BORDER_STYLE: Record<NodeStatus, string> = {
@@ -122,6 +139,64 @@ export function summarizePipelineTopology(
   };
 }
 
+/**
+ * Resolves the ultra-concise Stage Status Summary Pill model (solid tone, copy,
+ * and total finite positive duration summed strictly across `PIPELINE_STAGES`).
+ */
+export function resolvePipelineTopologySummaryPill(
+  summary: PipelineTopologySummary,
+  durationsByNode?: Readonly<Record<string, number | null | undefined>>,
+): TopologySummaryPillModel {
+  let durationSum = 0;
+  for (const stage of PIPELINE_STAGES) {
+    const raw = durationsByNode?.[stage.id];
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      durationSum += raw;
+    }
+  }
+  const totalDurationSeconds = durationSum > 0 ? durationSum : null;
+
+  if (summary.failedStageLabel) {
+    return {
+      tone: "failed",
+      label: `Failed at ${summary.failedStageLabel}`,
+      totalDurationSeconds,
+    };
+  }
+  if (summary.runningStageLabel) {
+    return {
+      tone: "running",
+      label: `Running ${summary.runningStageLabel}…`,
+      totalDurationSeconds,
+    };
+  }
+  if (
+    summary.completedCount === summary.totalStages &&
+    summary.totalStages > 0
+  ) {
+    return {
+      tone: "completed",
+      label:
+        totalDurationSeconds !== null
+          ? `All ${summary.totalStages} stages clean · ${formatDuration(totalDurationSeconds)}`
+          : `All ${summary.totalStages} stages clean`,
+      totalDurationSeconds,
+    };
+  }
+  if (summary.completedCount > 0) {
+    return {
+      tone: "pending",
+      label: `${summary.completedCount}/${summary.totalStages} stages done`,
+      totalDurationSeconds,
+    };
+  }
+  return {
+    tone: "pending",
+    label: `Ready · ${summary.totalStages} stages`,
+    totalDurationSeconds,
+  };
+}
+
 function StatusIcon({ status }: { status: NodeStatus }) {
   if (status === "completed") {
     return (
@@ -160,6 +235,10 @@ export function PipelineTopology({
     byId.set(state.node, state.status);
   }
   const summary = summarizePipelineTopology(states);
+  const summaryPill = resolvePipelineTopologySummaryPill(
+    summary,
+    durationsByNode,
+  );
 
   const progressTone: "gold" | "emerald" | "rose" =
     summary.failedCount > 0
@@ -230,6 +309,16 @@ export function PipelineTopology({
               )}
             >
               <span className="truncate">{statusLabel}</span>
+            </span>
+            <span
+              data-testid="pipeline-topology-summary-pill"
+              data-status={summaryPill.tone}
+              className={cn(
+                "inline-flex min-w-0 max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
+                STAGE_SUMMARY_PILL_STYLE[summaryPill.tone],
+              )}
+            >
+              <span className="truncate">{summaryPill.label}</span>
             </span>
           </div>
           <span
