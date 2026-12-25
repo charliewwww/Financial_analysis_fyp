@@ -2629,7 +2629,7 @@ export function PortfolioPaydayDcaCard({
                       "inline-flex max-w-full items-center truncate rounded-md border px-2 py-0.5 text-[10px] font-semibold",
                       row.isTechCluster
                         ? "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)]"
-                        : "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300",
+                        : "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300",
                     )}
                   >
                     {row.sectorLabel}

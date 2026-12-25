@@ -3087,7 +3087,7 @@ export function PortfolioRebalanceCard({
             className={cn(
               "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               orderCopied
-                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-950/60 dark:text-emerald-200"
+                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-200"
                 : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
               (!preview.canApply || preview.actionShares <= 0) &&
                 "cursor-not-allowed opacity-45",

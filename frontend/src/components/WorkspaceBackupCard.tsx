@@ -1239,12 +1239,9 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
               className="text-xs leading-5"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              Export your portfolio holdings, trade journal, discipline streak,
-              risk defaults, price alerts, pinned ideas, private ticker notes,
-              specialist desk weights, and commute routine to a single local{" "}
-              <code className="font-mono font-semibold">.json</code> file — or
-              copy/paste JSON instantaneously across devices with zero server
-              upload.
+              Export or restore all 9 local{" "}
+              <code className="font-mono font-semibold">.json</code> stores
+              privately.
             </p>
           </div>
 

@@ -1321,7 +1321,7 @@ describe("PortfolioRebalanceCard target-weight solver UI & 1-click Copy Broker O
     expect(copyBtn.querySelector("svg")).not.toBeNull();
     expect(copyBtn.className).toContain("bg-emerald-50");
     expect(copyBtn.className).toContain("text-emerald-800");
-    expect(copyBtn.className).toContain("dark:bg-emerald-950/60");
+    expect(copyBtn.className).toContain("dark:bg-[#0d241b]");
     expect(copyBtn.className).toContain("dark:text-emerald-200");
 
     // Still visible just before 2s

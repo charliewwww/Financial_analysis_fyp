@@ -1692,8 +1692,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     engineHealth === null
                       ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300"
                       : engineHealth.ok
-                        ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-950/60 dark:text-emerald-200"
-                        : "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-200"
+                        ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-200"
+                        : "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-200"
                   }
                 >
                   {engineHealth === null ? (

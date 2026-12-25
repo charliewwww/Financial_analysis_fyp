@@ -1624,7 +1624,7 @@ describe("Cycle 100 Track 100A — Desk Persona Presets, Position-Sizing Cheat S
     expect(copyBtn).toHaveClass(
       "bg-emerald-50",
       "text-emerald-700",
-      "dark:bg-emerald-950/60",
+      "dark:bg-[#0d241b]",
       "dark:text-emerald-300",
     );
 

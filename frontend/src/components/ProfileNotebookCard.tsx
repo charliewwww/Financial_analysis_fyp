@@ -1263,7 +1263,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                   data-testid="notebook-search-clear"
                   aria-label="Clear search filter"
                   onClick={handleClearSearch}
-                  className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                  className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
                 >
                   <X className="size-3.5" aria-hidden="true" />
                 </button>
@@ -1276,7 +1276,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         {notes.length === 0 ? (
           <div
             data-testid="notebook-empty-state"
-            className="min-w-0 max-w-full rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50/70 px-4 py-5 text-center text-xs leading-5 dark:bg-[#0f172a]/70"
+            className="min-w-0 max-w-full rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 px-4 py-5 text-center text-xs leading-5 dark:bg-[#0f172a]"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             No private ticker notes yet — add one above or from any Decision
@@ -1285,7 +1285,7 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
         ) : filteredNotes.length === 0 ? (
           <div
             data-testid="notebook-search-empty"
-            className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50/70 px-4 py-5 text-center text-xs dark:bg-[#0f172a]/70"
+            className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 px-4 py-5 text-center text-xs dark:bg-[#0f172a]"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             <span className="min-w-0 break-words">

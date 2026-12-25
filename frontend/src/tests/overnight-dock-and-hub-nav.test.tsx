@@ -476,7 +476,7 @@ describe("<OvernightDock /> component behavior", () => {
     expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
     expect(copyBtn.className).toContain("bg-emerald-50");
     expect(copyBtn.className).toContain("text-emerald-700");
-    expect(copyBtn.className).toContain("dark:bg-emerald-950/60");
+    expect(copyBtn.className).toContain("dark:bg-[#0d241b]");
     expect(copyBtn.className).toContain("dark:text-emerald-300");
 
     // Still Copied at 1999ms

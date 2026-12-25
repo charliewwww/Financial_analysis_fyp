@@ -543,7 +543,7 @@ export function OvernightDock() {
         {status.lastError ? (
           <div
             data-testid="overnight-dock-error"
-            className="mt-1.5 truncate rounded-md border border-amber-500/30 bg-amber-50 px-2 py-1 text-amber-700 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-300"
+            className="mt-1.5 truncate rounded-md border border-amber-500/30 bg-amber-50 px-2 py-1 text-amber-700 dark:border-amber-500/30 dark:bg-[#241d0c] dark:text-amber-300"
             title={status.lastError}
           >
             {status.lastError}
@@ -567,7 +567,7 @@ export function OvernightDock() {
             className={cn(
               "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               copiedSummary
-                ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-slate-100",
             )}
           >

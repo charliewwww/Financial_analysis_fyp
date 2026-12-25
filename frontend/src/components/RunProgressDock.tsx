@@ -1256,7 +1256,7 @@ export function RunProgressDock() {
           <div
             data-testid="run-dock-failure-hint"
             data-failure-category={failureHint.category}
-            className="mt-2 flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-rose-200/80 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/60 dark:text-rose-200"
+            className="mt-2 flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-rose-200/80 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-[#2a1219] dark:text-rose-200"
           >
             <AlertCircle
               className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
@@ -1324,7 +1324,7 @@ export function RunProgressDock() {
             {retryFeedback?.kind === "ok" ? (
               <div
                 data-testid="dock-retry-feedback"
-                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <Check className="size-3 shrink-0" aria-hidden />
                 <span className="truncate">{retryFeedback.message}</span>
@@ -1334,7 +1334,7 @@ export function RunProgressDock() {
               <div
                 data-testid="dock-retry-error"
                 role="alert"
-                className="flex min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300/80 bg-rose-50 px-2.5 py-1 text-[11px] leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/50 dark:text-rose-200"
+                className="flex min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300/80 bg-rose-50 px-2.5 py-1 text-[11px] leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-[#2a1219] dark:text-rose-200"
               >
                 <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 break-words">{retryFeedback.message}</span>
@@ -1367,7 +1367,7 @@ export function RunProgressDock() {
               className={cn(
                 "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 copiedSummary
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
                   : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-slate-100",
               )}
             >

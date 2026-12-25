@@ -967,8 +967,7 @@ export function PersonalRiskDefaultsCard({
               className="text-xs leading-5"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              Pre-fills account equity, stop-loss risk cap, and broker venue
-              automatically whenever you open the Sleep-Well Trade Planner.
+              Auto-fills equity, risk caps, and broker across planners.
             </p>
           </div>
 
@@ -978,7 +977,7 @@ export function PersonalRiskDefaultsCard({
                 role="status"
                 aria-live="polite"
                 data-testid="risk-profile-synced-indicator"
-                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <Check className="size-3 shrink-0" aria-hidden="true" />
                 <span>Synced</span>
@@ -1044,7 +1043,7 @@ export function PersonalRiskDefaultsCard({
               className={cn(
                 "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 copiedRules
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-300"
                   : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
               )}
             >
@@ -1217,7 +1216,12 @@ export function PersonalRiskDefaultsCard({
                     aria-pressed={active}
                     data-active={active ? "true" : "false"}
                     onClick={() => handleUsChipSelect(chip.value)}
-                    className="al-chip-btn px-2.5 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className={cn(
+                      "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    )}
                   >
                     {chip.label}
                   </button>
@@ -1299,7 +1303,12 @@ export function PersonalRiskDefaultsCard({
                     aria-pressed={active}
                     data-active={active ? "true" : "false"}
                     onClick={() => handleHkChipSelect(chip.value)}
-                    className="al-chip-btn px-2.5 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className={cn(
+                      "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    )}
                   >
                     {chip.label}
                   </button>
@@ -1336,7 +1345,12 @@ export function PersonalRiskDefaultsCard({
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
                   onClick={() => handleRiskSelect(opt.value)}
-                  className="al-chip-btn max-w-full px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  )}
                 >
                   <span className="font-mono font-bold">{opt.label}</span>
                   <span className="font-medium opacity-85">{opt.tag}</span>
@@ -1379,7 +1393,12 @@ export function PersonalRiskDefaultsCard({
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
                   onClick={() => handleMaxCapSelect(opt.value)}
-                  className="al-chip-btn max-w-full px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  )}
                 >
                   <span className="font-mono font-bold">{opt.label}</span>
                   <span className="font-medium opacity-85">{opt.tag}</span>
@@ -1422,7 +1441,12 @@ export function PersonalRiskDefaultsCard({
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
                   onClick={() => handleBrokerSelect(broker)}
-                  className="al-chip-btn max-w-full px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  )}
                 >
                   {broker}
                 </button>
@@ -1451,9 +1475,8 @@ export function PersonalRiskDefaultsCard({
                 className="mt-0.5 text-[11px] leading-4"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Deployable capital per trade at 5%, 8%, and 10% stop-loss
-                widths, auto-clamped at your {profile.maxSingleNameCapPct}%
-                single-name cap.
+                Size per trade at 5%/8%/10% stops (max{" "}
+                {profile.maxSingleNameCapPct}% cap).
               </p>
             </div>
             <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
@@ -1499,7 +1522,7 @@ export function PersonalRiskDefaultsCard({
                             ? `Raw risk size ${fmtCash(row.rawPositionSize, desk.prefix)} clamped to ${profile.maxSingleNameCapPct}% single-name cap (${fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)})`
                             : `${row.stopPct}% stop-loss allows ${fmtCash(row.cappedPositionSize, desk.prefix)} (${fmtAllocPct(row.allocationPct)}% of account)`
                       }
-                      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)]/70 bg-slate-50/80 px-2.5 py-1.5 text-xs dark:bg-[#161e2e]"
+                      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)]/70 bg-slate-50 px-2.5 py-1.5 text-xs dark:bg-[#161e2e]"
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
@@ -1508,7 +1531,7 @@ export function PersonalRiskDefaultsCard({
                         {row.isCapClamped && (
                           <span
                             data-testid={`risk-matrix-${desk.key}-${row.stopPct}-clamped`}
-                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200"
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200"
                           >
                             Cap clamped
                           </span>
@@ -1653,7 +1676,7 @@ export function PersonalRiskDefaultsCard({
                         {desk.row.isCapClamped && (
                           <span
                             data-testid={`risk-matrix-custom-${desk.key}-clamped`}
-                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200"
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200"
                           >
                             Cap clamped
                           </span>
@@ -1706,8 +1729,8 @@ export function PersonalRiskDefaultsCard({
                 className="mt-0.5 text-[11px] leading-4"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Compounded equity left after 3, 5, and 10 consecutive -1R
-                stop-outs at {fmtRiskPct(drawdownSurvival.riskPct)}% risk/trade.
+                Equity left after 3, 5, and 10 -1R losses (
+                {fmtRiskPct(drawdownSurvival.riskPct)}%/trade).
               </p>
             </div>
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -1749,10 +1772,10 @@ export function PersonalRiskDefaultsCard({
                 className={cn(
                   "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap",
                   drawdownSurvival.tier === "resilient"
-                    ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
                     : drawdownSurvival.tier === "balanced"
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200",
+                      : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200",
                 )}
               >
                 {drawdownSurvival.tierLabel}
@@ -1838,12 +1861,11 @@ export function PersonalRiskDefaultsCard({
                 className="mt-0.5 text-[11px] leading-4"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Flagship HKEX blue-chip 1-lot entry vs. your{" "}
-                {profile.maxSingleNameCapPct}% single-name cap (
+                Blue-chip 1-lot cost vs. {profile.maxSingleNameCapPct}% cap (
                 {hideMoney
                   ? MASKED_MONEY
                   : fmtCash(hkSheet.maxPositionCapAmount, "HK$")}{" "}
-                max on HKEX) · reference benchmarks.
+                max).
               </p>
             </div>
             <span
@@ -1851,8 +1873,8 @@ export function PersonalRiskDefaultsCard({
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold leading-none whitespace-nowrap tabular-nums",
                 hkexFitCount === hkexLotRows.length
-                  ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200",
+                  ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
+                  : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200",
               )}
             >
               {`${hkexFitCount}/${hkexLotRows.length} fit cap`}
@@ -1975,7 +1997,7 @@ export function PersonalRiskDefaultsCard({
                     <span
                       data-testid={`hkex-lot-verdict-${row.ticker}`}
                       data-over-cap="false"
-                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
                     >
                       {formatHkexMaxLotsLabel(row.maxLotsWithinCap)}
                     </span>
@@ -1983,7 +2005,7 @@ export function PersonalRiskDefaultsCard({
                     <span
                       data-testid={`hkex-lot-verdict-${row.ticker}`}
                       data-over-cap="true"
-                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200"
+                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200"
                     >
                       {`1 lot > ${profile.maxSingleNameCapPct}% cap`}
                     </span>
@@ -1998,8 +2020,8 @@ export function PersonalRiskDefaultsCard({
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {hideMoney
-              ? "Illustrative HKEX blue-chip reference benchmarks for board-lot cap sizing only."
-              : `Reference spot benchmarks (${HKEX_BENCHMARK_LOT_SPECS.map((s) => `${s.ticker} ${fmtCash(s.refPriceHkd, "HK$")}`).join(" · ")}) — illustrative levels for board-lot cap planning.`}
+              ? "Illustrative HKEX blue-chip reference levels for cap sizing."
+              : `Reference levels (${HKEX_BENCHMARK_LOT_SPECS.map((s) => `${s.ticker} ${fmtCash(s.refPriceHkd, "HK$")}`).join(" · ")}) — illustrative cap sizing.`}
           </p>
         </div>
 
