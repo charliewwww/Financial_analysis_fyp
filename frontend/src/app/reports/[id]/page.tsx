@@ -72,6 +72,7 @@ import {
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  sanitizeThesisPreview,
   stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
@@ -106,7 +107,7 @@ import {
   type ProvenanceCategory,
   type RichSource,
 } from "@/components/CitationDrawer";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Pill,
@@ -285,18 +286,171 @@ function formatHoldingShares(shares: number): string {
     : shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
+const INLINE_METADATA_PREFIX_RE =
+  /^(?:\*{0,2}(?:ticker|symbol|company|stock|signal|verdict|posture|conviction|horizon|price|date|analyst|author|source|report|sector|role|objective|rating|confidence|market|exchange|currency)\*{0,2}\s*[:=]\s*\*{0,2}[^.!?\n|·—–]{1,40}?)\s*[|·—–]\s+([\s\S]+)$/i;
+
+const LEADING_LIST_MARKER_RE = /^(?:[-*•–—]\s+|\d+[.)]\s+|>\s+)+/;
+
+function stripLeadingMetadataSegments(line: string): string {
+  let current = line.trim();
+  let guard = 0;
+  while (current && guard < 6) {
+    guard += 1;
+    const match = INLINE_METADATA_PREFIX_RE.exec(current);
+    if (!match) break;
+    const remainder = match[1].trim();
+    if (!remainder || remainder === current) break;
+    current = remainder;
+  }
+  return current;
+}
+
+function isSingleStubToken(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (!sanitizeThesisPreview(trimmed)) return true;
+  const withoutStrayStars = trimmed.replace(/^\*+/, "").trim();
+  if (!sanitizeThesisPreview(withoutStrayStars)) return true;
+  return false;
+}
+
+function isMetadataStubLine(line: string): boolean {
+  const cleaned = stripLeadingMetadataSegments(line);
+  if (isSingleStubToken(cleaned)) return true;
+  if (/[|·]/.test(cleaned)) {
+    const parts = cleaned
+      .split(/\s*[|·]\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0 && parts.every((part) => isSingleStubToken(part))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractFirstCleanAnalysisSentence(sections: NamedSection[]): string {
+  for (const section of sections) {
+    const chunks = splitMarkdownWithTables(section.content);
+    for (const chunk of chunks) {
+      if (chunk.kind !== "markdown") continue;
+      let inCodeFence = false;
+      for (const rawLine of chunk.content.split(/\r?\n/)) {
+        const trimmedLine = rawLine.trim();
+        if (!trimmedLine) continue;
+        if (trimmedLine.startsWith("```")) {
+          const fences = trimmedLine.match(/```/g) ?? [];
+          if (fences.length === 1) inCodeFence = !inCodeFence;
+          continue;
+        }
+        if (inCodeFence) continue;
+        if (/^#{1,6}\s+/.test(trimmedLine)) continue;
+        if (STANDALONE_HEADING_RE.test(trimmedLine)) continue;
+
+        const withoutMarker = trimmedLine
+          .replace(LEADING_LIST_MARKER_RE, "")
+          .trim();
+        if (!withoutMarker) continue;
+
+        const stripped = stripLeadingMetadataSegments(withoutMarker);
+        if (!stripped || isMetadataStubLine(stripped)) continue;
+
+        const sentences = splitParagraphIntoSentences(stripped);
+        for (const sentence of sentences) {
+          const cleanSentence = stripLeadingMetadataSegments(sentence);
+          if (cleanSentence && !isMetadataStubLine(cleanSentence)) {
+            return cleanSentence;
+          }
+        }
+      }
+    }
+  }
+  return "";
+}
+
+function extractSanitizedReportThesis(
+  analysis: string,
+  sections: NamedSection[],
+  extraFallbacks: Array<string | null | undefined> = [],
+): string {
+  const trimmed = analysis.trim();
+  if (!trimmed) return "";
+
+  const thesisBlockMatch = trimmed.match(
+    /##\s*THESIS[^\n]*\n+([\s\S]*?)(?=\n##\s|$)/i,
+  );
+  if (thesisBlockMatch) {
+    let inCodeFence = false;
+    for (const rawLine of thesisBlockMatch[1].split(/\r?\n/)) {
+      const trimmedLine = rawLine.trim();
+      if (!trimmedLine) continue;
+      if (trimmedLine.startsWith("```")) {
+        const fences = trimmedLine.match(/```/g) ?? [];
+        if (fences.length === 1) inCodeFence = !inCodeFence;
+        continue;
+      }
+      if (inCodeFence) continue;
+      if (/^#{1,6}\s+/.test(trimmedLine)) continue;
+      if (isTableSeparatorLine(trimmedLine)) continue;
+
+      const withoutMarker = trimmedLine
+        .replace(LEADING_LIST_MARKER_RE, "")
+        .trim();
+      const candidate = stripLeadingMetadataSegments(withoutMarker);
+      if (candidate && !isMetadataStubLine(candidate)) {
+        return candidate;
+      }
+    }
+  } else {
+    const rawFirstLine = extractThesis(trimmed);
+    if (rawFirstLine) {
+      const candidate = stripLeadingMetadataSegments(rawFirstLine);
+      if (candidate && !isMetadataStubLine(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  const sectionFallback = extractFirstCleanAnalysisSentence(sections);
+  if (sectionFallback) {
+    return sectionFallback;
+  }
+
+  const normalizedExtras = extraFallbacks.map((item) => {
+    if (typeof item !== "string") return item;
+    const stripped = stripLeadingMetadataSegments(item);
+    return isMetadataStubLine(stripped) ? "" : stripped;
+  });
+  if (normalizedExtras.length > 0) {
+    return sanitizeThesisPreview(
+      normalizedExtras[0],
+      ...normalizedExtras.slice(1),
+    );
+  }
+  return "";
+}
+
 function buildReportTakeawayNoteSummary(
   report: Pick<ReportDetail, "id" | "sector_name" | "news_summary">,
   rawThesis: string,
-  fallbackText?: string,
+  ...fallbacks: Array<string | null | undefined>
 ): string {
   const sectorLabel = (report.sector_name || "Sector Report")
     .replace(/\s+/g, " ")
     .trim();
   const prefix = `[Report #${report.id} · ${sectorLabel}]`;
-  const sourceCandidate =
-    rawThesis || fallbackText || report.news_summary || "";
-  const cleanThesis = stripInlineMarkupAndSourceTags(sourceCandidate)
+  const normalizedCandidates = [rawThesis, ...fallbacks, report.news_summary].map(
+    (item) => {
+      if (typeof item !== "string") return item;
+      const stripped = stripLeadingMetadataSegments(item);
+      return isMetadataStubLine(stripped) ? "" : stripped;
+    },
+  );
+  const sanitized = sanitizeThesisPreview(
+    normalizedCandidates[0],
+    ...normalizedCandidates.slice(1),
+  );
+  const cleanThesis = stripInlineMarkupAndSourceTags(sanitized)
     .replace(/\s*\[\d{1,2}\]/g, "")
     .replace(/\s+([.,;:!?])/g, "$1")
     .replace(/[\r\n]+/g, " ")
@@ -976,7 +1130,7 @@ function CitationPillWithPreview({
               className="mt-1.5 block text-[11px] leading-relaxed"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              Click to open the Evidence Drawer and inspect source provenance.
+              Click to inspect source provenance.
             </span>
           ) : null}
 
@@ -1326,6 +1480,15 @@ function StructuredMarkdownTable({
   );
 }
 
+const LENS_PILL_BASE =
+  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55";
+
+const LENS_PILL_ACTIVE =
+  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+
+const LENS_PILL_INACTIVE =
+  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
+
 function EvidenceLensBar({
   counts,
   activeLens,
@@ -1364,7 +1527,10 @@ function EvidenceLensBar({
             onClick={() => onChange("all")}
             data-active={activeLens === "all" ? "true" : "false"}
             aria-pressed={activeLens === "all"}
-            className="al-chip-btn shrink-0"
+            className={cn(
+              LENS_PILL_BASE,
+              activeLens === "all" ? LENS_PILL_ACTIVE : LENS_PILL_INACTIVE,
+            )}
           >
             <span>All</span>
             <span className="tabular-nums opacity-85">({counts.all})</span>
@@ -1380,7 +1546,10 @@ function EvidenceLensBar({
                 onClick={() => onChange(cat.id)}
                 data-active={isActive ? "true" : "false"}
                 aria-pressed={isActive}
-                className="al-chip-btn shrink-0"
+                className={cn(
+                  LENS_PILL_BASE,
+                  isActive ? LENS_PILL_ACTIVE : LENS_PILL_INACTIVE,
+                )}
               >
                 <Icon className="size-3 shrink-0" aria-hidden />
                 <span>{cat.label}</span>
@@ -2244,7 +2413,7 @@ function SourcePackSection({
           <div className="min-w-0">
             <div className="al-eyebrow">Verified Source Pack</div>
             <h2 className="mt-0.5 text-sm font-bold sm:text-base">
-              News summary &amp; retrieved evidence
+              Retrieved evidence &amp; news
             </h2>
           </div>
         </div>
@@ -2481,13 +2650,23 @@ export default function ReportDetailPage() {
 
   const parsed = useMemo(() => {
     const analysis = report?.analysis?.trim() ?? "";
+    const parsedSignals = extractSignals(analysis);
+    const sections = parseReportSections(analysis);
+    const predictionReasonings = Array.isArray(report?.predictions)
+      ? report.predictions.map((pred) => pred.ai_reasoning)
+      : [];
+    const thesis = extractSanitizedReportThesis(analysis, sections, [
+      ...predictionReasonings,
+      ...parsedSignals.map((sig) => sig.reasoning),
+      report?.news_summary,
+    ]);
     return {
       analysis,
-      thesis: extractThesis(analysis),
-      parsedSignals: extractSignals(analysis),
-      sections: parseReportSections(analysis),
+      thesis,
+      parsedSignals,
+      sections,
     };
-  }, [report?.analysis]);
+  }, [report]);
 
   const structuredSections = useMemo(() => {
     const baseSections = parsed.sections.length
@@ -2924,11 +3103,22 @@ export default function ReportDetailPage() {
         </div>
         <div className="flex flex-col items-start gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-6 shadow-[var(--al-shadow-premium)]">
           <p className="text-sm font-semibold text-destructive">Report not found.</p>
-          <Link href="/reports">
-            <Button variant="outline" className="rounded-full px-4 active:scale-[0.985]">
-              <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
-              Back to reports
-            </Button>
+          <p
+            data-testid="report-not-found-hint"
+            className="text-xs leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Archived report missing or unavailable.
+          </p>
+          <Link
+            href="/reports"
+            className={buttonVariants({
+              variant: "outline",
+              className: "rounded-full px-4 active:scale-[0.985]",
+            })}
+          >
+            <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
+            Back to reports
           </Link>
         </div>
       </div>
@@ -2990,16 +3180,13 @@ export default function ReportDetailPage() {
 
   function handleSaveTakeawayToNote() {
     if (!report || !leadNoteTicker || !currentNoteKey) return;
-    const fallbackSnippet =
-      predictions[0]?.ai_reasoning ||
-      parsed.parsedSignals[0]?.reasoning ||
-      structuredSections[0]?.content ||
-      report.news_summary ||
-      "";
+    const sectionFallback = extractFirstCleanAnalysisSentence(parsed.sections);
     const summary = buildReportTakeawayNoteSummary(
       report,
       parsed.thesis,
-      fallbackSnippet,
+      predictions[0]?.ai_reasoning,
+      parsed.parsedSignals[0]?.reasoning,
+      sectionFallback,
     );
     const saved = saveTickerNote(leadNoteTicker, summary);
     if (!saved) return;
@@ -3264,9 +3451,9 @@ export default function ReportDetailPage() {
           }}
         >
           <div>
-            <div className="al-eyebrow">Executive Summary Matrix</div>
+            <div className="al-eyebrow">Executive Summary</div>
             <h2 className="mt-0.5 text-sm font-bold sm:text-base">
-              Sector Synthesis Snapshot · {report.sector_name}
+              Sector Snapshot · {report.sector_name}
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -3476,11 +3663,11 @@ export default function ReportDetailPage() {
           data-testid="report-analysis-breakdown"
           className="min-w-0 max-w-full space-y-3.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
             <div>
-              <div className="al-eyebrow">Sector Research Breakdown</div>
+              <div className="al-eyebrow">Research Breakdown</div>
               <h2 className="mt-0.5 text-sm font-bold sm:text-base">
-                Structured Section Checkpoints
+                Section Checkpoints
               </h2>
             </div>
 
@@ -3493,28 +3680,20 @@ export default function ReportDetailPage() {
                 onClick={handleToggleFocusWidth}
                 title={
                   isFocusWidth
-                    ? "Switch report sections back to full desk width"
-                    : "Switch report sections to comfortable ~72ch editorial reading width"
+                    ? "Expand sections to full width"
+                    : "Narrow sections to focus width"
                 }
-                className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-                style={
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   isFocusWidth
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                        background:
-                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                        color: "var(--al-on-surface)",
-                        boxShadow: "none",
-                      }
-                    : undefined
-                }
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                )}
               >
                 {isFocusWidth ? (
                   <>
                     <Maximize2
                       className="size-3 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
                       aria-hidden="true"
                     />
                     <span>Full Width</span>
@@ -3536,28 +3715,20 @@ export default function ReportDetailPage() {
                   onClick={handleToggleCollapseAll}
                   title={
                     allCollapsed
-                      ? "Expand all report sections"
-                      : "Collapse all report sections"
+                      ? "Expand all sections"
+                      : "Collapse all sections"
                   }
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-                  style={
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                     allCollapsed
-                      ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                          background:
-                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                          color: "var(--al-on-surface)",
-                          boxShadow: "none",
-                        }
-                      : undefined
-                  }
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                  )}
                 >
                   {allCollapsed ? (
                     <>
                       <ChevronsUpDown
                         className="size-3 shrink-0"
-                        style={{ color: "var(--al-gold)" }}
                         aria-hidden="true"
                       />
                       <span>Expand All</span>
@@ -3575,7 +3746,7 @@ export default function ReportDetailPage() {
                 role="group"
                 aria-label="Report analysis view mode"
                 data-testid="report-view-toggle"
-                className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
+                className="al-print-hide inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border p-0.5 print:hidden"
                 style={{
                   borderColor: "var(--al-outline)",
                   background: "var(--al-surface-elevated)",
@@ -3588,18 +3759,11 @@ export default function ReportDetailPage() {
                   data-active={viewMode === "compact" ? "true" : "false"}
                   className={
                     viewMode === "compact"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border bg-[var(--al-gold-container)]/70 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
                 >
-                  <LayoutList
-                    className={
-                      viewMode === "compact"
-                        ? "size-3.5 shrink-0 text-[var(--al-gold)]"
-                        : "size-3.5 shrink-0"
-                    }
-                    aria-hidden
-                  />
+                  <LayoutList className="size-3.5 shrink-0" aria-hidden />
                   <span>Compact View</span>
                 </button>
                 <button
@@ -3609,18 +3773,11 @@ export default function ReportDetailPage() {
                   data-active={viewMode === "prose" ? "true" : "false"}
                   className={
                     viewMode === "prose"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border bg-[var(--al-gold-container)]/70 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
                 >
-                  <FileText
-                    className={
-                      viewMode === "prose"
-                        ? "size-3.5 shrink-0 text-[var(--al-gold)]"
-                        : "size-3.5 shrink-0"
-                    }
-                    aria-hidden
-                  />
+                  <FileText className="size-3.5 shrink-0" aria-hidden />
                   <span>Full Prose</span>
                 </button>
               </div>
@@ -3629,6 +3786,7 @@ export default function ReportDetailPage() {
 
           {effectiveLens !== "all" ? (
             <div
+              data-testid="report-active-lens-banner"
               className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs print:hidden"
               style={{
                 borderColor: "var(--al-outline)",
@@ -3636,12 +3794,8 @@ export default function ReportDetailPage() {
               }}
             >
               <span className="text-[var(--al-on-surface)]">
-                Evidence Lens:{" "}
                 <strong className="font-semibold">{LENS_LABELS[effectiveLens]}</strong>{" "}
-                <span className="text-[var(--al-on-surface-muted)]">
-                  — matching inline citations highlighted ({lensCounts[effectiveLens]} of{" "}
-                  {richSources.length} sources)
-                </span>
+                lens · {lensCounts[effectiveLens]}/{richSources.length} sources highlighted
               </span>
               <button
                 type="button"
@@ -3673,27 +3827,21 @@ export default function ReportDetailPage() {
                     aria-current={isActive ? "location" : undefined}
                     onClick={() => handleJumpToSection(item.idx)}
                     title={`Jump to Section ${item.number}: ${item.heading}`}
-                    className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden"
-                    style={
+                    className={cn(
+                      "al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden",
                       isActive
-                        ? {
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                            background:
-                              "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                            color: "var(--al-on-surface)",
-                            boxShadow: "none",
-                          }
-                        : undefined
-                    }
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "",
+                    )}
+                    style={isActive ? { boxShadow: "none" } : undefined}
                   >
                     <span
-                      className="font-mono text-[10px] font-bold tabular-nums"
-                      style={{
-                        color: isActive
-                          ? "var(--al-gold)"
-                          : "var(--al-on-surface-muted)",
-                      }}
+                      className={cn(
+                        "font-mono text-[10px] font-bold tabular-nums",
+                        isActive
+                          ? "text-[#7c5a00] dark:text-[#f5d57a]"
+                          : "text-[var(--al-on-surface-muted)]",
+                      )}
                     >
                       {item.number}
                     </span>{" "}
@@ -3704,7 +3852,7 @@ export default function ReportDetailPage() {
               <span
                 data-testid="report-read-time-pill"
                 className="al-print-hide inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)] sm:ml-auto print:hidden"
-                title={`Estimated institutional scan time (~240 words/min across ${analysisWordCount.toLocaleString("en-US")} words)`}
+                title={`~${analysisWordCount.toLocaleString("en-US")} words`}
               >
                 <Clock className="size-3 shrink-0" aria-hidden />
                 <span>~{estimatedReadMinutes} min scan</span>
@@ -3934,21 +4082,28 @@ export default function ReportDetailPage() {
         </section>
       ) : null}
 
-      <div className="al-print-hide flex flex-wrap justify-end gap-2 print:hidden">
-        <Link href="/reports">
-          <Button variant="outline" size="lg" className="rounded-full px-4 active:scale-[0.985]">
-            <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
-            Reports Archive
-          </Button>
+      <div className="al-print-hide flex min-w-0 max-w-full flex-wrap justify-end gap-2 print:hidden">
+        <Link
+          href="/reports"
+          className={buttonVariants({
+            variant: "outline",
+            size: "lg",
+            className: "rounded-full px-4 active:scale-[0.985]",
+          })}
+        >
+          <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
+          Reports Archive
         </Link>
-        <Link href="/signals">
-          <Button
-            size="lg"
-            className="al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)] active:scale-[0.985]"
-          >
-            Signals Feed
-            <ArrowUpRight data-icon="inline-end" className="size-4" aria-hidden />
-          </Button>
+        <Link
+          href="/signals"
+          className={buttonVariants({
+            size: "lg",
+            className:
+              "al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)] active:scale-[0.985]",
+          })}
+        >
+          Signals Feed
+          <ArrowUpRight data-icon="inline-end" className="size-4" aria-hidden />
         </Link>
       </div>
 

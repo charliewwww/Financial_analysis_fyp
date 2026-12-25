@@ -84,9 +84,11 @@ import {
 } from "@/lib/trade-journal-store";
 import {
   buildInteractiveCitationHref,
+  isDegenerateThesisStub,
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  sanitizeThesisPreview,
   stripCitationTags,
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
@@ -142,7 +144,7 @@ import {
   type ProvenanceCategory,
   type RichSource,
 } from "@/components/CitationDrawer";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Pill,
@@ -162,7 +164,14 @@ type SignalCardWithRaw = SignalCard & {
   raw_pipeline_state?: RawPipelineStatePayload | null;
   prices_snapshot?: SnapshotRow[];
   technicals_snapshot?: SnapshotRow[];
+  raw_analysis?: string | null;
 };
+
+const ACTIVE_GOLD_PILL_CLASSES =
+  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+
+const INACTIVE_PILL_CLASSES =
+  "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]";
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
@@ -441,16 +450,165 @@ function resolveComparePeerTicker(
   return null;
 }
 
+function extractFirstThesisHeadingLine(rawText: string): string {
+  if (!rawText) return "";
+  const match = rawText.match(/##\s*THESIS\s*\n+([^\n]+)/i);
+  if (!match) return "";
+  return match[1].trim().replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "").trim();
+}
+
+function extractCleanThesisSectionLine(rawText: string): string {
+  if (!rawText) return "";
+  const match = rawText.match(/##\s*THESIS\s*\n+([\s\S]+?)(?:\n##\s|$)/i);
+  if (!match) return "";
+  for (const rawLine of match[1].split(/\r?\n/)) {
+    const candidate = rawLine
+      .trim()
+      .replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "")
+      .trim();
+    if (!candidate) continue;
+    if (!isDegenerateThesisStub(candidate)) {
+      return candidate;
+    }
+  }
+  return "";
+}
+
+function extractFirstSubstantiveAnalysisLine(
+  rawText: string | null | undefined,
+): string {
+  if (!rawText) return "";
+  let inCodeFence = false;
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^```/.test(trimmed)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) continue;
+    if (STANDALONE_HEADING_RE.test(trimmed)) continue;
+    if (/^(?:THESIS|SUMMARY|OVERVIEW)\s*:?\s*$/i.test(trimmed)) continue;
+    if (/^[-*_]{3,}$/.test(trimmed)) continue;
+    if (/^\|?[\s:-]+\|[\s|:-]*$/.test(trimmed)) continue;
+
+    const unprefixed = trimmed
+      .replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "")
+      .replace(/^(?:THESIS|SUMMARY)\s*:\s*/i, "")
+      .trim();
+    if (!unprefixed) continue;
+    if (!isDegenerateThesisStub(unprefixed)) {
+      return unprefixed;
+    }
+  }
+  return "";
+}
+
+function cleanDisplayThesisCandidate(raw: string): string {
+  if (/\[(?:SOURCE:\s*[^\]]+|\d{1,2})\]/i.test(raw)) {
+    const trimmed = raw
+      .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*•]\s+)+/, "")
+      .trim();
+    const boldCount = (trimmed.match(/\*\*/g) ?? []).length;
+    return boldCount % 2 === 1
+      ? trimmed.replace(/([:=])\s*\*\*/g, "$1").replace(/\*\*/g, "").trim()
+      : trimmed;
+  }
+  return sanitizeThesisPreview(raw);
+}
+
+function resolveSignalDetailThesis(card: SignalCardWithRaw | undefined): {
+  analysis: string;
+  thesis: string;
+  sanitizedThesis: string;
+} {
+  const analysis = asText(card?.analysis_text) || asText(card?.raw_analysis);
+  const cleanThesisBlockLine = extractCleanThesisSectionLine(analysis);
+  const firstThesisLine = extractFirstThesisHeadingLine(analysis);
+  const fallbackExtractedThesis =
+    !cleanThesisBlockLine && !firstThesisLine ? extractThesis(analysis) : "";
+  const analysisFallbackLine = extractFirstSubstantiveAnalysisLine(analysis);
+
+  const candidates = [
+    cleanThesisBlockLine,
+    fallbackExtractedThesis,
+    card?.one_line,
+    card?.key_catalyst,
+    analysisFallbackLine,
+  ];
+
+  const sanitizedThesis = sanitizeThesisPreview(
+    cleanThesisBlockLine,
+    fallbackExtractedThesis,
+    card?.one_line,
+    card?.key_catalyst,
+    analysisFallbackLine,
+  );
+
+  let thesis = "";
+  for (const candidate of candidates) {
+    const raw = asText(candidate);
+    if (!raw || isDegenerateThesisStub(raw)) continue;
+    const cleaned = cleanDisplayThesisCandidate(raw);
+    if (cleaned) {
+      thesis = cleaned;
+      break;
+    }
+  }
+
+  return {
+    analysis,
+    thesis: thesis || sanitizedThesis,
+    sanitizedThesis,
+  };
+}
+
+function observeQuickJumpSections(
+  sectionIds: string[],
+  onSectionVisible: (sectionId: string) => void,
+): (() => void) | undefined {
+  if (!sectionIds.length || typeof IntersectionObserver === "undefined") {
+    return undefined;
+  }
+  const targets = sectionIds
+    .map((sectionId) => document.getElementById(sectionId))
+    .filter((el): el is HTMLElement => el !== null);
+  if (!targets.length) return undefined;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const visible = entries
+        .filter((entry) => entry.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible.length > 0 && visible[0].target.id) {
+        onSectionVisible(visible[0].target.id);
+      }
+    },
+    { rootMargin: "-15% 0px -65% 0px", threshold: 0.01 },
+  );
+
+  for (const el of targets) observer.observe(el);
+  return () => observer.disconnect();
+}
+
 function buildSignalDetailNoteSummary(
-  card: Pick<SignalCard, "id" | "signal" | "one_line" | "key_catalyst">,
+  card: Pick<SignalCard, "id" | "signal" | "one_line" | "key_catalyst"> & {
+    analysis_text?: string | null;
+    raw_analysis?: string | null;
+  },
   thesis: string,
   convictionText: string,
 ): string {
   const prefix = `[Signal #${card.id} · ${card.signal} ${convictionText}]`;
-  const rawThesis = thesis || asText(card.one_line) || asText(card.key_catalyst);
-  const cleanThesis = stripCitationTags(rawThesis.replace(/[\r\n]+/g, " "))
-    .replace(/\s*\[SOURCE:\s*[^\]]*(?:\]|$)/gi, "")
-    .replace(/\s+([.,;:!?])/g, "$1")
+  const rawAnalysis = asText(card.analysis_text) || asText(card.raw_analysis);
+  const cleanThesis = sanitizeThesisPreview(
+    thesis,
+    card.one_line,
+    card.key_catalyst,
+    extractFirstSubstantiveAnalysisLine(rawAnalysis),
+  )
+    .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const full = cleanThesis ? `${prefix} ${cleanThesis}` : prefix;
@@ -1245,7 +1403,7 @@ function CitationPillWithPreview({
               className="mt-1.5 block text-[11px] leading-relaxed"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              Click to open the Evidence Drawer and inspect source provenance.
+              Click to inspect source provenance.
             </span>
           ) : null}
 
@@ -1876,7 +2034,7 @@ function SupplyChainRippleStrip({ card }: { card: SignalCard }) {
                 className="min-w-0 flex-1 break-words text-xs leading-5"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {item.reason || "Ripple identified in analyst signal card."}
+                {item.reason || "Linked supply-chain exposure."}
               </span>
               <ArrowUpRight
                 className="mt-0.5 size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
@@ -2133,13 +2291,19 @@ function ClaimLedger({ card }: { card: SignalCard }) {
 
       {showFilters ? (
         <div
-          className="al-print-hide flex flex-wrap items-center gap-2 print:hidden"
+          className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden"
           role="group"
           aria-label="Filter numerical claims"
         >
           <button
             type="button"
-            className="al-chip-btn"
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              effectiveFilter === "all"
+                ? ACTIVE_GOLD_PILL_CLASSES
+                : INACTIVE_PILL_CLASSES,
+            )}
+            aria-pressed={effectiveFilter === "all"}
             data-active={effectiveFilter === "all" ? "true" : "false"}
             onClick={() => setClaimFilter("all")}
           >
@@ -2147,7 +2311,13 @@ function ClaimLedger({ card }: { card: SignalCard }) {
           </button>
           <button
             type="button"
-            className="al-chip-btn"
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              effectiveFilter === "verified"
+                ? ACTIVE_GOLD_PILL_CLASSES
+                : INACTIVE_PILL_CLASSES,
+            )}
+            aria-pressed={effectiveFilter === "verified"}
             data-active={effectiveFilter === "verified" ? "true" : "false"}
             onClick={() => setClaimFilter("verified")}
           >
@@ -2156,7 +2326,13 @@ function ClaimLedger({ card }: { card: SignalCard }) {
           </button>
           <button
             type="button"
-            className="al-chip-btn"
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              effectiveFilter === "flagged"
+                ? ACTIVE_GOLD_PILL_CLASSES
+                : INACTIVE_PILL_CLASSES,
+            )}
+            aria-pressed={effectiveFilter === "flagged"}
             data-active={effectiveFilter === "flagged" ? "true" : "false"}
             onClick={() => setClaimFilter("flagged")}
           >
@@ -2233,7 +2409,12 @@ function EvidenceLensBar({
             onClick={() => onChange("all")}
             data-active={activeLens === "all" ? "true" : "false"}
             aria-pressed={activeLens === "all"}
-            className="al-chip-btn shrink-0"
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              activeLens === "all"
+                ? ACTIVE_GOLD_PILL_CLASSES
+                : INACTIVE_PILL_CLASSES,
+            )}
           >
             <span>All</span>
             <span className="tabular-nums opacity-85">({counts.all})</span>
@@ -2249,7 +2430,10 @@ function EvidenceLensBar({
                 onClick={() => onChange(cat.id)}
                 data-active={isActive ? "true" : "false"}
                 aria-pressed={isActive}
-                className="al-chip-btn shrink-0"
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isActive ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
+                )}
               >
                 <Icon className="size-3 shrink-0" aria-hidden />
                 <span>{cat.label}</span>
@@ -2583,13 +2767,14 @@ export default function SignalDetailPage() {
   }, [agentNameById, card, siblingSignals]);
 
   const parsed = useMemo(() => {
-    const analysis = card?.analysis_text?.trim() ?? "";
+    const resolved = resolveSignalDetailThesis(card);
     return {
-      analysis,
-      thesis: extractThesis(analysis) || card?.one_line || "",
-      sections: parseMemoSections(analysis),
+      analysis: resolved.analysis,
+      thesis: resolved.thesis,
+      sanitizedThesis: resolved.sanitizedThesis,
+      sections: parseMemoSections(resolved.analysis),
     };
-  }, [card?.analysis_text, card?.one_line]);
+  }, [card]);
 
   const richSources = useMemo(() => (card ? buildRichSources(card) : []), [card]);
 
@@ -2948,26 +3133,10 @@ export default function SignalDetailPage() {
   }, [card, richSources.length, structuredSections.length, techSnapshot]);
 
   useEffect(() => {
-    if (!quickJumpItems.length || typeof IntersectionObserver === "undefined") return;
-    const targets = quickJumpItems
-      .map((item) => document.getElementById(item.id))
-      .filter((el): el is HTMLElement => el !== null);
-    if (!targets.length) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible.length > 0 && visible[0].target.id) {
-          setActiveSection(visible[0].target.id);
-        }
-      },
-      { rootMargin: "-15% 0px -65% 0px", threshold: 0.01 },
+    return observeQuickJumpSections(
+      quickJumpItems.map((item) => item.id),
+      setActiveSection,
     );
-
-    for (const el of targets) observer.observe(el);
-    return () => observer.disconnect();
   }, [quickJumpItems]);
 
   if (isLoading) {
@@ -3061,9 +3230,26 @@ export default function SignalDetailPage() {
     openEvidenceChat({ ticker: card.ticker, cardId: card.id });
   }
 
+  function buildExportCard(sourceCard: SignalCardWithRaw): SignalCard {
+    const oneLineStub = isDegenerateThesisStub(sourceCard.one_line);
+    const firstThesisLine = extractFirstThesisHeadingLine(
+      sourceCard.analysis_text ?? "",
+    );
+    const extracted = firstThesisLine || extractThesis(sourceCard.analysis_text ?? "");
+    const extractedStub = Boolean(extracted) && isDegenerateThesisStub(extracted);
+    if (!oneLineStub && !extractedStub) {
+      return sourceCard;
+    }
+    return {
+      ...sourceCard,
+      one_line: oneLineStub ? (parsed.sanitizedThesis || null) : sourceCard.one_line,
+      analysis_text: extractedStub ? undefined : sourceCard.analysis_text,
+    };
+  }
+
   async function handleCopyBrief() {
     if (!card) return;
-    const markdown = buildSignalTearSheetMarkdown(card, { agentName });
+    const markdown = buildSignalTearSheetMarkdown(buildExportCard(card), { agentName });
     const copied = await copyTextToClipboard(markdown);
     if (copied) {
       setCopiedBrief(true);
@@ -3079,7 +3265,7 @@ export default function SignalDetailPage() {
 
   function handleDownloadBrief() {
     if (!card) return;
-    const markdown = buildSignalTearSheetMarkdown(card, { agentName });
+    const markdown = buildSignalTearSheetMarkdown(buildExportCard(card), { agentName });
     downloadMarkdownFile(tearSheetFilename(card), markdown);
   }
 
@@ -3116,7 +3302,7 @@ export default function SignalDetailPage() {
     if (!card || !normalizedTicker) return;
     const summary = buildSignalDetailNoteSummary(
       card,
-      parsed.thesis,
+      parsed.sanitizedThesis,
       convictionText,
     );
     const saved = saveTickerNote(normalizedTicker, summary);
@@ -3230,8 +3416,8 @@ export default function SignalDetailPage() {
     {
       key: "core-thesis",
       dimension: "Core Thesis",
-      content: parsed.thesis || card.one_line || "",
-      fallback: "No executive thesis recorded for this card.",
+      content: parsed.thesis,
+      fallback: "No executive thesis recorded.",
     },
     {
       key: "key-catalyst",
@@ -3243,7 +3429,7 @@ export default function SignalDetailPage() {
       key: "invalidation-risk",
       dimension: "Invalidation / Risk",
       content: asText(card.key_risk),
-      fallback: "No explicit invalidation threshold specified.",
+      fallback: "No invalidation threshold specified.",
     },
   ];
 
@@ -3703,7 +3889,7 @@ export default function SignalDetailPage() {
                   }
                   className={
                     isCurrent
-                      ? "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
+                      ? "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-xs font-semibold text-[#7c5a00] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
                       : "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
                   }
                 >
@@ -3909,7 +4095,7 @@ export default function SignalDetailPage() {
                   >
                     {primaryPrediction?.price_at_report != null
                       ? `Entry ${fmtPriceValue(primaryPrediction.price_at_report, defaultPrefix)} · 5d window open`
-                      : "5-trading-day check awaiting close"}
+                      : "5d check awaiting market close"}
                   </div>
                 </>
               )}
@@ -4012,7 +4198,10 @@ export default function SignalDetailPage() {
                   handleQuickJump(item.id);
                 }}
                 data-active={isActive ? "true" : "false"}
-                className="al-chip-btn shrink-0 no-underline"
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isActive ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
+                )}
               >
                 <span>{item.label}</span>
                 {item.count != null ? (
@@ -4077,28 +4266,18 @@ export default function SignalDetailPage() {
                 onClick={handleToggleFocusWidth}
                 title={
                   isFocusWidth
-                    ? "Switch analyst memo back to full desk width"
-                    : "Switch analyst memo to comfortable ~72ch editorial reading width"
+                    ? "Switch to full desk width"
+                    : "Switch to 72ch reading width"
                 }
-                className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-                style={
-                  isFocusWidth
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                        background:
-                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                        color: "var(--al-on-surface)",
-                        boxShadow: "none",
-                      }
-                    : undefined
-                }
+                className={cn(
+                  "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  isFocusWidth ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
+                )}
               >
                 {isFocusWidth ? (
                   <>
                     <Maximize2
                       className="size-3 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
                       aria-hidden="true"
                     />
                     <span>Full Width</span>
@@ -4123,25 +4302,17 @@ export default function SignalDetailPage() {
                       ? "Expand all memo sections"
                       : "Collapse all memo sections"
                   }
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
-                  style={
+                  className={cn(
+                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
                     allSectionsCollapsed
-                      ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                          background:
-                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                          color: "var(--al-on-surface)",
-                          boxShadow: "none",
-                        }
-                      : undefined
-                  }
+                      ? ACTIVE_GOLD_PILL_CLASSES
+                      : INACTIVE_PILL_CLASSES,
+                  )}
                 >
                   {allSectionsCollapsed ? (
                     <>
                       <ChevronsUpDown
                         className="size-3 shrink-0"
-                        style={{ color: "var(--al-gold)" }}
                         aria-hidden="true"
                       />
                       <span>Expand All</span>
@@ -4172,7 +4343,7 @@ export default function SignalDetailPage() {
                   data-active={memoView === "compact" ? "true" : "false"}
                   className={
                     memoView === "compact"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
                 >
@@ -4193,7 +4364,7 @@ export default function SignalDetailPage() {
                   data-active={memoView === "prose" ? "true" : "false"}
                   className={
                     memoView === "prose"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
                 >
@@ -4223,8 +4394,7 @@ export default function SignalDetailPage() {
                 Evidence Lens:{" "}
                 <strong className="font-semibold">{LENS_LABELS[effectiveLens]}</strong>{" "}
                 <span className="text-[var(--al-on-surface-muted)]">
-                  — matching inline citations highlighted ({lensCounts[effectiveLens]} of{" "}
-                  {richSources.length} sources)
+                  · {lensCounts[effectiveLens]}/{richSources.length} matching citations highlighted
                 </span>
               </span>
               <button
@@ -4257,27 +4427,16 @@ export default function SignalDetailPage() {
                     aria-current={isActive ? "location" : undefined}
                     onClick={() => handleJumpToMemoSection(item.idx)}
                     title={`Jump to Section ${item.number}: ${item.heading}`}
-                    className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden"
-                    style={
-                      isActive
-                        ? {
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
-                            background:
-                              "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                            color: "var(--al-on-surface)",
-                            boxShadow: "none",
-                          }
-                        : undefined
-                    }
+                    className={cn(
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                      isActive ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
+                    )}
                   >
                     <span
-                      className="font-mono text-[10px] font-bold tabular-nums"
-                      style={{
-                        color: isActive
-                          ? "var(--al-gold)"
-                          : "var(--al-on-surface-muted)",
-                      }}
+                      className={cn(
+                        "font-mono text-[10px] font-bold tabular-nums",
+                        isActive ? "opacity-90" : "text-[var(--al-on-surface-muted)]",
+                      )}
                     >
                       {item.number}
                     </span>{" "}
@@ -4446,13 +4605,16 @@ export default function SignalDetailPage() {
           </div>
         </section>
       ) : (
-        <section className="al-print-block min-w-0 max-w-full space-y-2 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
+        <section
+          data-testid="signal-compact-analysis-empty"
+          className="al-print-block min-w-0 max-w-full space-y-2 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+        >
           <div className="flex items-center gap-2">
             <FileText className="size-4 text-[var(--al-on-surface-muted)]" aria-hidden />
             <h2 className="text-sm font-bold sm:text-base">Analysis</h2>
           </div>
           <p className="text-xs leading-6 sm:text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            This older card only contains the compact signal fields. Run the analyst board again to attach the full evidence archive.
+            Compact card only — re-run for full memo.
           </p>
         </section>
       )}
@@ -4489,14 +4651,15 @@ export default function SignalDetailPage() {
       />
 
       {/* Footer Actions */}
-      <div className="al-print-hide flex flex-wrap items-center justify-between gap-2.5 print:hidden">
-        <Link href="/signals">
-          <Button variant="outline" className="rounded-full">
-            <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
-            Back to Library
-          </Button>
+      <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 print:hidden">
+        <Link
+          href="/signals"
+          className={cn(buttonVariants({ variant: "outline" }), "rounded-full")}
+        >
+          <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
+          Back to Library
         </Link>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -4506,11 +4669,12 @@ export default function SignalDetailPage() {
             <MessageSquareText data-icon="inline-start" className="size-4" aria-hidden />
             Ask Chat
           </Button>
-          <Link href={`/tickers?ticker=${encodeURIComponent(card.ticker)}`}>
-            <Button variant="outline" className="rounded-full">
-              Decision Desk
-              <ArrowUpRight data-icon="inline-end" className="size-4" aria-hidden />
-            </Button>
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(card.ticker)}`}
+            className={cn(buttonVariants({ variant: "outline" }), "rounded-full")}
+          >
+            Decision Desk
+            <ArrowUpRight data-icon="inline-end" className="size-4" aria-hidden />
           </Link>
         </div>
       </div>

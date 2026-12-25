@@ -23,7 +23,7 @@ import * as api from "@/lib/api";
 import type { MarketSectorCatalogItem } from "@/lib/api";
 import type { ReportSummary, Signal, SignalCard } from "@/types/api";
 import {
-  stripCitationTags,
+  sanitizeThesisPreview,
   stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
@@ -619,13 +619,25 @@ function resolveReportCoverage(
 
   let excerpt: ReportRowCoverage["excerpt"] = null;
   for (const card of excerptPool) {
-    const cleaned = stripCitationTags(card.one_line);
+    const cleaned = sanitizeThesisPreview(card.one_line);
     if (cleaned) {
       excerpt = {
         ticker: card.ticker.trim().toUpperCase(),
         text: cleaned,
       };
       break;
+    }
+  }
+  if (!excerpt) {
+    for (const card of excerptPool) {
+      const cleaned = sanitizeThesisPreview(card.key_catalyst);
+      if (cleaned) {
+        excerpt = {
+          ticker: card.ticker.trim().toUpperCase(),
+          text: cleaned,
+        };
+        break;
+      }
     }
   }
 

@@ -988,4 +988,36 @@ describe("Cycle 200A — /reports Concise Editorial Copy & Smart Top-6 Card Slic
       expect(block).not.toMatch(/\bset[A-Z]\w*\s*\(/);
     }
   });
+
+  // 21
+  it("21. strips degenerate metadata stubs like 'Ticker:** NVDA' from /reports row excerpts and falls back cleanly", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValueOnce({
+      total: 2,
+      page: 1,
+      page_size: 40,
+      items: [
+        {
+          ...makeSignalCard("NVDA", 9101, "BULLISH"),
+          conviction: 5,
+          one_line: "Ticker:** NVDA",
+          key_catalyst: "Hyperscaler Blackwell ramp lifts data-center visibility.",
+        },
+        {
+          ...makeSignalCard("MSFT", 9102, "NEUTRAL"),
+          one_line: "**Ticker:** MSFT",
+          key_catalyst: "Azure AI capacity expansion tracks guidance.",
+        },
+      ],
+    });
+
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    const excerpt = await screen.findByTestId("report-row-excerpt-1001");
+    expect(excerpt).toHaveTextContent(
+      "Hyperscaler Blackwell ramp lifts data-center visibility.",
+    );
+    expect(excerpt.textContent ?? "").not.toMatch(/Ticker:\*\*/i);
+  });
 });

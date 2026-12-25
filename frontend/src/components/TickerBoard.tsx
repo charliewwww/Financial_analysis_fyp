@@ -131,7 +131,7 @@ import {
   type EvidenceQuality,
   type TrustState,
 } from "@/lib/trust";
-import type { AgentSummary, ChiefVerdict, PipelineRun, RunFanoutResponse, RunStatus, RunSummary, Signal, SignalCard, SignalSource, SupplyChainImpact } from "@/types/api";
+import type { AgentSummary, ChiefVerdict, PipelineHealthResponse, PipelineRun, RunFanoutResponse, RunStatus, RunSummary, Signal, SignalCard, SignalSource, SupplyChainImpact } from "@/types/api";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
@@ -3493,6 +3493,212 @@ function BoardControlPanel({
   );
 }
 
+function getPipelineHealthFetcher(): typeof api.fetchPipelineHealth | null {
+  try {
+    if (
+      "fetchPipelineHealth" in api &&
+      typeof api.fetchPipelineHealth === "function"
+    ) {
+      return api.fetchPipelineHealth;
+    }
+  } catch {
+    /* ignore partial-mock property errors */
+  }
+  return null;
+}
+
+function formatEngineModelLabel(health: PipelineHealthResponse): string {
+  const provider = (health.provider ?? "").trim();
+  const model = (health.model ?? "").trim();
+  if (provider && model) {
+    if (model.toLowerCase().startsWith(`${provider.toLowerCase()}/`)) {
+      return model;
+    }
+    return `${provider} / ${model}`;
+  }
+  return model || provider || "";
+}
+
+function concisePreflightHint(health: PipelineHealthResponse): string {
+  const raw = (health.hint ?? "").trim() || (health.label ?? "").trim();
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned || /^engine\s+offline$/i.test(cleaned)) return "";
+  const words = cleaned.split(" ");
+  if (words.length <= 11) return cleaned;
+  return `${words.slice(0, 11).join(" ")}…`;
+}
+
+function TickerBoardEnginePreflight() {
+  const queryClient = useQueryClient();
+  const isMountedRef = useRef(true);
+  const checkingEngineRef = useRef(false);
+  const [checkingEngine, setCheckingEngine] = useState(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const hasHealthFetcher = getPipelineHealthFetcher() !== null;
+
+  const healthQuery = useQuery<PipelineHealthResponse | null>({
+    queryKey: ["pipeline-health"],
+    enabled: hasHealthFetcher,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      const fetcher = getPipelineHealthFetcher();
+      if (!fetcher) return null;
+      try {
+        const res = await fetcher(false);
+        return res ?? null;
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  async function handleRecheckEngine() {
+    const fetcher = getPipelineHealthFetcher();
+    if (!fetcher || checkingEngineRef.current) return;
+    playDeskSound("tick");
+    checkingEngineRef.current = true;
+    setCheckingEngine(true);
+    try {
+      const fresh = await fetcher(true);
+      if (isMountedRef.current && fresh != null) {
+        queryClient.setQueryData(["pipeline-health"], fresh);
+      }
+    } catch {
+      // Preserve prior health snapshot without surfacing noisy alerts.
+    } finally {
+      checkingEngineRef.current = false;
+      if (isMountedRef.current) {
+        setCheckingEngine(false);
+      }
+    }
+  }
+
+  if (!hasHealthFetcher) return null;
+
+  const health = healthQuery.data ?? null;
+
+  if (!health && (healthQuery.isLoading || checkingEngine)) {
+    return (
+      <div
+        data-testid="ticker-board-engine-preflight"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2 text-xs text-muted-foreground"
+      >
+        <span
+          data-testid="ticker-board-engine-checking"
+          role="status"
+          className="inline-flex min-w-0 max-w-full items-center gap-2 font-medium"
+        >
+          <RefreshCw
+            className="size-3.5 shrink-0 animate-spin"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <span>Checking engine…</span>
+        </span>
+      </div>
+    );
+  }
+
+  if (!health) return null;
+
+  if (health.ok) {
+    const modelLabel = formatEngineModelLabel(health);
+    return (
+      <div
+        data-testid="ticker-board-engine-preflight"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+      >
+        <div
+          data-testid="ticker-board-engine-status"
+          data-state="ready"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1"
+        >
+          <span className="size-2 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+          <span className="shrink-0 font-semibold">Engine Ready</span>
+          {modelLabel ? (
+            <>
+              <span aria-hidden className="text-emerald-700/60 dark:text-emerald-300/60">
+                ·
+              </span>
+              <span className="min-w-0 max-w-full truncate font-mono text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
+                {modelLabel}
+              </span>
+            </>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          data-testid="ticker-board-recheck-engine-btn"
+          disabled={checkingEngine}
+          onClick={() => void handleRecheckEngine()}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/30 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 transition-colors hover:border-[var(--al-gold)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-600/40 dark:bg-[#0b1f1a] dark:text-emerald-200 dark:hover:text-white"
+        >
+          <RefreshCw
+            className={cn("size-3 shrink-0", checkingEngine && "animate-spin")}
+            aria-hidden
+          />
+          <span>{checkingEngine ? "Checking…" : "Recheck"}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const offlineHint = concisePreflightHint(health);
+
+  return (
+    <div
+      data-testid="ticker-board-engine-preflight"
+      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3.5 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+    >
+      <div
+        data-testid="ticker-board-engine-status"
+        data-state="offline"
+        className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1"
+      >
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900 dark:border-rose-700/60 dark:bg-[#3f1a22] dark:text-rose-200">
+          <span className="size-1.5 shrink-0 rounded-full bg-rose-500" aria-hidden />
+          Engine Offline
+        </span>
+        {offlineHint ? (
+          <span className="min-w-0 max-w-full break-words text-rose-800 dark:text-rose-200">
+            {offlineHint}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <Link
+          href="/settings"
+          data-testid="ticker-board-engine-settings-link"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+        >
+          Settings →
+        </Link>
+        <button
+          type="button"
+          data-testid="ticker-board-recheck-engine-btn"
+          disabled={checkingEngine}
+          onClick={() => void handleRecheckEngine()}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-rose-500/35 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-rose-700/50 dark:bg-[#1f0f13] dark:text-rose-200 dark:hover:text-white"
+        >
+          <RefreshCw
+            className={cn("size-3 shrink-0", checkingEngine && "animate-spin")}
+            aria-hidden
+          />
+          <span>{checkingEngine ? "Checking…" : "Recheck"}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export interface TickerBoardProps {
   initialTicker?: string;
   initialCompare?: string;
@@ -4858,19 +5064,23 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         </div>
       </header>
 
-      <Button
-        type="button"
-        onClick={() => runBoard()}
-        disabled={boardRun.isPending || agents.isLoading || !agentItems.length || (scope === "sector" && !selectedSector?.constituents?.length)}
-        className="al-gold-gradient al-print-hide h-14 w-full rounded-2xl text-base font-semibold transition-[box-shadow,transform,filter] print:hidden"
-      >
-        <Activity data-icon="inline-start" className="size-5" aria-hidden />
-        {boardRun.isPending
-          ? "Launching the analysis…"
-          : scope === "ticker"
-            ? `▶ Run board on ${normalizeTicker(visibleTicker) || "this ticker"}`
-            : `▶ Run sector synthesis for ${selectedSector?.name ?? "the selected sector"}`}
-      </Button>
+      <div className="al-print-hide space-y-2.5 print:hidden">
+        <Button
+          type="button"
+          onClick={() => runBoard()}
+          disabled={boardRun.isPending || agents.isLoading || !agentItems.length || (scope === "sector" && !selectedSector?.constituents?.length)}
+          className="al-gold-gradient al-print-hide h-14 w-full rounded-2xl text-base font-semibold transition-[box-shadow,transform,filter] print:hidden"
+        >
+          <Activity data-icon="inline-start" className="size-5" aria-hidden />
+          {boardRun.isPending
+            ? "Launching the analysis…"
+            : scope === "ticker"
+              ? `▶ Run board on ${normalizeTicker(visibleTicker) || "this ticker"}`
+              : `▶ Run sector synthesis for ${selectedSector?.name ?? "the selected sector"}`}
+        </Button>
+
+        <TickerBoardEnginePreflight />
+      </div>
 
       {scope === "ticker" && compareOpen ? (
         <TickerComparePanel
@@ -5132,12 +5342,47 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         ) : null}
 
         {boardRun.isError ? (
-          <section className="flex flex-col gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="al-eyebrow">Board run</div>
-              <p className="text-sm font-semibold">{boardRun.error instanceof Error ? boardRun.error.message : "Could not launch board run."}</p>
+          <section
+            role="alert"
+            data-testid="ticker-board-run-error"
+            className="flex min-w-0 max-w-full flex-col gap-3 rounded-[var(--al-radius-card)] border border-rose-500/35 bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 max-w-full">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="al-eyebrow">Board run</div>
+                <Pill variant="amber">not launched</Pill>
+              </div>
+              <p className="mt-1 break-words text-sm font-semibold">
+                {boardRun.error instanceof Error ? boardRun.error.message : "Could not launch board run."}
+              </p>
             </div>
-            <Pill variant="amber">not launched</Pill>
+            <div className="al-print-hide print:hidden flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="ticker-board-retry-run-btn"
+                disabled={
+                  boardRun.isPending ||
+                  agents.isLoading ||
+                  !agentItems.length ||
+                  (scope === "sector" && !selectedSector?.constituents?.length)
+                }
+                onClick={() => {
+                  playDeskSound("tick");
+                  runBoard();
+                }}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                <RefreshCw className="size-3.5 shrink-0" aria-hidden />
+                <span>Retry Run</span>
+              </button>
+              <Link
+                href="/settings"
+                data-testid="ticker-board-error-settings-link"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a]"
+              >
+                Settings →
+              </Link>
+            </div>
           </section>
         ) : null}
 
