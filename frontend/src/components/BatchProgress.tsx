@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { QueryClientContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -13,7 +13,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 
-import { fetchBatch, type PipelineBatchView } from "@/lib/api";
+import * as api from "@/lib/api";
+import type { PipelineBatchView } from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { formatCostUsd } from "@/lib/token-cost";
@@ -26,6 +27,106 @@ const ACTIVE = new Set(["queued", "running", "cancelling"]);
 const DIGEST_PREVIEW_LIMIT = 8;
 
 export type BatchDigestChange = NonNullable<PipelineBatchView["digest"]>[number];
+
+export type BatchFailureHintInput = Pick<
+  Partial<PipelineBatchView>,
+  "items" | "failures" | "status" | "failed_count"
+> & {
+  error?: string | null;
+};
+
+const HINT_ENGINE_OFFLINE = "Engine offline — start Ollama or switch provider.";
+const HINT_RATE_LIMIT = "Rate limit hit — retry in a moment.";
+const HINT_TIMEOUT = "Model timeout — retry or switch to faster model.";
+const HINT_AUTH = "API key or provider auth issue — check Settings.";
+const HINT_GENERIC = "Check engine status and retry failed stocks.";
+
+function getRetryFailedPipelineRuns(): typeof api.retryFailedPipelineRuns | null {
+  try {
+    if (
+      "retryFailedPipelineRuns" in api &&
+      typeof api.retryFailedPipelineRuns === "function"
+    ) {
+      return api.retryFailedPipelineRuns;
+    }
+  } catch {
+    /* ignore partial-mock property errors */
+  }
+  return null;
+}
+
+function classifyBatchErrorText(errorText: string): string | null {
+  const msg = errorText.trim().toLowerCase();
+  if (!msg) return null;
+  if (
+    /cannot connect to local engine|engine offline|provider offline|ollama.*(?:offline|down|unreachable|not running)|(?:offline|unreachable).*ollama|connection refused|econnrefused|winerror 10061|connecterror|connection error|cannot reach|11434/.test(
+      msg,
+    )
+  ) {
+    return HINT_ENGINE_OFFLINE;
+  }
+  if (
+    /\b429\b|rate[\s_-]?limit|too many requests|quota|credit|overloaded/.test(msg)
+  ) {
+    return HINT_RATE_LIMIT;
+  }
+  if (
+    /\b401\b|\b403\b|unauthorized|forbidden|api[\s_-]?key|invalid key|authentication|auth failed|auth issue|disable_deepseek/.test(
+      msg,
+    )
+  ) {
+    return HINT_AUTH;
+  }
+  if (/timeout|timed out|deadline|\b504\b/.test(msg)) {
+    return HINT_TIMEOUT;
+  }
+  if (/ollama|name resolution|offline/.test(msg)) {
+    return HINT_ENGINE_OFFLINE;
+  }
+  return null;
+}
+
+/**
+ * Pure diagnosis helper inspecting failed `batch.items` (`item.error`),
+ * `batch.failures`, and optional `batch.error` to produce a crisp 1-line
+ * actionable recovery hint.
+ */
+export function deriveBatchFailureHint(
+  batch: BatchFailureHintInput | null | undefined,
+): string {
+  if (!batch) return HINT_GENERIC;
+
+  const candidates: string[] = [];
+  if (Array.isArray(batch.items)) {
+    for (const item of batch.items) {
+      if (item?.status === "failed" && typeof item.error === "string" && item.error.trim()) {
+        candidates.push(item.error);
+      }
+    }
+    for (const item of batch.items) {
+      if (item?.status !== "failed" && typeof item?.error === "string" && item.error.trim()) {
+        candidates.push(item.error);
+      }
+    }
+  }
+  if (Array.isArray(batch.failures)) {
+    for (const failure of batch.failures) {
+      if (typeof failure?.error === "string" && failure.error.trim()) {
+        candidates.push(failure.error);
+      }
+    }
+  }
+  if (typeof batch.error === "string" && batch.error.trim()) {
+    candidates.push(batch.error);
+  }
+
+  for (const text of candidates) {
+    const specific = classifyBatchErrorText(text);
+    if (specific) return specific;
+  }
+
+  return HINT_GENERIC;
+}
 
 let memoryFallbackBatchId: string | null = null;
 
@@ -68,7 +169,7 @@ export function useActiveBatch() {
 
   const batch = useQuery({
     queryKey: ["pipeline-batch", batchId],
-    queryFn: () => fetchBatch(batchId as string),
+    queryFn: () => api.fetchBatch(batchId as string),
     enabled: Boolean(batchId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
@@ -242,6 +343,7 @@ export function BatchProgress({
   batch: PipelineBatchView;
   onRetry?: () => void;
 }) {
+  const ambientQueryClient = useContext(QueryClientContext);
   const [copiedBatchId, setCopiedBatchId] = useState<string | null>(null);
   const [kindFilterState, setKindFilterState] = useState<{
     batchId: string;
@@ -257,7 +359,15 @@ export function BatchProgress({
     batchId: batch.id,
     expanded: false,
   });
+  const [retryingFailed, setRetryingFailed] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<{
+    batchId: string;
+    kind: "ok" | "error";
+    message: string;
+  } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryInFlightRef = useRef(false);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -267,6 +377,10 @@ export function BatchProgress({
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
+      }
+      if (retryResetTimerRef.current !== null) {
+        clearTimeout(retryResetTimerRef.current);
+        retryResetTimerRef.current = null;
       }
     };
   }, []);
@@ -346,6 +460,15 @@ export function BatchProgress({
         ? "bg-rose-600 dark:bg-rose-500"
         : "bg-[var(--al-gold)]";
 
+  const showFailureRecovery =
+    !active && (batch.failed_count > 0 || batch.status === "failed");
+  const failureHint = showFailureRecovery ? deriveBatchFailureHint(batch) : null;
+  const retryLimit = Math.max(1, batch.failed_count);
+  const hasRetryApi = getRetryFailedPipelineRuns() !== null;
+  const canSelfRetry = !onRetry && Boolean(ambientQueryClient) && hasRetryApi;
+  const activeRetryFeedback =
+    retryFeedback?.batchId === batch.id ? retryFeedback : null;
+
   function handleSelectKindFilter(nextKind: string) {
     setKindFilterState({ batchId: batch.id, kind: nextKind });
     if (copyResetTimerRef.current !== null) {
@@ -391,14 +514,81 @@ export function BatchProgress({
     onRetry();
   }
 
+  async function handleRetryFailedRuns() {
+    if (retryInFlightRef.current || retryingFailed) return;
+    const retryFn = getRetryFailedPipelineRuns();
+    if (!retryFn) return;
+    const targetBatchId = batch.id;
+    const limit = Math.max(1, batch.failed_count);
+    retryInFlightRef.current = true;
+    setRetryingFailed(true);
+    setRetryFeedback(null);
+    if (retryResetTimerRef.current !== null) {
+      clearTimeout(retryResetTimerRef.current);
+      retryResetTimerRef.current = null;
+    }
+    playDeskSound("tick");
+    try {
+      const res = await retryFn({ limit });
+      if (!isMountedRef.current) return;
+      const count =
+        typeof res?.retried_count === "number" &&
+        Number.isFinite(res.retried_count)
+          ? res.retried_count
+          : limit;
+      setRetryFeedback({
+        batchId: targetBatchId,
+        kind: "ok",
+        message: `Retried ${count}`,
+      });
+      if (ambientQueryClient) {
+        void ambientQueryClient.invalidateQueries({
+          queryKey: ["pipeline-runs"],
+        });
+        void ambientQueryClient.invalidateQueries({
+          queryKey: ["pipeline-trust"],
+        });
+        void ambientQueryClient.invalidateQueries({
+          queryKey: ["pipeline-batch", targetBatchId],
+        });
+      }
+      retryResetTimerRef.current = setTimeout(() => {
+        retryResetTimerRef.current = null;
+        if (isMountedRef.current) {
+          setRetryFeedback((current) =>
+            current?.batchId === targetBatchId && current.kind === "ok"
+              ? null
+              : current,
+          );
+        }
+      }, 4000);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const detail =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : "Could not retry failed stocks. Check Settings.";
+      setRetryFeedback({
+        batchId: targetBatchId,
+        kind: "error",
+        message: detail,
+      });
+    } finally {
+      retryInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setRetryingFailed(false);
+      }
+    }
+  }
+
   return (
     <section
       data-testid="batch-progress-card"
       className="min-w-0 max-w-full space-y-3 rounded-2xl border border-[var(--al-outline)] bg-white p-4 text-sm shadow-xs dark:bg-[#161e2e]"
       aria-live="polite"
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           {active ? (
             <Loader2
               className="size-4 shrink-0 animate-spin"
@@ -434,7 +624,7 @@ export function BatchProgress({
         </div>
 
         {canCopyDigest || (onRetry && batch.failed_count > 0 && !active) ? (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 print:hidden">
+          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 print:hidden">
             {canCopyDigest ? (
               <button
                 type="button"
@@ -482,7 +672,7 @@ export function BatchProgress({
         ) : null}
       </div>
 
-      <div className="min-w-0 space-y-1.5">
+      <div className="min-w-0 max-w-full space-y-1.5">
         <div
           data-testid="batch-progress-bar"
           data-tone={progressTone}
@@ -500,7 +690,7 @@ export function BatchProgress({
           />
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
           <p style={{ color: "var(--al-on-surface-muted)" }}>
             {done} of {batch.stock_count} done
             {queued ? ` · ${queued} waiting` : ""}
@@ -515,8 +705,98 @@ export function BatchProgress({
         </div>
       </div>
 
+      {showFailureRecovery && failureHint ? (
+        <div
+          data-testid="batch-failure-recovery-bar"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs dark:bg-[#2a1219]"
+        >
+          <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 text-rose-900 dark:text-rose-100">
+            <AlertCircle
+              className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+              aria-hidden
+            />
+            <span
+              data-testid="batch-failure-hint"
+              className="min-w-0 break-words font-medium leading-snug"
+            >
+              {failureHint}
+            </span>
+          </div>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {canSelfRetry ? (
+              <button
+                type="button"
+                data-testid="batch-retry-failed-btn"
+                disabled={retryingFailed}
+                onClick={() => void handleRetryFailedRuns()}
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fcf2d3] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+              >
+                {retryingFailed ? (
+                  <>
+                    <Loader2
+                      className="size-3.5 shrink-0 animate-spin"
+                      aria-hidden
+                    />
+                    <span>Retrying…</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="size-3.5 shrink-0" aria-hidden />
+                    <span>{`Retry Failed (${retryLimit})`}</span>
+                  </>
+                )}
+              </button>
+            ) : null}
+
+            {activeRetryFeedback?.kind === "ok" ? (
+              <span
+                data-testid="batch-retry-feedback"
+                role="status"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-200"
+              >
+                <Check className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">{activeRetryFeedback.message}</span>
+              </span>
+            ) : null}
+
+            <Link
+              href="/settings"
+              data-testid="batch-settings-link"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+            >
+              Settings →
+            </Link>
+
+            <Link
+              href="/observability"
+              data-testid="batch-telemetry-link"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+            >
+              Telemetry →
+            </Link>
+          </div>
+
+          {activeRetryFeedback?.kind === "error" ? (
+            <div
+              data-testid="batch-retry-error"
+              role="alert"
+              className="flex w-full min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-500/40 bg-white px-2.5 py-1.5 text-xs text-rose-800 dark:bg-[#161e2e] dark:text-rose-200"
+            >
+              <AlertCircle
+                className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+                aria-hidden
+              />
+              <span className="min-w-0 break-words">
+                {activeRetryFeedback.message}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {running.length ? (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Running stocks">
+        <ul className="flex min-w-0 max-w-full flex-wrap gap-1.5" aria-label="Running stocks">
           {running.map((item) => (
             <li key={item.ticker} className="min-w-0 max-w-full">
               <Link
@@ -636,7 +916,7 @@ export function BatchProgress({
       {batch.failures?.length ? (
         <div
           data-testid="batch-failures-list"
-          className="min-w-0 space-y-1.5 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-rose-900 dark:border-rose-900 dark:bg-[#2a1218] dark:text-rose-200"
+          className="min-w-0 max-w-full space-y-1.5 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-rose-900 dark:border-rose-900 dark:bg-[#2a1218] dark:text-rose-200"
         >
           <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-rose-700 dark:text-rose-300">
             Failures

@@ -705,11 +705,38 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
   {
     id: "hub-observability",
     group: "workspaces",
-    label: "System Console",
-    subtitle: "Pipeline stage latency, RAG telemetry & diagnostics",
+    label: "Pipeline Health & Telemetry",
+    subtitle: "Judgement rate, reliability, and failed-run retry.",
     badge: "Hub",
     href: "/observability",
-    keywords: ["system", "console", "observability", "telemetry", "rag", "logs", "pipeline"],
+    keywords: [
+      "system",
+      "console",
+      "observability",
+      "telemetry",
+      "rag",
+      "logs",
+      "pipeline",
+      "health",
+      "pipeline health",
+      "reliability",
+      "judgement",
+      "judgment",
+      "judgement rate",
+      "judgment rate",
+      "retry",
+      "failed",
+      "retry failed",
+      "error",
+      "diagnostics",
+      "管線",
+      "健康",
+      "管線健康",
+      "可靠",
+      "重試",
+      "錯誤",
+      "監控",
+    ],
     icon: Activity,
   },
   {
@@ -976,7 +1003,7 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
     id: "workflow-local-ollama",
     label: "Local Ollama & Model Settings · 本地模型",
     subtitle:
-      "Local $0.00 Ollama probe, .env zero-key setup, Qwen3.5 & model routing · 本地免費模型設定",
+      "Local $0.00 Ollama probe, .env zero-key setup & Qwen3.5 routing.",
     badge: "Settings",
     href: "/settings",
     keywords: [
@@ -2178,8 +2205,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         id: "action-model-settings",
         kind: "link",
         group: "actions",
-        label: "Local Ollama & Model Settings",
-        subtitle: "Local Ollama probe, Qwen3.5 zero-cost setup, API keys & default model",
+        label: "Model & Engine Settings",
+        subtitle: "Test connection, switch provider, or configure Ollama.",
         badge: "Settings",
         href: "/settings",
         keywords: [
@@ -2190,12 +2217,27 @@ export function CommandPalette({ className }: CommandPaletteProps) {
           "model",
           "settings",
           "config",
+          "engine",
+          "offline",
+          "engine offline",
+          "test connection",
+          "connection",
+          "openrouter",
           "api key",
           "provider",
           "llm",
           "openai",
           "gemini",
           "system",
+          "離線",
+          "連線",
+          "引擎",
+          "設定",
+          "模型",
+          "引擎離線",
+          "測試連線",
+          "模型設定",
+          "引擎設定",
         ],
         icon: Settings,
       },
@@ -2765,7 +2807,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
               role="dialog"
               aria-modal="true"
               aria-label="Command palette"
-              className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
+              className="w-full min-w-0 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-xl"
               style={{ opacity: 1, isolation: "isolate" }}
             >
               {/* Gold accent top hairline */}
@@ -2779,7 +2821,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
               />
 
               {/* Search header */}
-              <div className="flex items-center gap-2.5 border-b border-[var(--al-outline)] px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5 border-b border-[var(--al-outline)] px-4 py-3">
                 <Search className="size-4 shrink-0 text-[var(--al-gold)]" aria-hidden />
                 <input
                   ref={inputRef}
@@ -2797,7 +2839,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                   autoComplete="off"
                   spellCheck={false}
                   className={cn(
-                    "w-full bg-transparent text-sm text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
+                    "min-w-0 w-full flex-1 bg-transparent text-sm text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
                     "focus:outline-none",
                   )}
                 />
@@ -3128,9 +3170,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                               selected
-                                ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/45 text-[var(--al-on-surface)] shadow-sm dark:bg-[var(--al-gold-container)]/55"
+                                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-sm dark:bg-[#241d0c] dark:text-[#f5d57a]"
                                 : item.highlight
-                                  ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/20 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55"
+                                  ? "border-[var(--al-gold)]/45 bg-[#fef9eb]/60 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:bg-[#241d0c]/60 dark:hover:bg-[#241d0c]"
                                   : "border-transparent bg-transparent text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)]",
                             );
 
@@ -3147,7 +3189,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                             isBookItem ||
                                             isPinnedItem ||
                                             isNoteItem
-                                          ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                                          ? "border-[var(--al-gold)]/55 bg-white text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]"
                                           : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
                                     )}
                                     style={
@@ -3180,7 +3222,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         className={cn(
                                           "truncate text-sm font-semibold",
                                           isTicker && "font-mono tracking-tight",
-                                          item.highlight && "text-[var(--al-gold)]",
+                                          item.highlight && !selected && "text-[var(--al-gold)]",
                                         )}
                                       >
                                         {item.label}
@@ -3287,7 +3329,14 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                       </p>
                                     ) : (
                                       item.subtitle && (
-                                        <p className="truncate text-xs text-[var(--al-on-surface-muted)]">
+                                        <p
+                                          className={cn(
+                                            "truncate text-xs",
+                                            selected
+                                              ? "text-[#7c5a00]/85 dark:text-[#f5d57a]/85"
+                                              : "text-[var(--al-on-surface-muted)]",
+                                          )}
+                                        >
                                           {item.subtitle}
                                         </p>
                                       )
@@ -3297,10 +3346,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
                                 <span
                                   className={cn(
-                                    "flex shrink-0 items-center text-[var(--al-on-surface-muted)] transition-all duration-150",
+                                    "flex shrink-0 items-center transition-all duration-150",
                                     selected
-                                      ? "translate-x-0 text-[var(--al-gold)] opacity-100"
-                                      : "opacity-40 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100",
+                                      ? "translate-x-0 text-[#7c5a00] opacity-100 dark:text-[#f5d57a]"
+                                      : "text-[var(--al-on-surface-muted)] opacity-40 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100",
                                   )}
                                 >
                                   {item.kind === "link" ? (
