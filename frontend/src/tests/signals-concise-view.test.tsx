@@ -982,6 +982,7 @@ describe("SignalsPage architecture, zero-glass hygiene, mobile & print guardrail
     expect(container.innerHTML).not.toContain(forbiddenGlassToken);
     expect(container.innerHTML).not.toContain(forbiddenBlurToken);
     expect(container.querySelectorAll("a a")).toHaveLength(0);
+    expect(container.querySelectorAll("a button, button a")).toHaveLength(0);
 
     const toggleBtn = screen.getByTestId("signals-toggle-all-cards");
     expect(toggleBtn.closest("a")).toBeNull();
@@ -991,7 +992,7 @@ describe("SignalsPage architecture, zero-glass hygiene, mobile & print guardrail
     // Verify zero nested buttons inside <a> in Compact View as well
     fireEvent.click(screen.getByRole("button", { name: /compact/i }));
     await screen.findAllByTestId("signal-row-desk-badge");
-    expect(container.querySelectorAll("a button")).toHaveLength(0);
+    expect(container.querySelectorAll("a button, button a")).toHaveLength(0);
     expect(container.querySelectorAll("a a")).toHaveLength(0);
   });
 
@@ -1023,5 +1024,46 @@ describe("SignalsPage architecture, zero-glass hygiene, mobile & print guardrail
       "shrink-0",
       "whitespace-nowrap",
     );
+  });
+
+  // 21
+  it("sanitizes 'Ticker:** NVDA' stubs inside /signals inline Quick-Inspect drawer and Compact rows", async () => {
+    const stubCard = {
+      ...buildTwelveCardFixture(4100)[0],
+      id: 4101,
+      ticker: "NVDA",
+      one_line: "Ticker:** NVDA",
+      key_catalyst: "Blackwell rack shipments accelerate data-center gross margins.",
+      analysis_text: [
+        "# Weekly Analysis Report: NVIDIA Corporation (NVDA)",
+        "**Date:** October 26, 2026",
+        "**Ticker:** NVDA",
+        "**Exchange:** NASDAQ",
+        "",
+        "## 1. Executive Summary & Thesis",
+        "NVIDIA operates as a data-center scale AI infrastructure leader with durable CUDA lock-in.",
+      ].join("\n"),
+    };
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [stubCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    const inspectBtn = await screen.findByRole("button", {
+      name: /quick inspect nvda signal #4101/i,
+    });
+    expect(inspectBtn.closest("a")).toBeNull();
+    fireEvent.click(inspectBtn);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /signal quick inspect/i,
+    });
+    expect(dialog).toHaveTextContent(
+      "NVIDIA operates as a data-center scale AI infrastructure leader with durable CUDA lock-in.",
+    );
+    expect(dialog.textContent ?? "").not.toMatch(/Ticker:\*\*/i);
   });
 });

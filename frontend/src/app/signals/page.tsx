@@ -68,6 +68,7 @@ import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSigna
 import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
 import { openEvidenceChat } from "@/lib/chat-events";
 import {
+  sanitizeThesisPreview,
   stripCitationTags,
   stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
@@ -579,7 +580,7 @@ function SignalRow({
 }) {
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
   const stripeColor = SIGNAL_STRIPE_COLOR[card.signal] ?? "var(--al-amber-bold)";
-  const cleanOneLine = stripCitationTags(card.one_line);
+  const cleanOneLine = sanitizeThesisPreview(card.one_line, card.key_catalyst);
   const evidencePct = normalizeEvidencePct(card.confidence);
   const filingBacked = isPageIndexBacked(card);
   const cleanedDeskLabel = deskLabel?.trim() || "";
@@ -916,8 +917,20 @@ function SignalQuickInspectDrawer({
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
   const evidencePct = normalizeEvidencePct(card.confidence);
   const validation = friendlyValidationStatus(card.validation_score);
-  const thesis = stripCitationTags(
-    extractThesis(card.analysis_text ?? "") || card.one_line || "",
+  const extractedThesisCandidate = extractThesis(card.analysis_text ?? "").replace(
+    /^\*+(?=[A-Za-z0-9\u4e00-\u9fff][^*\n]*[:=])/,
+    "",
+  );
+  const analysisLines = (card.analysis_text ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => Boolean(line) && !/^#{1,6}\s/.test(line))
+    .slice(0, 12);
+  const thesis = sanitizeThesisPreview(
+    extractedThesisCandidate,
+    card.one_line,
+    ...analysisLines,
+    card.key_catalyst,
   );
   const showHorizons = hasHorizonCall(card.horizons);
   const activeHorizons = QUICK_INSPECT_HORIZONS.flatMap((entry) => {

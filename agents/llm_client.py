@@ -433,10 +433,31 @@ _RETRYABLE_ERRORS = (
 )
 
 
-def classify_llm_error(error: str | Exception | None) -> dict[str, str]:
+def classify_llm_error(
+    error: str | Exception | None,
+    *,
+    is_loopback: bool = False,
+) -> dict[str, str]:
     """Classify a raw pipeline/LLM error into a user-actionable category."""
+    effective_loopback = bool(is_loopback) or (
+        isinstance(error, BaseException) and _exception_targets_loopback(error)
+    )
+
+    if (
+        isinstance(error, BaseException)
+        and effective_loopback
+        and _is_connect_timeout_error(error)
+    ):
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
     if isinstance(error, BaseException) and error.__cause__ is not None:
-        cause_info = classify_llm_error(error.__cause__)
+        cause_info = classify_llm_error(
+            error.__cause__, is_loopback=effective_loopback
+        )
         if cause_info["category"] != "other":
             return cause_info
 
@@ -450,6 +471,13 @@ def classify_llm_error(error: str | Exception | None) -> dict[str, str]:
             "category": "other",
             "label": "Pipeline error",
             "hint": "Retry failed runs or check engine health.",
+        }
+
+    if "cannot connect to local engine" in msg:
+        return {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
         }
 
     if any(
@@ -581,10 +609,119 @@ def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
 _HEALTH_CACHE_TTL = 30.0
 _HEALTH_NEGATIVE_CACHE_TTL = 10.0
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_NON_CONNECT_TIMEOUT_TYPES = (
+    httpx.ReadTimeout,
+    httpx.WriteTimeout,
+    httpx.PoolTimeout,
+)
+_NON_CONNECT_TIMEOUT_NAMES = frozenset({"ReadTimeout", "WriteTimeout", "PoolTimeout"})
+_CONNECT_ERROR_TYPES = (httpx.ConnectError, ConnectionRefusedError)
 _health_cache_lock = threading.Lock()
 _health_cache: dict[tuple[str, str, str], float] = {}
 _health_error_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
 _health_cache_client_id: dict[tuple[str, str, str], int] = {}
+
+
+def _is_loopback_url(base_url: str | None) -> bool:
+    """Return True when ``base_url`` targets a local loopback host."""
+    host = (urlparse(str(base_url or "")).hostname or "").lower()
+    return host in _LOOPBACK_HOSTS
+
+
+def _is_connect_timeout_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` (or its cause/context chain) is a TCP connect timeout.
+
+    Strictly returns False for read/write/pool timeouts where TCP already
+    connected and the upstream model was slow to finish generating.
+    """
+    if not isinstance(exc, BaseException):
+        return False
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    found_connect_timeout = False
+
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+
+        cls_name = type(current).__name__
+        if (
+            isinstance(current, _NON_CONNECT_TIMEOUT_TYPES)
+            or cls_name in _NON_CONNECT_TIMEOUT_NAMES
+        ):
+            return False
+
+        msg_lower = str(current).lower()
+        if (
+            isinstance(current, httpx.ConnectTimeout)
+            or cls_name == "ConnectTimeout"
+            or "connect timeout" in msg_lower
+            or "connection timed out" in msg_lower
+        ):
+            found_connect_timeout = True
+
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+
+    return found_connect_timeout
+
+
+def _is_connect_error(exc: BaseException | None) -> bool:
+    """Return True when ``exc`` (or its cause/context chain) is a TCP connect failure."""
+    if not isinstance(exc, BaseException):
+        return False
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        if isinstance(current, _CONNECT_ERROR_TYPES):
+            return True
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return False
+
+
+def _exception_targets_loopback(exc: BaseException | None) -> bool:
+    """Return True when an exception chain references a local loopback endpoint."""
+    if not isinstance(exc, BaseException):
+        return False
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+
+        if getattr(current, "is_loopback", False):
+            return True
+        req = getattr(current, "request", None)
+        req_url = getattr(req, "url", None) if req is not None else None
+        if req_url is not None and _is_loopback_url(str(req_url)):
+            return True
+        if "cannot connect to local engine" in str(current).lower():
+            return True
+
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+    return False
 
 
 def _health_probe_timeout(base_url: str, total_timeout: float) -> httpx.Timeout:
@@ -594,8 +731,7 @@ def _health_probe_timeout(base_url: str, total_timeout: float) -> httpx.Timeout:
     retransmission timeout unless the connect phase is capped tightly.
     """
     total = float(total_timeout)
-    host = (urlparse(str(base_url or "")).hostname or "").lower()
-    connect_cap = 0.75 if host in _LOOPBACK_HOSTS else 3.0
+    connect_cap = 0.75 if _is_loopback_url(base_url) else 3.0
     return httpx.Timeout(total, connect=min(total, connect_cap))
 
 
@@ -723,13 +859,26 @@ def check_llm_health(
             _health_cache_client_id[cache_key] = client_cls_id
         raise
     except Exception as e:
-        classified = classify_llm_error(e)
-        err_msg = (
-            f"Cannot reach LLM at {effective_base_url}.\n"
-            f"  Provider: {effective_provider} | Model: {effective_model}\n"
-            f"  Error: {e}\n"
-            f"  Hint: {classified['hint']}"
-        )
+        loopback = _is_loopback_url(effective_base_url)
+        classified = classify_llm_error(e, is_loopback=loopback)
+        if loopback and (
+            _is_connect_timeout_error(e)
+            or _is_connect_error(e)
+            or isinstance(e, (httpx.ConnectError, ConnectionRefusedError))
+        ):
+            err_msg = (
+                f"Cannot connect to local engine at {effective_base_url}.\n"
+                f"  Provider: {effective_provider} | Model: {effective_model}\n"
+                f"  Error: {e}\n"
+                f"  Hint: Start Ollama or switch provider in Settings."
+            )
+        else:
+            err_msg = (
+                f"Cannot reach LLM at {effective_base_url}.\n"
+                f"  Provider: {effective_provider} | Model: {effective_model}\n"
+                f"  Error: {e}\n"
+                f"  Hint: {classified['hint']}"
+            )
         with _health_cache_lock:
             _health_cache.pop(cache_key, None)
             _health_error_cache[cache_key] = (_time.monotonic(), err_msg)

@@ -175,6 +175,100 @@ class TestClassifyLlmError:
         assert info["category"] == "timeout"
         assert info["label"] == "Model timeout"
 
+    def test_loopback_connect_timeout_and_openai_wrapper_classify_as_provider_offline(
+        self,
+    ) -> None:
+        from openai import APITimeoutError
+
+        loopback_req = httpx.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
+        direct_ct = httpx.ConnectTimeout("timed out", request=loopback_req)
+        assert llm_client._is_connect_timeout_error(direct_ct) is True
+
+        # Explicit is_loopback=True (even without a request URL) classifies as provider_offline
+        bare_ct = httpx.ConnectTimeout("timed out")
+        assert classify_llm_error(bare_ct, is_loopback=True) == {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+        # OpenAI APITimeoutError wrapping httpx.ConnectTimeout on loopback classifies as provider_offline
+        wrapped_api_timeout = APITimeoutError(request=loopback_req)
+        wrapped_api_timeout.__cause__ = direct_ct
+        assert llm_client._is_connect_timeout_error(wrapped_api_timeout) is True
+        assert classify_llm_error(wrapped_api_timeout, is_loopback=True) == {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+        assert classify_llm_error(wrapped_api_timeout) == {
+            "category": "provider_offline",
+            "label": "Engine offline",
+            "hint": "Start Ollama or switch provider in Settings.",
+        }
+
+    def test_loopback_read_timeout_still_classifies_as_model_timeout(self) -> None:
+        from openai import APITimeoutError
+
+        loopback_req = httpx.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
+        read_timeout = httpx.ReadTimeout("timed out reading response", request=loopback_req)
+        assert llm_client._is_connect_timeout_error(read_timeout) is False
+        assert llm_client._is_connect_timeout_error(httpx.WriteTimeout("timed out")) is False
+        assert llm_client._is_connect_timeout_error(httpx.PoolTimeout("timed out")) is False
+
+        assert classify_llm_error(read_timeout, is_loopback=True) == {
+            "category": "timeout",
+            "label": "Model timeout",
+            "hint": "Retry or choose a faster model.",
+        }
+
+        wrapped_read = APITimeoutError(request=loopback_req)
+        wrapped_read.__cause__ = read_timeout
+        assert llm_client._is_connect_timeout_error(wrapped_read) is False
+        assert classify_llm_error(wrapped_read, is_loopback=True) == {
+            "category": "timeout",
+            "label": "Model timeout",
+            "hint": "Retry or choose a faster model.",
+        }
+
+    def test_remote_cloud_connect_timeout_does_not_misreport_local_ollama(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from openai import APITimeoutError
+
+        remote_req = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        remote_ct = httpx.ConnectTimeout("timed out", request=remote_req)
+        wrapped_remote = APITimeoutError(request=remote_req)
+        wrapped_remote.__cause__ = remote_ct
+
+        for exc in (remote_ct, wrapped_remote):
+            info = classify_llm_error(exc, is_loopback=False)
+            assert info["category"] == "timeout"
+            assert info["label"] == "Model timeout"
+            assert "Start Ollama" not in info["hint"]
+
+        # check_llm_health against a remote endpoint hitting ConnectTimeout also avoids Ollama wording
+        clear_llm_health_cache()
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "openrouter")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "sk-remote-test")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "https://openrouter.ai/api/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "google/gemini-2.5-flash")
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = wrapped_remote
+        with patch("agents.llm_client.OpenAI", return_value=mock_client):
+            with pytest.raises(LLMHealthCheckError) as exc_info:
+                check_llm_health(timeout=8, force=True)
+
+        assert "Start Ollama" not in str(exc_info.value)
+        assert "Cannot connect to local engine" not in str(exc_info.value)
+        classified = classify_llm_error(exc_info.value)
+        assert classified["category"] == "timeout"
+        assert classified["label"] == "Model timeout"
+        assert "Start Ollama" not in classified["hint"]
+        clear_llm_health_cache()
+
 
 class TestRetryableErrors:
     @pytest.mark.parametrize(
@@ -1224,6 +1318,48 @@ class TestPipelineHealthEndpoint:
         assert body["label"] == "Rate limit / quota"
         assert body["hint"] == "Wait 30s or switch to a free/local model."
         assert isinstance(body["latency_ms"], int) and body["latency_ms"] >= 0
+
+    def test_health_endpoint_loopback_connect_timeout_returns_provider_offline(
+        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openai import OpenAI as RealOpenAI
+
+        clear_llm_health_cache()
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        def _timeout_transport(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectTimeout("timed out", request=request)
+
+        def _client_factory(**kwargs: Any) -> RealOpenAI:
+            return RealOpenAI(
+                http_client=httpx.Client(transport=httpx.MockTransport(_timeout_transport)),
+                **kwargs,
+            )
+
+        monkeypatch.setattr(llm_client, "OpenAI", _client_factory)
+
+        try:
+            resp = api_client.get("/api/v1/pipeline/health?refresh=true&force=true")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["ok"] is False
+            assert body["category"] == "provider_offline"
+            assert body["label"] == "Engine offline"
+            assert body["hint"] == "Start Ollama or switch provider in Settings."
+
+            # Negative-cached follow-up call (without force=true) must retain provider_offline classification
+            cached_resp = api_client.get("/api/v1/pipeline/health")
+            assert cached_resp.status_code == 200
+            cached_body = cached_resp.json()
+            assert cached_body["ok"] is False
+            assert cached_body["category"] == "provider_offline"
+            assert cached_body["label"] == "Engine offline"
+            assert cached_body["hint"] == "Start Ollama or switch provider in Settings."
+        finally:
+            clear_llm_health_cache()
 
 
 # ══════════════════════════════════════════════════════════════════

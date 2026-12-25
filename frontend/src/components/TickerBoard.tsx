@@ -12,6 +12,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Cpu,
@@ -3708,6 +3709,8 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   const queryClient = useQueryClient();
   const { market } = useMarket();
   const overnight = useOvernight();
+  const [overnightDrawerOpen, setOvernightDrawerOpen] = useState(false);
+  const showOvernightControls = overnightDrawerOpen || overnight.status.running;
   const [scope, setScope] = useState<"ticker" | "sector">("ticker");
   const [decisionMode, setDecisionMode] = useState<DecisionMode>("support");
   const normalizedInitialTicker = initialTicker ? normalizeTicker(initialTicker) : "";
@@ -5195,77 +5198,146 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       {batch.data ? <BatchProgress batch={batch.data} /> : null}
 
       {scope === "ticker" ? (
-        <section className="al-print-hide flex flex-wrap items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 shadow-[var(--al-shadow-premium)] print:hidden">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <Moon className="size-3.5" style={{ color: "var(--al-gold)" }} aria-hidden /> Overnight runs
-          </div>
-          {overnight.status.running ? (
-            <>
-              <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                {overnight.status.mode === "loop" ? "Looping" : "Running"}{" "}
-                {overnight.status.tickers.join(", ")} —{" "}
-                {overnight.status.currentTicker
-                  ? `now on ${overnight.status.currentTicker}`
-                  : "preparing next"}{" "}
-                · {overnight.status.completedRuns} done
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                className="ml-auto rounded-full px-4 text-red-600 dark:text-red-400"
-                onClick={overnight.stop}
+        <section
+          data-testid="ticker-board-overnight-section"
+          data-expanded={showOvernightControls ? "true" : "false"}
+          className={cn(
+            "al-print-hide min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)] print:hidden",
+            showOvernightControls ? "p-3" : "px-3 py-2",
+          )}
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+              <div className="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Moon className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden="true" />
+                <span>Overnight runs</span>
+              </div>
+              <span
+                data-testid="ticker-board-overnight-cue"
+                className="min-w-0 max-w-full text-xs leading-5"
+                style={{ color: "var(--al-on-surface-muted)" }}
               >
-                <Square data-icon="inline-start" className="size-4" aria-hidden /> Stop
-              </Button>
-            </>
-          ) : (
-            <>
-              <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Loop until stopped or run once.
+                {overnight.status.running
+                  ? `${overnight.status.currentTicker ?? "Preparing next"} · ${overnight.status.completedRuns} done`
+                  : "Background loop"}
               </span>
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {favouriteTickers.length ? (
+            </div>
+
+            {overnight.status.running ? (
+              <span
+                data-testid="ticker-board-overnight-running-pill"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+              >
+                <span
+                  className="size-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"
+                  aria-hidden="true"
+                />
+                Running
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid="ticker-board-overnight-toggle"
+                aria-expanded={showOvernightControls}
+                aria-controls="ticker-board-overnight-controls"
+                onClick={() => {
+                  setOvernightDrawerOpen((open) => !open);
+                  playDeskSound("tick");
+                }}
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  showOvernightControls
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-100",
+                )}
+              >
+                <span>{showOvernightControls ? "Hide" : "Expand"}</span>
+                <ChevronDown
+                  className={cn(
+                    "size-3.5 shrink-0 transition-transform duration-150",
+                    showOvernightControls && "rotate-180",
+                  )}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+          </div>
+
+          {showOvernightControls ? (
+            <div
+              id="ticker-board-overnight-controls"
+              data-testid="ticker-board-overnight-controls"
+              className="al-print-hide mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-3 border-t border-[var(--al-outline)] pt-2.5 print:hidden"
+            >
+              {overnight.status.running ? (
+                <>
+                  <span className="min-w-0 max-w-full text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                    {overnight.status.mode === "loop" ? "Looping" : "Running"}{" "}
+                    {overnight.status.tickers.join(", ")} —{" "}
+                    {overnight.status.currentTicker
+                      ? `now on ${overnight.status.currentTicker}`
+                      : "preparing next"}{" "}
+                    · {overnight.status.completedRuns} done
+                  </span>
                   <Button
                     type="button"
                     variant="outline"
-                    className="rounded-full px-4"
-                    onClick={() => startOvernight("loop", favouriteTickers)}
-                    disabled={!agentItems.length}
-                    title={`Loop ${favouriteTickers.length} favourites until Stop`}
+                    className="ml-auto rounded-full px-4 text-red-600 dark:text-red-400"
+                    onClick={overnight.stop}
                   >
-                    <Moon data-icon="inline-start" className="size-4" aria-hidden />
-                    Loop favourites
+                    <Square data-icon="inline-start" className="size-4" aria-hidden="true" /> Stop
                   </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="rounded-full px-4"
-                  onClick={() => startOvernight("loop", [normalizeTicker(visibleTicker)])}
-                  disabled={!agentItems.length || !normalizeTicker(visibleTicker)}
-                  title={`Loop ${normalizeTicker(visibleTicker)} until Stop`}
-                >
-                  <Moon data-icon="inline-start" className="size-4" aria-hidden />
-                  Loop {normalizeTicker(visibleTicker) || "ticker"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="rounded-full px-4"
-                  onClick={() =>
-                    startOvernight(
-                      "once",
-                      favouriteTickers.length ? favouriteTickers : [normalizeTicker(visibleTicker)]
-                    )
-                  }
-                  disabled={!agentItems.length || (!favouriteTickers.length && !normalizeTicker(visibleTicker))}
-                  title="Run the chosen tickers once"
-                >
-                  Run once
-                </Button>
-              </div>
-            </>
-          )}
+                </>
+              ) : (
+                <>
+                  <span className="min-w-0 max-w-full text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                    Loop until stopped or run once.
+                  </span>
+                  <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                    {favouriteTickers.length ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="rounded-full px-4"
+                        onClick={() => startOvernight("loop", favouriteTickers)}
+                        disabled={!agentItems.length}
+                        title={`Loop ${favouriteTickers.length} favourites until Stop`}
+                      >
+                        <Moon data-icon="inline-start" className="size-4" aria-hidden="true" />
+                        Loop favourites
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="rounded-full px-4"
+                      onClick={() => startOvernight("loop", [normalizeTicker(visibleTicker)])}
+                      disabled={!agentItems.length || !normalizeTicker(visibleTicker)}
+                      title={`Loop ${normalizeTicker(visibleTicker)} until Stop`}
+                    >
+                      <Moon data-icon="inline-start" className="size-4" aria-hidden="true" />
+                      Loop {normalizeTicker(visibleTicker) || "ticker"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="rounded-full px-4"
+                      onClick={() =>
+                        startOvernight(
+                          "once",
+                          favouriteTickers.length ? favouriteTickers : [normalizeTicker(visibleTicker)]
+                        )
+                      }
+                      disabled={!agentItems.length || (!favouriteTickers.length && !normalizeTicker(visibleTicker))}
+                      title="Run the chosen tickers once"
+                    >
+                      Run once
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -5282,10 +5354,14 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               {item}
             </button>
           ))}
-          <span className="w-full text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+          <span
+            data-testid="ticker-board-quick-pick-hint"
+            className="w-full text-xs leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
             {effectiveMarket === "hk"
-              ? "Search any HKEX or US ticker above for live desk coverage."
-              : "Search any US ticker above for live desk coverage."}
+              ? "Search any HKEX or US ticker above."
+              : "Search any US ticker above."}
           </span>
         </div>
       ) : (

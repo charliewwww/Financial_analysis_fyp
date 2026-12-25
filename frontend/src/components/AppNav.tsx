@@ -5,6 +5,11 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  QueryClient,
+  QueryClientContext,
+  useQuery,
+} from "@tanstack/react-query";
+import {
   Activity,
   ArrowUpDown,
   BarChart3,
@@ -39,7 +44,7 @@ import {
   UnifiedKeyboardShortcutsHost,
 } from "@/components/KeyboardShortcuts";
 import { MarketSessionPulseBar } from "@/components/MarketSessionPulseBar";
-import { fetchMarketQuotes } from "@/lib/api";
+import * as api from "@/lib/api";
 import {
   playDeskSound,
   toggleDeskSound,
@@ -58,9 +63,47 @@ import {
   type LevelAlertsEvaluation,
 } from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import type { PipelineHealthResponse } from "@/types/api";
 
 export const PORTFOLIO_HOLDINGS_STORAGE_KEY = "marketpulse-portfolio-holdings-v1";
 export const PORTFOLIO_HOLDINGS_CHANGE_EVENT = "mp-portfolio-change";
+
+function getMarketQuotesFetcher(): typeof api.fetchMarketQuotes | null {
+  try {
+    if (
+      "fetchMarketQuotes" in api &&
+      typeof api.fetchMarketQuotes === "function"
+    ) {
+      return api.fetchMarketQuotes;
+    }
+  } catch {
+    /* ignore partial-mock property errors */
+  }
+  return null;
+}
+
+function getPipelineHealthFetcher(): typeof api.fetchPipelineHealth | null {
+  try {
+    if (
+      "fetchPipelineHealth" in api &&
+      typeof api.fetchPipelineHealth === "function"
+    ) {
+      return api.fetchPipelineHealth;
+    }
+  } catch {
+    /* ignore partial-mock property errors */
+  }
+  return null;
+}
+
+function formatConciseEngineModel(model?: string | null): string {
+  const raw = (model ?? "").trim();
+  if (!raw) return "";
+  const segments = raw.split("/").filter(Boolean);
+  const short = (segments[segments.length - 1] ?? raw).trim();
+  if (short.length <= 22) return short;
+  return `${short.slice(0, 21)}…`;
+}
 
 let cachedPortfolioRaw: string | null | undefined = undefined;
 let cachedPortfolioCount = 0;
@@ -842,6 +885,52 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const systemTools = TOOLS_NAV_LINKS.filter((item) => item.group === "system");
   const planTools = TOOLS_NAV_LINKS.filter((item) => item.group === "plans");
 
+  const ambientQueryClient = React.useContext(QueryClientContext);
+  const [fallbackQueryClient] = React.useState<QueryClient | undefined>(() =>
+    ambientQueryClient
+      ? undefined
+      : new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        }),
+  );
+  const resolvedQueryClient = ambientQueryClient ?? fallbackQueryClient;
+  const hasHealthFetcher = getPipelineHealthFetcher() !== null;
+  const engineHealthQuery = useQuery<PipelineHealthResponse | null>(
+    {
+      queryKey: ["pipeline-health"],
+      enabled: hasHealthFetcher && toolsOpen,
+      staleTime: 30_000,
+      retry: false,
+      queryFn: async () => {
+        const fetcher = getPipelineHealthFetcher();
+        if (!fetcher) return null;
+        try {
+          const res = await fetcher(false);
+          return res ?? null;
+        } catch {
+          return null;
+        }
+      },
+    },
+    resolvedQueryClient,
+  );
+  const engineHealth = engineHealthQuery.data ?? null;
+  const showToolsEngineStatus =
+    toolsOpen &&
+    hasHealthFetcher &&
+    (engineHealth !== null ||
+      engineHealthQuery.isLoading ||
+      engineHealthQuery.isFetching);
+  const conciseEngineModel = engineHealth
+    ? formatConciseEngineModel(engineHealth.model)
+    : "";
+  const fullEngineModelTitle = engineHealth
+    ? [engineHealth.provider, engineHealth.model]
+        .map((part) => (part ?? "").trim())
+        .filter(Boolean)
+        .join(" / ")
+    : "";
+
   const hasTriggeredStop = evaluatedAlerts.items.some(
     (item) => item.status === "triggered" && item.kind === "stop",
   );
@@ -1074,7 +1163,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   // Lightweight guarded live-quote fetch ONLY when the popover is open AND alerts are armed.
   React.useEffect(() => {
     if (!alertsOpen || alerts.length === 0) return;
-    if (typeof fetchMarketQuotes !== "function") return;
+    const marketQuotesFetcher = getMarketQuotesFetcher();
+    if (!marketQuotesFetcher) return;
     const markets: string[] = [];
     if (alertMarketsKey.includes("us")) markets.push("us");
     if (alertMarketsKey.includes("hk")) markets.push("hk");
@@ -1083,7 +1173,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     let cancelled = false;
     Promise.allSettled(
       markets.map((market) =>
-        Promise.resolve().then(() => fetchMarketQuotes(market)),
+        Promise.resolve().then(() => marketQuotesFetcher(market)),
       ),
     ).then((results) => {
       if (cancelled) return;
@@ -1145,7 +1235,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     } else {
       setPopoverPos(computeAlertsPopoverPosition(alertsTriggerRef.current));
       setAlertsOpenedPath(pathname);
-      if (alerts.length > 0 && typeof fetchMarketQuotes === "function") {
+      if (alerts.length > 0 && getMarketQuotesFetcher() !== null) {
         setQuotesBusy(true);
       }
     }
@@ -1586,6 +1676,105 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
             className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
             style={{ opacity: 1, isolation: "isolate" }}
           >
+            {showToolsEngineStatus ? (
+              <>
+                <div
+                  data-testid="app-nav-tools-engine-status"
+                  data-engine-state={
+                    engineHealth === null
+                      ? "loading"
+                      : engineHealth.ok
+                        ? "ready"
+                        : "offline"
+                  }
+                  role={engineHealth === null ? "status" : undefined}
+                  className={
+                    engineHealth === null
+                      ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300"
+                      : engineHealth.ok
+                        ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-950/60 dark:text-emerald-200"
+                        : "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-200"
+                  }
+                >
+                  {engineHealth === null ? (
+                    <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                      <span
+                        data-testid="app-nav-tools-engine-dot"
+                        className="size-1.5 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">Checking engine…</span>
+                    </span>
+                  ) : engineHealth.ok ? (
+                    <>
+                      <span
+                        className="flex min-w-0 items-center gap-1.5"
+                        title={fullEngineModelTitle || "Engine Ready"}
+                      >
+                        <span
+                          data-testid="app-nav-tools-engine-dot"
+                          className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                          aria-hidden="true"
+                        />
+                        <span className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-300">
+                          Engine Ready
+                        </span>
+                        {conciseEngineModel ? (
+                          <span
+                            data-testid="app-nav-tools-engine-model"
+                            className="min-w-0 truncate font-mono text-[10px] text-emerald-700/85 dark:text-emerald-200/85"
+                          >
+                            {conciseEngineModel}
+                          </span>
+                        ) : null}
+                      </span>
+                      <Link
+                        href="/observability"
+                        data-testid="app-nav-tools-engine-link"
+                        onClick={() => setOpenedPath(null)}
+                        className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 hover:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-emerald-300 dark:hover:bg-emerald-900/60 dark:hover:text-emerald-100"
+                      >
+                        Telemetry →
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className="flex min-w-0 items-center gap-1.5"
+                        title={
+                          (engineHealth.hint ?? "").trim() ||
+                          (engineHealth.label ?? "").trim() ||
+                          "Engine Offline"
+                        }
+                      >
+                        <span
+                          data-testid="app-nav-tools-engine-dot"
+                          className="size-1.5 shrink-0 rounded-full bg-rose-500"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate font-semibold text-rose-700 dark:text-rose-300">
+                          Engine Offline
+                        </span>
+                      </span>
+                      <Link
+                        href="/settings"
+                        data-testid="app-nav-tools-engine-link"
+                        onClick={() => setOpenedPath(null)}
+                        className="shrink-0 whitespace-nowrap rounded-md border border-[var(--al-gold)]/50 bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf2cc] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                      >
+                        Fix in Settings →
+                      </Link>
+                    </>
+                  )}
+                </div>
+
+                <div
+                  role="separator"
+                  className="my-1.5 border-t border-slate-200 dark:border-slate-700"
+                />
+              </>
+            ) : null}
+
             <div className="space-y-0.5">
               {workspaceTools.map((item) => {
                 const active = isToolItemActive(pathname, item.href);

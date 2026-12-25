@@ -895,45 +895,39 @@ export function SignalCardItem({
               <span>{formatDateTime(card.created_at)}</span>
             </div>
           </div>
-
-          {onQuickInspect ? (
-            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-              <span className="font-mono text-[11px] text-muted-foreground">
-                #{card.id}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onQuickInspect(card);
-                }}
-                aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
-                title={`Quick inspect ${card.ticker} signal #${card.id}`}
-                className="inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              >
-                <Eye className="size-3 shrink-0" aria-hidden="true" />
-                <span>Quick Inspect</span>
-              </button>
-            </div>
-          ) : null}
         </CardFooter>
       </Link>
 
       {/* Non-link sibling action bar: interactive controls NEVER nested inside <a> */}
-      <div
-        className={`flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-b-xl bg-muted/50 px-4 text-xs text-muted-foreground ${
-          onQuickInspect
-            ? "justify-end pb-3.5 pt-0"
-            : "justify-between border-t border-border/60 py-2.5"
-        }`}
-      >
-        {!onQuickInspect ? (
-          <span className="font-mono text-[11px] text-muted-foreground">
-            #{card.id}
-          </span>
+      <div className="flex min-w-0 max-w-full flex-col gap-2 rounded-b-xl border-t border-border/60 bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">
+        {onQuickInspect ? (
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="font-mono text-[11px] text-muted-foreground">
+              #{card.id}
+            </span>
+            <button
+              type="button"
+              onClick={() => onQuickInspect(card)}
+              aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
+              title={`Quick inspect ${card.ticker} signal #${card.id}`}
+              className="inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <Eye className="size-3 shrink-0" aria-hidden="true" />
+              <span>Quick Inspect</span>
+            </button>
+          </div>
         ) : null}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+        <div
+          className={`flex min-w-0 max-w-full flex-wrap items-center gap-1.5 ${
+            onQuickInspect ? "justify-end" : "justify-between"
+          }`}
+        >
+          {!onQuickInspect ? (
+            <span className="font-mono text-[11px] text-muted-foreground">
+              #{card.id}
+            </span>
+          ) : null}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
             data-testid={`signal-card-pin-${card.id}`}
@@ -1094,6 +1088,7 @@ export function SignalCardItem({
               <span>30s</span>
             </button>
           ) : null}
+          </div>
         </div>
       </div>
     </Card>

@@ -528,15 +528,16 @@ describe("SignalsPage Quick-Inspect Split Drawer", () => {
       name: "Quick inspect NVDA signal #121",
     });
 
-    // Clicking Quick Inspect must prevent default link navigation on the enclosing anchor
-    const parentLink = inspectBtn.closest("a") as HTMLAnchorElement;
-    expect(parentLink).toBeTruthy();
-    expect(parentLink).toHaveAttribute("href", "/signals/121");
+    // Quick Inspect lives in the non-link sibling footer (zero nested a > button) so clicking never triggers anchor navigation
+    expect(inspectBtn.closest("a")).toBeNull();
+    const cardSlot = screen.getByTestId("signal-card-slot-121");
+    const siblingLink = cardSlot.querySelector('a[href="/signals/121"]') as HTMLAnchorElement | null;
+    expect(siblingLink).toBeTruthy();
+    const anchorClickSpy = vi.fn();
+    siblingLink?.addEventListener("click", anchorClickSpy);
 
-    const cardClickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
-    const cardDefaultAllowed = fireEvent(inspectBtn, cardClickEvent);
-    expect(cardDefaultAllowed).toBe(false);
-    expect(cardClickEvent.defaultPrevented).toBe(true);
+    fireEvent.click(inspectBtn);
+    expect(anchorClickSpy).not.toHaveBeenCalled();
 
     // Right-side Quick-Inspect dialog opens cleanly via portal
     const dialog = await screen.findByRole("dialog", { name: /signal quick inspect/i });

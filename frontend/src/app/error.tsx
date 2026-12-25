@@ -121,11 +121,11 @@ export default function RouteError({
   };
 
   return (
-    <div className="flex min-h-[60vh] items-center justify-center px-4 py-8">
+    <div className="flex min-h-[60vh] w-full min-w-0 max-w-full items-center justify-center px-4 py-8">
       <div
         role="alert"
         data-testid="route-error-card"
-        className="flex w-full max-w-md min-w-0 flex-col items-center gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-8 text-center shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+        className="flex w-full max-w-md min-w-0 flex-col items-center gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 text-center shadow-[var(--al-shadow-premium)] sm:p-8 dark:bg-[#161e2e]"
       >
         <span
           data-testid="route-error-medallion"
@@ -136,15 +136,17 @@ export default function RouteError({
         </span>
 
         <div className="min-w-0 max-w-full space-y-1.5">
-          <h1 className="text-lg font-semibold text-[var(--al-on-surface)]">
+          <div className="al-eyebrow">Desk Recovery</div>
+          <h1 className="font-heading text-lg font-bold tracking-tight text-[var(--al-on-surface)]">
             {ROUTE_ERROR_TITLE}
           </h1>
           <p
+            data-testid="route-error-subtitle"
             className="text-sm leading-6"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            The rest of the app is still fine. You can retry this screen, or head back to the
-            dashboard.
+            The rest of the app is still fine. You can retry this screen, or
+            head back to the dashboard.
           </p>
         </div>
 
@@ -157,7 +159,7 @@ export default function RouteError({
           </p>
         ) : null}
 
-        <div className="flex flex-wrap items-center justify-center gap-2">
+        <div className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-center gap-2">
           <Button
             type="button"
             data-testid="route-error-retry-btn"
@@ -171,7 +173,10 @@ export default function RouteError({
           <Link
             href="/"
             data-testid="route-error-home-link"
-            className={cn(buttonVariants({ variant: "outline" }), "rounded-full px-5")}
+            className={cn(
+              buttonVariants({ variant: "outline" }),
+              "rounded-full border-[var(--al-outline)] bg-white px-5 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+            )}
           >
             <Home className="size-4" aria-hidden />
             Go to dashboard
@@ -202,6 +207,27 @@ export default function RouteError({
             )}
           </Button>
         </div>
+
+        <nav
+          aria-label="Quick recovery routes"
+          data-testid="route-error-recovery-links"
+          className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-center gap-2 border-t border-[var(--al-outline)] pt-4"
+        >
+          <Link
+            href="/observability"
+            data-testid="route-error-observability-link"
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+          >
+            Pipeline Telemetry →
+          </Link>
+          <Link
+            href="/tickers"
+            data-testid="route-error-tickers-link"
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+          >
+            Decision Desk →
+          </Link>
+        </nav>
 
         {trimmedDigest ? (
           <p
