@@ -29,7 +29,7 @@ const btnPrimary =
 const btnGhost =
   "rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 disabled:opacity-50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
 const btnDanger =
-  "rounded-full border border-rose-500/40 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50 dark:bg-[#2a1219] dark:text-rose-300 dark:hover:bg-[#3a1822]";
+  "rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300 dark:hover:bg-[#3a1822]";
 const tabActive =
   "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]";
 const tabInactive =
@@ -197,7 +197,7 @@ export default function AdminAccessPage() {
         <div
           data-testid="admin-access-error"
           role="alert"
-          className="flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-[#2a1219] dark:text-rose-200"
+          className="flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
@@ -211,7 +211,7 @@ export default function AdminAccessPage() {
               playDeskSound("tick");
               setError(null);
             }}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-rose-500/35 bg-white text-rose-700 transition-colors hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:bg-[#3a1822]"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-rose-300 bg-white text-rose-700 transition-colors hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:bg-[#3a1822]"
           >
             <X className="size-3.5" aria-hidden="true" />
           </button>

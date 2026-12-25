@@ -30,16 +30,16 @@ const EDITORIAL_CARD_CLASS =
   "min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white shadow-[var(--al-shadow-premium)] ring-0 dark:bg-[#161e2e]";
 
 const STATUS_OK_CLASS =
-  "border-emerald-600/40 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300";
+  "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300";
 
 const STATUS_FAIL_CLASS =
-  "border-rose-600/40 bg-rose-50 text-rose-700 dark:bg-[#2a1219] dark:text-rose-300";
+  "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
 
 const HEADER_BTN_IDLE_CLASS =
   "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]";
 
 const COPY_BTN_SUCCESS_CLASS =
-  "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-600/50 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-600/50 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300";
+  "border-emerald-300 bg-emerald-50 text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300";
 
 function isSystemAllReady(data: SystemHealth): boolean {
   return data.langgraph_ok && data.llm_ready !== false;

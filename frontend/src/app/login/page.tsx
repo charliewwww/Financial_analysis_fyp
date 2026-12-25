@@ -91,7 +91,7 @@ function LoginInner() {
           <div
             data-testid="login-error-alert"
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-left text-sm text-rose-700 dark:bg-[#2a1219] dark:text-rose-200"
+            className="flex items-start gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-left text-sm text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
           >
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
             <span className="min-w-0 break-words">

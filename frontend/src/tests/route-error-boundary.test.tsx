@@ -88,7 +88,7 @@ describe("<RouteError /> rendering & logging", () => {
       "bg-rose-50",
       "text-rose-600",
     );
-    expect(medallion.className).toContain("border-rose-500/30");
+    expect(medallion.className).toContain("border-rose-300");
     expect(medallion.className).toContain("dark:bg-[#2a1219]");
     expect(medallion.className).toContain("dark:text-rose-300");
     expect(medallion.querySelectorAll("svg")).toHaveLength(1);
@@ -271,7 +271,8 @@ describe("<RouteError /> Copy Diagnostics action", () => {
     expect(copyBtn).toHaveTextContent("Copied");
     expect(copyBtn.textContent).not.toContain("✓");
     expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
-    expect(copyBtn.className).toContain("border-emerald-600/50");
+    expect(copyBtn.className).toContain("border-emerald-300");
+    expect(copyBtn.className).toContain("dark:border-emerald-700");
     expect(copyBtn.className).toContain("bg-emerald-50");
     expect(copyBtn.className).toContain("text-emerald-700");
     expect(copyBtn.className).toContain("dark:bg-[#0d241b]");

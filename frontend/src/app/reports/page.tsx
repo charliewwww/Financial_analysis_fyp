@@ -1021,7 +1021,7 @@ function ReportRow({
                     <span
                       data-testid={`report-in-book-${item.ticker}`}
                       title={`${item.ticker} held in Personal Portfolio (${formatHoldingShares(holding.shares)} sh)`}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-700 dark:bg-[#10261f] dark:text-emerald-300"
                     >
                       <Briefcase
                         className="size-2.5 shrink-0"

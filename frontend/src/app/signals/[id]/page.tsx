@@ -2617,7 +2617,7 @@ function SourcePackGrid({
               </div>
 
               <div
-                className="mt-2.5 flex min-w-0 items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]"
+                className="mt-2.5 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2 text-[11px]"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
                 <span className="truncate font-mono">
@@ -3537,7 +3537,7 @@ export default function SignalDetailPage() {
                 className={cn(
                   "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 print:hidden",
                   isReviewedToday
-                    ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/50",
                 )}
               >

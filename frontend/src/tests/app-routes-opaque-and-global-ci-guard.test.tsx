@@ -23,12 +23,12 @@
  *   - Exact threshold boundaries (`checked === 29` vs `checked === 30`), `total === 0`
  *     empty case, HKEX (`0700.HK`) market parity, and live DOM hygiene.
  * - Behavioral RTL Tests for `frontend/src/app/performance/page.tsx` (7 tests):
- *   - `perf-attribution-copy-btn` transitions to solid emerald (`border-emerald-500/60`,
- *     `bg-emerald-50`, `text-emerald-700`, `dark:bg-[#0d241b]`, `dark:text-emerald-300`,
- *     zero `bg-emerald-500/15`) on successful clipboard copy.
- *   - `perf-attribution-copy-btn` transitions to solid rose (`border-rose-500/50`,
- *     `bg-rose-50`, `text-rose-700`, `dark:bg-[#2a1219]`, `dark:text-rose-300`,
- *     zero `bg-red-500/10`) on clipboard rejection and `false` return, resets cleanly
+ *   - `perf-attribution-copy-btn` transitions to solid emerald (`border-emerald-300`,
+ *     `bg-emerald-50`, `text-emerald-700`, `dark:border-emerald-700`, `dark:bg-[#0d241b]`,
+ *     `dark:text-emerald-300`, zero `bg-emerald-500/15`) on successful clipboard copy.
+ *   - `perf-attribution-copy-btn` transitions to solid rose (`border-rose-300`,
+ *     `bg-rose-50`, `text-rose-700`, `dark:border-rose-800`, `dark:bg-[#2a1219]`,
+ *     `dark:text-rose-300`, zero `bg-red-500/10`) on clipboard rejection and `false` return, resets cleanly
  *     after 2000ms or on sort-lens switch, recovers cleanly from error -> copied,
  *     maintains HKEX (`0700.HK`) parity, and upholds mobile/print/DOM hygiene.
  */
@@ -110,23 +110,25 @@ const SOLID_AMBER_NOTICE_TOKENS = [
   "border-amber-200",
   "bg-amber-50",
   "text-amber-900",
-  "dark:border-amber-500/25",
+  "dark:border-amber-700",
   "dark:bg-[#241d0c]",
   "dark:text-amber-100",
 ] as const;
 
 const SOLID_COPY_EMERALD_TOKENS = [
-  "border-emerald-500/60",
+  "border-emerald-300",
   "bg-emerald-50",
   "text-emerald-700",
+  "dark:border-emerald-700",
   "dark:bg-[#0d241b]",
   "dark:text-emerald-300",
 ] as const;
 
 const SOLID_COPY_ROSE_TOKENS = [
-  "border-rose-500/50",
+  "border-rose-300",
   "bg-rose-50",
   "text-rose-700",
+  "dark:border-rose-800",
   "dark:bg-[#2a1219]",
   "dark:text-rose-300",
 ] as const;

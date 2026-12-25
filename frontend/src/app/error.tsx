@@ -209,7 +209,7 @@ export default function RouteError({
         <span
           data-testid="route-error-medallion"
           aria-hidden="true"
-          className="inline-flex size-12 items-center justify-center rounded-full border border-rose-500/30 bg-rose-50 text-rose-600 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
+          className="inline-flex size-12 items-center justify-center rounded-full border border-rose-300 bg-rose-50 text-rose-600 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
         >
           <AlertTriangle className="size-6" aria-hidden />
         </span>
@@ -295,7 +295,7 @@ export default function RouteError({
             className={cn(
               "al-print-hide print:hidden cursor-pointer rounded-full px-4 transition-colors",
               copied
-                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-600/50 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-600/50 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300"
                 : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
             )}
             onClick={handleCopyDiagnostics}

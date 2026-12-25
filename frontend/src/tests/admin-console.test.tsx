@@ -560,7 +560,8 @@ describe("AdminAccessPage (/admin/access)", () => {
 
     const suspendButtons = screen.getAllByRole("button", { name: "Suspend" });
     expect(suspendButtons[1]).toHaveClass(
-      "border-rose-500/40",
+      "border-rose-300",
+      "dark:border-rose-800",
       "bg-rose-50",
       "text-rose-700",
       "hover:bg-rose-100",
@@ -604,7 +605,8 @@ describe("AdminAccessPage (/admin/access)", () => {
       "justify-between",
       "gap-3",
       "rounded-xl",
-      "border-rose-500/35",
+      "border-rose-300",
+      "dark:border-rose-800",
       "bg-rose-50",
       "text-rose-700",
       "dark:bg-[#2a1219]",

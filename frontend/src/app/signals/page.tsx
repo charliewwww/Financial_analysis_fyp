@@ -765,7 +765,7 @@ function SignalRow({
               }}
               aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
               title={`Quick inspect ${card.ticker} signal #${card.id}`}
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Eye className="size-3.5" aria-hidden="true" />
             </button>
@@ -777,7 +777,7 @@ function SignalRow({
               onClick={() => onQuickBrief(card.ticker)}
               aria-label={`Open 30-second instant brief for ${card.ticker}`}
               title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-2 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[#fcf1cf] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#312710]"
             >
               <Zap
                 className="size-3 shrink-0"
@@ -1197,7 +1197,10 @@ function SignalQuickInspectDrawer({
                             {src.title}
                           </span>
                           {src.pageNumber != null ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/65 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]">
+                            <span
+                              data-testid="signals-drawer-citation-page"
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]"
+                            >
                               <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
                               p. {src.pageNumber}
                             </span>
@@ -1226,7 +1229,7 @@ function SignalQuickInspectDrawer({
                       ) : null}
 
                       {src.quote ? (
-                        <blockquote className="mt-1.5 line-clamp-3 border-l-2 border-[var(--al-gold)]/45 pl-2.5 break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-[var(--al-on-surface-muted)]">
+                        <blockquote className="mt-1.5 line-clamp-3 border-l-2 border-[var(--al-gold)] pl-2.5 break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-[var(--al-on-surface-muted)]">
                           &ldquo;{src.quote}&rdquo;
                         </blockquote>
                       ) : null}
@@ -1286,7 +1289,7 @@ function SignalQuickInspectDrawer({
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
                   "focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50",
                   isReviewedToday
-                    ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/50",
                 )}
               >

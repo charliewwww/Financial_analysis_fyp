@@ -147,7 +147,8 @@ function assertDomZeroHygieneViolations(root: HTMLElement): void {
 }
 
 function assertSolidEmeraldBadge(el: HTMLElement): void {
-  expect(el.className).toContain("border-emerald-600/40");
+  expect(el.className).toContain("border-emerald-300");
+  expect(el.className).toContain("dark:border-emerald-700");
   expect(el.className).toContain("bg-emerald-50");
   expect(el.className).toContain("text-emerald-700");
   expect(el.className).toContain("dark:bg-[#0d241b]");
@@ -157,7 +158,8 @@ function assertSolidEmeraldBadge(el: HTMLElement): void {
 }
 
 function assertSolidRoseBadge(el: HTMLElement): void {
-  expect(el.className).toContain("border-rose-600/40");
+  expect(el.className).toContain("border-rose-300");
+  expect(el.className).toContain("dark:border-rose-800");
   expect(el.className).toContain("bg-rose-50");
   expect(el.className).toContain("text-rose-700");
   expect(el.className).toContain("dark:bg-[#2a1219]");

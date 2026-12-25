@@ -44,6 +44,13 @@ DB = Annotated[AsyncConnection, Depends(get_db)]
 
 # ── Helpers ────────────────────────────────────────────────────────
 
+NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+
+def _no_store_redirect(url: str) -> RedirectResponse:
+    return RedirectResponse(url, headers=NO_STORE_HEADERS)
+
+
 def _callback_url(request: Request) -> str:
     """Absolute URL Google should redirect back to (must match the console)."""
     base = (
@@ -87,36 +94,43 @@ def _dev_login_available() -> bool:
 # ── Routes ─────────────────────────────────────────────────────────
 
 @router.get("/config", summary="Is Google sign-in configured?")
-async def auth_config() -> dict:
+async def auth_config() -> JSONResponse:
     """Public probe so the login page can show the right UI."""
-    return {
-        "google_configured": google_configured(),
-        "dev_login_available": _dev_login_available(),
-    }
+    return JSONResponse(
+        {
+            "google_configured": google_configured(),
+            "dev_login_available": _dev_login_available(),
+            "auth_bypass_active": bool(settings.auth_bypass_email),
+            "session_ttl_days": settings.session_ttl_days,
+        },
+        headers=NO_STORE_HEADERS,
+    )
 
 
 @router.get("/login", summary="Begin Google sign-in")
 async def auth_login(request: Request):
     if not google_configured():
-        return RedirectResponse(_frontend("/login", error="not_configured"))
-    return await oauth.google.authorize_redirect(request, _callback_url(request))
+        return _no_store_redirect(_frontend("/login", error="not_configured"))
+    response = await oauth.google.authorize_redirect(request, _callback_url(request))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/callback", summary="Google OIDC callback")
 async def auth_callback(request: Request, db: DB):
     if not google_configured():
-        return RedirectResponse(_frontend("/login", error="not_configured"))
+        return _no_store_redirect(_frontend("/login", error="not_configured"))
 
     try:
         token = await oauth.google.authorize_access_token(request)
     except OAuthError:
         logger.warning("Google OAuth token exchange failed", exc_info=True)
-        return RedirectResponse(_frontend("/login", error="oauth_failed"))
+        return _no_store_redirect(_frontend("/login", error="oauth_failed"))
 
     userinfo = token.get("userinfo") or {}
     email = (userinfo.get("email") or "").lower().strip()
     if not email or not userinfo.get("email_verified", False):
-        return RedirectResponse(_frontend("/login", error="email_unverified"))
+        return _no_store_redirect(_frontend("/login", error="email_unverified"))
 
     name = userinfo.get("name")
     picture = userinfo.get("picture")
@@ -133,7 +147,7 @@ async def auth_callback(request: Request, db: DB):
     # A suspended account may not start a session.
     user = await user_repo.get_by_email(db, email)
     if user and user.status == "suspended":
-        return RedirectResponse(_frontend("/login", error="suspended"))
+        return _no_store_redirect(_frontend("/login", error="suspended"))
 
     # ── Issue the session ─────────────────────────────────────────
     raw_token = secrets.token_urlsafe(32)
@@ -146,7 +160,7 @@ async def auth_callback(request: Request, db: DB):
         user_agent=request.headers.get("user-agent"),
     )
 
-    response = RedirectResponse(_frontend("/"))
+    response = _no_store_redirect(_frontend("/"))
     _set_session_cookie(response, raw_token)
     return response
 
@@ -156,7 +170,7 @@ async def auth_logout(request: Request, db: DB) -> Response:
     token = request.cookies.get(settings.session_cookie_name)
     if token:
         await auth_repo.delete_session(db, hash_token(token))
-    response = JSONResponse({"ok": True})
+    response = JSONResponse({"ok": True}, headers=NO_STORE_HEADERS)
     response.delete_cookie(
         key=settings.session_cookie_name,
         domain=settings.cookie_domain or None,
@@ -185,8 +199,8 @@ async def auth_dev_login() -> Response:
     again, then bounce to the app. Disabled outside development.
     """
     if not _dev_login_available():
-        return RedirectResponse(_frontend("/login", error="not_configured"))
-    response = RedirectResponse(_frontend("/"))
+        return _no_store_redirect(_frontend("/login", error="not_configured"))
+    response = _no_store_redirect(_frontend("/"))
     response.delete_cookie(
         key=SIGNED_OUT_COOKIE, domain=settings.cookie_domain or None, path="/"
     )
@@ -194,7 +208,7 @@ async def auth_dev_login() -> Response:
 
 
 @router.post("/signup", summary="Sign up (open access)")
-async def auth_signup(body: SignupRequest) -> dict:
+async def auth_signup(body: SignupRequest) -> JSONResponse:
     """
     Kept for backwards compatibility with the Create Account page.
 
@@ -202,11 +216,17 @@ async def auth_signup(body: SignupRequest) -> dict:
     their own private workspace — so there is no waitlist or approval step. We
     simply direct the visitor to continue with Google.
     """
-    return {
-        "ok": True,
-        "status": "open",
-        "message": (
-            f"No approval needed for {body.email.strip().lower()} — "
-            "continue with Google to create your account."
-        ),
-    }
+    normalized_email = body.email.strip().lower()
+    return JSONResponse(
+        {
+            "ok": True,
+            "status": "open",
+            "email": normalized_email,
+            "google_configured": google_configured(),
+            "message": (
+                f"No approval needed for {normalized_email} — "
+                "continue with Google to create your account."
+            ),
+        },
+        headers=NO_STORE_HEADERS,
+    )

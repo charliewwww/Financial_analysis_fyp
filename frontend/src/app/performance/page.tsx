@@ -603,7 +603,7 @@ function MarketEvaluationSnapshot({
         className="grid grid-cols-2 gap-2.5"
       >
         <div
-          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)] px-3 py-2.5"
           style={{ borderColor: "var(--al-outline)" }}
         >
           <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
@@ -625,7 +625,7 @@ function MarketEvaluationSnapshot({
         </div>
 
         <div
-          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)] px-3 py-2.5"
           style={{ borderColor: "var(--al-outline)" }}
         >
           <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
@@ -643,7 +643,7 @@ function MarketEvaluationSnapshot({
         </div>
 
         <div
-          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)] px-3 py-2.5"
           style={{ borderColor: "var(--al-outline)" }}
         >
           <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
@@ -666,7 +666,7 @@ function MarketEvaluationSnapshot({
         </div>
 
         <div
-          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)] px-3 py-2.5"
           style={{ borderColor: "var(--al-outline)" }}
         >
           <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
@@ -691,7 +691,7 @@ function MarketEvaluationSnapshot({
       {/* Resolution Progress Bar */}
       <div
         data-testid="resolution-progress"
-        className="space-y-2 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3.5 py-3"
+        className="space-y-2 rounded-xl border bg-[var(--al-surface-elevated)] px-3.5 py-3"
         style={{ borderColor: "var(--al-outline)" }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1152,9 +1152,9 @@ function PerTickerAttribution({
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 copyState === "copied"
-                  ? "border-emerald-500/60 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                   : copyState === "error"
-                    ? "border-rose-500/50 bg-rose-50 text-rose-700 dark:bg-[#2a1219] dark:text-rose-300"
+                    ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
               )}
             >
@@ -2092,7 +2092,7 @@ function ZeroLookaheadBenchmarkProofDetails() {
           <div
             key={item.label}
             {...magneticProofTileProps}
-            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5"
           >
             <div className="text-[10px] font-bold uppercase leading-tight tracking-[0.05em] text-[var(--al-on-surface-muted)]">
               {item.label}

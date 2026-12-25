@@ -2045,7 +2045,7 @@ export default function AccuracyPage() {
       ) : null}
 
       {stats.data && stats.data.checked === 0 && stats.data.total > 0 ? (
-        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-[#241d0c] dark:text-amber-100">
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-100">
           Outcomes score once 7-day checks mature.
         </section>
       ) : null}
@@ -2090,7 +2090,7 @@ export default function AccuracyPage() {
       </section>
 
       {stats.data && stats.data.checked > 0 && stats.data.checked < ACCURACY_SIGNIFICANCE_MIN ? (
-        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-[#241d0c] dark:text-amber-100">
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-100">
           Early sample (
           <span className="font-semibold tabular-nums">
             {stats.data.checked}/{ACCURACY_SIGNIFICANCE_MIN}

@@ -1146,7 +1146,7 @@ export default function ObservabilityPage() {
                 <div
                   aria-label={`Slot wait ${num(stage.avg_slot_wait_ms, 0)} ms`}
                   title={`Slot wait overlay: ${num(stage.avg_slot_wait_ms, 0)} ms`}
-                  className="absolute inset-y-0 left-0 border-r border-amber-300/90"
+                  className="absolute inset-y-0 left-0 border-r border-amber-300"
                   style={{
                     width: `${slotOverlayPct.toFixed(1)}%`,
                     backgroundImage:
@@ -2003,7 +2003,7 @@ export default function ObservabilityPage() {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span
-                  className="inline-block h-2.5 w-3.5 rounded-sm border border-amber-500/60"
+                  className="inline-block h-2.5 w-3.5 rounded-sm border border-amber-500"
                   style={{
                     backgroundImage:
                       "repeating-linear-gradient(-45deg, rgba(245,158,11,0.55) 0 3px, rgba(245,158,11,0.18) 3px 6px)",
@@ -2148,7 +2148,7 @@ export default function ObservabilityPage() {
                           onBlur={() => setHoveredTokenStage(null)}
                           title={`${item.node_name}: ${item.total.toLocaleString("en-US")} tokens (${item.sharePct.toFixed(1)}%) — prompt ${item.prompt.toLocaleString("en-US")}, completion ${item.completion.toLocaleString("en-US")}`}
                           aria-label={`${item.node_name}: ${item.sharePct.toFixed(1)}% token share`}
-                          className="h-full border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
+                          className="h-full border-r border-white transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900"
                           style={{
                             width: `${item.sharePct.toFixed(2)}%`,
                             minWidth: "4px",
