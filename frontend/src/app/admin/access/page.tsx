@@ -27,13 +27,13 @@ const summaryTileClass =
 const btnPrimary =
   "al-gold-gradient rounded-full px-3 py-1.5 text-xs font-semibold disabled:opacity-50";
 const btnGhost =
-  "rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 disabled:opacity-50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
+  "rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 disabled:opacity-50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
 const btnDanger =
   "rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300 dark:hover:bg-[#3a1822]";
 const tabActive =
-  "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]";
+  "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 const tabInactive =
-  "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
+  "inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#1e293b]";
 
 type UserStatusFilter = "all" | "active" | "suspended" | "admins";
 
@@ -295,12 +295,12 @@ export default function AdminAccessPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="name@example.com"
-            className="min-w-0 flex-1 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a]"
+            className="min-w-0 flex-1 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a]"
           />
           <select
             value={role}
             onChange={(e) => setRole(e.target.value as "user" | "admin")}
-            className="rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a]"
+            className="rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 text-sm text-[var(--al-on-surface)] outline-none transition-colors focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a]"
             aria-label="Role for the invited email"
           >
             <option value="user">User</option>

@@ -537,7 +537,7 @@ describe("Track 176A: /sectors 3-Lens Leaderboard Sort (Return / Breadth % / Aâ€
       expect(inactiveBtn.className).toContain("border-[var(--al-outline)]");
       expect(inactiveBtn.className).toContain("bg-[var(--al-surface-card)]");
       expect(inactiveBtn.className).toContain("text-[var(--al-on-surface-muted)]");
-      expect(inactiveBtn.className).toContain("hover:border-[var(--al-gold)]/55");
+      expect(inactiveBtn.className).toContain("hover:border-[var(--al-gold)]");
       expect(inactiveBtn.className).toContain("hover:text-[var(--al-on-surface)]");
     }
 

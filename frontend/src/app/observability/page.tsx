@@ -666,7 +666,7 @@ function HorizonAccuracySection({
           return (
             <article
               key={bucket.days}
-              className="relative flex min-w-0 flex-col gap-3 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 p-4"
+              className="relative flex min-w-0 flex-col gap-3 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4"
             >
               <span
                 aria-hidden="true"
@@ -1150,7 +1150,7 @@ export default function ObservabilityPage() {
                   style={{
                     width: `${slotOverlayPct.toFixed(1)}%`,
                     backgroundImage:
-                      "repeating-linear-gradient(-45deg, rgba(251,191,36,0.92) 0 4px, rgba(217,119,6,0.78) 4px 8px)",
+                      "repeating-linear-gradient(-45deg, #fbbf24 0 4px, #d97706 4px 8px)",
                   }}
                 />
               ) : null}
@@ -1305,7 +1305,7 @@ export default function ObservabilityPage() {
             }}
             disabled={report.isFetching}
             title="Refresh pipeline telemetry"
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <RefreshCw
               className={`size-3.5 shrink-0 ${report.isFetching ? "animate-spin" : ""}`}
@@ -1349,7 +1349,7 @@ export default function ObservabilityPage() {
             disabled={isExportDisabled}
             title="Copy structured Markdown pipeline telemetry and SLA brief"
             className={cn(
-              "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedBrief &&
                 "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
             )}
@@ -1377,7 +1377,7 @@ export default function ObservabilityPage() {
             onClick={handlePrintTelemetry}
             disabled={isExportDisabled}
             title="Print or save Pipeline Telemetry & RAG Health sheet as PDF"
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <Printer className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
@@ -1495,10 +1495,10 @@ export default function ObservabilityPage() {
             setShowDeepTelemetry((prev) => !prev);
           }}
           className={cn(
-            "al-print-hide print:hidden flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border bg-white px-4 py-3 text-left shadow-[var(--al-shadow-premium)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+            "al-print-hide print:hidden flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border bg-white px-4 py-3 text-left shadow-[var(--al-shadow-premium)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]",
             showDeepTelemetry
               ? "border-[var(--al-gold)]"
-              : "border-[var(--al-outline)] hover:border-[var(--al-gold)]/55",
+              : "border-[var(--al-outline)] hover:border-[var(--al-gold)]",
           )}
         >
           <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -1625,7 +1625,7 @@ export default function ObservabilityPage() {
                     setSlaTargetSeconds(preset.seconds);
                     setCustomSlaDraft(null);
                   }}
-                  className={`flex min-w-0 max-w-full cursor-pointer flex-col items-start gap-0.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                  className={`flex min-w-0 max-w-full cursor-pointer flex-col items-start gap-0.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-[#273449]"
@@ -1675,7 +1675,7 @@ export default function ObservabilityPage() {
                       setCustomSlaDraft(null);
                     }
                   }}
-                  className={`w-full rounded-lg border py-1.5 pl-2.5 pr-7 font-mono text-xs font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                  className={`w-full rounded-lg border py-1.5 pl-2.5 pr-7 font-mono text-xs font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                     isCustomSlaTarget
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-slate-300 bg-white text-slate-900 hover:border-slate-400 focus-visible:border-[var(--al-gold)] dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-100 dark:hover:border-slate-500"
@@ -1707,7 +1707,7 @@ export default function ObservabilityPage() {
                     setSlaTargetSeconds(DEFAULT_SLA_TARGET_SECONDS);
                     setCustomSlaDraft(null);
                   }}
-                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   Reset {DEFAULT_SLA_TARGET_SECONDS}s
                 </button>
@@ -1864,7 +1864,7 @@ export default function ObservabilityPage() {
 
             <div
               {...waterfallKpiMagneticProps}
-              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3.5 py-2.5"
+              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em]" style={{ color: "var(--al-on-surface-muted)" }}>
                 <Coins className="size-3 shrink-0" aria-hidden />
@@ -1882,7 +1882,7 @@ export default function ObservabilityPage() {
 
             <div
               {...waterfallKpiMagneticProps}
-              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3.5 py-2.5"
+              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em]" style={{ color: "var(--al-on-surface-muted)" }}>
                 <Gauge className="size-3 shrink-0" aria-hidden />
@@ -1939,7 +1939,7 @@ export default function ObservabilityPage() {
                         playDeskSound("tick");
                         setStageFilter(option.id);
                       }}
-                      className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                      className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
@@ -1974,7 +1974,7 @@ export default function ObservabilityPage() {
                         playDeskSound("tick");
                         setStageSort(option.id);
                       }}
-                      className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                      className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
@@ -2006,7 +2006,7 @@ export default function ObservabilityPage() {
                   className="inline-block h-2.5 w-3.5 rounded-sm border border-amber-500"
                   style={{
                     backgroundImage:
-                      "repeating-linear-gradient(-45deg, rgba(245,158,11,0.55) 0 3px, rgba(245,158,11,0.18) 3px 6px)",
+                      "repeating-linear-gradient(-45deg, #fbbf24 0 3px, #d97706 3px 6px)",
                   }}
                   aria-hidden
                 />
@@ -2090,7 +2090,7 @@ export default function ObservabilityPage() {
                     setStageFilter("all");
                     setStageSort("order");
                   }}
-                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-bold text-[#7c5a00] transition-colors hover:bg-[#fcf2d4] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-bold text-[#7c5a00] transition-colors hover:bg-[#fcf2d4] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   Reset Stage View
                 </button>
@@ -2099,7 +2099,7 @@ export default function ObservabilityPage() {
 
             {/* Stacked Token Distribution Bar */}
             <div
-              className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-4"
+              className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4"
               onMouseLeave={() => setHoveredTokenStage(null)}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">

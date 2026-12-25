@@ -381,8 +381,8 @@ function InsightPulseCard({
       className={cn(
         "al-magnetic-card flex h-full min-w-0 max-w-full flex-col justify-between rounded-2xl border p-4 transition-all duration-150",
         previewing
-          ? "border-[var(--al-gold)] bg-white ring-1 ring-[var(--al-gold)]/35 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
-          : "border-[var(--al-outline)] bg-white hover:border-[var(--al-gold)]/50 hover:shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]",
+          ? "border-[var(--al-gold)] bg-white ring-1 ring-[var(--al-gold)] shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
+          : "border-[var(--al-outline)] bg-white hover:border-[var(--al-gold)] hover:shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]",
       )}
     >
       <button
@@ -390,7 +390,7 @@ function InsightPulseCard({
         onClick={onTogglePreview}
         aria-pressed={previewing}
         aria-label={`Preview ${summary.ticker} insight`}
-        className="flex w-full min-w-0 flex-1 cursor-pointer flex-col items-stretch justify-start rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+        className="flex w-full min-w-0 flex-1 cursor-pointer flex-col items-stretch justify-start rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
       >
         <div className="flex w-full items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
@@ -439,11 +439,11 @@ function InsightPulseCard({
         </p>
       </button>
 
-      <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+      <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5">
         <Link
           href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}`}
           aria-label={`Open insight for ${summary.ticker}`}
-          className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           style={{ color: "var(--al-gold)" }}
         >
           <span>Open</span>
@@ -456,7 +456,7 @@ function InsightPulseCard({
             onClick={onQuickBrief}
             aria-label={`30s Read for ${summary.ticker}`}
             title={`30-second instant brief for ${summary.ticker}`}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
           >
             <Zap className="size-3 shrink-0" aria-hidden />
             <span>30s Brief</span>
@@ -466,7 +466,7 @@ function InsightPulseCard({
             href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}&compare=${encodeURIComponent(comparePeer)}`}
             aria-label={`Compare ${summary.ticker} with ${comparePeer}`}
             title={`Compare ${summary.ticker} vs ${comparePeer}`}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
           >
             <Scale className="size-3 shrink-0" aria-hidden />
             <span>Compare</span>
@@ -524,7 +524,7 @@ function CompactTickerPreview({
           type="button"
           onClick={onClose}
           aria-label="Close preview"
-          className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <X className="size-4" aria-hidden />
         </button>
@@ -553,7 +553,7 @@ function CompactTickerPreview({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)] pt-3">
         <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-[var(--al-on-surface-muted)]">
           <span>{formatCompactVoteLabel(summary.bullish, summary.neutral, summary.bearish)}</span>
           {summary.avgEvidencePct != null ? (
@@ -836,7 +836,7 @@ export default function HomePage() {
                 onChange={(e) => setSymbolInput(e.target.value)}
                 placeholder="NVDA, MSFT, 0700.HK…"
                 aria-label="Enter ticker symbol for instant market insight"
-                className="h-11 w-full rounded-xl border border-[var(--al-outline)] bg-background pl-10 pr-3.5 font-mono text-sm text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:h-12"
+                className="h-11 w-full rounded-xl border border-[var(--al-outline)] bg-background pl-10 pr-3.5 font-mono text-sm text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] sm:h-12"
               />
             </div>
             <Button
@@ -856,7 +856,7 @@ export default function HomePage() {
                   href={`/tickers?ticker=${encodeURIComponent(sym)}`}
                   onClick={() => setMarket(marketForTicker(sym))}
                   title={name ? `Get insight for ${sym} (${name})` : `Get insight for ${sym}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   <span className="font-mono font-bold">{sym}</span>
                   {name ? (
@@ -899,7 +899,7 @@ export default function HomePage() {
                 setMarket("us");
               }}
               className={cn(
-                "cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 market === "us"
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -917,7 +917,7 @@ export default function HomePage() {
                 setMarket("hk");
               }}
               className={cn(
-                "cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 market === "hk"
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -1001,10 +1001,10 @@ export default function HomePage() {
           aria-controls="home-workspace-tools-content"
           onClick={handleToggleWorkspaceTools}
           className={cn(
-            "al-print-hide print:hidden flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border bg-white px-4 py-3 text-left shadow-[var(--al-shadow-premium)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+            "al-print-hide print:hidden flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border bg-white px-4 py-3 text-left shadow-[var(--al-shadow-premium)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]",
             showWorkspaceTools
               ? "border-[var(--al-gold)]"
-              : "border-[var(--al-outline)] hover:border-[var(--al-gold)]/55",
+              : "border-[var(--al-outline)] hover:border-[var(--al-gold)]",
           )}
         >
           <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">

@@ -429,7 +429,8 @@ describe("ReportsPage 3-Lens Report Archive Sort", () => {
       expect(btn.className).toContain("border-[var(--al-outline)]");
       expect(btn.className).toContain("bg-slate-50");
       expect(btn.className).toContain("text-slate-700");
-      expect(btn.className).toContain("hover:border-[var(--al-gold)]/55");
+      expect(btn.className).toContain("hover:border-[var(--al-gold)]");
+      expect(btn.className).not.toContain("hover:border-[var(--al-gold)]/55");
       expect(btn.className).toContain("dark:bg-[#1e293b]");
       expect(btn.className).toContain("dark:text-slate-200");
       expect(btn.className).toContain("print:hidden");

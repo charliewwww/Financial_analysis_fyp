@@ -1168,8 +1168,8 @@ function SectorRotationLeaderboard({
                   onClick={() => handleHorizonSelect(option)}
                   className={
                     active
-                      ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                      : "cursor-pointer rounded-full border border-transparent px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                      : "cursor-pointer rounded-full border border-transparent px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   }
                 >
                   {HORIZON_META[option].shortLabel}
@@ -1198,8 +1198,8 @@ function SectorRotationLeaderboard({
                     onClick={() => handleSortSelect(option.mode)}
                     className={
                       active
-                        ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                        : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                        : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     }
                   >
                     {option.label}
@@ -1223,8 +1223,8 @@ function SectorRotationLeaderboard({
               }
               className={
                 mySectorsOnly
-                  ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                  : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] active:scale-[0.985] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                  : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] active:scale-[0.985] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               }
             >
               <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1260,7 +1260,7 @@ function SectorRotationLeaderboard({
                   ? `Start 30-second sector blitz (${formatInt(unreviewedCoveredCount)} unreviewed covered tickers remaining)`
                   : "All covered sector tickers reviewed today — restart 30-second sector blitz"
               }
-              className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Zap className="size-3.5 shrink-0" aria-hidden="true" />
               <span>
@@ -1277,7 +1277,7 @@ function SectorRotationLeaderboard({
               data-testid="sectors-compare-top-bottom-link"
               onClick={() => playDeskSound("tick")}
               title={`Compare #1 sector (${topRow?.sector.name ?? "Leader"}: ${topSectorRepTicker}) vs laggard (${bottomRow?.sector.name ?? "Laggard"}: ${bottomSectorRepTicker})`}
-              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <ArrowLeftRight className="size-3 shrink-0" aria-hidden="true" />
               <span>
@@ -1294,7 +1294,7 @@ function SectorRotationLeaderboard({
               onClick={handleSaveLeaderNote}
               title={`Save ${meta.shortLabel} #1 sector rotation leader (${topRow?.sector.name ?? "Leader"}: ${topSectorRepTicker}) to private ticker note`}
               className={cn(
-                "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isLeaderNoteSaved &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}
@@ -1336,7 +1336,7 @@ function SectorRotationLeaderboard({
               onClick={onCopyBrief}
               title={`Copy ${meta.shortLabel} sector rotation brief as Markdown`}
               className={cn(
-                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedBrief &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}
@@ -1363,7 +1363,7 @@ function SectorRotationLeaderboard({
               data-testid="sectors-print-btn"
               onClick={onPrint}
               title="Print or save Sector Rotation Matrix as PDF"
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Printer className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Print / PDF</span>
@@ -1419,7 +1419,7 @@ function SectorRotationLeaderboard({
               href={`/tickers?ticker=${encodeURIComponent(leaderVsLaggard.leader)}&compare=${encodeURIComponent(leaderVsLaggard.laggard)}`}
               data-testid="sector-compare-leader-laggard"
               title={`Compare leading sector (${leaderVsLaggard.leaderSector}: ${leaderVsLaggard.leader}) vs lagging sector (${leaderVsLaggard.laggardSector}: ${leaderVsLaggard.laggard})`}
-              className="al-chip-btn max-w-full shrink-0 border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="al-chip-btn max-w-full shrink-0 border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
               <span>Compare Leader vs Laggard →</span>
@@ -1489,7 +1489,7 @@ function SectorRotationLeaderboard({
               <a
                 href={`#sector-${sector.id}`}
                 onClick={() => onSelectSectorRow(sector.id, index)}
-                className="block min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="block min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,200px)_1fr_minmax(0,156px)] sm:items-center sm:gap-3">
                   {/* Identity (+ mobile move readout) */}
@@ -1635,7 +1635,7 @@ function SectorRotationLeaderboard({
                         onClick={() => onOpenBrief(ticker)}
                         aria-label={`Open 30-second instant brief for ${ticker} (${consensus.signal} consensus${reviewed ? ", reviewed today" : ""})`}
                         title={`Open 30s brief for ${ticker} · ${consensus.signal} (${formatInt(consensus.desks)} ${consensus.desks === 1 ? "desk" : "desks"})${reviewed ? " · Reviewed today" : ""}`}
-                        className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] transition-all duration-150 hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <LiveDeskDot ticker={ticker} consensus={consensus} />
                         <span className="font-mono font-bold text-[var(--al-on-surface)]">
@@ -1769,7 +1769,7 @@ function SectorPulseCard({
           <Link
             href={`/tickers?ticker=${encodeURIComponent(deskTicker)}`}
             aria-label={`Open Decision Desk for ${deskTicker}`}
-            className="al-chip-btn shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className="al-chip-btn shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             Open Desk →
           </Link>
@@ -1909,8 +1909,8 @@ function SectorPulseCard({
                       ? `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W) · ${m.ticker} · ${coverage.signal} consensus${inBookTitleSuffix}`
                       : `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)${inBookTitleSuffix}`
                   }
-                  className={`al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${moverSurfaceClass} ${
-                    isOwnedMover ? "border-[var(--al-gold)] ring-1 ring-[var(--al-gold)]/40" : ""
+                  className={`al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${moverSurfaceClass} ${
+                    isOwnedMover ? "border-[var(--al-gold)] ring-1 ring-[var(--al-gold)]" : ""
                   }`}
                   style={{ color: toneColor }}
                 >
@@ -1984,7 +1984,7 @@ function SectorPulseCard({
                     onClick={() => onOpenBrief(normTicker)}
                     aria-label={`Open 30-second instant brief for ${normTicker}${reviewed ? " (reviewed today)" : ""}`}
                     title={`Open 30s instant brief for ${normTicker}${reviewed ? " · Reviewed today" : ""}`}
-                    className="inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 font-mono text-[10px] font-semibold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    className="inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 font-mono text-[10px] font-semibold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     {reviewed ? (
                       <span
@@ -2016,7 +2016,7 @@ function SectorPulseCard({
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(leader.ticker)}&compare=${encodeURIComponent(laggard.ticker)}`}
                 title={`Compare ${leader.ticker} vs ${laggard.ticker} in the Head-to-Head Compare Cockpit`}
-                className="al-chip-btn max-w-full shrink-0 border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="al-chip-btn max-w-full shrink-0 border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
                 <span>Compare Leader vs Laggard →</span>
@@ -2560,7 +2560,7 @@ function SectorPulse() {
             data-testid="sectors-toggle-all-cards"
             aria-expanded={showAllSectorCards}
             onClick={handleToggleAllSectorCards}
-            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
           >
             <span>
               {showAllSectorCards
@@ -2703,8 +2703,8 @@ export default function SectorsPage() {
           data-active={tab === "pulse"}
           className={
             tab === "pulse"
-              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           }
         >
           Sector pulse
@@ -2717,8 +2717,8 @@ export default function SectorsPage() {
           data-active={tab === "archive"}
           className={
             tab === "archive"
-              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           }
         >
           Archive

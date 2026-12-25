@@ -4,6 +4,7 @@ Watchlist router — the user's "My Favourites" tickers.
 Endpoints:
     GET    /api/v1/watchlist            List the current user's favourites
     POST   /api/v1/watchlist            Add a ticker to favourites
+    POST   /api/v1/watchlist/bulk       Bulk add up to 50 tickers idempotently
     DELETE /api/v1/watchlist/{ticker}   Remove a ticker from favourites
 
 Every row is scoped to the authenticated user's email, so one user never
@@ -19,13 +20,21 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.auth import CurrentUser
 from app.db.engine import get_db
 from app.db.repositories import watchlist as watchlist_repo
-from app.schemas.watchlist import WatchlistAddRequest, WatchlistItemSchema
+from app.schemas.watchlist import (
+    WatchlistAddRequest,
+    WatchlistBulkAddRequest,
+    WatchlistBulkAddResponse,
+    WatchlistItemSchema,
+)
 
 router = APIRouter(prefix="/watchlist", tags=["watchlist"])
 
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 _HKEX_NUMERIC_RE = re.compile(r"^(\d{1,4})\.HK$")
+_VALID_TICKER_RE = re.compile(r"^[A-Z0-9.\-^]{1,16}$")
+_ALLOWED_MARKETS = frozenset({"", "all", "us", "hk"})
+_MAX_BULK_TICKERS = 50
 
 
 def _canonicalize_ticker(raw: str) -> str:
@@ -35,6 +44,31 @@ def _canonicalize_ticker(raw: str) -> str:
     if match:
         return f"{match.group(1).zfill(4)}.HK"
     return cleaned
+
+
+def _validate_ticker(raw: str) -> str:
+    """Canonicalize and validate a ticker symbol against `_VALID_TICKER_RE`."""
+    canonical = _canonicalize_ticker(raw)
+    if not _VALID_TICKER_RE.match(canonical):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid ticker symbol.",
+        )
+    return canonical
+
+
+def _normalize_notes(notes: str | None) -> str | None:
+    if notes is None:
+        return None
+    cleaned = notes.strip()
+    return cleaned or None
+
+
+def _normalize_sector_id(sector_id: str | None) -> str | None:
+    if sector_id is None:
+        return None
+    cleaned = sector_id.strip().lower()
+    return cleaned or None
 
 
 @router.get(
@@ -48,11 +82,16 @@ async def list_watchlist(
     user: CurrentUser,
     market: str | None = Query(
         default=None,
-        description="Optional market filter: 'us' or 'hk'.",
+        description="Optional market filter: 'us', 'hk', or 'all'.",
     ),
 ) -> list[WatchlistItemSchema]:
-    items = await watchlist_repo.list_for_user(db, user)
     scope = (market or "").strip().lower()
+    if scope not in _ALLOWED_MARKETS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid market filter. Use 'us', 'hk', or 'all'.",
+        )
+    items = await watchlist_repo.list_for_user(db, user)
     if scope == "hk":
         return [item for item in items if item.ticker.upper().endswith(".HK")]
     if scope == "us":
@@ -73,10 +112,57 @@ async def list_watchlist(
 async def add_to_watchlist(
     body: WatchlistAddRequest, db: DB, user: CurrentUser
 ) -> WatchlistItemSchema:
-    canonical = _canonicalize_ticker(body.ticker)
+    canonical = _validate_ticker(body.ticker)
     return await watchlist_repo.add(
-        db, user, canonical, notes=body.notes, sector_id=body.sector_id
+        db,
+        user,
+        canonical,
+        notes=_normalize_notes(body.notes),
+        sector_id=_normalize_sector_id(body.sector_id),
     )
+
+
+@router.post(
+    "/bulk",
+    response_model=WatchlistBulkAddResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Bulk add to favourites",
+    description=(
+        "Canonicalizes, deduplicates preserving order, validates, and idempotently "
+        "upserts up to 50 tickers to the authenticated user's favourites."
+    ),
+)
+async def bulk_add_to_watchlist(
+    body: WatchlistBulkAddRequest, db: DB, user: CurrentUser
+) -> WatchlistBulkAddResponse:
+    if not body.tickers:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one ticker symbol is required.",
+        )
+    if len(body.tickers) > _MAX_BULK_TICKERS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"At most {_MAX_BULK_TICKERS} tickers may be added per request.",
+        )
+
+    canonical_tickers: list[str] = []
+    seen: set[str] = set()
+    for raw_ticker in body.tickers:
+        canonical = _validate_ticker(raw_ticker)
+        if canonical not in seen:
+            seen.add(canonical)
+            canonical_tickers.append(canonical)
+
+    sector_id = _normalize_sector_id(body.sector_id)
+    items: list[WatchlistItemSchema] = []
+    for canonical in canonical_tickers:
+        item = await watchlist_repo.add(
+            db, user, canonical, notes=None, sector_id=sector_id
+        )
+        items.append(item)
+
+    return WatchlistBulkAddResponse(items=items, added_count=len(items))
 
 
 @router.delete(
