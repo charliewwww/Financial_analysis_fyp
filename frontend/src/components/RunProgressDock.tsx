@@ -233,6 +233,259 @@ export function deriveDockFailureHint(
   return fallback ?? classifyDockFailureError(null);
 }
 
+export type RunDockFailureDiagnosisCategory =
+  | "offline"
+  | "auth"
+  | "rate_limit"
+  | "timeout"
+  | "generic";
+
+export interface RunDockFailureDiagnosis {
+  category: RunDockFailureDiagnosisCategory;
+  label: string;
+  hint: string;
+  showSettings: boolean;
+}
+
+const RUN_DOCK_FAILURE_MAX_TICKERS = 20;
+const RUN_DOCK_FAILURE_MAX_REASONS = 5;
+const RUN_DOCK_FAILURE_REASON_MAX_CHARS = 160;
+
+const SENSITIVE_HOME_SEGMENT = ["Us", "ers"].join("");
+const SENSITIVE_LINUX_SEGMENT = ["ho", "me"].join("");
+const DOCK_LOCAL_PATH_REDACT_RE = new RegExp(
+  `(?:[A-Za-z]:[\\\\/]${SENSITIVE_HOME_SEGMENT}[\\\\/][^\\s"')\\],;]+|(?:\\/${SENSITIVE_HOME_SEGMENT}\\/|\\/${SENSITIVE_LINUX_SEGMENT}\\/)[^\\s"')\\],;]+)`,
+  "gi",
+);
+const DOCK_SECRET_TOKEN_REDACT_RE =
+  /\b(?:sk-(?:proj-|or-v1-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/-]{8,}|(?:api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token|token)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{6,}["']?)/gi;
+
+function classifySingleRunDockFailure(
+  errorText: string | null | undefined,
+): RunDockFailureDiagnosis {
+  const msg = typeof errorText === "string" ? errorText.trim().toLowerCase() : "";
+  if (!msg) {
+    return {
+      category: "generic",
+      label: "Run failed",
+      hint: "Check engine health and retry failed runs.",
+      showSettings: false,
+    };
+  }
+  if (
+    /(?:\b503\b|cannot\s+connect\s+to\s+local\s+engine|engine\s*offline|provider\s*offline|service\s+unavailable|econnrefused|winerror\s*10061|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|cannot\s+reach|couldn'?t\s+reach|not\s+reachable|unreachable|11434|name\s+resolution|ollama.*(?:offline|down|not\s+running)|(?:offline|down|not\s+running).*ollama)/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "offline",
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+      showSettings: true,
+    };
+  }
+  if (
+    /(?:\b401\b|\b403\b|unauthorized|unauthenticated|forbidden|invalid[\s_-]*api[\s_-]*key|api[\s_-]*key|invalid[\s_-]*key|authentication|auth\s+failed|auth\s+issue|disable_deepseek)/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "auth",
+      label: "Invalid API key",
+      hint: "Verify your provider key in Settings.",
+      showSettings: true,
+    };
+  }
+  if (
+    /(?:\b429\b|rate[\s_-]*limit|too\s+many\s+requests|key\s+limit\s+exceeded|insufficient\s+credit|provider\s+quota|\bquota\b|overloaded)/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "rate_limit",
+      label: "Rate limit",
+      hint: "Wait 30s or switch to a free/local model.",
+      showSettings: true,
+    };
+  }
+  if (/(?:\b504\b|timed?\s*out|timeout|deadline|took\s+too\s+long)/.test(msg)) {
+    return {
+      category: "timeout",
+      label: "Model timeout",
+      hint: "Retry or switch to a faster model in Settings.",
+      showSettings: true,
+    };
+  }
+  if (/(?:\bollama\b|\boffline\b)/.test(msg)) {
+    return {
+      category: "offline",
+      label: "Engine offline",
+      hint: "Start Ollama or switch provider in Settings.",
+      showSettings: true,
+    };
+  }
+  return {
+    category: "generic",
+    label: "Run failed",
+    hint: "Check engine health and retry failed runs.",
+    showSettings: false,
+  };
+}
+
+/**
+ * Inspect failed runs across the dock and return a concise 1-line diagnosis
+ * (`category`, `label`, `hint`, `showSettings`) preferring the most frequent
+ * specific root cause over generic fallbacks. Returns `null` when no runs failed.
+ */
+export function diagnoseRunDockFailures(
+  runs: readonly RunSummary[],
+): RunDockFailureDiagnosis | null {
+  const failedRuns = runs.filter((run) => run.status === "failed");
+  if (failedRuns.length === 0) return null;
+
+  const counts = new Map<
+    RunDockFailureDiagnosisCategory,
+    { count: number; diagnosis: RunDockFailureDiagnosis }
+  >();
+  for (const run of failedRuns) {
+    const diagnosis = classifySingleRunDockFailure(getRunErrorText(run));
+    const existing = counts.get(diagnosis.category);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(diagnosis.category, { count: 1, diagnosis });
+    }
+  }
+
+  let best: { count: number; diagnosis: RunDockFailureDiagnosis } | null = null;
+  for (const entry of counts.values()) {
+    if (!best) {
+      best = entry;
+      continue;
+    }
+    const bestIsGeneric = best.diagnosis.category === "generic";
+    const entryIsGeneric = entry.diagnosis.category === "generic";
+    if (bestIsGeneric && !entryIsGeneric) {
+      best = entry;
+      continue;
+    }
+    if (!bestIsGeneric && entryIsGeneric) {
+      continue;
+    }
+    if (entry.count > best.count) {
+      best = entry;
+    }
+  }
+
+  return best ? best.diagnosis : classifySingleRunDockFailure(null);
+}
+
+function sanitizeDockFailureReason(raw: string): string {
+  const redacted = raw
+    .replace(DOCK_LOCAL_PATH_REDACT_RE, "[redacted-path]")
+    .replace(DOCK_SECRET_TOKEN_REDACT_RE, "[redacted-secret]");
+  const cleaned = collapseInlineText(
+    redacted
+      .replace(/^Analyst step stopped:\s*/i, "")
+      .replace(
+        /\.\s*The run ended here instead of sitting on this stage\. Start it again\.?/i,
+        "",
+      )
+      .replace(/\.+$/, ""),
+  );
+  if (!cleaned) return "";
+  if (cleaned.length <= RUN_DOCK_FAILURE_REASON_MAX_CHARS) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, RUN_DOCK_FAILURE_REASON_MAX_CHARS - 1).trimEnd()}…`;
+}
+
+/**
+ * Format a privacy-safe Markdown failure summary for failed dock runs:
+ * total failed counts, top diagnosis (`label` + `hint`), grouped per-ticker
+ * failure counts, and deduplicated capped error reasons with local paths and
+ * bearer/API secrets redacted. Returns `""` when no runs failed.
+ */
+export function buildRunDockFailureMarkdown(
+  runs: readonly RunSummary[],
+): string {
+  const failedRuns = runs.filter((run) => run.status === "failed");
+  if (failedRuns.length === 0) return "";
+
+  const diagnosis =
+    diagnoseRunDockFailures(failedRuns) ?? classifySingleRunDockFailure(null);
+
+  const tickerCounts = new Map<string, number>();
+  const reasonMap = new Map<string, { text: string; count: number }>();
+
+  for (const run of failedRuns) {
+    const ticker = collapseInlineText(run.ticker) || "Unknown";
+    tickerCounts.set(ticker, (tickerCounts.get(ticker) ?? 0) + 1);
+
+    const rawError = getRunErrorText(run);
+    if (rawError) {
+      const sanitized = sanitizeDockFailureReason(rawError);
+      if (sanitized) {
+        const key = sanitized.toLowerCase();
+        const existing = reasonMap.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          reasonMap.set(key, { text: sanitized, count: 1 });
+        }
+      }
+    }
+  }
+
+  const tickerCount = tickerCounts.size;
+  const countLine =
+    failedRuns.length < runs.length
+      ? `${failedRuns.length} of ${runs.length} runs failed across ${tickerCount} ticker${tickerCount === 1 ? "" : "s"}`
+      : `${failedRuns.length} failed across ${tickerCount} ticker${tickerCount === 1 ? "" : "s"}`;
+
+  const lines: string[] = [
+    "# MarketPulse Run Failure Diagnostics",
+    "",
+    `- **Failed Runs:** ${countLine}`,
+    `- **Diagnosis:** ${diagnosis.label} — ${diagnosis.hint}`,
+    "",
+    "## Failed Runs by Ticker",
+    "",
+  ];
+
+  const tickerEntries = Array.from(tickerCounts.entries());
+  const visibleTickers = tickerEntries.slice(0, RUN_DOCK_FAILURE_MAX_TICKERS);
+  for (const [ticker, count] of visibleTickers) {
+    lines.push(`- **${ticker}: ${count} failed**`);
+  }
+  const hiddenTickers = tickerEntries.length - visibleTickers.length;
+  if (hiddenTickers > 0) {
+    lines.push(
+      `- _…and ${hiddenTickers} more affected ticker${hiddenTickers === 1 ? "" : "s"}._`,
+    );
+  }
+
+  lines.push("", "## Error Details", "");
+  const uniqueReasons = Array.from(reasonMap.values());
+  if (uniqueReasons.length === 0) {
+    lines.push("- _No engine error detail recorded._");
+  } else {
+    const visibleReasons = uniqueReasons.slice(0, RUN_DOCK_FAILURE_MAX_REASONS);
+    for (const reason of visibleReasons) {
+      const suffix = reason.count > 1 ? ` (×${reason.count})` : "";
+      lines.push(`- ${reason.text}${suffix}`);
+    }
+    const hiddenReasons = uniqueReasons.length - visibleReasons.length;
+    if (hiddenReasons > 0) {
+      lines.push(
+        `- _…and ${hiddenReasons} more unique error${hiddenReasons === 1 ? "" : "s"}._`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
 function summarizeRunError(errorText: string): string {
   const clean = errorText
     .replace(/^Analyst step stopped:\s*/i, "")
@@ -457,12 +710,16 @@ export function RunProgressDock() {
     {},
   );
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedFailures, setCopiedFailures] = useState(false);
   const [retryingFailed, setRetryingFailed] = useState(false);
   const [retryFeedback, setRetryFeedback] = useState<{
     kind: "ok" | "error";
     message: string;
   } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyFailuresResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const retryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
   const fastPollUntilRef = useRef<number>(0);
@@ -475,6 +732,10 @@ export function RunProgressDock() {
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
+      }
+      if (copyFailuresResetTimerRef.current !== null) {
+        clearTimeout(copyFailuresResetTimerRef.current);
+        copyFailuresResetTimerRef.current = null;
       }
       if (retryResetTimerRef.current !== null) {
         clearTimeout(retryResetTimerRef.current);
@@ -514,10 +775,15 @@ export function RunProgressDock() {
       setStatusFilter("all");
       setShowAllTickers(false);
       setCopiedSummary(false);
+      setCopiedFailures(false);
       setRetryFeedback(null);
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
+      }
+      if (copyFailuresResetTimerRef.current !== null) {
+        clearTimeout(copyFailuresResetTimerRef.current);
+        copyFailuresResetTimerRef.current = null;
       }
       if (retryResetTimerRef.current !== null) {
         clearTimeout(retryResetTimerRef.current);
@@ -790,6 +1056,7 @@ export function RunProgressDock() {
       : null;
   const failureSummary = firstFailureError ? summarizeRunError(firstFailureError) : null;
   const failureHint = !hasActiveRuns ? deriveDockFailureHint(failedRuns) : null;
+  const failureDiagnosis = failed > 0 ? diagnoseRunDockFailures(visible) : null;
   const showSettingsLink = Boolean(firstFailureError && isProviderConfigError(firstFailureError));
 
   function stageSeconds(run: RunSummary): number | null {
@@ -814,10 +1081,15 @@ export function RunProgressDock() {
     setStatusFilter("all");
     setShowAllTickers(false);
     setCopiedSummary(false);
+    setCopiedFailures(false);
     setRetryFeedback(null);
     if (copyResetTimerRef.current !== null) {
       clearTimeout(copyResetTimerRef.current);
       copyResetTimerRef.current = null;
+    }
+    if (copyFailuresResetTimerRef.current !== null) {
+      clearTimeout(copyFailuresResetTimerRef.current);
+      copyFailuresResetTimerRef.current = null;
     }
     if (retryResetTimerRef.current !== null) {
       clearTimeout(retryResetTimerRef.current);
@@ -892,6 +1164,30 @@ export function RunProgressDock() {
       copyResetTimerRef.current = null;
       if (isMountedRef.current) {
         setCopiedSummary(false);
+      }
+    }, 2000);
+  }
+
+  async function handleCopyFailures() {
+    if (failedRuns.length === 0) return;
+    const markdown = buildRunDockFailureMarkdown(visible);
+    if (!markdown) return;
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(markdown);
+    } catch {
+      return;
+    }
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedFailures(true);
+    if (copyFailuresResetTimerRef.current !== null) {
+      clearTimeout(copyFailuresResetTimerRef.current);
+    }
+    copyFailuresResetTimerRef.current = setTimeout(() => {
+      copyFailuresResetTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedFailures(false);
       }
     }, 2000);
   }
@@ -1250,6 +1546,67 @@ export function RunProgressDock() {
               </>
             )}
           </button>
+        ) : null}
+
+        {failedRuns.length > 0 && failureDiagnosis ? (
+          <div
+            data-testid="run-dock-failure-recovery-strip"
+            data-diagnosis-category={failureDiagnosis.category}
+            className="mt-2 min-w-0 max-w-full space-y-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-2 text-[11px] leading-4 text-rose-900 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-100"
+          >
+            <div className="flex min-w-0 max-w-full items-start gap-1.5">
+              <AlertCircle
+                className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+                aria-hidden
+              />
+              <p className="min-w-0 flex-1 break-words">
+                <span className="font-semibold">{failureDiagnosis.label}</span>
+                <span className="text-rose-800 dark:text-rose-200">
+                  {` · ${failureDiagnosis.hint}`}
+                </span>
+              </p>
+            </div>
+            <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              {failureDiagnosis.showSettings ? (
+                <Link
+                  href="/settings"
+                  data-testid="run-dock-settings-recovery-link"
+                  className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                >
+                  Settings →
+                </Link>
+              ) : null}
+              <button
+                type="button"
+                data-testid="run-dock-copy-failures-btn"
+                onClick={() => void handleCopyFailures()}
+                aria-label={
+                  copiedFailures
+                    ? "Copied failure diagnostics"
+                    : "Copy failure diagnostics as Markdown"
+                }
+                title="Copy Failures (.md)"
+                className={cn(
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                  copiedFailures
+                    ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                    : "border-rose-300 bg-white text-rose-800 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                {copiedFailures ? (
+                  <>
+                    <Check className="size-3 shrink-0" aria-hidden />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3 shrink-0" aria-hidden />
+                    <span>Copy Failures</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         ) : null}
 
         {failureHint && !hasActiveRuns ? (

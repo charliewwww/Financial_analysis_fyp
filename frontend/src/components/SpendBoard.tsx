@@ -514,6 +514,7 @@ export interface LocalOllamaSavings {
   usdHkdFx: number;
   tickersPerMonth: number;
   localRuns: number;
+  totalRecordedRuns: number;
   localPromptTokens: number;
   localCompletionTokens: number;
   localTotalTokens: number;
@@ -524,6 +525,35 @@ export interface LocalOllamaSavings {
   projectedMonthlyDeskHkd: number;
   projectedAnnualDeskUsd: number;
   projectedAnnualDeskHkd: number;
+}
+
+/**
+ * Pure formatter for the Local Zero-Cost Run Share pill & ROI Markdown line.
+ * Returns null when no recorded runs exist or 0 local runs exist (zero noise).
+ * Strips `$0.00` cleanly when `hideDollars` is active.
+ */
+export function formatLocalZeroCostShareLabel(
+  localRuns: number,
+  totalRuns: number,
+  hideDollars = false,
+): string | null {
+  if (
+    !Number.isFinite(localRuns) ||
+    !Number.isFinite(totalRuns) ||
+    totalRuns <= 0 ||
+    localRuns <= 0
+  ) {
+    return null;
+  }
+  const safeTotal = Math.round(totalRuns);
+  const safeLocal = Math.min(safeTotal, Math.round(localRuns));
+  const sharePct =
+    safeLocal === safeTotal
+      ? 100
+      : Math.min(99, Math.max(1, Math.round((safeLocal / safeTotal) * 100)));
+  const runNoun = safeTotal === 1 ? "run" : "runs";
+  const prefix = hideDollars ? `${sharePct}% local` : `${sharePct}% local $0.00`;
+  return `${prefix} · ${safeLocal.toLocaleString("en-US")}/${safeTotal.toLocaleString("en-US")} ${runNoun}`;
 }
 
 function formatSavingsUsd(value: number): string {
@@ -559,12 +589,15 @@ export function computeLocalOllamaSavings(
   const safeTickersPerMonth = normalizeMonthlyPaceTickers(tickersPerMonth);
   const monthlySpecialistRuns = safeTickersPerMonth * ANALYSTS_PER_TICKER;
 
+  let totalRecordedRuns = 0;
   let localRuns = 0;
   let localPromptTokens = 0;
   let localCompletionTokens = 0;
 
   for (const line of lines) {
-    if (!line.recorded || !isLocalZeroCostModel(line.model)) continue;
+    if (!line.recorded) continue;
+    totalRecordedRuns += 1;
+    if (!isLocalZeroCostModel(line.model)) continue;
     localRuns += 1;
     localPromptTokens += Math.max(
       0,
@@ -596,6 +629,7 @@ export function computeLocalOllamaSavings(
     usdHkdFx: safeFx,
     tickersPerMonth: safeTickersPerMonth,
     localRuns,
+    totalRecordedRuns,
     localPromptTokens,
     localCompletionTokens,
     localTotalTokens,
@@ -670,6 +704,8 @@ export interface OllamaSavingsRoiMarkdownParams {
   tickersPerMonth: number;
   usdPer1MIn: number;
   usdPer1MOut: number;
+  /** Optional total recorded runs override for computing Local Zero-Cost Run Share. */
+  totalRecordedRuns?: number;
   /** When true, masks personal saved USD & HKD amounts with `••••` while preserving token counts, desk pace, and published benchmark list rates. */
   redactDollars?: boolean;
 }
@@ -721,6 +757,18 @@ export function buildOllamaSavingsRoiMarkdown(
     ? `${MASKED_DOLLARS}/yr (~${MASKED_DOLLARS}/yr)`
     : `${formatSavingsUsd(projectedAnnualUsd)}/yr (~${formatSavingsHkd(projectedAnnualHkd)}/yr)`;
 
+  const resolvedTotalRuns =
+    params.totalRecordedRuns != null &&
+    Number.isFinite(params.totalRecordedRuns) &&
+    params.totalRecordedRuns > 0
+      ? Math.max(savings.localRuns, Math.round(params.totalRecordedRuns))
+      : Math.max(savings.localRuns, savings.totalRecordedRuns || 0);
+  const localZeroCostShareCell = formatLocalZeroCostShareLabel(
+    savings.localRuns,
+    resolvedTotalRuns,
+    redactDollars,
+  );
+
   const lines: string[] = [
     `# Local Ollama $0.00 Cloud-API Savings ROI (vs ${escapeMarkdownCell(resolvedLabel)})`,
     "",
@@ -736,6 +784,9 @@ export function buildOllamaSavingsRoiMarkdown(
     "| Metric | Value |",
     "| --- | --- |",
     `| Actual Local Runs | ${savings.localRuns.toLocaleString("en-US")} |`,
+    ...(localZeroCostShareCell
+      ? [`| Local Zero-Cost Run Share | ${escapeMarkdownCell(localZeroCostShareCell)} |`]
+      : []),
     `| Local Tokens Processed | ${formatTokens(savings.localTotalTokens)} (${formatTokens(savings.localPromptTokens)} in / ${formatTokens(savings.localCompletionTokens)} out) |`,
     `| Actual Cloud Cost Avoided | ${avoidedCell} |`,
     `| Monthly Desk Pace | ${safeTickersPerMonth.toLocaleString("en-US")} tickers × ${ANALYSTS_PER_TICKER} analysts (${monthlyRuns.toLocaleString("en-US")} specialist runs/mo) |`,
@@ -1419,6 +1470,7 @@ export function SpendBoard() {
       tickersPerMonth: monthlyPace,
       usdPer1MIn: activeBenchmarkRate.inputPer1M,
       usdPer1MOut: activeBenchmarkRate.outputPer1M,
+      totalRecordedRuns: summary.recordedRuns,
       redactDollars: hideDollars,
     });
     if (!markdown) return;
@@ -1493,6 +1545,11 @@ export function SpendBoard() {
   const allZeroCost =
     Boolean(summary && summary.recordedRuns > 0 && summary.estimatedCostUsd === 0 && !summary.hasUnknownPrice);
   const zeroCostRunCount = recordedLines.filter((line) => line.estimatedCostUsd === 0).length;
+  const localZeroCostShareLabel = formatLocalZeroCostShareLabel(
+    localSavings.localRuns,
+    recordedLines.length,
+    hideDollars,
+  );
   const pricedLines = recordedLines.filter((line) => line.estimatedCostUsd != null);
   const pricedRunCount = pricedLines.length;
   const avgPricedRunCost =
@@ -1640,6 +1697,15 @@ export function SpendBoard() {
                   <Sparkles className="size-3" style={{ color: "var(--al-gold)" }} aria-hidden />
                   Zero-cost local runs
                 </Pill>
+              ) : null}
+              {localZeroCostShareLabel ? (
+                <span
+                  data-testid="spend-zero-cost-share-pill"
+                  data-masked={hideDollars ? "true" : "false"}
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                >
+                  {localZeroCostShareLabel}
+                </span>
               ) : null}
             </div>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Run spend</h1>

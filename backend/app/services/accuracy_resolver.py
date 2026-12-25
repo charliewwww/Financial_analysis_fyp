@@ -14,17 +14,31 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import agents.llm_client as _llm_client
 from agents.llm_client import LLMHealthCheckError, call_llm_fast, check_llm_health
 from app.db.repositories import chief_strategist_memory as memory_repo
 from app.db.repositories import chief_verdicts as verdict_repo
 from app.services.horizon import HORIZON_CALENDAR_DAYS, HORIZON_TRADING_DAYS, MIN_MEANINGFUL_SAMPLES
-from app.services.prediction_resolver import _as_outcome, _invoke_fetcher
+from app.services.prediction_resolver import (
+    _as_outcome,
+    _cache_key,
+    _canonicalize_ticker,
+    _invoke_fetcher,
+    _is_valid_price,
+    _parse_source_datetime,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,20 +121,19 @@ def _default_price_fetcher(ticker: str, as_of: datetime | None = None) -> Any:
     return fetch(ticker, as_of)
 
 
+def _is_finite_real(value: Any) -> bool:
+    """Return True only for finite real int/float values (never bool, NaN, or +/-Inf)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
 def _verdict_age_days(created_at: Any) -> float | None:
-    if created_at is None:
+    created = _parse_source_datetime(created_at)
+    if created is None:
         return None
-    if isinstance(created_at, str):
-        try:
-            created = datetime.fromisoformat(created_at)
-        except ValueError:
-            return None
-    elif isinstance(created_at, datetime):
-        created = created_at
-    else:
-        return None
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
     return (datetime.now(timezone.utc) - created).total_seconds() / 86400.0
 
 
@@ -138,28 +151,34 @@ async def resolve_chief_verdicts(
     fetch = price_fetcher or _default_price_fetcher
     unchecked = await verdict_repo.list_unchecked(db)
 
+    # One lookup per canonical ticker per entry date; same-day verdicts share a close.
+    price_cache: dict[str, dict[str, Any]] = {}
     resolved = 0
     for row in unchecked:
         created = row.get("created_at")
         age = _verdict_age_days(created)
         if age is not None and age < min_age_days:
             continue
-        ticker = str(row.get("ticker") or "").upper()
+        ticker = _canonicalize_ticker(row.get("ticker"))
         if not ticker:
             continue
-        as_of = created if isinstance(created, datetime) else None
-        if as_of is None and isinstance(created, str):
+        as_of = _parse_source_datetime(created)
+
+        key = _cache_key(ticker, as_of, HORIZON_TRADING_DAYS)
+        if key not in price_cache:
             try:
-                as_of = datetime.fromisoformat(created)
-            except ValueError:
-                as_of = None
-        try:
-            outcome = _as_outcome(await asyncio.to_thread(_invoke_fetcher, fetch, ticker, as_of))
-        except Exception:  # pragma: no cover - network is best-effort
-            logger.exception("Price fetch failed while resolving verdict %s", row.get("id"))
-            outcome = {}
+                price_cache[key] = _as_outcome(
+                    await asyncio.to_thread(_invoke_fetcher, fetch, ticker, as_of)
+                )
+            except Exception:  # pragma: no cover - network is best-effort
+                logger.exception(
+                    "Price fetch failed while resolving verdict %s", row.get("id")
+                )
+                price_cache[key] = {}
+
+        outcome = price_cache[key]
         price = outcome.get("price")
-        if not isinstance(price, (int, float)):
+        if not _is_valid_price(price):
             continue
         extras = {
             "benchmark_ticker": outcome.get("benchmark_ticker"),
@@ -199,13 +218,13 @@ def build_metrics_lessons(summary: dict[str, Any] | None) -> str:
     bullets: list[str] = []
 
     # 1. Headline hit rate + Wilson CI + sample-size caveat
-    hit_txt = f"{float(hit_rate):.0%}" if isinstance(hit_rate, (int, float)) else "n/a"
+    hit_txt = f"{float(hit_rate):.0%}" if _is_finite_real(hit_rate) else "n/a"
     ci_txt = (
         f" (95% Wilson CI {float(w_low):.0%}–{float(w_high):.0%})"
-        if isinstance(w_low, (int, float)) and isinstance(w_high, (int, float))
+        if _is_finite_real(w_low) and _is_finite_real(w_high)
         else ""
     )
-    p_txt = f", p={float(p_val):.3f} vs coin flip" if isinstance(p_val, (int, float)) else ""
+    p_txt = f", p={float(p_val):.3f} vs coin flip" if _is_finite_real(p_val) else ""
     sample_note = (
         f"statistically meaningful sample (n={scored} >= {min_n})"
         if scored >= min_n
@@ -218,13 +237,13 @@ def build_metrics_lessons(summary: dict[str, Any] | None) -> str:
     # 2. Baseline comparison (always-up, momentum, excess return)
     base_parts: list[str] = ["coin flip 50%"]
     always_up = baselines.get("always_up")
-    if isinstance(always_up, (int, float)):
+    if _is_finite_real(always_up):
         base_parts.append(f"always-up {float(always_up):.0%}")
     momentum = baselines.get("momentum")
-    if isinstance(momentum, (int, float)):
+    if _is_finite_real(momentum):
         base_parts.append(f"momentum {float(momentum):.0%}")
     excess = summary.get("avg_excess_followed_pct")
-    excess_txt = f"; avg excess return {float(excess):+.2f}%" if isinstance(excess, (int, float)) else ""
+    excess_txt = f"; avg excess return {float(excess):+.2f}%" if _is_finite_real(excess) else ""
     bullets.append(f"- Baselines: {', '.join(base_parts)}{excess_txt}.")
 
     # 3. Per-analyst reliability (require >= 5 calls before advising weight shifts)
@@ -234,7 +253,7 @@ def build_metrics_lessons(summary: dict[str, Any] | None) -> str:
         n_agent = int(row.get("n") or 0)
         rate = row.get("hit_rate")
         name = str(row.get("key") or "Analyst")
-        if n_agent < 5 or not isinstance(rate, (int, float)):
+        if n_agent < 5 or not _is_finite_real(rate):
             continue
         if float(rate) >= 0.60:
             strong_agents.append(f"{name} ({float(rate):.0%}, n={n_agent})")
@@ -278,7 +297,7 @@ def build_metrics_lessons(summary: dict[str, Any] | None) -> str:
 
     # 5. Probability calibration (Brier score > 0.25 is worse than a constant 50% guess)
     brier = summary.get("brier_score")
-    if isinstance(brier, (int, float)) and float(brier) > 0.25:
+    if _is_finite_real(brier) and float(brier) > 0.25:
         bullets.append(
             f"- Probability calibration: Brier score is {float(brier):.3f} (>0.25 coin-flip baseline); "
             "pull extreme probability_up estimates closer to 0.50."
@@ -288,7 +307,7 @@ def build_metrics_lessons(summary: dict[str, Any] | None) -> str:
     by_market = {
         str(row.get("key") or "").lower(): row
         for row in (summary.get("by_market") or [])
-        if int(row.get("n") or 0) >= 3 and isinstance(row.get("hit_rate"), (int, float))
+        if int(row.get("n") or 0) >= 3 and _is_finite_real(row.get("hit_rate"))
     }
     if "us" in by_market and "hk" in by_market:
         us_r = float(by_market["us"]["hit_rate"])
@@ -388,7 +407,7 @@ async def refresh_chief_lessons(
 
     lessons = (lessons or "").strip()
     hit = accuracy.hit_rate
-    hit_text = f"{hit:.0%}" if isinstance(hit, float) else "n/a"
+    hit_text = f"{hit:.0%}" if _is_finite_real(hit) else "n/a"
     measured = (
         f"Measured track record: {hit_text} hit rate over {len(resolved)} resolved "
         "house calls, scored on the close 5 trading days later. NO_EDGE abstentions "

@@ -43,6 +43,54 @@ const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
 const ACCURACY_SIGNIFICANCE_MIN = 30;
 const DEFAULT_VISIBLE_AUDIT_ROWS = 10;
 
+type SampleMaturityTier = "meaningful" | "early" | "pending";
+
+interface SampleMaturityMeta {
+  tier: SampleMaturityTier;
+  scored: number;
+  label: string;
+  title: string;
+  pillClassName: string;
+}
+
+function resolveSampleMaturity(
+  rawScored: number | null | undefined,
+): SampleMaturityMeta {
+  const scored =
+    typeof rawScored === "number" && Number.isFinite(rawScored)
+      ? Math.max(0, Math.floor(rawScored))
+      : 0;
+  const formattedScored = scored.toLocaleString("en-US");
+  if (scored >= ACCURACY_SIGNIFICANCE_MIN) {
+    return {
+      tier: "meaningful",
+      scored,
+      label: `Statistically meaningful · ${formattedScored} scored`,
+      title: `Statistically meaningful sample (${formattedScored} scored calls >= ${ACCURACY_SIGNIFICANCE_MIN} threshold)`,
+      pillClassName:
+        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+    };
+  }
+  if (scored > 0) {
+    return {
+      tier: "early",
+      scored,
+      label: `Early sample · ${formattedScored}/${ACCURACY_SIGNIFICANCE_MIN} scored`,
+      title: `Early sample (${formattedScored}/${ACCURACY_SIGNIFICANCE_MIN} scored calls) — directional until ${ACCURACY_SIGNIFICANCE_MIN} checks settle`,
+      pillClassName:
+        "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+    };
+  }
+  return {
+    tier: "pending",
+    scored: 0,
+    label: `Awaiting 5d settlement · 0/${ACCURACY_SIGNIFICANCE_MIN}`,
+    title: `Awaiting 5-trading-day settlement (0/${ACCURACY_SIGNIFICANCE_MIN} scored calls)`,
+    pillClassName:
+      "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
+  };
+}
+
 interface AblationResultPayload {
   total_reports_analyzed?: number;
   reports_with_pipeline_state?: number;
@@ -227,6 +275,7 @@ function buildAccuracyAuditMarkdown(params: {
     Number.isFinite(stats.directional_share_pct)
       ? ` · ${stats.directional_share_pct.toFixed(1)}% directional`
       : "";
+  const sampleMaturity = stats ? resolveSampleMaturity(stats.checked) : null;
   const lines: string[] = [
     "# MarketPulse Institutional Accuracy Audit",
     "",
@@ -235,6 +284,7 @@ function buildAccuracyAuditMarkdown(params: {
     "## Overall Prediction Accuracy",
     `- **Overall Accuracy:** ${fmtPct(stats?.direction_accuracy_pct)}${stats ? ` (${stats.direction_correct.toLocaleString("en-US")} correct${directionalSuffix})` : ""}`,
     `- **Checked / Total Calls:** ${stats ? `${stats.checked.toLocaleString("en-US")}/${stats.total.toLocaleString("en-US")} (${pendingTotal.toLocaleString("en-US")} pending${scoredSuffix})` : "-"}`,
+    `- **Sample Maturity:** ${sampleMaturity ? sampleMaturity.label : "-"}`,
     `- **Avg Abs Error (1W):** ${fmtPct(stats?.avg_absolute_error_pct, 2)}`,
   ];
 
@@ -1861,6 +1911,9 @@ export default function AccuracyPage() {
     Number.isFinite(stats.data.directional_share_pct)
       ? stats.data.directional_share_pct
       : null;
+  const sampleMaturity = stats.data
+    ? resolveSampleMaturity(stats.data.checked)
+    : null;
 
   return (
     <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
@@ -1974,6 +2027,40 @@ export default function AccuracyPage() {
           >
             Verified signal outcomes and validation audit.
           </p>
+          {sampleMaturity ? (
+            <div
+              data-testid="accuracy-sample-maturity-strip"
+              className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2"
+            >
+              <span
+                data-testid="accuracy-sample-maturity-pill"
+                data-maturity-tier={sampleMaturity.tier}
+                data-scored={String(sampleMaturity.scored)}
+                title={sampleMaturity.title}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums",
+                  sampleMaturity.pillClassName,
+                )}
+              >
+                {sampleMaturity.tier === "meaningful" ? (
+                  <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                {sampleMaturity.tier === "early" ? (
+                  <span className="truncate">
+                    <span>Early</span>{" "}
+                    <span>
+                      sample · {sampleMaturity.scored.toLocaleString("en-US")}/
+                      {ACCURACY_SIGNIFICANCE_MIN} scored
+                    </span>
+                  </span>
+                ) : (
+                  <span className="truncate">{sampleMaturity.label}</span>
+                )}
+              </span>
+            </div>
+          ) : null}
         </div>
         <div
           data-testid="accuracy-header-actions"

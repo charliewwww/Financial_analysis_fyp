@@ -1198,8 +1198,8 @@ describe("Block 3 — ReportDetailPage Behavioral RTL & Zero-Alpha DOM Craft (7 
     fireEvent.click(copyBtn);
     await waitFor(() => {
       expect(copySpy).toHaveBeenCalledTimes(1);
+      expect(copyBtn).toHaveTextContent("Copied brief");
     });
-    expect(copyBtn).toHaveTextContent("Copied brief");
     expect(copyBtn.className).toContain(
       "focus-visible:ring-[var(--al-bullish)]",
     );
