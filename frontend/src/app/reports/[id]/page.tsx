@@ -1047,7 +1047,7 @@ function CitationPillWithPreview({
           "al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150",
           followedByPunctuation ? "mr-0 gap-0 pr-1" : "",
           matchesLens
-            ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
+            ? "ring-2 ring-[var(--al-gold)] shadow-sm -translate-y-[0.5px]"
             : dimmedByLens
               ? "opacity-40 hover:opacity-100 focus-visible:opacity-100"
               : "",
@@ -1479,13 +1479,13 @@ function StructuredMarkdownTable({
 }
 
 const LENS_PILL_BASE =
-  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55";
+  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]";
 
 const LENS_PILL_ACTIVE =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 
 const LENS_PILL_INACTIVE =
-  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
+  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
 
 function EvidenceLensBar({
   counts,
@@ -1594,10 +1594,10 @@ function ReportPredPinButton({
       onClick={() => onTogglePin(ticker)}
       title={isPinned ? `Unpin ${ticker} from Stalk` : `Pin ${ticker} to Stalk`}
       className={cn(
-        "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+        "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         isPinned
           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d4] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
-          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
+          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200",
       )}
     >
       {isPinned ? (
@@ -1622,13 +1622,13 @@ function ReportPredPinButton({
 type DirectionalCallFilter = "all" | "BULLISH" | "BEARISH" | "NEUTRAL" | "in_book";
 
 const DIRECTIONAL_CALL_FILTER_PILL_BASE =
-  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55";
+  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]";
 
 const DIRECTIONAL_CALL_FILTER_PILL_ACTIVE =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 
 const DIRECTIONAL_CALL_FILTER_PILL_INACTIVE =
-  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
+  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
 
 function normalizeCallDirection(raw: string | null | undefined): Signal {
   const normalized = (raw ?? "NEUTRAL").trim().toUpperCase();
@@ -1953,7 +1953,7 @@ function DirectionalCallsTable({
                         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                           <Link
                             href={targetHref}
-                            className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             <span>{prediction.ticker}</span>
                             <ArrowUpRight
@@ -1978,7 +1978,7 @@ function DirectionalCallsTable({
                           <Link
                             href={deskHref}
                             title={`Open ${prediction.ticker} on Decision Desk`}
-                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             Desk →
                           </Link>
@@ -1989,7 +1989,7 @@ function DirectionalCallsTable({
                                 ? `Open ${prediction.ticker} Signal Card #${resolvedCardId}`
                                 : `Browse ${prediction.ticker} Signal Cards`
                             }
-                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             Card ↗
                           </Link>
@@ -2129,7 +2129,7 @@ function DirectionalCallsTable({
                         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                           <Link
                             href={targetHref}
-                            className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             <span>{signal.ticker}</span>
                             <ArrowUpRight
@@ -2154,7 +2154,7 @@ function DirectionalCallsTable({
                           <Link
                             href={deskHref}
                             title={`Open ${signal.ticker} on Decision Desk`}
-                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             Desk →
                           </Link>
@@ -2165,7 +2165,7 @@ function DirectionalCallsTable({
                                 ? `Open ${signal.ticker} Signal Card #${resolvedCardId}`
                                 : `Browse ${signal.ticker} Signal Cards`
                             }
-                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             Card ↗
                           </Link>
@@ -2441,7 +2441,7 @@ function SourcePackSection({
             <button
               type="button"
               onClick={onClearLens}
-              className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               Clear lens
             </button>
@@ -2539,7 +2539,7 @@ function SourcePackSection({
                 </div>
 
                 <div
-                  className="mt-2.5 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2 text-[11px]"
+                  className="mt-2.5 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2 text-[11px]"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <span className="truncate font-mono">
@@ -3256,8 +3256,8 @@ export default function ReportDetailPage() {
               href="/reports"
               className={cn(
                 "al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-1.5 text-xs font-semibold",
-                "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-hover)] active:scale-[0.985]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] active:scale-[0.985]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               )}
               style={{ color: "var(--al-gold)" }}
             >
@@ -3276,7 +3276,7 @@ export default function ReportDetailPage() {
                   data-testid="report-detail-blitz-btn"
                   onClick={handleBlitzTickers}
                   title={`Open 30s Instant Thesis Blitz across ${reportTickers.length} unique report ${reportTickers.length === 1 ? "ticker" : "tickers"}`}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                 >
                   <Zap className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Blitz Tickers ({reportTickers.length})</span>
@@ -3292,7 +3292,7 @@ export default function ReportDetailPage() {
                     ? `Ask Evidence Chat about ${reportTickers[0]} in this ${report.sector_name} report`
                     : `Ask Evidence Chat about this ${report.sector_name} report`
                 }
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <MessageSquareText
                   className="size-3.5 shrink-0"
@@ -3311,10 +3311,10 @@ export default function ReportDetailPage() {
                   onClick={handleSaveTakeawayToNote}
                   title={`Save report takeaway to ${leadNoteTicker} private note`}
                   className={cn(
-                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isNoteSaved
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
                   )}
                 >
                   {isNoteSaved ? (
@@ -3335,8 +3335,8 @@ export default function ReportDetailPage() {
                 title="Copy sector synthesis report Markdown brief"
                 className={
                   copiedBrief
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)] dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 }
                 style={
                   copiedBrief
@@ -3359,7 +3359,7 @@ export default function ReportDetailPage() {
                 type="button"
                 onClick={handleDownloadReportBrief}
                 title={`Download ${reportTearSheetFilename(report)}`}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <Download className="size-3.5 shrink-0" aria-hidden />
                 <span>Download .md</span>
@@ -3369,7 +3369,7 @@ export default function ReportDetailPage() {
                 type="button"
                 onClick={handlePrintReportBrief}
                 title="Print or save as PDF"
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <Printer className="size-3.5 shrink-0" aria-hidden />
                 <span>Print / PDF</span>
@@ -3420,7 +3420,7 @@ export default function ReportDetailPage() {
                     href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
                     data-testid={`report-detail-book-pill-${item.ticker}`}
                     title={`Open ${item.ticker} (${item.sharesFormatted} sh in your portfolio) on Decision Desk`}
-                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold leading-none tabular-nums text-[#7c5a00] no-underline transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
+                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold leading-none tabular-nums text-[#7c5a00] no-underline transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
                   >
                     <span>{`${item.ticker} · ${item.sharesFormatted} sh`}</span>
                     <ArrowUpRight
@@ -3682,10 +3682,10 @@ export default function ReportDetailPage() {
                     : "Narrow sections to focus width"
                 }
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isFocusWidth
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                    : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
                 )}
               >
                 {isFocusWidth ? (
@@ -3717,10 +3717,10 @@ export default function ReportDetailPage() {
                       : "Collapse all sections"
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     allCollapsed
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
                   )}
                 >
                   {allCollapsed ? (
@@ -3757,8 +3757,8 @@ export default function ReportDetailPage() {
                   data-active={viewMode === "compact" ? "true" : "false"}
                   className={
                     viewMode === "compact"
-                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border bg-[var(--al-gold-container)]/70 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   }
                 >
                   <LayoutList className="size-3.5 shrink-0" aria-hidden />
@@ -3771,8 +3771,8 @@ export default function ReportDetailPage() {
                   data-active={viewMode === "prose" ? "true" : "false"}
                   className={
                     viewMode === "prose"
-                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border bg-[var(--al-gold-container)]/70 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   }
                 >
                   <FileText className="size-3.5 shrink-0" aria-hidden />
@@ -3798,7 +3798,7 @@ export default function ReportDetailPage() {
               <button
                 type="button"
                 onClick={() => setActiveLens("all")}
-                className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Show all
               </button>
@@ -3902,7 +3902,7 @@ export default function ReportDetailPage() {
                             ? `Expand section: ${section.heading}`
                             : `Collapse section: ${section.heading}`
                         }
-                        className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <ChevronDown
                           className={cn(

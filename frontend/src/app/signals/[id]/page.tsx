@@ -171,7 +171,7 @@ const ACTIVE_GOLD_PILL_CLASSES =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 
 const INACTIVE_PILL_CLASSES =
-  "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]";
+  "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]";
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
@@ -1331,7 +1331,7 @@ function CitationPillWithPreview({
         data-source-category={sourceCategory ?? "unknown"}
         className={`al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150 ${
           matchesLens
-            ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
+            ? "ring-2 ring-[var(--al-gold)] shadow-sm -translate-y-[0.5px]"
             : dimmedByLens
               ? "opacity-40 hover:opacity-100 focus-visible:opacity-100"
               : ""
@@ -2019,7 +2019,7 @@ function SupplyChainRippleStrip({ card }: { card: SignalCard }) {
             <Link
               key={`${item.ticker}-${item.direction}`}
               href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
-              className="al-row-interactive group flex items-start gap-2.5 rounded-xl border p-3 text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-row-interactive group flex items-start gap-2.5 rounded-xl border p-3 text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               style={{
                 borderColor: "var(--al-outline)",
                 background: "var(--al-surface)",
@@ -2296,7 +2296,7 @@ function ClaimLedger({ card }: { card: SignalCard }) {
           <button
             type="button"
             className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               effectiveFilter === "all"
                 ? ACTIVE_GOLD_PILL_CLASSES
                 : INACTIVE_PILL_CLASSES,
@@ -2310,7 +2310,7 @@ function ClaimLedger({ card }: { card: SignalCard }) {
           <button
             type="button"
             className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               effectiveFilter === "verified"
                 ? ACTIVE_GOLD_PILL_CLASSES
                 : INACTIVE_PILL_CLASSES,
@@ -2325,7 +2325,7 @@ function ClaimLedger({ card }: { card: SignalCard }) {
           <button
             type="button"
             className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               effectiveFilter === "flagged"
                 ? ACTIVE_GOLD_PILL_CLASSES
                 : INACTIVE_PILL_CLASSES,
@@ -2408,7 +2408,7 @@ function EvidenceLensBar({
             data-active={activeLens === "all" ? "true" : "false"}
             aria-pressed={activeLens === "all"}
             className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               activeLens === "all"
                 ? ACTIVE_GOLD_PILL_CLASSES
                 : INACTIVE_PILL_CLASSES,
@@ -2429,7 +2429,7 @@ function EvidenceLensBar({
                 data-active={isActive ? "true" : "false"}
                 aria-pressed={isActive}
                 className={cn(
-                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
                 )}
               >
@@ -2522,7 +2522,7 @@ function SourcePackGrid({
             <button
               type="button"
               onClick={onClearLens}
-              className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               Clear lens
             </button>
@@ -3506,10 +3506,10 @@ export default function SignalDetailPage() {
                     : `Pin ${normalizedTicker} for quick access`
                 }
                 className={cn(
-                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden",
+                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                   isPinned
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
                 )}
               >
                 <Star
@@ -3538,7 +3538,7 @@ export default function SignalDetailPage() {
                   "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 print:hidden",
                   isReviewedToday
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/50",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 {isReviewedToday ? (
@@ -3560,7 +3560,7 @@ export default function SignalDetailPage() {
                   data-testid="signal-detail-buy-check-btn"
                   onClick={handleOpenBuyCheck}
                   title={`Run Anti-FOMO Buy Reality Check for ${canonicalCardTicker || card.ticker}`}
-                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910] print:hidden"
+                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910] print:hidden"
                 >
                   <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Buy Check</span>
@@ -3588,7 +3588,7 @@ export default function SignalDetailPage() {
                 type="button"
                 onClick={handleAskChat}
                 title={`Ask Evidence Chat about ${card.ticker} Card #${card.id}`}
-                className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
               >
                 <MessageSquareText className="size-3.5 shrink-0" aria-hidden />
                 <span>Ask Chat</span>
@@ -3605,10 +3605,10 @@ export default function SignalDetailPage() {
                     : `Save Signal #${card.id} thesis summary to ${normalizedTicker} personal note`
                 }
                 className={cn(
-                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden",
+                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                   isNoteJustSaved
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
                 )}
               >
                 {isNoteJustSaved ? (
@@ -3631,7 +3631,7 @@ export default function SignalDetailPage() {
                       ? `Disarm ${tickerAlerts.length} armed price ${tickerAlerts.length === 1 ? "alert" : "alerts"} for ${normalizedTicker}`
                       : `Arm Entry, Stop & Target price alerts for ${normalizedTicker}`
                   }
-                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
                   style={
                     isAlertsArmed
                       ? {
@@ -3677,12 +3677,12 @@ export default function SignalDetailPage() {
                         : `Log Plan for ${normalizedTicker} (${tradePlanDraft.sizeLabel}) to journal`
                   }
                   className={cn(
-                    "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-default disabled:opacity-100 print:hidden",
+                    "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-default disabled:opacity-100 print:hidden",
                     isJustLogged
                       ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                       : hasActiveJournalPlan
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
                   )}
                   style={
                     isJustLogged
@@ -3737,8 +3737,8 @@ export default function SignalDetailPage() {
                   title="Copy institutional Markdown brief"
                   className={
                     copiedBrief
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)] dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   }
                   style={
                     copiedBrief
@@ -3761,7 +3761,7 @@ export default function SignalDetailPage() {
                   type="button"
                   onClick={handleDownloadBrief}
                   title={`Download ${tearSheetFilename(card)}`}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <Download className="size-3.5 shrink-0" aria-hidden />
                   <span>Download .md</span>
@@ -3771,7 +3771,7 @@ export default function SignalDetailPage() {
                   type="button"
                   onClick={handlePrintBrief}
                   title="Print or save as PDF"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <Printer className="size-3.5 shrink-0" aria-hidden />
                   <span>Print / PDF</span>
@@ -3810,7 +3810,7 @@ export default function SignalDetailPage() {
                     href="/portfolio"
                     data-testid="signal-detail-in-book-pill"
                     title={`View ${normalizedTicker} (${ownedHolding.shares.toLocaleString("en-US")} sh) in Personal Portfolio Co-Pilot`}
-                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-[border-color,background-color,color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-[border-color,background-color,color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                   >
                     <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
                     <span className="truncate">{`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}</span>
@@ -3891,8 +3891,8 @@ export default function SignalDetailPage() {
                   }
                   className={
                     isCurrent
-                      ? "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-xs font-semibold text-[#7c5a00] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
-                      : "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
+                      ? "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-xs font-semibold text-[#7c5a00] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
+                      : "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
                   }
                 >
                   <span className="truncate">{deskLabel}</span>
@@ -4201,7 +4201,7 @@ export default function SignalDetailPage() {
                 }}
                 data-active={isActive ? "true" : "false"}
                 className={cn(
-                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
                 )}
               >
@@ -4272,7 +4272,7 @@ export default function SignalDetailPage() {
                     : "Switch to 72ch reading width"
                 }
                 className={cn(
-                  "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                   isFocusWidth ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
                 )}
               >
@@ -4305,7 +4305,7 @@ export default function SignalDetailPage() {
                       : "Collapse all memo sections"
                   }
                   className={cn(
-                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                     allSectionsCollapsed
                       ? ACTIVE_GOLD_PILL_CLASSES
                       : INACTIVE_PILL_CLASSES,
@@ -4345,8 +4345,8 @@ export default function SignalDetailPage() {
                   data-active={memoView === "compact" ? "true" : "false"}
                   className={
                     memoView === "compact"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   }
                 >
                   <LayoutList
@@ -4366,8 +4366,8 @@ export default function SignalDetailPage() {
                   data-active={memoView === "prose" ? "true" : "false"}
                   className={
                     memoView === "prose"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   }
                 >
                   <FileText
@@ -4402,7 +4402,7 @@ export default function SignalDetailPage() {
               <button
                 type="button"
                 onClick={() => setActiveLens("all")}
-                className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Show all
               </button>
@@ -4430,7 +4430,7 @@ export default function SignalDetailPage() {
                     onClick={() => handleJumpToMemoSection(item.idx)}
                     title={`Jump to Section ${item.number}: ${item.heading}`}
                     className={cn(
-                      "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                       isActive ? ACTIVE_GOLD_PILL_CLASSES : INACTIVE_PILL_CLASSES,
                     )}
                   >
@@ -4492,7 +4492,7 @@ export default function SignalDetailPage() {
                             ? `Expand section: ${section.heading}`
                             : `Collapse section: ${section.heading}`
                         }
-                        className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <ChevronDown
                           className={cn(

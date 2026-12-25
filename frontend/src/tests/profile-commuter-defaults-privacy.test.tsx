@@ -269,7 +269,7 @@ describe("Profile Commuter Defaults — Hide $ / Show $ Privacy Mask & Masked Pr
       "border-[var(--al-outline)]",
       "bg-[var(--al-surface-elevated)]",
       "text-[var(--al-on-surface-muted)]",
-      "hover:border-[var(--al-gold)]/55",
+      "hover:border-[var(--al-gold)]",
       "hover:text-[var(--al-on-surface)]",
     );
     expect(privacyBtn.className).not.toContain("al-chip-btn");

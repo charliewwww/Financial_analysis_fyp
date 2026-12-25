@@ -421,7 +421,7 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
       "border-[var(--al-outline)]",
       "bg-[var(--al-surface-elevated)]",
       "text-[var(--al-on-surface-muted)]",
-      "hover:border-[var(--al-gold)]/55",
+      "hover:border-[var(--al-gold)]",
       "hover:text-[var(--al-on-surface)]",
     ];
 

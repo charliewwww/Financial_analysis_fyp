@@ -468,7 +468,7 @@ describe("SignalDetailPage Institutional Tear-Sheet", () => {
     expect(compactBtn).toHaveAttribute("aria-pressed", "true");
     expect(compactBtn).toHaveAttribute("data-active", "true");
     expect(compactBtn.className).toContain("border-[var(--al-gold)]");
-    expect(compactBtn.className).toContain("bg-[var(--al-gold-container)]/70");
+    expect(compactBtn.className).toContain("bg-[var(--al-gold-container)]");
     expect(compactBtn.className).toContain("text-[var(--al-on-surface)]");
     expect(compactBtn.className).not.toContain("bg-black");
     expect(compactBtn.className).not.toContain("bg-foreground");
@@ -482,7 +482,7 @@ describe("SignalDetailPage Institutional Tear-Sheet", () => {
     expect(proseBtn).toHaveAttribute("aria-pressed", "true");
     expect(proseBtn).toHaveAttribute("data-active", "true");
     expect(proseBtn.className).toContain("border-[var(--al-gold)]");
-    expect(proseBtn.className).toContain("bg-[var(--al-gold-container)]/70");
+    expect(proseBtn.className).toContain("bg-[var(--al-gold-container)]");
     expect(proseBtn.className).not.toContain("bg-black");
     expect(proseBtn.className).not.toContain("bg-foreground");
   });

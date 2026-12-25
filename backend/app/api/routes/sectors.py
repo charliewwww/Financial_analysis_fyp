@@ -10,7 +10,7 @@ app.pipeline.runner at import time).
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.pipeline import runner as _runner  # noqa: F401 — ensures sys.path patch
 
@@ -18,6 +18,18 @@ from config.markets import list_sector_catalog  # type: ignore[import]  # legacy
 from config.sectors import SECTORS  # type: ignore[import]  # legacy module
 
 router = APIRouter(tags=["sectors"])
+
+
+def _format_us_sector(sid: str, sector: dict) -> dict:
+    tickers = list(sector["tickers"])
+    return {
+        "id": sid,
+        "name": sector["name"],
+        "description": sector.get("description", ""),
+        "tickers": tickers,
+        "market": "us",
+        "ticker_count": len(tickers),
+    }
 
 
 def _format_hk_sectors() -> list[dict]:
@@ -65,19 +77,32 @@ async def list_sectors(
         wanted = None
 
     if wanted is None or wanted == "us":
-        return [
-            {
-                "id": sid,
-                "name": s["name"],
-                "description": s.get("description", ""),
-                "tickers": list(s["tickers"]),
-                "market": "us",
-                "ticker_count": len(s["tickers"]),
-            }
-            for sid, s in SECTORS.items()
-        ]
+        return [_format_us_sector(sid, s) for sid, s in SECTORS.items()]
 
     if wanted == "hk":
         return _format_hk_sectors()
 
     return []
+
+
+@router.get(
+    "/sectors/{sector_id}",
+    summary="Get sector detail",
+    description=(
+        "Returns a single curated US (`config/sectors.py`) or HKEX "
+        "(`config/markets.py`) sector definition by ID."
+    ),
+)
+async def get_sector_detail(sector_id: str) -> dict:
+    clean_id = sector_id.strip().lower()
+    if clean_id in SECTORS:
+        return _format_us_sector(clean_id, SECTORS[clean_id])
+
+    for sector in _format_hk_sectors():
+        if str(sector.get("id", "")).strip().lower() == clean_id:
+            return sector
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Sector '{clean_id}' not found.",
+    )

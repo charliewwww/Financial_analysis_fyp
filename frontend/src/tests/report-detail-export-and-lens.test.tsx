@@ -687,7 +687,9 @@ describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ f
     expect(compactBtn).toHaveAttribute("aria-pressed", "true");
     expect(proseBtn).toHaveAttribute("aria-pressed", "false");
     expect(compactBtn.className).toContain("border-[var(--al-gold)]");
-    expect(compactBtn.className).toContain("bg-[var(--al-gold-container)]/70");
+    expect(compactBtn.className).toContain("bg-[#fef9eb]");
+    expect(compactBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(compactBtn.className).not.toContain("bg-[var(--al-gold-container)]/70");
     expect(compactBtn.className).not.toContain("bg-black");
     expect(compactBtn.className).not.toContain("bg-foreground");
 

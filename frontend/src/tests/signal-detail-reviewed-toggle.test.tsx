@@ -331,7 +331,7 @@ describe("SignalDetailPage 1-Click Mark Reviewed / Reviewed HKT Daily Sync", () 
     expect(reviewedBtn.className).toContain("border-[var(--al-outline)]");
     expect(reviewedBtn.className).toContain("bg-[var(--al-surface-elevated)]");
     expect(reviewedBtn.className).toContain("text-[var(--al-on-surface)]");
-    expect(reviewedBtn.className).toContain("hover:border-[var(--al-gold)]/55");
+    expect(reviewedBtn.className).toContain("hover:border-[var(--al-gold)]");
     expect(reviewedBtn.className).toContain("hover:text-[var(--al-gold)]");
   });
 

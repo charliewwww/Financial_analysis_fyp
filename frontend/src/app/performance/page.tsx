@@ -430,7 +430,7 @@ function BreakdownTable({
                 aria-pressed={isActive}
                 data-active={isActive}
                 className={cn(
-                  "al-row-interactive block w-full min-w-0 space-y-1.5 rounded-xl border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-row-interactive block w-full min-w-0 space-y-1.5 rounded-xl border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-transparent",
@@ -805,7 +805,7 @@ function ActiveFilterBanner({
             onClick={chip.onRemove}
             aria-label={chip.ariaLabel}
             data-testid={`active-filter-chip-${chip.id}`}
-            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <span className="shrink-0 text-[11px] font-medium opacity-80">
               {chip.label}:
@@ -1122,10 +1122,10 @@ function PerTickerAttribution({
                     data-testid={`perf-attribution-sort-${option.key}`}
                     onClick={() => handleSelectSort(option.key)}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {option.label}
@@ -1150,12 +1150,12 @@ function PerTickerAttribution({
               }
               title="Copy sorted per-ticker attribution matrix as Markdown"
               className={cn(
-                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copyState === "copied"
                   ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                   : copyState === "error"
                     ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
               )}
             >
               {copyState === "copied" ? (
@@ -1181,7 +1181,7 @@ function PerTickerAttribution({
               href={`/tickers?ticker=${encodeURIComponent(bestVsWorstPair.top.ticker)}&compare=${encodeURIComponent(bestVsWorstPair.bottom.ticker)}`}
               data-testid="performance-best-vs-worst-link"
               title={`Compare top performer ${bestVsWorstPair.top.ticker} vs bottom performer ${bestVsWorstPair.bottom.ticker} on Decision Desk`}
-              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap text-[var(--al-on-surface)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap text-[var(--al-on-surface)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
             >
               <Scale
                 className="size-3 shrink-0"
@@ -1253,7 +1253,7 @@ function PerTickerAttribution({
                   onClick={() => onToggleTicker(row.ticker)}
                   aria-pressed={isSelected}
                   data-active={isSelected}
-                  className="grid min-w-0 flex-1 cursor-pointer grid-cols-1 gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1.35fr)_auto] sm:items-center sm:gap-4"
+                  className="grid min-w-0 flex-1 cursor-pointer grid-cols-1 gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1.35fr)_auto] sm:items-center sm:gap-4"
                 >
                   {/* Ticker & company label */}
                   <div className="min-w-0">
@@ -1380,7 +1380,7 @@ function PerTickerAttribution({
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
                   title={`Open ${row.ticker} on Decision Desk`}
-                  className="al-print-hide inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                  className="al-print-hide inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
                   style={{
                     borderColor: "var(--al-outline)",
                     backgroundColor: "var(--al-surface-elevated)",
@@ -1950,7 +1950,7 @@ function ZeroLookaheadBenchmarkProof({
             type="button"
             data-testid="performance-export-audit-btn"
             onClick={onExportAudit}
-            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             {auditExported ? (
               <>
@@ -1972,7 +1972,7 @@ function ZeroLookaheadBenchmarkProof({
             type="button"
             data-testid="performance-export-csv-btn"
             onClick={onExportCsv}
-            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             {csvExported ? (
               <>
@@ -1995,7 +1995,7 @@ function ZeroLookaheadBenchmarkProof({
             data-testid="performance-print-btn"
             onClick={onPrintReport}
             title="Print or save verified track record audit as PDF"
-            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <Printer className="size-3 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
@@ -2007,7 +2007,7 @@ function ZeroLookaheadBenchmarkProof({
             disabled={copyDisabled}
             title="Copy structured Markdown Track Record summary"
             className={cn(
-              "al-chip-btn al-print-hide shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50 print:hidden",
+              "al-chip-btn al-print-hide shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50 print:hidden",
               recordCopied && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -2031,7 +2031,7 @@ function ZeroLookaheadBenchmarkProof({
           <Link
             href="/plans"
             data-testid="benchmark-proof-plans-link"
-            className="al-chip-btn shrink-0 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="al-chip-btn shrink-0 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             Plans &amp; ROI →
           </Link>
@@ -3100,10 +3100,10 @@ export default function PerformancePage() {
                         : `Filter Track Record to your ${ownedTickerMatchCount} held ${ownedTickerMatchCount === 1 ? "ticker" : "tickers"} (${ownedCallsCount} ${ownedCallsCount === 1 ? "call" : "calls"})`
                     }
                     className={cn(
-                      "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                      "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                       effectiveMyBookOnly
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
@@ -3124,10 +3124,10 @@ export default function PerformancePage() {
                         : `Filter Track Record to your ${pinnedTickerMatchCount} pinned ${pinnedTickerMatchCount === 1 ? "ticker" : "tickers"} (${pinnedCallsCount} ${pinnedCallsCount === 1 ? "call" : "calls"})`
                     }
                     className={cn(
-                      "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                      "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                       effectivePinnedOnly
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
                     )}
                   >
                     <Star
@@ -3145,7 +3145,7 @@ export default function PerformancePage() {
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--al-outline)] pt-2.5">
           <input
             value={agent}
             onChange={(event) => {
@@ -3157,12 +3157,12 @@ export default function PerformancePage() {
             }}
             placeholder="Analyst name"
             aria-label="Filter by analyst name"
-            className="h-8 min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            className="h-8 min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
             style={{ borderColor: "var(--al-outline)" }}
           />
           <div
             data-testid="date-filter-from"
-            className="inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-full border bg-[var(--al-surface-elevated)] px-3 transition-colors focus-within:border-[var(--al-gold)]/55 focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25"
+            className="inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-full border bg-[var(--al-surface-elevated)] px-3 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]"
             style={{ borderColor: "var(--al-outline)" }}
           >
             <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
@@ -3179,7 +3179,7 @@ export default function PerformancePage() {
           </div>
           <div
             data-testid="date-filter-to"
-            className="inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-full border bg-[var(--al-surface-elevated)] px-3 transition-colors focus-within:border-[var(--al-gold)]/55 focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25"
+            className="inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-full border bg-[var(--al-surface-elevated)] px-3 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]"
             style={{ borderColor: "var(--al-outline)" }}
           >
             <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
@@ -3406,7 +3406,7 @@ export default function PerformancePage() {
                   {signalCardId != null ? (
                     <Link
                       href={`/signals/${signalCardId}`}
-                      className="min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      className="min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     >
                       {identityBlock}
                     </Link>
@@ -3431,7 +3431,7 @@ export default function PerformancePage() {
                         }}
                         aria-label={`Inspect ${call.ticker} call`}
                         title={`Quick inspect ${call.ticker} thesis & citations`}
-                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
                         style={{
                           borderColor: "var(--al-outline)",
                           backgroundColor: "var(--al-surface-elevated)",
@@ -3454,7 +3454,7 @@ export default function PerformancePage() {
                         }}
                         aria-label={`Inspect ${call.ticker} house verdict`}
                         title={`Inspect ${call.ticker} Chief Strategist house verdict`}
-                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
                       >
                         <Gavel
                           className="size-3 shrink-0"
@@ -3488,7 +3488,7 @@ export default function PerformancePage() {
                   prev === filterSignature ? null : filterSignature,
                 );
               }}
-              className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
+              className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
             >
               <span>
                 {showAllCalls
@@ -3522,10 +3522,10 @@ export default function PerformancePage() {
             setShowDeepAnalytics((prev) => !prev);
           }}
           className={cn(
-            "al-print-hide flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:px-5 print:hidden",
+            "al-print-hide flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:px-5 print:hidden",
             showDeepAnalytics
               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] hover:border-[var(--al-gold)]/60",
+              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] hover:border-[var(--al-gold)]",
           )}
         >
           <div className="flex min-w-0 items-center gap-2.5">

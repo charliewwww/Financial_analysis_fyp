@@ -1089,7 +1089,7 @@ function CrossMarketBridgeStrip({
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
                 title={`Open ${item.ticker} (${item.name} — ${item.role}) on Decision Desk`}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <span className="font-mono font-bold text-[var(--al-on-surface)]">
                   {item.ticker}
@@ -1506,10 +1506,10 @@ function RippleImpactSimulator({
                   data-active={isPressed}
                   onClick={() => handleSelectScenario(item.id)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isPressed
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                   )}
                 >
                   {item.label}
@@ -1523,7 +1523,7 @@ function RippleImpactSimulator({
             onClick={handleCopyShockTable}
             title={`Copy ${activeMeta.label} supply-chain shock matrix as Markdown`}
             className={cn(
-              "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+              "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedTable &&
                 "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
             )}
@@ -1550,7 +1550,7 @@ function RippleImpactSimulator({
             data-testid="supply-chain-print-btn"
             onClick={handlePrint}
             title="Print or save Supply Chain & Shock Ripple Map as PDF"
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <Printer className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
@@ -1577,7 +1577,7 @@ function RippleImpactSimulator({
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(simulation.comparePair.upstream)}&compare=${encodeURIComponent(simulation.comparePair.downstream)}`}
                 title={`Compare ${simulation.comparePair.upstream} (Upstream) vs ${simulation.comparePair.downstream} (Downstream) in Head-to-Head Compare Cockpit`}
-                className="al-gold-gradient inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold tracking-tight sm:whitespace-nowrap sm:px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                className="al-gold-gradient inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold tracking-tight sm:whitespace-nowrap sm:px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
                 <span>Compare Upstream vs Downstream →</span>
@@ -1603,7 +1603,7 @@ function RippleImpactSimulator({
                     data-testid="supply-chain-blitz-shock-btn"
                     onClick={handleBlitzShock}
                     title={`Blitz ${shockExposedTickers.length} shock-exposed covered ${pluralize(shockExposedTickers.length, "stock")} in 30s pulse modal (pressured first)`}
-                    className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70 dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+                    className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
                   >
                     <Zap className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Blitz Shock ({shockExposedTickers.length})</span>
@@ -1629,7 +1629,7 @@ function RippleImpactSimulator({
                         data-exposure-bucket="pressured"
                         onClick={() => onOpenQuickBrief(item.ticker)}
                         title={`Open 30s instant brief for ${item.ticker} (${item.impact.label})`}
-                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                         style={{
                           borderColor: styleSpec.badgeBorder,
                           background: "var(--al-surface-card)",
@@ -1690,7 +1690,7 @@ function RippleImpactSimulator({
                         data-exposure-bucket="beneficiary"
                         onClick={() => onOpenQuickBrief(item.ticker)}
                         title={`Open 30s instant brief for ${item.ticker} (${item.impact.label})`}
-                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                         style={{
                           borderColor: styleSpec.badgeBorder,
                           background: "var(--al-surface-card)",
@@ -1901,7 +1901,7 @@ function ValueChainPositionRail({
                 stageStyleSpec
                   ? stageStyleSpec.surfaceClass
                   : isActiveLayer
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)]/40 dark:bg-[#241d0c]"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c]"
                     : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
               )}
             >
@@ -1981,11 +1981,11 @@ function ValueChainPositionRail({
                                 : `${company.ticker} — ${company.name}`
                             }
                             className={cn(
-                              "inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                              "inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                               impactStyle
                                 ? impactStyle.surfaceClass
                                 : isSelectedCompany
-                                  ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)]/50 dark:bg-[#241d0c]"
+                                  ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c]"
                                   : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
                             )}
                           >
@@ -2019,7 +2019,7 @@ function ValueChainPositionRail({
                             data-surface="rail"
                             onClick={() => onOpenQuickBrief(key)}
                             title={`Open 30-second instant brief for ${company.ticker}`}
-                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-1.5 font-mono text-[10px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 font-mono text-[10px] font-bold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                           >
                             <Zap
                               className="size-2.5 shrink-0"
@@ -2253,7 +2253,7 @@ function CompanyAtGlance({
                 data-testid="company-glance-brief-btn"
                 onClick={() => onOpenQuickBrief(companyKey)}
                 title={`Open 30-second instant brief for ${company.ticker}`}
-                className="inline-flex w-fit cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/40 px-3.5 py-2 text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/70 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                className="inline-flex w-fit cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-bold tracking-tight text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
               >
                 <Zap
                   className="size-3.5 shrink-0"
@@ -2274,7 +2274,7 @@ function CompanyAtGlance({
                   : `Save ${company.ticker} ${chain.name} supply-chain role to private ticker note`
               }
               className={cn(
-                "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isSavedNote &&
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
@@ -2302,10 +2302,10 @@ function CompanyAtGlance({
                   : `Pin ${company.ticker} to pinned ideas`
               }
               className={cn(
-                "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isActivePinned
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               <Star
@@ -2330,7 +2330,7 @@ function CompanyAtGlance({
             >
               <Link
                 href={`/tickers?ticker=${encodeURIComponent(company.ticker)}`}
-                className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Open Decision Desk →
               </Link>
@@ -2396,7 +2396,7 @@ function CompanyAtGlance({
                       onClick={() => onSelectCompany(matchedTicker)}
                       title={`Inspect ${matchedTicker} in Supply Chain${peerSignal ? ` · ${formatSignalTooltip(matchedTicker, peerSignal)}` : ""}`}
                       data-variant="gray"
-                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     >
                       {peerSignal ? (
                         <LiveSignalDot ticker={matchedTicker} summary={peerSignal} size="xs" />
@@ -2442,7 +2442,7 @@ function CompanyAtGlance({
                       onClick={() => onSelectCompany(matchedTicker)}
                       title={`Inspect ${matchedTicker} in Supply Chain${peerSignal ? ` · ${formatSignalTooltip(matchedTicker, peerSignal)}` : ""}`}
                       data-variant="gray"
-                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     >
                       {peerSignal ? (
                         <LiveSignalDot ticker={matchedTicker} summary={peerSignal} size="xs" />
@@ -3131,7 +3131,7 @@ export default function SupplyChainPage() {
                 <Link
                   href="/portfolio"
                   data-testid="supply-chain-portfolio-link"
-                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <span>Portfolio →</span>
                 </Link>
@@ -3159,7 +3159,7 @@ export default function SupplyChainPage() {
                         type="button"
                         onClick={() => setSelectedCompany(item.company.ticker)}
                         title={`Inspect ${item.ticker} (${item.company.name}) in ${chain.name}`}
-                        className="inline-flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        className="inline-flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         {item.signal ? (
                           <LiveSignalDot
@@ -3207,7 +3207,7 @@ export default function SupplyChainPage() {
                           data-testid={`supply-chain-exposure-brief-${item.ticker}`}
                           onClick={() => handleOpenQuickBrief(item.ticker)}
                           title={`Open 30-second instant brief for ${item.ticker}`}
-                          className="al-print-hide print:hidden inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[10px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                          className="al-print-hide print:hidden inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 font-mono text-[10px] font-bold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                         >
                           <Zap
                             className="size-2.5 shrink-0"
@@ -3317,7 +3317,7 @@ export default function SupplyChainPage() {
                         onChange={(event) =>
                           handleDirectorySearchChange(event.target.value)
                         }
-                        className="h-8 w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/35 [&::-webkit-search-cancel-button]:appearance-none"
+                        className="h-8 w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] [&::-webkit-search-cancel-button]:appearance-none"
                       />
                       {directorySearch.length > 0 ? (
                         <button
@@ -3325,7 +3325,7 @@ export default function SupplyChainPage() {
                           data-testid="supply-chain-directory-search-clear"
                           aria-label="Clear company search"
                           onClick={handleClearDirectorySearch}
-                          className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-surface-card)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                          className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-surface-card)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                         >
                           <X className="size-3" aria-hidden="true" />
                         </button>
@@ -3345,10 +3345,10 @@ export default function SupplyChainPage() {
                             : `Filter company cards to your ${ownedChainMatches.length} held ${pluralize(ownedChainMatches.length, "position")}`
                         }
                         className={cn(
-                          "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                          "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                           myBookOnly
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
@@ -3372,10 +3372,10 @@ export default function SupplyChainPage() {
                       data-active={selectedLayer === null ? "true" : "false"}
                       onClick={() => handleSelectLayer(null)}
                       className={cn(
-                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         selectedLayer === null
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                       )}
                     >
                       <span>All Layers ({chain.companies.length})</span>
@@ -3396,10 +3396,10 @@ export default function SupplyChainPage() {
                           data-active={active ? "true" : "false"}
                           onClick={() => handleSelectLayer(layer.name)}
                           className={cn(
-                            "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                            "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             active
                               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                           )}
                         >
                           <span className="truncate">{layer.name}</span>{" "}
@@ -3428,7 +3428,7 @@ export default function SupplyChainPage() {
                   type="button"
                   data-testid="supply-chain-directory-reset-btn"
                   onClick={handleResetDirectoryFilters}
-                  className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+                  className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
                 >
                   <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
                   <span>Reset filters</span>
@@ -3460,7 +3460,7 @@ export default function SupplyChainPage() {
                       impactStyle
                         ? impactStyle.surfaceClass
                         : isSelected
-                          ? "border-[var(--al-gold)] bg-[#fef9eb] shadow-sm ring-1 ring-[var(--al-gold)]/45 dark:bg-[#241d0c]"
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] shadow-sm ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c]"
                           : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
                     )}
                     style={
@@ -3486,7 +3486,7 @@ export default function SupplyChainPage() {
                         onClick={() => setSelectedCompany(company.ticker)}
                         aria-pressed={isSelected}
                         data-ripple-impact={impact?.label ?? "none"}
-                        className="min-w-0 w-full flex-1 cursor-pointer space-y-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        className="min-w-0 w-full flex-1 cursor-pointer space-y-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
                           <span className="flex min-w-0 items-center gap-1.5">
@@ -3551,7 +3551,7 @@ export default function SupplyChainPage() {
                           data-surface="card"
                           onClick={() => handleOpenQuickBrief(key)}
                           title={`Open 30-second instant brief for ${company.ticker}`}
-                          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[10px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 font-mono text-[10px] font-bold text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                         >
                           <Zap
                             className="size-2.5 shrink-0"

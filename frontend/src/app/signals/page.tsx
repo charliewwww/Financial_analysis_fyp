@@ -512,8 +512,8 @@ function SignalsScopeToggle({
             onClick={() => onChange(option.key)}
             className={
               active
-                ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                : "cursor-pointer rounded-full border border-transparent px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                : "cursor-pointer rounded-full border border-transparent px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             }
           >
             {option.label}
@@ -623,8 +623,8 @@ function SignalRow({
           data-testid={`signal-row-link-${card.id}`}
           data-keyboard-focused={keyboardFocused ? "true" : undefined}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3.5 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-            keyboardFocused && "ring-2 ring-inset ring-[var(--al-gold)]/75",
+            "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3.5 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+            keyboardFocused && "ring-2 ring-inset ring-[var(--al-gold)]",
           )}
         >
         {/* Ticker + Reviewed ✓ + Desk Attribution Column + Clean Stripped Thesis */}
@@ -1011,7 +1011,7 @@ function SignalQuickInspectDrawer({
                     onClick={() => onStep(-1)}
                     aria-label="Previous signal"
                     title="Previous signal (Left arrow)"
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <ChevronLeft className="size-3.5" aria-hidden="true" />
                   </button>
@@ -1026,7 +1026,7 @@ function SignalQuickInspectDrawer({
                     onClick={() => onStep(1)}
                     aria-label="Next signal"
                     title="Next signal (Right arrow)"
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <ChevronRight className="size-3.5" aria-hidden="true" />
                   </button>
@@ -1037,7 +1037,7 @@ function SignalQuickInspectDrawer({
                 type="button"
                 onClick={onClose}
                 aria-label="Close quick inspect drawer"
-                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <X className="size-4" aria-hidden="true" />
               </button>
@@ -1257,10 +1257,10 @@ function SignalQuickInspectDrawer({
                 onClick={handleCopyBrief}
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isCopied
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
                 )}
               >
                 {isCopied ? (
@@ -1290,7 +1290,7 @@ function SignalQuickInspectDrawer({
                   "focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50",
                   isReviewedToday
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/50",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 {isReviewedToday ? (
@@ -1309,7 +1309,7 @@ function SignalQuickInspectDrawer({
               <button
                 type="button"
                 onClick={handleAskChat}
-                className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <MessageSquareText className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Ask Chat</span>
@@ -1329,8 +1329,8 @@ function SignalQuickInspectDrawer({
                   className={cn(
                     "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold no-underline",
                     "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                    "transition-all duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)]",
-                    "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)]",
+                    "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   Open Desk →
@@ -1339,7 +1339,7 @@ function SignalQuickInspectDrawer({
 
               <Link
                 href={`/signals/${card.id}`}
-                className="al-gold-gradient inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-bold text-[var(--al-gold-on)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="al-gold-gradient inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-bold text-[var(--al-gold-on)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <span>Open Full Memo</span>
                 <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
@@ -2270,7 +2270,7 @@ export default function SignalsPage() {
               aria-label="Filter signals by ticker"
               className={cn(
                 "w-36 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] py-1.5 pl-8 text-xs font-mono font-semibold uppercase tracking-wide text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-[var(--al-on-surface-muted)] sm:w-40",
-                "transition-colors focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                "transition-colors focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 ticker ? "pr-7" : "pr-3",
               )}
             />
@@ -2283,7 +2283,7 @@ export default function SignalsPage() {
                 }}
                 aria-label="Clear ticker filter"
                 title="Clear ticker filter"
-                className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <X className="size-3" aria-hidden="true" />
               </button>
@@ -2341,7 +2341,7 @@ export default function SignalsPage() {
                 setPersonalFilter((prev) => (prev === "in_book" ? "all" : "in_book"));
               }}
               className={cn(
-                "al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectivePersonalFilter === "in_book"
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
@@ -2373,7 +2373,7 @@ export default function SignalsPage() {
                 setPersonalFilter((prev) => (prev === "pinned" ? "all" : "pinned"));
               }}
               className={cn(
-                "al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectivePersonalFilter === "pinned"
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
@@ -2409,10 +2409,10 @@ export default function SignalsPage() {
                 setPersonalFilter((prev) => (prev === "noted" ? "all" : "noted"));
               }}
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectivePersonalFilter === "noted"
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
               )}
             >
               <NotebookPen className="size-3 shrink-0" aria-hidden="true" />
@@ -2432,10 +2432,10 @@ export default function SignalsPage() {
                 setUnreviewedOnly((prev) => !(prev && unreviewedSignalCount > 0));
               }}
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveUnreviewedOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
               )}
             >
               <Eye className="size-3 shrink-0" aria-hidden="true" />
@@ -2461,7 +2461,7 @@ export default function SignalsPage() {
               data-active={view === "cards"}
               title="Card view"
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 view === "cards"
                   ? "al-gold-gradient text-[var(--al-gold-on)]"
                   : "bg-transparent text-[var(--al-on-surface-muted)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
@@ -2481,7 +2481,7 @@ export default function SignalsPage() {
               data-active={view === "compact"}
               title="Compact list"
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 view === "compact"
                   ? "al-gold-gradient text-[var(--al-gold-on)]"
                   : "bg-transparent text-[var(--al-on-surface-muted)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
@@ -2493,7 +2493,7 @@ export default function SignalsPage() {
         </div>
 
         {/* Secondary sort, de-dupe & live count row */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)] pt-2.5">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <div
               role="group"
@@ -2550,7 +2550,7 @@ export default function SignalsPage() {
                 data-testid="signals-blitz-filtered-btn"
                 onClick={handleBlitzFiltered}
                 title={`Launch 30-second instant brief queue across ${displayedUniqueTickers.length} filtered ${displayedUniqueTickers.length === 1 ? "ticker" : "tickers"}`}
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
               >
                 <Zap className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Blitz Filtered ({displayedUniqueTickers.length})</span>
@@ -2568,7 +2568,7 @@ export default function SignalsPage() {
                   : `Copy ${displayedItems.length} visible ${displayedItems.length === 1 ? "signal card" : "signal cards"} as Markdown ledger`
               }
               className={cn(
-                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedLedger && "border-emerald-300 dark:border-emerald-800",
               )}
               style={
@@ -2600,7 +2600,7 @@ export default function SignalsPage() {
                   ? "No visible signal cards to print"
                   : `Print or save ${displayedItems.length} visible ${displayedItems.length === 1 ? "signal card" : "signal cards"} as PDF`
               }
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Printer className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Print / PDF</span>
@@ -2617,7 +2617,7 @@ export default function SignalsPage() {
                   : `Copy ${displayedItems.length} visible ${displayedItems.length === 1 ? "signal card" : "signal cards"} as Markdown digest`
               }
               className={cn(
-                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedDigest &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}
@@ -2660,7 +2660,7 @@ export default function SignalsPage() {
               <button
                 type="button"
                 onClick={handleClearAllFilters}
-                className="cursor-pointer font-semibold text-[var(--al-gold)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="cursor-pointer font-semibold text-[var(--al-gold)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Reset
               </button>
@@ -2756,7 +2756,7 @@ export default function SignalsPage() {
                       hasPersonalBadges &&
                         "overflow-hidden border border-[var(--al-outline)] bg-[var(--al-surface-card)] [&_[data-slot=card]]:rounded-none [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:ring-0",
                       isKeyboardFocused &&
-                        "ring-2 ring-[var(--al-gold)]/75 shadow-[var(--al-shadow-hover)]",
+                        "ring-2 ring-[var(--al-gold)] shadow-[var(--al-shadow-hover)]",
                     )}
                   >
                     <div className="min-w-0 flex-1">
@@ -2772,7 +2772,7 @@ export default function SignalsPage() {
                     {hasPersonalBadges ? (
                       <div
                         data-testid={`signals-card-personal-strip-${card.id}`}
-                        className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)] px-4 py-1.5"
+                        className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-1.5"
                       >
                         {holding ? (
                           <span
@@ -2807,7 +2807,7 @@ export default function SignalsPage() {
       {!isLoading && isSliced ? (
         <div
           data-testid="signals-pagination-slice-bar"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-gold)]/55 bg-[var(--al-surface-card)] px-4 py-2.5 text-xs shadow-[var(--al-shadow-premium)]"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-gold)] bg-[var(--al-surface-card)] px-4 py-2.5 text-xs shadow-[var(--al-shadow-premium)]"
         >
           <span
             data-testid="signals-slice-count"
@@ -2834,7 +2834,7 @@ export default function SignalsPage() {
                 prev === filterSignature ? null : filterSignature,
               );
             }}
-            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
           >
             <span>
               {effectiveShowAll
@@ -2889,7 +2889,7 @@ export default function SignalsPage() {
                 type="button"
                 data-testid="signals-clear-filters-btn"
                 onClick={handleClearAllFilters}
-                className="al-chip-btn print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="al-chip-btn print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Clear filters
               </button>

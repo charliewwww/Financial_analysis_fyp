@@ -50,12 +50,17 @@ async def list_reports(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[ReportSummary]:
+    clean_sector = (
+        sector_id.strip().lower() if sector_id and sector_id.strip() else None
+    )
+    if clean_sector == "all":
+        clean_sector = None
     clean_market = market.strip().lower() if market and market.strip() else None
     if clean_market == "all":
         clean_market = None
     items, total = await report_repo.list_reports(
         db,
-        sector_id=sector_id,
+        sector_id=clean_sector,
         market=clean_market,
         user_email=user,
         page=page,

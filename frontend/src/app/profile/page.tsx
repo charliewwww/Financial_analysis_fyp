@@ -543,9 +543,9 @@ function resolveAuthLabel(
 }
 
 function signalDotClass(signal: Signal | undefined): string {
-  if (signal === "BULLISH") return "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]";
-  if (signal === "BEARISH") return "bg-rose-500 shadow-[0_0_0_3px_rgba(244,63,94,0.18)]";
-  if (signal === "NEUTRAL") return "bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.2)]";
+  if (signal === "BULLISH") return "bg-emerald-500 ring-2 ring-emerald-200 dark:ring-emerald-900";
+  if (signal === "BEARISH") return "bg-rose-500 ring-2 ring-rose-200 dark:ring-rose-900";
+  if (signal === "NEUTRAL") return "bg-amber-500 ring-2 ring-amber-200 dark:ring-amber-900";
   return "bg-slate-400 dark:bg-slate-500";
 }
 
@@ -1133,7 +1133,7 @@ export default function ProfilePage() {
                     className={cn(
                       "h-9 min-w-0 flex-1 basis-48 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 text-sm",
                       "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-                      "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                      "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                     )}
                   />
                   <div className="flex items-center gap-1.5">
@@ -1201,7 +1201,7 @@ export default function ProfilePage() {
                       size="sm"
                       onClick={startEditingName}
                       aria-label="Add display name (edit)"
-                      className="h-7 shrink-0 whitespace-nowrap rounded-full border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-3 text-xs font-medium text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/55"
+                      className="h-7 shrink-0 whitespace-nowrap rounded-full border-[var(--al-gold)] bg-[#fef9eb] px-3 text-xs font-medium text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[var(--al-gold-container)]"
                     >
                       <Pencil
                         data-icon="inline-start"
@@ -1248,7 +1248,7 @@ export default function ProfilePage() {
               onClick={() => void handleCopyProfile()}
               title="Copy workspace profile, risk defaults, routine, and watchlist as Markdown"
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedProfile &&
                   "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
               )}
@@ -1279,7 +1279,7 @@ export default function ProfilePage() {
         <Link
           href="/list"
           {...magneticKpiProps}
-          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="al-eyebrow">Saved Watchlist</span>
@@ -1309,7 +1309,7 @@ export default function ProfilePage() {
         <Link
           href="/agents"
           {...magneticKpiProps}
-          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="al-eyebrow">Specialist Desks</span>
@@ -1339,7 +1339,7 @@ export default function ProfilePage() {
         <Link
           href="/performance"
           {...magneticKpiProps}
-          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-magnetic-card al-card-interactive group flex min-w-0 flex-col justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="al-eyebrow">5d Track Record</span>
@@ -1393,10 +1393,10 @@ export default function ProfilePage() {
               data-active={active ? "true" : "false"}
               onClick={() => handleSelectWorkspaceTab(tab.id)}
               className={cn(
-                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm",
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:text-sm",
                 active
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-transparent bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-transparent bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {tab.id === "defaults" ? (
@@ -1462,10 +1462,10 @@ export default function ProfilePage() {
                     onClick={handleToggleHideAmounts}
                     className={cn(
                       "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       hideAmounts
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {hideAmounts ? (
@@ -1486,7 +1486,7 @@ export default function ProfilePage() {
                 </div>
               </div>
 
-              <div className="divide-y divide-[var(--al-outline)]/75">
+              <div className="divide-y divide-[var(--al-outline)]">
                 {/* A. Trade-Sizer & Overnight Risk Budget Sync */}
                 <div className="min-w-0 space-y-4 py-4 first:pt-1">
                   <div className="min-w-0 space-y-0.5">
@@ -1534,7 +1534,7 @@ export default function ProfilePage() {
                               onClick={() =>
                                 writeTradeSizerPrefs({ accountUsd: preset.value }, false)
                               }
-                              className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                             >
                               {preset.label}
                             </button>
@@ -1573,7 +1573,7 @@ export default function ProfilePage() {
                               onClick={() =>
                                 writeTradeSizerPrefs({ accountHkd: preset.value }, false)
                               }
-                              className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                             >
                               {preset.label}
                             </button>
@@ -1611,7 +1611,7 @@ export default function ProfilePage() {
                             onClick={() =>
                               writeTradeSizerPrefs({ riskPct: opt.value }, true)
                             }
-                            className="al-chip-btn px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="al-chip-btn px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
                             <span className="font-mono font-bold">{opt.label}</span>
                             <span className="font-medium opacity-85">{opt.tag}</span>
@@ -1624,7 +1624,7 @@ export default function ProfilePage() {
                   {/* Live Risk & Sleep-Well Preview Line */}
                   <div
                     data-testid="profile-risk-preview"
-                    className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3.5 py-2.5 text-xs leading-5 tabular-nums text-[var(--al-on-surface-muted)]"
+                    className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5 text-xs leading-5 tabular-nums text-[var(--al-on-surface-muted)]"
                   >
                     Max risk per trade:{" "}
                     <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
@@ -1677,10 +1677,10 @@ export default function ProfilePage() {
                           onClick={() => handleToggleRoutineWindow(preset.key)}
                           className={cn(
                             "flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150",
-                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             enabled
-                              ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/25"
-                              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/55 hover:border-[var(--al-gold)]/40",
+                              ? "border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]"
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] hover:border-[var(--al-gold)]",
                           )}
                         >
                           <div className="min-w-0 space-y-0.5">
@@ -1758,10 +1758,10 @@ export default function ProfilePage() {
                       disabled={reviewedCount === 0}
                       className={cn(
                         "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         reviewedCount === 0
                           ? "cursor-not-allowed opacity-45"
-                          : "cursor-pointer hover:border-[var(--al-gold)]/55",
+                          : "cursor-pointer hover:border-[var(--al-gold)]",
                       )}
                     >
                       <RotateCcw className="size-3 shrink-0" aria-hidden />
@@ -1769,7 +1769,7 @@ export default function ProfilePage() {
                     </button>
                     <Link
                       href="/"
-                      className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       style={{ color: "var(--al-gold)" }}
                     >
                       Open Commute Brief →
@@ -1805,7 +1805,7 @@ export default function ProfilePage() {
                 </div>
               </div>
 
-              <div className="divide-y divide-[var(--al-outline)]/75">
+              <div className="divide-y divide-[var(--al-outline)]">
                 {/* Default Market */}
                 <div className="flex flex-col gap-3 py-4 first:pt-1 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 space-y-0.5">
@@ -1821,7 +1821,7 @@ export default function ProfilePage() {
                   <div
                     role="group"
                     aria-label="Default market"
-                    className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+                    className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] p-1"
                   >
                     {(
                       [
@@ -1838,7 +1838,7 @@ export default function ProfilePage() {
                           onClick={() => setMarket(id)}
                           className={cn(
                             "cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
-                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             active
                               ? "al-gold-gradient shadow-xs"
                               : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -1871,7 +1871,7 @@ export default function ProfilePage() {
                   <div
                     role="group"
                     aria-label="Appearance"
-                    className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+                    className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] p-1"
                   >
                     {(
                       [
@@ -1888,7 +1888,7 @@ export default function ProfilePage() {
                           onClick={() => applyTheme(mode)}
                           className={cn(
                             "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
-                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             active
                               ? "al-gold-gradient shadow-xs"
                               : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -1933,7 +1933,7 @@ export default function ProfilePage() {
                     href="/settings"
                     className={cn(
                       "al-chip-btn w-fit max-w-full shrink-0 px-4 py-2 text-xs font-semibold",
-                      "text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+                      "text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
                     )}
                   >
                     Configure Model Routing →
@@ -2013,9 +2013,9 @@ export default function ProfilePage() {
                         title={signalTitle}
                         className={cn(
                           "group flex min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-3.5 py-2 text-xs font-medium",
-                          "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)]",
-                          "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 active:scale-[0.98]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                          "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:hover:bg-[#241d0c] active:scale-[0.98]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         )}
                       >
                         <span className="flex min-w-0 max-w-full flex-1 items-center gap-2 overflow-hidden">
