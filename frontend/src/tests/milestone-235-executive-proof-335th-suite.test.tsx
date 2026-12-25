@@ -446,8 +446,10 @@ describe("Block 1 — Permanent CI Hygiene Fortress, Export Safety & Executive P
     const readmeSrc = fs.readFileSync(README_PATH, "utf8");
 
     expect(readmeSrc).toContain(
-      "![Tests](https://img.shields.io/badge/Tests-8%2C567%20%7C%20421%20Core%20%7C%20588%20API%20%7C%207%2C558%20UI-2EA043)",
+      "![Tests](https://img.shields.io/badge/Tests-8%2C915%20%7C%20421%20Core%20%7C%20633%20API%20%7C%207%2C861%20UI-2EA043)",
     );
+    const h245 =
+      "## Historic Milestone Cycle 245 (Cycles 241–245 — Quadruple Landmark: `365` Suites · `633` API · `1,054` Core/API · `8,915` Automated Tests · `230+` Green CI & Permanent 13-Layer Repo-Wide CI Hygiene Fortress Across `160` Files)";
     const h240 =
       "## Historic Milestone Cycle 240 (Cycles 236–240 — Triple Landmark: `350` Suites · `588` API · `1,009` Core/API · `8,567` Automated Tests · `225+` Green CI & Permanent 12-Layer Repo-Wide Zero-Any-Alpha CI Hygiene Fortress Across `122/122` Files)";
     const h235 =
@@ -457,18 +459,20 @@ describe("Block 1 — Permanent CI Hygiene Fortress, Export Safety & Executive P
     const h225 =
       "## Historic Milestone Cycle 225 (Cycles 221–225 — Triple Landmark: `306` Suites · `513` API · `7,603` Automated Tests · `210+` Green CI & 8-Layer Repo-Wide CI Hygiene Fortress Across `122/122` Files)";
 
+    expect(readmeSrc).toContain(h245);
     expect(readmeSrc).toContain(h240);
     expect(readmeSrc).toContain(h235);
     expect(readmeSrc).toContain(h230);
     expect(readmeSrc).toContain(h225);
+    expect(readmeSrc.indexOf(h245)).toBeLessThan(readmeSrc.indexOf(h240));
     expect(readmeSrc.indexOf(h240)).toBeLessThan(readmeSrc.indexOf(h235));
     expect(readmeSrc.indexOf(h235)).toBeLessThan(readmeSrc.indexOf(h230));
     expect(readmeSrc.indexOf(h230)).toBeLessThan(readmeSrc.indexOf(h225));
 
     for (const token of [
-      "8,567 passing automated tests",
-      "**7,558** passing across **350** Vitest files",
-      "**588** passing (`pytest`)",
+      "8,915 passing automated tests",
+      "**7,861** passing across **365** Vitest files",
+      "**633** passing (`pytest`)",
       "**421** passing (`pytest`)",
       "Permanent 11-Layer Repo-Wide CI Hygiene Fortress",
       "NEW Layer 10 (Cycle 231)",
@@ -657,7 +661,7 @@ describe("Block 2 — Historic Milestone Cycle 235 Proof Surface & Preservation 
 
     const subtitle = screen.getByTestId("plans-problem-solver-subtitle");
     expect(subtitle).toHaveTextContent(
-      "Milestone Cycle 240 · 8,567 Tests (7,558 UI · 350 Suites · 588 API) · 225+ Green CI Cycles · 12-Layer CI Fortress (122/122) · 25/25 Routes · 100.0% Zero-Glass, Zero-Blur & Zero-Any-Alpha",
+      "Milestone Cycle 245 · 8,915 Tests (7,861 UI · 365 Suites · 633 API) · 230+ Green CI Cycles · 13-Layer CI Fortress (160 Files) · 25/25 Routes · 100.0% Zero-Glass, Zero-Blur, Zero-Alpha & Zero-RGBA",
     );
     expect(subtitle).toHaveClass("min-w-0", "max-w-full", "items-start", "gap-1.5");
     expect(subtitle.className).not.toContain("shrink-0");
@@ -688,7 +692,7 @@ describe("Block 2 — Historic Milestone Cycle 235 Proof Surface & Preservation 
     }
 
     expect(screen.getByTestId("tier-card-pro")).toHaveTextContent(
-      "1,435+ tests verified · now 8,567 total",
+      "1,435+ tests verified · now 8,915 total",
     );
 
     expect(

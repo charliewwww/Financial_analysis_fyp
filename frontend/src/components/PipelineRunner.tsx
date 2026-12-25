@@ -71,9 +71,18 @@ export interface TriggerErrorRecovery {
   message: string;
 }
 
+export interface TriggerErrorHealthContext {
+  ok?: boolean;
+  ready?: boolean;
+  hint?: string | null;
+}
+
+const DEFAULT_OFFLINE_HINT = "Start Ollama or switch provider in Settings.";
 const RUNNER_TICKER_PATTERN = /^[A-Z0-9][A-Z0-9.-]{0,14}$/;
 const RAW_STACK_OR_HTTP_JARGON_RE =
   /(?:traceback\s*\(|^\s*at\s+\S+\s*\(|winerror\s*\d+|econnrefused|httpx\.|http\s*[45]\d\d\b|status\s*code\s*[45]\d\d\b|\{"detail":)/im;
+const GENERIC_TRIGGER_ERROR_RE =
+  /^(?:could\s+not\s+queue(?:\s+the)?\s+run\.?|the\s+server\s+hit\s+a\s+problem|internal\s+server\s+error|request\s+failed(?:\s*\(\d+\))?\.?|something\s+went\s+wrong\.?|unknown\s+error\.?|unexpected\s+error\.?|an\s+error\s+occurred\.?|run\s+failed\.?|failed\s+to\s+queue(?:\s+the)?\s+run\.?)/i;
 
 export function normalizeRunnerTicker(raw: string): string {
   const compact = raw.trim().toUpperCase().replace(/\s+/g, "");
@@ -150,13 +159,13 @@ export function classifyClientPipelineError(
   }
 
   if (
-    /(?:provider\s*offline|engine\s*offline|winerror\s*10061|econnrefused|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|\b503\b|service\s+unavailable|not\s+reachable|couldn'?t\s+reach|ollama|unreachable|\boffline\b)/i.test(
+    /(?:provider\s*offline|engine\s*offline|winerror\s*10061|econnrefused|econnreset|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|\b502\b|\b503\b|bad\s+gateway|service\s+unavailable|not\s+reachable|couldn'?t\s+reach|cannot\s+connect|failed\s+to\s+fetch|network\s*error|load\s+failed|llm[\s_-]*health|ollama|unreachable|\boffline\b)/i.test(
       raw,
     )
   ) {
     return {
       label: "Engine offline",
-      hint: "Start Ollama or switch provider in Settings.",
+      hint: DEFAULT_OFFLINE_HINT,
     };
   }
 
@@ -167,10 +176,10 @@ export function classifyClientPipelineError(
     };
   }
 
-  if (/\bconnection\b/i.test(raw)) {
+  if (/\b(?:connection|preflight)\b/i.test(raw)) {
     return {
       label: "Engine offline",
-      hint: "Start Ollama or switch provider in Settings.",
+      hint: DEFAULT_OFFLINE_HINT,
     };
   }
 
@@ -182,31 +191,66 @@ export function classifyClientPipelineError(
 
 /**
  * Classifies a run-trigger mutation error (including typed `ApiError` status
- * codes) into a crisp recovery banner without surfacing raw HTTP/stack jargon.
+ * codes, proxy/network offline signals, and optional engine health preflight
+ * context) into a crisp recovery banner without surfacing raw HTTP/stack jargon.
  */
-export function diagnoseTriggerError(err: unknown): TriggerErrorRecovery {
-  const raw = err instanceof Error ? err.message.trim() : "";
+export function diagnoseTriggerError(
+  err: unknown,
+  health?: TriggerErrorHealthContext | null,
+): TriggerErrorRecovery {
+  const rawMessage =
+    err instanceof Error
+      ? err.message.trim()
+      : typeof err === "string"
+        ? err.trim()
+        : err &&
+            typeof err === "object" &&
+            "message" in err &&
+            typeof err.message === "string"
+          ? err.message.trim()
+          : "";
+  const rawDetail =
+    err &&
+    typeof err === "object" &&
+    "detail" in err &&
+    typeof err.detail === "string"
+      ? err.detail.trim()
+      : "";
+  const raw = rawMessage || rawDetail;
+  const combinedSignal =
+    rawMessage && rawDetail && rawMessage !== rawDetail
+      ? `${rawMessage} ${rawDetail}`
+      : raw;
   const status =
     err && typeof err === "object" && "status" in err && typeof err.status === "number"
       ? err.status
       : null;
+  const healthOffline = Boolean(
+    health && (health.ok === false || health.ready === false),
+  );
+  const customHealthHint =
+    typeof health?.hint === "string" ? health.hint.trim() : "";
+  const offlineHint =
+    healthOffline && customHealthHint ? customHealthHint : DEFAULT_OFFLINE_HINT;
 
-  const byMessage = classifyClientPipelineError(raw);
+  const byMessage = classifyClientPipelineError(combinedSignal);
   if (byMessage.label !== "Run failed") {
+    const resolvedHint =
+      byMessage.label === "Engine offline" ? offlineHint : byMessage.hint;
     return {
       classified: true,
       label: byMessage.label,
-      hint: byMessage.hint,
-      message: `${byMessage.label} · ${byMessage.hint}`,
+      hint: resolvedHint,
+      message: `${byMessage.label} · ${resolvedHint}`,
     };
   }
 
-  if (status === 503) {
+  if (status === 502 || status === 503) {
     return {
       classified: true,
       label: "Engine offline",
-      hint: "Start Ollama or switch provider in Settings.",
-      message: "Engine offline · Start Ollama or switch provider in Settings.",
+      hint: offlineHint,
+      message: `Engine offline · ${offlineHint}`,
     };
   }
 
@@ -241,6 +285,21 @@ export function diagnoseTriggerError(err: unknown): TriggerErrorRecovery {
     raw && !RAW_STACK_OR_HTTP_JARGON_RE.test(raw)
       ? raw
       : "Could not queue the run.";
+
+  const isGenericOrUnclassified =
+    safeFallback === "Could not queue the run." ||
+    status === 0 ||
+    (status !== null && status >= 500) ||
+    GENERIC_TRIGGER_ERROR_RE.test(raw);
+
+  if (healthOffline && isGenericOrUnclassified) {
+    return {
+      classified: true,
+      label: "Engine offline",
+      hint: offlineHint,
+      message: `Engine offline · ${offlineHint}`,
+    };
+  }
 
   return {
     classified: false,
@@ -478,8 +537,8 @@ function TriggerForm({ onRun }: TriggerFormProps) {
   const healthModel = health?.model?.trim() ?? "";
   const healthHint = health?.hint?.trim() ?? "";
   const triggerRecovery = useMemo(
-    () => (mutation.isError ? diagnoseTriggerError(mutation.error) : null),
-    [mutation.isError, mutation.error],
+    () => (mutation.isError ? diagnoseTriggerError(mutation.error, health) : null),
+    [mutation.isError, mutation.error, health],
   );
 
   return (
