@@ -3090,7 +3090,7 @@ export function ListBoard() {
               type="button"
               variant="destructive"
               size="lg"
-              className="flex-1 rounded-full border border-destructive/35 px-4 font-semibold active:scale-[0.985] sm:flex-none"
+              className="flex-1 rounded-full border border-rose-300 px-4 font-semibold active:scale-[0.985] sm:flex-none dark:border-rose-800"
               onClick={() => batchId && void api.cancelBatch(batchId)}
             >
               <X data-icon="inline-start" className="size-4" aria-hidden />
@@ -3263,7 +3263,7 @@ export function ListBoard() {
         <div
           data-testid="list-scan-error-alert"
           role="alert"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <span className="min-w-0 flex-1 break-words font-medium leading-5">
             {scanError}
@@ -3272,10 +3272,10 @@ export function ListBoard() {
             href="/settings"
             data-testid="list-scan-error-settings-link"
             className={cn(
-              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-500/35 bg-white px-2.5 py-1 text-xs font-semibold leading-tight text-rose-800 transition-colors duration-150 active:scale-[0.97]",
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold leading-tight text-rose-800 transition-colors duration-150 active:scale-[0.97]",
               "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
-              "dark:border-rose-500/40 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             )}
           >
             Settings →
@@ -3320,9 +3320,9 @@ export function ListBoard() {
                         data-active={active ? "true" : "false"}
                         className={cn(
                           "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
-                          "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           !active &&
-                            "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                            "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
                         )}
                         style={
                           active
@@ -3353,7 +3353,7 @@ export function ListBoard() {
                   data-testid="watchlist-compare-pair-cta"
                   className={cn(
                     "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a]",
-                    "hover:bg-[#fdf2d4] dark:hover:bg-[#332910] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "hover:bg-[#fdf2d4] dark:hover:bg-[#332910] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   <Scale
@@ -3391,7 +3391,7 @@ export function ListBoard() {
                     onClick={() => toggleSpectrumFilter(seg.filter)}
                     title={`${seg.label}: ${seg.count} of ${metrics.covered} covered (${Math.round(pct)}%) — click to filter`}
                     aria-label={`Filter ${seg.label} (${seg.count})`}
-                    className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
+                    className="h-full cursor-pointer border-r border-white transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900"
                     style={{
                       width: `${pct.toFixed(2)}%`,
                       minWidth: "6px",
@@ -3422,7 +3422,7 @@ export function ListBoard() {
               setShowRiskGuard((prev) => !prev);
             }}
             className={cn(
-              "flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-[#1c263a]",
+              "flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1c263a]",
               showRiskGuard ? "rounded-t-2xl" : "rounded-2xl",
             )}
           >
@@ -3510,9 +3510,9 @@ export function ListBoard() {
               placeholder="Filter by ticker"
               aria-label="Filter by ticker"
               className={cn(
-                "h-9 w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 pl-9 pr-8 font-mono text-sm",
+                "h-9 w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-9 pr-8 font-mono text-sm",
                 "text-[var(--al-on-surface)] placeholder:font-sans placeholder:text-[var(--al-on-surface-muted)]",
-                "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
               )}
             />
             {query ? (
@@ -3603,7 +3603,7 @@ export function ListBoard() {
                     : "Size multiple covered setups within your 5% Sleep-Well heat cap"
                 }
                 className={cn(
-                  "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   "disabled:cursor-not-allowed disabled:opacity-50",
                 )}
               >
@@ -3615,7 +3615,7 @@ export function ListBoard() {
                   href="/profile#trade-journal"
                   data-testid="list-journal-link"
                   title={`Open personal trade journal (${journalEntries.length} ${journalEntries.length === 1 ? "plan" : "plans"})`}
-                  className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <BookOpen
                     className="size-3 shrink-0"
@@ -3636,7 +3636,7 @@ export function ListBoard() {
                     : `Export ${visible.length} visible ${visible.length === 1 ? "stock" : "stocks"} as Markdown packet`
                 }
                 className={cn(
-                  "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   "disabled:cursor-not-allowed disabled:opacity-50",
                   exportedPacket &&
                     "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
@@ -3671,7 +3671,7 @@ export function ListBoard() {
                     : `Copy ${visible.length} visible ${visible.length === 1 ? "stock" : "stocks"} as Markdown shortlist`
                 }
                 className={cn(
-                  "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                   "disabled:cursor-not-allowed disabled:opacity-50",
                   copiedShortlist &&
                     "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
@@ -3700,7 +3700,7 @@ export function ListBoard() {
                     : `Copy ${tradingViewWatchlist.count} ${tradingViewWatchlist.count === 1 ? "ticker" : "tickers"} for TradingView (${tradingViewWatchlist.preview})`
                 }
                 className={cn(
-                  "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
                   "disabled:cursor-not-allowed disabled:opacity-50",
                   copiedTvCount != null &&
                     "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
@@ -3728,7 +3728,7 @@ export function ListBoard() {
                 data-testid="list-print-sheet-btn"
                 onClick={handlePrintSheet}
                 title="Print or save Watchlist & Universe Sheet as PDF"
-                className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
               >
                 <Printer className="size-3 shrink-0" aria-hidden="true" />
                 <span>Print Sheet</span>
@@ -3740,7 +3740,7 @@ export function ListBoard() {
         {/* Investor Lens Strip */}
         <div
           data-testid="investor-lens-strip"
-          className="min-w-0 max-w-full space-y-2 border-t border-[var(--al-outline)]/70 pt-2.5"
+          className="min-w-0 max-w-full space-y-2 border-t border-[var(--al-outline)] pt-2.5"
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
             <span className="al-eyebrow mr-0.5 shrink-0">Investor Lens</span>
@@ -3766,9 +3766,9 @@ export function ListBoard() {
                     title={option.tooltip}
                     className={cn(
                       "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150",
-                      "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
-                        ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 text-[var(--al-on-surface)]"
+                        ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-on-surface)]"
                         : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
@@ -3818,7 +3818,7 @@ export function ListBoard() {
                 }}
                 className={cn(
                   "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)]",
-                  "transition-all duration-150 hover:border-[var(--al-gold)]/60 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "transition-all duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <X className="size-3" aria-hidden />
@@ -3926,10 +3926,10 @@ export function ListBoard() {
               onClick={() => setLegendOpen((prev) => !prev)}
               className={cn(
                 "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.96]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 legendOpen
-                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/45 text-[var(--al-on-surface)]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-on-surface)]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               <Info className="size-3.5" aria-hidden />
@@ -4028,10 +4028,10 @@ export function ListBoard() {
               onClick={handleToggleNotedOnly}
               title="Show only stocks with a saved private thesis note"
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveNotedOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
               )}
             >
               <NotebookPen
@@ -4054,10 +4054,10 @@ export function ListBoard() {
               onClick={handleToggleUnreviewedOnly}
               title="Show only covered stocks not yet reviewed today"
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveUnreviewedOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
               )}
             >
               <Eye
@@ -4078,7 +4078,7 @@ export function ListBoard() {
               data-testid="list-blitz-filtered-btn"
               onClick={handleBlitzFiltered}
               title={`Launch 30-second instant brief queue across ${visibleCoveredTickers.length} visible covered ${visibleCoveredTickers.length === 1 ? "stock" : "stocks"}`}
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
             >
               <Zap className="size-3 shrink-0" aria-hidden="true" />
               <span>{`Blitz Filtered (${visibleCoveredTickers.length})`}</span>
@@ -4090,7 +4090,7 @@ export function ListBoard() {
               data-testid="list-mark-filtered-reviewed-btn"
               onClick={handleMarkFilteredReviewed}
               title={`Mark ${unreviewedFilteredTickers.length} unreviewed visible covered stocks reviewed today`}
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-800 transition-all duration-150 hover:bg-emerald-100 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 dark:border-emerald-700/70 dark:bg-[#0f2922] dark:text-emerald-300 dark:hover:bg-[#14372d]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-800 transition-all duration-150 hover:bg-emerald-100 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-300 dark:hover:bg-[#14372d]"
             >
               <Check className="size-3 shrink-0" aria-hidden="true" />
               <span>{`Mark Filtered Done (${unreviewedFilteredTickers.length})`}</span>
@@ -4101,7 +4101,7 @@ export function ListBoard() {
               data-testid="list-mark-filtered-done-badge"
               role="status"
               aria-live="polite"
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-800 dark:border-emerald-700/70 dark:bg-[#0f2922] dark:text-emerald-300"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-300"
             >
               <Check className="size-3 shrink-0" aria-hidden="true" />
               <span>{`Marked ${effectiveMarkedFilteredCount} Reviewed`}</span>
@@ -4113,7 +4113,7 @@ export function ListBoard() {
               data-testid="list-active-filters-reset-btn"
               onClick={handleResetAllFilters}
               title={`Reset all ${activeFilterCount} active list filters`}
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
             >
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>{`Reset Filters (${activeFilterCount})`}</span>
@@ -4135,14 +4135,14 @@ export function ListBoard() {
                 type="button"
                 onClick={() => setLegendOpen(false)}
                 aria-label="Close setup cue definitions"
-                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <X className="size-3.5" aria-hidden />
               </button>
             </div>
             <table className="w-full table-fixed border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[var(--al-outline)]/75 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                <tr className="border-b border-[var(--al-outline)] text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
                   <th scope="col" className="w-[7.75rem] pb-1.5 pr-3 sm:w-[9rem]">
                     Cue
                   </th>
@@ -4151,7 +4151,7 @@ export function ListBoard() {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--al-outline)]/55">
+              <tbody className="divide-y divide-[var(--al-outline)]">
                 {SETUP_CUE_LEGEND_ITEMS.map((item) => (
                   <tr key={item.kind}>
                     <td className="py-1.5 pr-3 align-middle">
@@ -4176,7 +4176,7 @@ export function ListBoard() {
 
         {sectors.length > 0 ? (
           <div
-            className="al-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--al-outline)]/70 pt-2.5 pb-0.5"
+            className="al-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--al-outline)] pt-2.5 pb-0.5"
             role="group"
             aria-label="Filter by sector"
           >
@@ -4221,7 +4221,7 @@ export function ListBoard() {
 
       <div className="overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]">
         <div
-          className="hidden items-center gap-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 py-2.5 pl-3.5 pr-2.5 text-[11px] font-bold uppercase tracking-wider md:flex"
+          className="hidden items-center gap-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] py-2.5 pl-3.5 pr-2.5 text-[11px] font-bold uppercase tracking-wider md:flex"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
           <span className="w-28 lg:w-36">Ticker</span>
@@ -4343,7 +4343,7 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-sector-btn"
                   data-active="true"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setSector("all")}
                 >
                   Clear sector filter
@@ -4351,7 +4351,7 @@ export function ListBoard() {
                 <button
                   type="button"
                   data-testid="list-clear-in-book-btn"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setInBookOnly(false)}
                 >
                   Clear In Book filter
@@ -4360,7 +4360,7 @@ export function ListBoard() {
                   <button
                     type="button"
                     data-testid="list-clear-unreviewed-btn"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setUnreviewedOnlyState({ market, active: false })}
                   >
                     Clear Unreviewed filter
@@ -4370,7 +4370,7 @@ export function ListBoard() {
                   <button
                     type="button"
                     data-testid="list-clear-pinned-btn"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setQuickFilter("all")}
                   >
                     Clear Pinned filter
@@ -4378,7 +4378,7 @@ export function ListBoard() {
                 ) : null}
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Show all stocks
@@ -4390,7 +4390,7 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-in-book-btn"
                   data-active="true"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setInBookOnly(false)}
                 >
                   Clear In Book filter
@@ -4399,7 +4399,7 @@ export function ListBoard() {
                   <button
                     type="button"
                     data-testid="list-clear-unreviewed-btn"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setUnreviewedOnlyState({ market, active: false })}
                   >
                     Clear Unreviewed filter
@@ -4409,7 +4409,7 @@ export function ListBoard() {
                   <button
                     type="button"
                     data-testid="list-clear-pinned-btn"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setQuickFilter("all")}
                   >
                     Clear Pinned filter
@@ -4417,7 +4417,7 @@ export function ListBoard() {
                 ) : null}
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Reset filters
@@ -4430,7 +4430,7 @@ export function ListBoard() {
                     type="button"
                     data-testid="list-clear-sector-btn"
                     data-active="true"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setSector("all")}
                   >
                     Clear sector filter
@@ -4440,7 +4440,7 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-noted-btn"
                   data-active={effectiveSector === "all" ? "true" : undefined}
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setNotedOnlyState({ market, active: false })}
                 >
                   Clear Noted filter
@@ -4449,7 +4449,7 @@ export function ListBoard() {
                   <button
                     type="button"
                     data-testid="list-clear-unreviewed-btn"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setUnreviewedOnlyState({ market, active: false })}
                   >
                     Clear Unreviewed filter
@@ -4457,7 +4457,7 @@ export function ListBoard() {
                 ) : null}
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Reset filters
@@ -4470,7 +4470,7 @@ export function ListBoard() {
                     type="button"
                     data-testid="list-clear-sector-btn"
                     data-active="true"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setSector("all")}
                   >
                     Clear sector filter
@@ -4480,7 +4480,7 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-unreviewed-btn"
                   data-active={effectiveSector === "all" ? "true" : undefined}
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setUnreviewedOnlyState({ market, active: false })}
                 >
                   Clear Unreviewed filter
@@ -4489,7 +4489,7 @@ export function ListBoard() {
                   <button
                     type="button"
                     data-testid="list-clear-pinned-btn"
-                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     onClick={() => setQuickFilter("all")}
                   >
                     Clear Pinned filter
@@ -4497,7 +4497,7 @@ export function ListBoard() {
                 ) : null}
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Reset filters
@@ -4509,7 +4509,7 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-sector-btn"
                   data-active="true"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setSector("all")}
                 >
                   Clear sector filter
@@ -4517,14 +4517,14 @@ export function ListBoard() {
                 <button
                   type="button"
                   data-testid="list-clear-pinned-btn"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setQuickFilter("all")}
                 >
                   Clear Pinned filter
                 </button>
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Show all stocks
@@ -4536,14 +4536,14 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-pinned-btn"
                   data-active="true"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setQuickFilter("all")}
                 >
                   Clear Pinned filter
                 </button>
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Reset filters
@@ -4555,14 +4555,14 @@ export function ListBoard() {
                   type="button"
                   data-testid="list-clear-sector-btn"
                   data-active="true"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={() => setSector("all")}
                 >
                   Clear sector filter
                 </button>
                 <button
                   type="button"
-                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   onClick={resetAllFilters}
                 >
                   Show all stocks
@@ -4651,7 +4651,7 @@ export function ListBoard() {
                   data-testid="list-rows-toggle-all"
                   aria-expanded={showAllRows}
                   onClick={handleToggleShowAllRows}
-                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                 >
                   <span>
                     {showAllRows
@@ -4700,7 +4700,7 @@ export function ListBoard() {
               <Link
                 data-testid="list-compare-launch-link"
                 href={`/tickers?ticker=${encodeURIComponent(selectedCompareTickers[0])}&compare=${encodeURIComponent(selectedCompareTickers[1])}`}
-                className="al-gold-gradient inline-flex min-w-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap text-[var(--al-gold-on)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="al-gold-gradient inline-flex min-w-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap text-[var(--al-gold-on)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <Scale className="size-3.5 shrink-0" aria-hidden />
                 <span className="truncate font-mono">
@@ -4713,7 +4713,7 @@ export function ListBoard() {
                 onClick={swapCompareTickers}
                 aria-label={`Swap ${selectedCompareTickers[0]} and ${selectedCompareTickers[1]}`}
                 title="Swap comparison order"
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-slate-100 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-slate-100 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:hover:bg-[#263348]"
               >
                 <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
                 <span>Swap</span>
@@ -4726,7 +4726,7 @@ export function ListBoard() {
             onClick={clearCompareTickers}
             aria-label="Clear compare selection"
             title="Clear compare selection (Esc)"
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-slate-100 hover:text-[var(--al-on-surface)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:hover:bg-[#263348]"
           >
             <X className="size-3.5 shrink-0" aria-hidden />
             <span>Clear</span>
@@ -4998,7 +4998,7 @@ function FilterChip({
       aria-pressed={active}
       title={title}
       className={cn(
-        "al-chip-btn max-w-full shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-chip-btn max-w-full shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         active &&
           "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
         className,
@@ -5031,7 +5031,7 @@ function SortChip({
       aria-pressed={active}
       title={title}
       className={cn(
-        "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         active &&
           "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
       )}
@@ -5129,7 +5129,7 @@ function SpecialistVoteDots({ desk }: { desk?: TickerDeskSummary }) {
     <span
       title={desk.tooltip}
       aria-label={`Specialist votes: ${desk.tooltip}`}
-      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 px-1.5 py-1"
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-1"
     >
       {desk.votes.map((vote) => (
         <span
@@ -5150,7 +5150,7 @@ function AvgConvictionBadge({ desk }: { desk?: TickerDeskSummary }) {
     <span
       title={`Average stated desk conviction: ${formatted}`}
       aria-label={`Average conviction ${formatted}`}
-      className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums text-[var(--al-on-surface)]"
+      className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums text-[var(--al-on-surface)]"
     >
       {formatted}
     </span>
@@ -5243,7 +5243,7 @@ function RelativeStrengthBar({
       )}
     >
       <span
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-on-surface-muted)]/35"
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-outline)]"
       />
       {nonZero ? (
         <span
@@ -5278,12 +5278,12 @@ function WeeklyMomentumBar({ value }: { value: number | null }) {
           : "No 1W change recorded"
       }
       className={cn(
-        "relative mt-1 block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--al-outline)]/60",
+        "relative mt-1 block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--al-bar-track)]",
         !valid && "opacity-45",
       )}
     >
       <span
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-on-surface-muted)]/40"
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-outline)]"
       />
       {nonZero ? (
         <span
@@ -5345,9 +5345,9 @@ function RowActions({
           title={`Open 30-second instant brief for ${ticker} (I)`}
           className={cn(
             "inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 font-mono text-[10px] font-bold sm:h-7 sm:gap-1 xl:px-2 xl:text-[11px]",
-            "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 text-[var(--al-on-surface)]",
-            "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+            "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[#fdf2d4] dark:hover:bg-[#332910] active:scale-[0.98]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           )}
         >
           <Zap
@@ -5371,8 +5371,8 @@ function RowActions({
           className={cn(
             "inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 font-mono text-[10px] font-bold print:hidden sm:h-7 sm:gap-1 xl:px-2 xl:text-[11px]",
             "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-            "transition-all duration-150 hover:border-[var(--al-gold)]/70 hover:bg-[var(--al-gold-container)]/35 active:scale-[0.98]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:hover:bg-[#241d0c] active:scale-[0.98]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           )}
         >
           <ShieldCheck
@@ -5399,8 +5399,8 @@ function RowActions({
           className={cn(
             "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-7 xl:size-7",
             "text-[var(--al-on-surface-muted)] transition-all duration-150 active:scale-[0.985]",
-            "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60 hover:text-[var(--al-gold)]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[var(--al-gold)] dark:hover:bg-[#241d0c]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           )}
         >
           <MessageSquareText className="size-3.5 xl:size-4" aria-hidden />
@@ -5422,10 +5422,10 @@ function RowActions({
         }
         className={cn(
           "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.985] sm:size-7 xl:size-7",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           compareSelected
             ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
-            : "border-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)]",
+            : "border-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)]",
         )}
       >
         <Scale className="size-3.5 xl:size-4" aria-hidden />
@@ -5446,10 +5446,10 @@ function RowActions({
         }
         className={cn(
           "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.985] print:hidden sm:size-7 xl:size-7",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           pinned
             ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
-            : "border-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-gold)]",
+            : "border-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-gold)]",
         )}
       >
         <Star
@@ -5472,7 +5472,7 @@ function RowActions({
           "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-7 xl:size-7",
           "transition-all duration-150 active:scale-[0.985]",
           "hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         )}
       >
         <Heart
@@ -5491,8 +5491,8 @@ function RowActions({
         className={cn(
           "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-7 xl:size-7",
           "transition-all duration-150 active:scale-[0.985] disabled:cursor-default disabled:opacity-60",
-          "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:hover:bg-[#241d0c]",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         )}
         style={{ color: "var(--al-gold)" }}
       >
@@ -5604,7 +5604,7 @@ function QuoteLine({
       className={cn(
         "al-row-interactive al-print-block al-stagger-in flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
         keyboardFocused &&
-          "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[#fef9eb] dark:bg-[#241d0c]",
+          "relative z-10 ring-2 ring-[var(--al-gold)] ring-inset bg-[#fef9eb] dark:bg-[#241d0c]",
       )}
     >
       <TickerHoverPeek
@@ -5627,7 +5627,7 @@ function QuoteLine({
       >
         <Link
           href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
-          className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
+          className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]"
         >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
           <span className="order-1 flex min-w-0 flex-1 items-center gap-1.5 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2 lg:w-36">
@@ -5648,7 +5648,7 @@ function QuoteLine({
               ) : null}
               {batchStatus === "running" || batchStatus === "queued" ? (
                 <span
-                  className="shrink-0 rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                  className="shrink-0 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
                   style={{ color: "var(--al-gold)" }}
                 >
                   {batchStatus}
@@ -5716,8 +5716,8 @@ function QuoteLine({
                   className={cn(
                     "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums",
                     gapBadge.tone === "green"
-                      ? "border-[var(--al-green-bold)]/40"
-                      : "border-[var(--al-red-bold)]/40",
+                      ? "border-emerald-300 dark:border-emerald-700"
+                      : "border-rose-300 dark:border-rose-800",
                   )}
                   style={
                     gapBadge.tone === "green"

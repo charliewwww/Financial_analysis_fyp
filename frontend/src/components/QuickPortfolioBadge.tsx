@@ -552,7 +552,7 @@ export function QuickPortfolioBadge({
         href="/portfolio"
         data-testid="hero-in-portfolio-pill"
         title="Open in Personal Portfolio Co-Pilot"
-        className="inline-flex min-w-0 max-w-full shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-600/40 bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-2xs transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 max-sm:gap-1 max-sm:px-2 max-sm:py-1 max-sm:text-[11px] dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+        className="inline-flex min-w-0 max-w-full shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-300 bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-2xs transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] max-sm:gap-1 max-sm:px-2 max-sm:py-1 max-sm:text-[11px] dark:border-amber-700 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#2d240f]"
       >
         <Briefcase
           className="size-3.5 shrink-0 max-sm:size-3"
@@ -581,7 +581,7 @@ export function QuickPortfolioBadge({
         {holding.thesisTag ? (
           <span
             data-testid="hero-in-portfolio-thesis"
-            className="shrink-0 whitespace-nowrap rounded-full border border-amber-600/35 bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 max-sm:px-1 max-sm:text-[9.5px] dark:border-[#d4af37]/40 dark:bg-[#161e2e] dark:text-[#e8c84a]"
+            className="shrink-0 whitespace-nowrap rounded-full border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 max-sm:px-1 max-sm:text-[9.5px] dark:border-amber-700 dark:bg-[#161e2e] dark:text-[#e8c84a]"
           >
             {holding.thesisTag}
           </span>
@@ -657,9 +657,9 @@ export function QuickPortfolioBadge({
         title={`Track ${normalizedTicker} in Personal Portfolio Co-Pilot`}
         onClick={handleTogglePopover}
         className={cn(
-          "al-print-hide inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+          "al-print-hide inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden",
           isOpen
-            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             : "border-amber-300 bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-amber-800 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
         )}
       >
@@ -725,7 +725,7 @@ export function QuickPortfolioBadge({
                 data-testid="quick-portfolio-close-btn"
                 aria-label="Close track holding popover"
                 onClick={handleClosePopover}
-                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-400 dark:hover:border-slate-600 dark:hover:text-slate-100"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-400 dark:hover:border-slate-600 dark:hover:text-slate-100"
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>
@@ -803,7 +803,7 @@ export function QuickPortfolioBadge({
                         if (formError) setFormError(null);
                         playDeskSound("tick");
                       }}
-                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
+                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
                     >
                       <span className="break-words">
                         Snap to HK${hkexTickInfo.snappedFormatted} (tick{" "}
@@ -842,10 +842,10 @@ export function QuickPortfolioBadge({
                           playDeskSound("tick");
                         }}
                         className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         <span>{preset.label}</span>
@@ -903,12 +903,12 @@ export function QuickPortfolioBadge({
                             playDeskSound("tick");
                           }}
                           className={cn(
-                            "inline-flex min-w-0 max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                            "inline-flex min-w-0 max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             isDisabled
-                              ? "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-50 dark:border-slate-700/70 dark:bg-[#0f172a] dark:text-slate-500"
+                              ? "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-50 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-500"
                               : isActive
                                 ? "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                                : "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                           )}
                         >
                           <span>{budgetLabel}</span>
@@ -948,7 +948,7 @@ export function QuickPortfolioBadge({
                           setFormError(null);
                           playDeskSound("tick");
                         }}
-                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
+                        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
                       >
                         <span className="break-words">
                           Snap to {snappedLotShares.toLocaleString("en-US")} sh (
@@ -1032,9 +1032,9 @@ export function QuickPortfolioBadge({
                           )
                         }
                         className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           active
-                            ? "border-amber-600/60 bg-[#fef3c7] text-amber-900 dark:border-[#d4af37]/70 dark:bg-[#3d2e06] dark:text-[#e8c84a]"
+                            ? "border-[var(--al-gold)] bg-[#fef3c7] text-amber-900 dark:border-[var(--al-gold)] dark:bg-[#3d2e06] dark:text-[#e8c84a]"
                             : "border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100",
                         )}
                       >
@@ -1080,7 +1080,7 @@ export function QuickPortfolioBadge({
               <button
                 type="submit"
                 data-testid="quick-portfolio-save-btn"
-                className="al-gold-gradient inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                className="al-gold-gradient inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 style={{ color: "var(--al-gold-on)" }}
               >
                 <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />

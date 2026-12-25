@@ -258,7 +258,7 @@ describe("DisciplineHeatmapCard UI", () => {
       "2026-06-15 · 3/3 steps · Sleep-Well Complete",
     );
     expect(todayCell.className).toContain("ring-2");
-    expect(todayCell.className).toContain("ring-[var(--al-on-surface)]/40");
+    expect(todayCell.className).toContain("ring-[var(--al-on-surface)]");
 
     // Live reactive update when today's progress is reset to 0/3
     act(() => {
@@ -1143,7 +1143,7 @@ describe("Cycle 123C: 7-Day Momentum Trend & 1-Click Day-Cell Quick Log/Clear", 
     expect(toggleBtn.className).toContain("border-[var(--al-outline)]");
     expect(toggleBtn.className).toContain("bg-white");
     expect(toggleBtn.className).toContain("text-[var(--al-on-surface-muted)]");
-    expect(toggleBtn.className).toContain("hover:border-rose-500/45");
+    expect(toggleBtn.className).toContain("hover:border-rose-300");
     expect(toggleBtn.className).toContain("hover:text-rose-600");
     expect(toggleBtn.className).toContain("dark:bg-[#161e2e]");
 

@@ -362,11 +362,11 @@ const ALERT_STATUS_LABEL: Readonly<Record<HoverPeekAlertStatus, string>> = {
 
 const ALERT_STATUS_PILL_CLASS: Readonly<Record<HoverPeekAlertStatus, string>> = {
   stop_hit:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-400/45 dark:bg-[#2a1219] dark:text-rose-200",
+    "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
   target_hit:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/45 dark:bg-[#0d241b] dark:text-emerald-200",
+    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200",
   near_stop:
-    "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/45 dark:bg-[#241d0c] dark:text-amber-200",
+    "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200",
   near_target:
     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
 };
@@ -906,7 +906,7 @@ export function TickerHoverPeek({
                 {ownedHolding ? (
                   <span
                     data-testid="hover-peek-in-book"
-                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
                   >
                     {`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}
                     {bookPnl ? (
@@ -986,7 +986,7 @@ export function TickerHoverPeek({
             {savedNote ? (
               <div
                 data-testid="hover-peek-note"
-                className="mt-2 flex min-w-0 items-center gap-1.5 rounded-lg border border-amber-600/35 bg-[#fef9eb] px-2 py-1 text-[11px] leading-snug text-[var(--al-on-surface)] dark:border-[#d4af37]/40 dark:bg-[#241d0c]"
+                className="mt-2 flex min-w-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-[#fef9eb] px-2 py-1 text-[11px] leading-snug text-[var(--al-on-surface)] dark:border-amber-700 dark:bg-[#241d0c]"
               >
                 <NotebookPen
                   className="size-3 shrink-0"

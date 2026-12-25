@@ -980,7 +980,7 @@ export function RunProgressDock() {
       <button
         type="button"
         onClick={() => setMinimizedActiveScope(null)}
-        className="al-print-hide print:hidden fixed bottom-3 left-3 z-50 grid size-11 cursor-pointer place-items-center rounded-full border border-slate-200 bg-white shadow-lg shadow-slate-900/12 transition hover:scale-105 sm:bottom-4 sm:left-4 sm:size-12 dark:border-slate-700 dark:bg-[#161e2e] dark:shadow-black/45"
+        className="al-print-hide print:hidden fixed bottom-3 left-3 z-50 grid size-11 cursor-pointer place-items-center rounded-full border border-slate-200 bg-white shadow-lg transition hover:scale-105 sm:bottom-4 sm:left-4 sm:size-12 dark:border-slate-700 dark:bg-[#161e2e]"
         aria-label={`${headline}${etaLabel ? ` · ${etaLabel}` : ""} — expand progress`}
         title={`${headline}${etaLabel ? ` · ${etaLabel}` : ""}`}
       >
@@ -1011,7 +1011,7 @@ export function RunProgressDock() {
     return (
       <div
         data-testid="run-dock-compact-pill"
-        className="al-print-hide print:hidden fixed bottom-3 left-3 z-50 inline-flex min-w-0 max-w-[calc(100vw-4.75rem)] items-center gap-1.5 rounded-full border border-slate-200 bg-white py-1.5 pl-3 pr-1.5 text-xs text-slate-900 shadow-lg shadow-slate-900/12 sm:bottom-4 sm:left-4 sm:max-w-[calc(100vw-6rem)] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-100 dark:shadow-black/45"
+        className="al-print-hide print:hidden fixed bottom-3 left-3 z-50 inline-flex min-w-0 max-w-[calc(100vw-4.75rem)] items-center gap-1.5 rounded-full border border-slate-200 bg-white py-1.5 pl-3 pr-1.5 text-xs text-slate-900 shadow-lg sm:bottom-4 sm:left-4 sm:max-w-[calc(100vw-6rem)] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-100"
         role="status"
         aria-live="polite"
       >
@@ -1045,7 +1045,7 @@ export function RunProgressDock() {
           onClick={() =>
             setFinishedViewOverride({ signature: finishedSignature, expanded: true })
           }
-          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
           aria-label="Expand run details"
           title="Show run details"
         >
@@ -1055,7 +1055,7 @@ export function RunProgressDock() {
           type="button"
           data-testid="run-dock-dismiss-btn"
           onClick={handleDismissCompleted}
-          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
           aria-label="Dismiss completed runs"
           title="Dismiss"
         >
@@ -1068,11 +1068,11 @@ export function RunProgressDock() {
   return (
     <div
       data-testid="run-progress-dock"
-      className="al-print-hide print:hidden fixed bottom-3 left-3 z-50 w-[308px] min-w-0 max-w-[calc(100vw-4.75rem)] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-xl shadow-slate-900/12 sm:bottom-4 sm:left-4 sm:w-[320px] sm:max-w-[calc(100vw-2rem)] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-100 dark:shadow-black/50"
+      className="al-print-hide print:hidden fixed bottom-3 left-3 z-50 w-[308px] min-w-0 max-w-[calc(100vw-4.75rem)] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-xl sm:bottom-4 sm:left-4 sm:w-[320px] sm:max-w-[calc(100vw-2rem)] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-100"
       role="status"
       aria-live="polite"
     >
-      <div className="flex min-w-0 max-w-full items-center gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-700/90">
+      <div className="flex min-w-0 max-w-full items-center gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
         {hasActiveRuns ? (
           <Loader2 className="size-4 shrink-0 animate-spin" style={{ color: "var(--al-gold)" }} aria-hidden />
         ) : failed > 0 && done === 0 ? (
@@ -1167,10 +1167,10 @@ export function RunProgressDock() {
                   data-active={active ? "true" : "false"}
                   onClick={() => handleSelectStatusFilter(pill.value)}
                   className={cn(
-                    "inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                      : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
                   )}
                 >
                   {pill.label}
@@ -1205,7 +1205,7 @@ export function RunProgressDock() {
                   <Link
                     href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
                     data-testid={`run-dock-ticker-link-${ticker}`}
-                    className="rounded-sm font-mono font-semibold transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="rounded-sm font-mono font-semibold transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     {ticker}
                   </Link>
@@ -1236,7 +1236,7 @@ export function RunProgressDock() {
             data-testid="run-dock-expand-list-btn"
             aria-expanded={showAllTickers}
             onClick={handleToggleShowAllTickers}
-            className="print:hidden mt-1.5 inline-flex w-full min-w-0 max-w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold tabular-nums text-slate-600 transition-colors hover:border-[var(--al-gold)]/55 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100"
+            className="print:hidden mt-1.5 inline-flex w-full min-w-0 max-w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold tabular-nums text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100"
           >
             {showAllTickers ? (
               <>
@@ -1256,7 +1256,7 @@ export function RunProgressDock() {
           <div
             data-testid="run-dock-failure-hint"
             data-failure-category={failureHint.category}
-            className="mt-2 flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-rose-200/80 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-[#2a1219] dark:text-rose-200"
+            className="mt-2 flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium leading-4 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
           >
             <AlertCircle
               className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
@@ -1298,7 +1298,7 @@ export function RunProgressDock() {
                   data-testid="dock-retry-failed-btn"
                   disabled={retryingFailed}
                   onClick={() => void handleRetryFailed()}
-                  className="al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                  className="al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
                 >
                   {retryingFailed ? (
                     <>
@@ -1315,7 +1315,7 @@ export function RunProgressDock() {
                 <Link
                   href="/settings"
                   data-testid="run-dock-settings-link"
-                  className="al-print-hide print:hidden inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/55 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="al-print-hide print:hidden inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   Settings →
                 </Link>
@@ -1324,7 +1324,7 @@ export function RunProgressDock() {
             {retryFeedback?.kind === "ok" ? (
               <div
                 data-testid="dock-retry-feedback"
-                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
+                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <Check className="size-3 shrink-0" aria-hidden />
                 <span className="truncate">{retryFeedback.message}</span>
@@ -1334,7 +1334,7 @@ export function RunProgressDock() {
               <div
                 data-testid="dock-retry-error"
                 role="alert"
-                className="flex min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300/80 bg-rose-50 px-2.5 py-1 text-[11px] leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-[#2a1219] dark:text-rose-200"
+                className="flex min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] leading-4 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
               >
                 <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 break-words">{retryFeedback.message}</span>
@@ -1365,10 +1365,10 @@ export function RunProgressDock() {
               }
               title="Copy run summary (.md)"
               className={cn(
-                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedSummary
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
-                  : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
               )}
             >
               {copiedSummary ? (

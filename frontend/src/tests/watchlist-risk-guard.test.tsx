@@ -1803,7 +1803,7 @@ describe("ListBoard 30s Blitz Drawer, Keyboard Triage (J/K/I/Esc) & Setup Cue Le
     fireEvent.keyDown(window, { key: "j" });
     expect(rows[0]).toHaveAttribute("data-keyboard-focused", "true");
     expect(rows[0].className).toContain("ring-2");
-    expect(rows[0].className).toContain("ring-[var(--al-gold)]/70");
+    expect(rows[0].className).toContain("ring-[var(--al-gold)]");
     expect(rows[1]).not.toHaveAttribute("data-keyboard-focused");
     expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest", behavior: "smooth" });
 

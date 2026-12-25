@@ -663,6 +663,15 @@ class AccuracyStatsResponse(AccuracyStats):
     directional_share_pct: float | None = None
 
 
+def _canonicalize_signal_ticker(ticker: str) -> str:
+    """Normalize ticker symbols, zero-padding 1-4 digit HKEX codes to 4 digits."""
+    sym = ticker.strip().upper()
+    match = re.fullmatch(r"(\d{1,4})\.HK", sym)
+    if match:
+        return f"{match.group(1).zfill(4)}.HK"
+    return sym
+
+
 def _normalize_market(market: str | None) -> str | None:
     if not market:
         return None
@@ -957,13 +966,14 @@ async def get_latest_signal(
         description="Scope to a specific agent. Omit for the system default.",
     ),
 ) -> SignalCardSchema:
+    symbol = _canonicalize_signal_ticker(ticker)
     card = await signal_repo.get_latest_signal(
-        db, ticker.upper(), agent_id=agent_id, user_email=user
+        db, symbol, agent_id=agent_id, user_email=user
     )
     if card is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No signal found for ticker '{ticker.upper()}'.",
+            detail=f"No signal found for ticker '{symbol}'.",
         )
     return card
 
@@ -986,7 +996,7 @@ async def get_ticker_dossier(
     db: DB,
     user: CurrentUser,
 ) -> TickerDossierLookupResponse:
-    symbol = ticker.strip().upper()
+    symbol = _canonicalize_signal_ticker(ticker)
     dossier = await dossier_repo.get_latest_dossier(db, symbol, user_email=user)
     if dossier is None:
         return TickerDossierLookupResponse(exists=False, dossier=None)
@@ -1013,7 +1023,7 @@ async def create_ticker_dossier(
     x_llm_base_url: str | None = Header(default=None, alias="X-LLM-Base-URL"),
     x_llm_model: str | None = Header(default=None, alias="X-LLM-Model"),
 ) -> TickerDossierResponse:
-    symbol = ticker.strip().upper()
+    symbol = _canonicalize_signal_ticker(ticker)
     llm_creds = (
         {
             "api_key": x_llm_api_key,
@@ -1048,7 +1058,7 @@ async def create_ticker_dossier(
     ),
 )
 async def get_chief_verdict(ticker: str, db: DB, user: CurrentUser) -> ChiefVerdictResponse:
-    symbol = ticker.upper()
+    symbol = _canonicalize_signal_ticker(ticker)
     verdict = await chief_strategist_service.generate_verdict(
         db, symbol, user, persist=True
     )
@@ -1072,7 +1082,7 @@ async def get_chief_verdict(ticker: str, db: DB, user: CurrentUser) -> ChiefVerd
 async def get_latest_stored_chief_verdict(
     ticker: str, db: DB, user: CurrentUser
 ) -> ChiefVerdictResponse:
-    symbol = ticker.strip().upper()
+    symbol = _canonicalize_signal_ticker(ticker)
     verdict = await verdict_repo.latest_response_for_ticker(
         db, symbol, user_email=user
     )
@@ -1203,17 +1213,25 @@ async def list_signals(
         description="FUNDAMENTAL_SHIFT | MEDIA_NARRATIVE | TECHNICAL_ONLY",
     ),
     agent_id: int | None = Query(default=None),
-    market: str | None = Query(default=None, description="us | hk"),
+    market: str | None = Query(default=None, description="us | hk | all"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[SignalCardSchema]:
+    clean_ticker = (
+        _canonicalize_signal_ticker(ticker)
+        if ticker and ticker.strip()
+        else None
+    )
+    clean_market = market.strip().lower() if market and market.strip() else None
+    if clean_market == "all":
+        clean_market = None
     items, total = await signal_repo.list_signal_cards(
         db,
-        ticker=ticker,
+        ticker=clean_ticker,
         signal=signal,
         signal_type=signal_type,
         agent_id=agent_id,
-        market=market,
+        market=clean_market,
         user_email=user,
         page=page,
         page_size=page_size,

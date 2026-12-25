@@ -144,6 +144,15 @@ const SOLID_ROSE_ALERT_TOKENS = [
   "dark:text-rose-200",
 ] as const;
 
+const LIST_SOLID_ROSE_ALERT_TOKENS = [
+  "border-rose-300",
+  "bg-rose-50",
+  "text-rose-800",
+  "dark:border-rose-800",
+  "dark:bg-[#2a1219]",
+  "dark:text-rose-200",
+] as const;
+
 const FORBIDDEN_GLASS = ["al", "glass"].join("-");
 const FORBIDDEN_BLUR = ["backdrop", "blur"].join("-");
 const FORBIDDEN_WIN_PATH = ["C:", "Users"].join("\\");
@@ -878,7 +887,7 @@ describe("ListBoard — solid opaque list-scan-error-alert & /settings recovery"
     expect(alert).toHaveTextContent(
       "Connection refused: local Ollama stopped on port 11434",
     );
-    for (const token of SOLID_ROSE_ALERT_TOKENS) {
+    for (const token of LIST_SOLID_ROSE_ALERT_TOKENS) {
       expect(alert.className).toContain(token);
     }
     expect(alert.className).not.toContain("bg-red-50/90");
@@ -933,7 +942,7 @@ describe("ListBoard — solid opaque list-scan-error-alert & /settings recovery"
     expect(alert).toHaveTextContent(
       "Local Ollama model qwen3.5:9b not running",
     );
-    for (const token of SOLID_ROSE_ALERT_TOKENS) {
+    for (const token of LIST_SOLID_ROSE_ALERT_TOKENS) {
       expect(alert.className).toContain(token);
     }
     expect(
@@ -989,7 +998,7 @@ describe("ListBoard — solid opaque list-scan-error-alert & /settings recovery"
     const alert = await screen.findByTestId("list-scan-error-alert");
     expect(alert).toHaveAttribute("role", "alert");
     expect(alert).toHaveTextContent("HKEX scan halted: Ollama daemon offline");
-    for (const token of SOLID_ROSE_ALERT_TOKENS) {
+    for (const token of LIST_SOLID_ROSE_ALERT_TOKENS) {
       expect(alert.className).toContain(token);
     }
     expect(alert.className).not.toContain("bg-red-50/90");

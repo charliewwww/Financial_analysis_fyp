@@ -989,9 +989,10 @@ describe("Block 2 — TickerBoard Behavioral & DOM Solid Craft (8 tests)", () =>
     const view1 = renderWithProviders(<TickerBoard initialTicker="NVDA" />);
 
     const readyStrip = await screen.findByTestId("ticker-board-engine-preflight");
-    expect(
-      within(readyStrip).getByTestId("ticker-board-engine-status"),
-    ).toHaveAttribute("data-state", "ready");
+    const readyStatus = await within(readyStrip).findByTestId(
+      "ticker-board-engine-status",
+    );
+    expect(readyStatus).toHaveAttribute("data-state", "ready");
     assertElementClasses(readyStrip, [
       "border-emerald-300",
       "bg-emerald-50",
@@ -1025,9 +1026,10 @@ describe("Block 2 — TickerBoard Behavioral & DOM Solid Craft (8 tests)", () =>
     const offlineStrip = await screen.findByTestId(
       "ticker-board-engine-preflight",
     );
-    expect(
-      within(offlineStrip).getByTestId("ticker-board-engine-status"),
-    ).toHaveAttribute("data-state", "offline");
+    const offlineStatus = await within(offlineStrip).findByTestId(
+      "ticker-board-engine-status",
+    );
+    expect(offlineStatus).toHaveAttribute("data-state", "offline");
     assertElementClasses(offlineStrip, [
       "border-rose-300",
       "bg-rose-50",

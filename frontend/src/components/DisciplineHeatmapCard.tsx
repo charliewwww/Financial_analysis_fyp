@@ -665,9 +665,9 @@ export function DisciplineHeatmapCard({
                 className={cn(
                   "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
                   completedLast7Days >= 5 || summary.consistencyPct >= 70
-                    ? "border-[var(--al-bullish)]/35 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                    ? "border-emerald-300 bg-[var(--al-green-bg)] text-[var(--al-green-fg)] dark:border-emerald-700"
                     : completedLast7Days > 0 || summary.completedLast30Days > 0
-                      ? "border-[var(--al-gold)]/45 bg-[var(--al-surface)] text-[var(--al-on-surface)]"
+                      ? "border-[var(--al-gold)] bg-[var(--al-surface)] text-[var(--al-on-surface)]"
                       : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)]",
                 )}
               >
@@ -689,7 +689,7 @@ export function DisciplineHeatmapCard({
                 </span>
               </span>
               {summary.todayCompleted ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--al-bullish)]/35 bg-[var(--al-green-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-green-fg)]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-[var(--al-green-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-green-fg)] dark:border-emerald-700">
                   <Moon className="size-3 shrink-0" aria-hidden="true" />
                   <span>Today Complete</span>
                 </span>
@@ -714,7 +714,7 @@ export function DisciplineHeatmapCard({
                 data-testid="heatmap-quick-log-today-btn"
                 onClick={handleQuickCheckIn}
                 title="Mark today's 3/3 Sleep-Well discipline check-in complete"
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
               >
                 <CheckCircle2
                   className="size-3.5 shrink-0"
@@ -735,10 +735,10 @@ export function DisciplineHeatmapCard({
                   : "Copy Discipline Streak brief as Markdown"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedBrief
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-300"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
               )}
             >
               {copiedBrief ? (
@@ -764,7 +764,7 @@ export function DisciplineHeatmapCard({
               onClick={() => void handleShareStreak()}
               title="Download 1200×630 institutional Discipline Streak PNG certificate"
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap bg-[var(--al-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap bg-[var(--al-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 savedShareCard && "border-emerald-300 dark:border-emerald-800",
               )}
               style={
@@ -913,7 +913,7 @@ export function DisciplineHeatmapCard({
             {weeklyGoal.weekMet ? (
               <span
                 data-testid="heatmap-weekly-goal-status"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-300"
               >
                 <Check className="size-3 shrink-0" aria-hidden="true" />
                 <span>Goal Met</span>
@@ -976,10 +976,10 @@ export function DisciplineHeatmapCard({
                       data-active={isActive ? "true" : "false"}
                       onClick={() => handleSelectWindow(days)}
                       className={cn(
-                        "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60 dark:hover:text-[var(--al-on-surface)]",
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:text-[var(--al-on-surface)]",
                       )}
                     >
                       {days}d
@@ -996,9 +996,9 @@ export function DisciplineHeatmapCard({
                 className={cn(
                   "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums",
                   momentum.trend === "up"
-                    ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-300"
                     : momentum.trend === "down"
-                      ? "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#2a1f0b] dark:text-amber-300"
+                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#2a1f0b] dark:text-amber-300"
                       : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]",
                 )}
               >
@@ -1062,7 +1062,7 @@ export function DisciplineHeatmapCard({
                       : "aspect-square min-h-[20px]",
                     "w-full cursor-pointer rounded-md p-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     CELL_LEVEL_CLASS[cell.level],
-                    cell.isToday && "ring-2 ring-[var(--al-on-surface)]/40",
+                    cell.isToday && "ring-2 ring-[var(--al-on-surface)]",
                     isInspected &&
                       !cell.isToday &&
                       "ring-2 ring-[var(--al-gold)] ring-offset-1 ring-offset-[var(--al-surface)]",
@@ -1114,9 +1114,9 @@ export function DisciplineHeatmapCard({
                       : `Log 3/3 Sleep-Well check-in for ${inspectedCell.dateKey}`
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     inspectedCell.completed
-                      ? "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-rose-500/45 hover:text-rose-600 dark:bg-[#161e2e] dark:hover:text-rose-400"
+                      ? "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-rose-300 hover:text-rose-600 dark:bg-[#161e2e] dark:hover:border-rose-800 dark:hover:text-rose-400"
                       : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fcf2d2] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312812]",
                   )}
                 >
@@ -1140,7 +1140,7 @@ export function DisciplineHeatmapCard({
                     type="button"
                     data-testid="heatmap-jump-today-btn"
                     onClick={handleJumpToToday}
-                    className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-[var(--al-gold)]/55 bg-white px-2 py-0.5 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                    className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-[var(--al-gold)] bg-white px-2 py-0.5 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                   >
                     <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
                     <span>Jump to Today</span>
@@ -1187,7 +1187,7 @@ export function DisciplineHeatmapCard({
 
             <Link
               href="/"
-              className="al-print-hide print:hidden inline-flex items-center gap-1 whitespace-nowrap font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-print-hide print:hidden inline-flex items-center gap-1 whitespace-nowrap font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               style={{ color: "var(--al-gold)" }}
             >
               <span>

@@ -977,7 +977,7 @@ export function PersonalRiskDefaultsCard({
                 role="status"
                 aria-live="polite"
                 data-testid="risk-profile-synced-indicator"
-                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <Check className="size-3 shrink-0" aria-hidden="true" />
                 <span>Synced</span>
@@ -1011,10 +1011,10 @@ export function PersonalRiskDefaultsCard({
                 hideMoney ? "Show dollar amounts" : "Hide dollar amounts"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 hideMoney
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
               )}
             >
               {hideMoney ? (
@@ -1041,10 +1041,10 @@ export function PersonalRiskDefaultsCard({
                   : "Copy Personal Risk Rules as Markdown"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedRules
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-300"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
               )}
             >
               {copiedRules ? (
@@ -1064,7 +1064,7 @@ export function PersonalRiskDefaultsCard({
               type="button"
               data-testid="risk-profile-reset-btn"
               onClick={handleResetDefaults}
-              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>Reset Defaults</span>
@@ -1110,10 +1110,10 @@ export function PersonalRiskDefaultsCard({
                   data-active={isActive ? "true" : "false"}
                   onClick={() => handlePersonaSelect(persona)}
                   className={cn(
-                    "flex min-w-0 max-w-full cursor-pointer select-none flex-col items-start gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "flex min-w-0 max-w-full cursor-pointer select-none flex-col items-start gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#0f172a]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
                   )}
                 >
                   <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
@@ -1131,7 +1131,7 @@ export function PersonalRiskDefaultsCard({
                     className={cn(
                       "font-mono text-[11px] font-semibold tabular-nums",
                       isActive
-                        ? "text-[#7c5a00]/90 dark:text-[#f5d57a]/90"
+                        ? "text-[#7c5a00] dark:text-[#f5d57a]"
                         : "text-[var(--al-on-surface-muted)]",
                     )}
                   >
@@ -1195,7 +1195,7 @@ export function PersonalRiskDefaultsCard({
                 }}
                 className={cn(
                   "h-9 w-full min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white pr-3 pl-7 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)] dark:bg-[#161e2e]",
-                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                   hideMoney && "cursor-not-allowed opacity-75",
                 )}
               />
@@ -1217,10 +1217,10 @@ export function PersonalRiskDefaultsCard({
                     data-active={active ? "true" : "false"}
                     onClick={() => handleUsChipSelect(chip.value)}
                     className={cn(
-                      "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     )}
                   >
                     {chip.label}
@@ -1282,7 +1282,7 @@ export function PersonalRiskDefaultsCard({
                 }}
                 className={cn(
                   "h-9 w-full min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white pr-3 pl-11 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)] dark:bg-[#161e2e]",
-                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                   hideMoney && "cursor-not-allowed opacity-75",
                 )}
               />
@@ -1304,10 +1304,10 @@ export function PersonalRiskDefaultsCard({
                     data-active={active ? "true" : "false"}
                     onClick={() => handleHkChipSelect(chip.value)}
                     className={cn(
-                      "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     )}
                   >
                     {chip.label}
@@ -1346,10 +1346,10 @@ export function PersonalRiskDefaultsCard({
                   data-active={active ? "true" : "false"}
                   onClick={() => handleRiskSelect(opt.value)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                   )}
                 >
                   <span className="font-mono font-bold">{opt.label}</span>
@@ -1394,10 +1394,10 @@ export function PersonalRiskDefaultsCard({
                   data-active={active ? "true" : "false"}
                   onClick={() => handleMaxCapSelect(opt.value)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                   )}
                 >
                   <span className="font-mono font-bold">{opt.label}</span>
@@ -1442,10 +1442,10 @@ export function PersonalRiskDefaultsCard({
                   data-active={active ? "true" : "false"}
                   onClick={() => handleBrokerSelect(broker)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                   )}
                 >
                   {broker}
@@ -1522,7 +1522,7 @@ export function PersonalRiskDefaultsCard({
                             ? `Raw risk size ${fmtCash(row.rawPositionSize, desk.prefix)} clamped to ${profile.maxSingleNameCapPct}% single-name cap (${fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)})`
                             : `${row.stopPct}% stop-loss allows ${fmtCash(row.cappedPositionSize, desk.prefix)} (${fmtAllocPct(row.allocationPct)}% of account)`
                       }
-                      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)]/70 bg-slate-50 px-2.5 py-1.5 text-xs dark:bg-[#161e2e]"
+                      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs dark:bg-[#161e2e]"
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
@@ -1531,7 +1531,7 @@ export function PersonalRiskDefaultsCard({
                         {row.isCapClamped && (
                           <span
                             data-testid={`risk-matrix-${desk.key}-${row.stopPct}-clamped`}
-                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200"
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                           >
                             Cap clamped
                           </span>
@@ -1586,10 +1586,10 @@ export function PersonalRiskDefaultsCard({
                         data-active={isActive ? "true" : "false"}
                         onClick={() => handleCustomStopPresetSelect(preset)}
                         className={cn(
-                          "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                            : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                         )}
                       >
                         {`${preset}%`}
@@ -1612,14 +1612,14 @@ export function PersonalRiskDefaultsCard({
                   placeholder="e.g. 6.5"
                   value={customStopInput}
                   onChange={(e) => setCustomStopInput(e.target.value)}
-                  className="h-7 w-24 min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]/70 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#161e2e]"
+                  className="h-7 w-24 min-w-0 max-w-full rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                 />
                 {trimmedCustomStop.length > 0 && (
                   <button
                     type="button"
                     data-testid="risk-matrix-custom-stop-clear"
                     onClick={handleClearCustomStop}
-                    className="inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b]"
+                    className="inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b]"
                   >
                     Clear
                   </button>
@@ -1676,7 +1676,7 @@ export function PersonalRiskDefaultsCard({
                         {desk.row.isCapClamped && (
                           <span
                             data-testid={`risk-matrix-custom-${desk.key}-clamped`}
-                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200"
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                           >
                             Cap clamped
                           </span>
@@ -1754,10 +1754,10 @@ export function PersonalRiskDefaultsCard({
                       data-active={isActive ? "true" : "false"}
                       onClick={() => handleRecoveryRSelect(multiple)}
                       className={cn(
-                        "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                       )}
                     >
                       {`${multiple}R`}
@@ -1772,10 +1772,10 @@ export function PersonalRiskDefaultsCard({
                 className={cn(
                   "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap",
                   drawdownSurvival.tier === "resilient"
-                    ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                     : drawdownSurvival.tier === "balanced"
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200",
+                      : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200",
                 )}
               >
                 {drawdownSurvival.tierLabel}
@@ -1814,7 +1814,7 @@ export function PersonalRiskDefaultsCard({
                     </span>
                   </div>
 
-                  <div className="space-y-1 border-t border-[var(--al-outline)]/70 pt-1.5 text-[11px]">
+                  <div className="space-y-1 border-t border-[var(--al-outline)] pt-1.5 text-[11px]">
                     <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-1">
                       <span className="text-[var(--al-on-surface-muted)]">
                         Rebound needed
@@ -1873,8 +1873,8 @@ export function PersonalRiskDefaultsCard({
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold leading-none whitespace-nowrap tabular-nums",
                 hkexFitCount === hkexLotRows.length
-                  ? "border-emerald-500/35 bg-emerald-50 text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
-                  : "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
+                  : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200",
               )}
             >
               {`${hkexFitCount}/${hkexLotRows.length} fit cap`}
@@ -1916,10 +1916,10 @@ export function PersonalRiskDefaultsCard({
                         data-active={isActive ? "true" : "false"}
                         onClick={() => handleHkexLotFilterSelect(opt.id)}
                         className={cn(
-                          "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          "inline-flex shrink-0 cursor-pointer select-none items-center justify-center rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                            : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                         )}
                       >
                         {opt.label}
@@ -1939,7 +1939,7 @@ export function PersonalRiskDefaultsCard({
                       ? "Raise HKEX account to the minimum balance so all benchmark lots fit within your single-name cap"
                       : `Raise HKEX account to ${fmtCash(minHkexAccountNeeded, "HK$")} so all ${hkexLotRows.length} benchmark board lots fit within your ${profile.maxSingleNameCapPct}% cap`
                   }
-                  className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                  className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
                 >
                   <Sparkles className="size-3 shrink-0" aria-hidden="true" />
                   <span className="truncate">
@@ -1978,7 +1978,7 @@ export function PersonalRiskDefaultsCard({
                   </span>
                 </div>
 
-                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 font-mono tabular-nums">
                     <span
                       data-testid={`hkex-lot-cost-${row.ticker}`}
@@ -1997,7 +1997,7 @@ export function PersonalRiskDefaultsCard({
                     <span
                       data-testid={`hkex-lot-verdict-${row.ticker}`}
                       data-over-cap="false"
-                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
+                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                     >
                       {formatHkexMaxLotsLabel(row.maxLotsWithinCap)}
                     </span>
@@ -2005,7 +2005,7 @@ export function PersonalRiskDefaultsCard({
                     <span
                       data-testid={`hkex-lot-verdict-${row.ticker}`}
                       data-over-cap="true"
-                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-amber-800 dark:border-amber-400/40 dark:bg-[#241d0c] dark:text-amber-200"
+                      className="inline-flex max-w-full shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold leading-none whitespace-nowrap text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                     >
                       {`1 lot > ${profile.maxSingleNameCapPct}% cap`}
                     </span>

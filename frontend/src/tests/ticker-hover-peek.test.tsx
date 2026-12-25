@@ -686,10 +686,10 @@ describe("TickerHoverPeek", () => {
     // Emerald In Book badge
     const inBook = within(strip).getByTestId("hover-peek-in-book");
     expect(inBook).toHaveTextContent("In Book · 25 sh");
-    expect(inBook.className).toContain("border-emerald-500/35");
+    expect(inBook.className).toContain("border-emerald-300");
     expect(inBook.className).toContain("bg-emerald-50");
     expect(inBook.className).toContain("text-emerald-800");
-    expect(inBook.className).toContain("dark:border-emerald-400/35");
+    expect(inBook.className).toContain("dark:border-emerald-700");
     expect(inBook.className).toContain("dark:bg-[#0f2922]");
     expect(inBook.className).toContain("dark:text-emerald-200");
 

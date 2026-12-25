@@ -956,7 +956,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       ? "unbacked-data"
       : "empty";
   const backupBadgeClasses = lastBackupDateLabel
-    ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
     : hasPersonalDataToProtect
       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
       : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]";
@@ -1371,10 +1371,10 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                     aria-pressed={isActive}
                     data-active={isActive ? "true" : "false"}
                     onClick={() => handleSelectStoreFilter(option.mode)}
-                    className={`inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 ${
+                    className={`inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100"
                     }`}
                   >
                     {option.label}
@@ -1428,7 +1428,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                     store.tone === "gold"
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : store.active
-                        ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
                         : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
                   }`}
                 >
@@ -1438,7 +1438,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   href={WORKSPACE_STORE_ROUTES[store.id]}
                   data-testid={`workspace-store-link-${store.id}`}
                   aria-label={`Open ${store.label}`}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-[#f5d57a] dark:hover:text-[#fde68a]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-[#f5d57a] dark:hover:text-[#fde68a]"
                 >
                   Open →
                 </Link>
@@ -1453,7 +1453,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             type="button"
             data-testid="workspace-backup-export-btn"
             onClick={handleExportBackup}
-            className={`al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55${
+            className={`al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]${
               savedBackup
                 ? " border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                 : ""
@@ -1487,8 +1487,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             onClick={() => void handleCopyJson()}
             className={
               copiedJson
-                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
-                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             }
           >
             {copiedJson ? (
@@ -1514,8 +1514,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             onClick={() => void handleCopySummary()}
             className={
               copiedSummary
-                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
-                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             }
           >
             {copiedSummary ? (
@@ -1541,7 +1541,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             data-copied={copiedRedacted ? "true" : "false"}
             title="Copy share-safe JSON backup with personal holdings, cash balances & trade logs redacted"
             onClick={() => void handleCopyRedactedJson()}
-            className={`al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55${
+            className={`al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]${
               copiedRedacted
                 ? " border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                 : ""
@@ -1580,8 +1580,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             onClick={handleDownloadRedactedJson}
             className={
               savedRedacted
-                ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-600 bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                : "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-600 bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+                : "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             }
           >
             {savedRedacted ? (
@@ -1605,7 +1605,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             type="button"
             data-testid="workspace-backup-import-btn"
             onClick={handleTriggerImport}
-            className="al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className="al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <Upload
               className="size-3.5 shrink-0"
@@ -1623,8 +1623,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             onClick={handleTogglePaste}
             className={
               pasteOpen
-                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             }
           >
             <ClipboardPaste
@@ -1667,7 +1667,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
               rows={5}
               spellCheck={false}
               placeholder="Paste your 9-store MarketPulse workspace JSON here..."
-              className="w-full min-w-0 max-w-full resize-y rounded-lg border border-[var(--al-outline)] bg-white p-2.5 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+              className="w-full min-w-0 max-w-full resize-y rounded-lg border border-[var(--al-outline)] bg-white p-2.5 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
             />
 
             {parsedPastePreview ? (
@@ -1675,7 +1675,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                 <div
                   data-testid="workspace-paste-diff-preview"
                   aria-live="polite"
-                  className="min-w-0 max-w-full space-y-2 rounded-lg border border-emerald-500/35 bg-white p-2.5 dark:border-emerald-500/35 dark:bg-[#161e2e]"
+                  className="min-w-0 max-w-full space-y-2 rounded-lg border border-emerald-300 bg-white p-2.5 dark:border-emerald-700 dark:bg-[#161e2e]"
                 >
                   <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
                     <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
@@ -1702,8 +1702,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                           data-diff-delta={row.delta}
                           className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
                             row.delta === "increase"
-                              ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
-                              : "border-amber-500/40 bg-amber-50 text-amber-900 dark:border-amber-500/35 dark:bg-[#241d0c] dark:text-amber-200"
+                              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                              : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                           }`}
                         >
                           <span className="min-w-0 break-words">
@@ -1729,7 +1729,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   role="status"
                   aria-live="polite"
                   data-testid="workspace-paste-parse-hint"
-                  className="flex min-w-0 max-w-full items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-50 px-2.5 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-500/35 dark:bg-[#241d0c] dark:text-amber-200"
+                  className="flex min-w-0 max-w-full items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                 >
                   <AlertCircle
                     className="mt-0.5 size-3.5 shrink-0"
@@ -1752,7 +1752,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                 data-testid="workspace-paste-submit-btn"
                 disabled={pasteJson.trim().length === 0}
                 onClick={handleRestorePastedJson}
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#31270f]"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#31270f]"
               >
                 <Upload className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Restore Pasted JSON</span>
@@ -1767,7 +1767,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             role="status"
             aria-live="polite"
             data-testid="workspace-backup-status"
-            className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-emerald-500/35 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+            className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
           >
             <ShieldCheck
               className="mt-0.5 size-3.5 shrink-0"
@@ -1784,7 +1784,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
           <div
             role="alert"
             data-testid="workspace-backup-error"
-            className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-500/35 dark:bg-[#2b141a] dark:text-rose-200"
+            className="flex min-w-0 max-w-full items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-800 dark:bg-[#2b141a] dark:text-rose-200"
           >
             <AlertCircle
               className="mt-0.5 size-3.5 shrink-0"

@@ -189,9 +189,10 @@ const SOLID_EMERALD_CLASSES = [
 ] as const;
 
 const SOLID_ROSE_ALERT_CLASSES = [
-  "border-rose-500/35",
+  "border-rose-300",
   "bg-rose-50",
   "text-rose-800",
+  "dark:border-rose-800",
   "dark:bg-[#2a1219]",
   "dark:text-rose-200",
 ] as const;
