@@ -23,6 +23,8 @@ export interface PipelineTrustBarProps {
   className?: string;
   /** Optional compact mode for secondary headers. */
   compact?: boolean;
+  /** Show quiet right-aligned link to /observability (defaults to !compact). */
+  showTelemetryLink?: boolean;
 }
 
 /**
@@ -60,7 +62,9 @@ export function PipelineTrustBar({
   market = null,
   className,
   compact = false,
+  showTelemetryLink,
 }: PipelineTrustBarProps) {
+  const shouldShowTelemetryLink = showTelemetryLink ?? !compact;
   const queryClient = useQueryClient();
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -259,6 +263,15 @@ export function PipelineTrustBar({
                 </Link>
               </span>
             )
+          ) : hasHealthFetcher && (healthQuery.isLoading || checkingHealth) ? (
+            <span
+              data-testid="pipeline-engine-checking"
+              role="status"
+              className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800/80 dark:text-slate-300"
+            >
+              <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />
+              <span>Checking engine…</span>
+            </span>
           ) : null}
 
           {hasHealthFetcher ? (
@@ -279,47 +292,59 @@ export function PipelineTrustBar({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {trust.failed_runs > 0 ? (
-            <button
-              type="button"
-              data-testid="pipeline-trust-retry-btn"
-              disabled={retrying}
-              onClick={() => void handleRetryFailed()}
-              className={cn(
-                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                retriedCount !== null
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2cc] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]",
-              )}
-            >
-              {retrying ? (
-                <>
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
-                  <span>Retrying…</span>
-                </>
-              ) : retriedCount !== null ? (
-                <>
-                  <Check className="size-3.5 shrink-0" aria-hidden />
-                  <span>{`Retried ${retriedCount}`}</span>
-                </>
-              ) : (
-                <>
-                  <RotateCcw className="size-3.5 shrink-0" aria-hidden />
-                  <span>{`Retry Failed (${trust.failed_runs})`}</span>
-                </>
-              )}
-            </button>
-          ) : retriedCount !== null ? (
-            <span
-              data-testid="pipeline-trust-retry-feedback"
-              className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
-            >
-              <Check className="size-3.5 shrink-0" aria-hidden />
-              <span>{`Retried ${retriedCount}`}</span>
-            </span>
-          ) : null}
-        </div>
+        {trust.failed_runs > 0 || retriedCount !== null || shouldShowTelemetryLink ? (
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {trust.failed_runs > 0 ? (
+              <button
+                type="button"
+                data-testid="pipeline-trust-retry-btn"
+                disabled={retrying}
+                onClick={() => void handleRetryFailed()}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  retriedCount !== null
+                    ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2cc] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]",
+                )}
+              >
+                {retrying ? (
+                  <>
+                    <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+                    <span>Retrying…</span>
+                  </>
+                ) : retriedCount !== null ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden />
+                    <span>{`Retried ${retriedCount}`}</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="size-3.5 shrink-0" aria-hidden />
+                    <span>{`Retry Failed (${trust.failed_runs})`}</span>
+                  </>
+                )}
+              </button>
+            ) : retriedCount !== null ? (
+              <span
+                data-testid="pipeline-trust-retry-feedback"
+                className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+              >
+                <Check className="size-3.5 shrink-0" aria-hidden />
+                <span>{`Retried ${retriedCount}`}</span>
+              </span>
+            ) : null}
+
+            {shouldShowTelemetryLink ? (
+              <Link
+                href="/observability"
+                data-testid="pipeline-trust-telemetry-link"
+                className="al-print-hide print:hidden inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-transparent px-2 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:text-slate-300 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+              >
+                Telemetry →
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {retryError ? (

@@ -218,6 +218,10 @@ function renderSpendBoard() {
   );
 }
 
+async function openLedgerTab() {
+  fireEvent.click(await screen.findByTestId("spend-tab-ledger"));
+}
+
 function getRenderedModelOrder(): string[] {
   return screen
     .getAllByTestId("spend-model-row")
@@ -665,6 +669,7 @@ describe("SpendBoard Model Breakdown 4-Lens Sort & Custom Monthly Pace Input UI"
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-ollama-savings-card");
 
     const customInput = screen.getByTestId("spend-savings-custom-pace-input");
@@ -720,6 +725,7 @@ describe("SpendBoard Model Breakdown 4-Lens Sort & Custom Monthly Pace Input UI"
 
     try {
       renderSpendBoard();
+      await openLedgerTab();
       await screen.findByTestId("spend-ollama-savings-card");
 
       fireEvent.change(screen.getByTestId("spend-savings-custom-pace-input"), {
@@ -755,6 +761,7 @@ describe("SpendBoard Model Breakdown 4-Lens Sort & Custom Monthly Pace Input UI"
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-ollama-savings-card");
 
     const btn10 = screen.getByTestId("spend-pace-preset-10");
@@ -800,6 +807,7 @@ describe("SpendBoard Model Breakdown 4-Lens Sort & Custom Monthly Pace Input UI"
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-ollama-savings-card");
 
     const customInput = screen.getByTestId(
@@ -855,6 +863,7 @@ describe("SpendBoard Model Breakdown 4-Lens Sort & Custom Monthly Pace Input UI"
 
     try {
       renderSpendBoard();
+      await openLedgerTab();
       await screen.findByTestId("spend-ollama-savings-card");
 
       // Set custom pace to 60/mo and enable Hide $ privacy mask
@@ -913,35 +922,42 @@ describe("SpendBoard Model Breakdown 4-Lens Sort & Custom Monthly Pace Input UI"
 
     const { container } = renderSpendBoard();
     const sortGroup = await screen.findByTestId("spend-model-sort-group");
-    const customInput = screen.getByTestId("spend-savings-custom-pace-input");
-    const paceGroup = screen.getByTestId("spend-pace-presets");
 
-    // Print hiding
+    // Print hiding & mobile-safe wrap on Overview & Models tab
     expect(sortGroup).toHaveClass("al-print-hide");
     expect(sortGroup).toHaveClass("print:hidden");
-    expect(customInput).toHaveClass("al-print-hide");
-    expect(customInput).toHaveClass("print:hidden");
-
-    // Mobile-safe wrap & overflow guards
     expect(sortGroup.className).toContain("min-w-0");
     expect(sortGroup.className).toContain("max-w-full");
     expect(sortGroup.className).toContain("flex-wrap");
-    expect(paceGroup.className).toContain("min-w-0");
-    expect(paceGroup.className).toContain("max-w-full");
-    expect(paceGroup.className).toContain("flex-wrap");
-    expect(customInput.className).toContain("max-w-full");
 
-    // Zero .al-glass, zero backdrop-blur across SpendBoard
+    // Zero .al-glass, zero backdrop-blur across Overview & Models tab
     expect(container.querySelector(".al-glass")).toBeNull();
     expect(container.innerHTML).not.toContain("al-glass");
     expect(container.innerHTML).not.toContain("backdrop-blur");
 
-    // Zero .al-chip-btn on the 4 sort pills or custom pace input
+    // Zero .al-chip-btn on the 4 sort pills
     const sortButtons = within(sortGroup).getAllByRole("button");
     expect(sortButtons).toHaveLength(4);
     for (const btn of sortButtons) {
       expect(btn.className).not.toContain("al-chip-btn");
     }
+
+    // Switch to Run Ledger & Pace tab and verify custom pace input & presets invariants
+    await openLedgerTab();
+    const customInput = await screen.findByTestId("spend-savings-custom-pace-input");
+    const paceGroup = screen.getByTestId("spend-pace-presets");
+
+    expect(customInput).toHaveClass("al-print-hide");
+    expect(customInput).toHaveClass("print:hidden");
+    expect(paceGroup.className).toContain("min-w-0");
+    expect(paceGroup.className).toContain("max-w-full");
+    expect(paceGroup.className).toContain("flex-wrap");
+    expect(customInput.className).toContain("max-w-full");
+
+    // Zero .al-glass, zero backdrop-blur across Run Ledger & Pace tab
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+    expect(container.innerHTML).not.toContain("backdrop-blur");
     expect(customInput.className).not.toContain("al-chip-btn");
   });
 });

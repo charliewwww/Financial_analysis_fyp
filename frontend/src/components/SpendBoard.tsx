@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
   Coins,
   Copy,
   Cpu,
@@ -46,7 +48,7 @@ import {
 } from "@/lib/token-cost";
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill } from "@/components/primitives";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
 async function fetchAllSignals(): Promise<SignalCard[]> {
@@ -389,6 +391,27 @@ const CLOUD_BENCHMARK_ORDER: readonly CloudBenchmarkId[] = [
   "gpt-4o",
   "claude-sonnet",
   "gemini-pro",
+];
+
+export type SpendWorkspaceTab = "overview" | "ledger";
+
+export const DEFAULT_VISIBLE_SPEND_RUNS = 10;
+
+const SPEND_WORKSPACE_TABS: ReadonlyArray<{
+  id: SpendWorkspaceTab;
+  label: string;
+  testId: string;
+}> = [
+  {
+    id: "overview",
+    label: "Overview & Models",
+    testId: "spend-tab-overview",
+  },
+  {
+    id: "ledger",
+    label: "Run Ledger & Pace",
+    testId: "spend-tab-ledger",
+  },
 ];
 
 export const SAVINGS_MONTHLY_PACE_PRESETS = [10, 30, 100] as const;
@@ -1128,6 +1151,16 @@ function RunRow({
 }
 
 export function SpendBoard() {
+  const [activeTab, setActiveTab] = useState<SpendWorkspaceTab>("overview");
+  const tabButtonRefs = useRef<
+    Record<SpendWorkspaceTab, HTMLButtonElement | null>
+  >({
+    overview: null,
+    ledger: null,
+  });
+  const [expandedRunsSignature, setExpandedRunsSignature] = useState<
+    string | null
+  >(null);
   const [hoveredModel, setHoveredModel] = useState<string | null>(null);
   const [modelSortBy, setModelSortBy] = useState<SpendModelSortMode>("tokens");
   const [runsSearch, setRunsSearch] = useState<string>("");
@@ -1229,6 +1262,47 @@ export function SpendBoard() {
         : [],
     [summary, activeRunsSearch, runsSortBy],
   );
+
+  const runsPaginationSignature = `${timeRange}|${tierFilter}|${trimmedRunsSearch.toLowerCase()}|${runsSortBy}|${summary?.lines.length ?? 0}`;
+  const showAllRuns = expandedRunsSignature === runsPaginationSignature;
+  const hasMoreRuns = visibleLines.length > DEFAULT_VISIBLE_SPEND_RUNS;
+  const displayedRunLines =
+    hasMoreRuns && !showAllRuns
+      ? visibleLines.slice(0, DEFAULT_VISIBLE_SPEND_RUNS)
+      : visibleLines;
+
+  function handleSelectWorkspaceTab(next: SpendWorkspaceTab) {
+    if (next === activeTab) return;
+    playDeskSound("tick");
+    setActiveTab(next);
+  }
+
+  function handleWorkspaceTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const currentIdx = SPEND_WORKSPACE_TABS.findIndex(
+      (tab) => tab.id === activeTab,
+    );
+    if (currentIdx === -1) return;
+
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % SPEND_WORKSPACE_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx =
+        (currentIdx - 1 + SPEND_WORKSPACE_TABS.length) %
+        SPEND_WORKSPACE_TABS.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = SPEND_WORKSPACE_TABS.length - 1;
+    }
+
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const nextTab = SPEND_WORKSPACE_TABS[nextIdx];
+    if (!nextTab) return;
+    handleSelectWorkspaceTab(nextTab.id);
+    tabButtonRefs.current[nextTab.id]?.focus();
+  }
 
   const isCustomPaceActive = !(
     SAVINGS_MONTHLY_PACE_PRESETS as readonly number[]
@@ -1570,9 +1644,7 @@ export function SpendBoard() {
             </div>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Run spend</h1>
             <p className="mt-1.5 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-              Estimated model cost for each finished analysis across Gemini, OpenRouter, and
-              DeepSeek list rates; self-hosted local Ollama models run at zero marginal cost.
-              Figures are operational estimates rather than provider invoices.
+              Token usage and estimated cost by model.
             </p>
           </div>
         </div>
@@ -1649,11 +1721,16 @@ export function SpendBoard() {
             <Printer className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
           </button>
-          <Link href="/settings" className="max-w-full shrink-0 print:hidden">
-            <Button variant="outline" className="rounded-full px-4 active:scale-[0.985]">
-              <Settings2 data-icon="inline-start" className="size-4" aria-hidden />
-              {hasByoKey ? "Manage BYO key" : "Configure BYO key"}
-            </Button>
+          <Link
+            href="/settings"
+            className={buttonVariants({
+              variant: "outline",
+              className:
+                "al-print-hide max-w-full shrink-0 rounded-full px-4 active:scale-[0.985] print:hidden",
+            })}
+          >
+            <Settings2 data-icon="inline-start" className="size-4" aria-hidden />
+            {hasByoKey ? "Manage BYO key" : "Configure BYO key"}
           </Link>
         </div>
       </header>
@@ -1675,7 +1752,7 @@ export function SpendBoard() {
           <div>
             <p className="text-sm font-semibold text-destructive">Couldn’t load run history.</p>
             <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-              Check the backend connection and try again.
+              Check connection and retry.
             </p>
           </div>
           <Button
@@ -1862,1079 +1939,1179 @@ export function SpendBoard() {
             />
           </div>
 
-          {localSavings.localRuns > 0 ? (
-            <section
-              data-testid="spend-ollama-savings-card"
-              aria-label="Local Ollama Cloud-API Savings"
-              className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 shadow-xs space-y-4"
-            >
-              <div className="flex min-w-0 max-w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0">
-                  <div className="al-eyebrow">ZERO-KEY LOCAL INFERENCE ADVANTAGE</div>
-                  <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
-                    Local Ollama Cloud-API Savings
-                  </h2>
-                  <p
-                    className="mt-1 text-xs leading-5"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Counterfactual cloud spend avoided across your recorded local runs using
-                    published{" "}
-                    <strong className="font-semibold text-[var(--al-on-surface)]">
-                      {activeBenchmarkRate.label}
-                    </strong>{" "}
-                    list rates (${activeBenchmarkRate.inputPer1M.toFixed(2)}/1M in · $
-                    {activeBenchmarkRate.outputPer1M.toFixed(2)}/1M out).
-                  </p>
-                </div>
-
-                <div className="al-print-hide flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 self-start print:hidden">
-                  <button
-                    type="button"
-                    data-testid="spend-copy-savings-btn"
-                    onClick={() => void handleCopySavingsRoi()}
-                    title="Copy executive Markdown ROI summary of Local Ollama cloud-API savings"
-                    className={
-                      copiedSavingsRoi
-                        ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
-                        : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf2d0] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[var(--al-gold)]/45 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                    }
-                  >
-                    {copiedSavingsRoi ? (
-                      <>
-                        <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>Copied ROI</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>Copy ROI</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="spend-savings-copy-btn"
-                    onClick={() => void handleCopySavingsProof()}
-                    title="Copy structured Markdown proof of Local Ollama cloud-API savings"
-                    className={
-                      copiedSavingsProof
-                        ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
-                        : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
-                    }
-                  >
-                    {copiedSavingsProof ? (
-                      <>
-                        <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>Copied Proof</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>Copy Savings Proof</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
-                <div
-                  data-testid="spend-savings-benchmark-group"
-                  role="group"
-                  aria-label="Cloud API benchmark rates"
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                >
-                  {CLOUD_BENCHMARK_ORDER.map((id) => {
-                    const rate = CLOUD_BENCHMARK_RATES[id];
-                    const active = savingsBenchmark === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        data-testid={`spend-savings-benchmark-${id}`}
-                        data-active={active ? "true" : undefined}
-                        aria-pressed={active}
-                        onClick={() => {
-                          playDeskSound("tick");
-                          setSavingsBenchmark(id);
-                        }}
-                        className={
-                          active
-                            ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
-                        }
-                      >
-                        <span>{rate.label}</span>
-                        <span className="font-mono text-[11px] font-medium tabular-nums opacity-80">
-                          ${rate.inputPer1M}/${rate.outputPer1M}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-                  <span
-                    className="font-mono text-[11px] font-medium uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Desk pace
-                  </span>
-                  <div
-                    data-testid="spend-pace-presets"
-                    role="group"
-                    aria-label="Monthly desk pace"
-                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                  >
-                    {SAVINGS_MONTHLY_PACE_PRESETS.map((preset) => {
-                      const active = monthlyPace === preset;
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          data-testid={`spend-pace-preset-${preset}`}
-                          data-active={active ? "true" : undefined}
-                          aria-pressed={active}
-                          onClick={() => {
-                            playDeskSound("tick");
-                            setLastPresetPace(preset);
-                            setMonthlyPace(preset);
-                            setCustomPaceInput("");
-                          }}
-                          className={
-                            active
-                              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
-                          }
-                        >
-                          {preset}/mo
-                        </button>
-                      );
-                    })}
-                    <div className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1">
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        data-testid="spend-savings-custom-pace-input"
-                        data-active={isCustomPaceActive ? "true" : "false"}
-                        min={MIN_SAVINGS_PACE_TICKERS}
-                        max={MAX_SAVINGS_PACE_TICKERS}
-                        step={5}
-                        value={customPaceInput}
-                        onChange={(event) => handleCustomPaceChange(event.target.value)}
-                        onBlur={handleCustomPaceBlur}
-                        aria-label="Custom monthly tickers pace"
-                        placeholder="Custom"
-                        className={
-                          isCustomPaceActive
-                            ? "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] placeholder:text-[#7c5a00]/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:placeholder:text-[#f5d57a]/60"
-                            : "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:placeholder:text-slate-400 dark:hover:border-slate-600"
-                        }
-                      />
-                      <span
-                        className="font-mono text-[11px] font-medium tabular-nums"
-                        style={{ color: "var(--al-on-surface-muted)" }}
-                        aria-hidden="true"
-                      >
-                        /mo
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
-                <div
-                  data-testid="spend-savings-usd"
-                  className="min-w-0 rounded-xl border border-[var(--al-gold)]/40 bg-[#fefcf5] p-3.5 dark:border-[var(--al-gold)]/35 dark:bg-[#1c1a12]"
-                >
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7c5a00] dark:text-[#f5d57a]">
-                    Estimated Saved
-                  </div>
-                  <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    {hideDollars ? (
-                      <span data-testid="spend-savings-usd-odometer" data-masked="true">
-                        {MASKED_DOLLARS}
-                      </span>
-                    ) : (
-                      <AnimatedNumber
-                        value={localSavings.savedUsd}
-                        format={formatSavingsUsd}
-                        testId="spend-savings-usd-odometer"
-                      />
-                    )}
-                  </div>
-                  <div
-                    className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    <span>
-                      {hideDollars
-                        ? MASKED_DOLLARS
-                        : `~${formatSavingsHkd(localSavings.savedHkd)}`}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                      $0.00 paid locally
-                    </span>
-                  </div>
-                </div>
-
-                <div
-                  data-testid="spend-savings-tokens"
-                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3.5 dark:bg-[#0f172a]"
-                >
-                  <div
-                    className="text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Local Tokens Processed
-                  </div>
-                  <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    <AnimatedNumber
-                      value={localSavings.localTotalTokens}
-                      format={formatRoundedTokens}
-                      testId="spend-savings-tokens-odometer"
-                    />
-                  </div>
-                  <div
-                    className="mt-1 font-mono text-xs leading-5 tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    {localSavings.localRuns.toLocaleString("en-US")} local{" "}
-                    {localSavings.localRuns === 1 ? "run" : "runs"} ·{" "}
-                    {formatTokens(localSavings.localPromptTokens)} in /{" "}
-                    {formatTokens(localSavings.localCompletionTokens)} out
-                  </div>
-                </div>
-
-                <div
-                  data-testid="spend-savings-monthly"
-                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3.5 dark:bg-[#0f172a]"
-                >
-                  <div
-                    className="text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    30-Day Desk Projection
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    {hideDollars ? (
-                      <span
-                        data-testid="spend-savings-monthly-odometer"
-                        data-masked="true"
-                      >
-                        {MASKED_DOLLARS}
-                      </span>
-                    ) : (
-                      <AnimatedNumber
-                        value={localSavings.projectedMonthlyDeskUsd}
-                        format={formatSavingsUsd}
-                        testId="spend-savings-monthly-odometer"
-                      />
-                    )}
-                    <span
-                      className="text-xs font-medium"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      / mo
-                    </span>
-                  </div>
-                  <div
-                    className="mt-1 text-xs leading-5 tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    <span className="font-mono">
-                      {hideDollars
-                        ? `${MASKED_DOLLARS}/mo`
-                        : `~${formatSavingsHkd(localSavings.projectedMonthlyDeskHkd)}/mo`}
-                    </span>{" "}
-                    · Est. 30-day desk pace ({monthlyPace} tickers × 4 analysts)
-                  </div>
-                  <div
-                    data-testid="spend-savings-annual"
-                    data-masked={hideDollars ? "true" : "false"}
-                    className="mt-1.5 max-w-full break-words font-mono text-xs font-semibold tabular-nums text-[#7c5a00] dark:text-[#f5d57a]"
-                  >
-                    {hideDollars
-                      ? `${MASKED_DOLLARS}/yr`
-                      : `~${formatSavingsUsd(localSavings.projectedAnnualDeskUsd)}/yr (~${formatSavingsHkd(localSavings.projectedAnnualDeskHkd)}/yr)`}
-                  </div>
-                </div>
-              </div>
-
-              <div
-                data-testid="spend-subscription-payback-strip"
-                className="min-w-0 max-w-full space-y-2 border-t border-[var(--al-outline)] pt-3.5"
-              >
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <span
-                    className="font-mono text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Cloud Subscription Break-Even Payback
-                  </span>
-                  <span
-                    className="font-mono text-[11px] tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    vs {activeBenchmarkRate.label} · {monthlyPace}/mo pace
-                  </span>
-                </div>
-
-                <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {subscriptionPayback.map((tier) => {
-                    const barWidthPct = Math.min(100, Math.max(0, tier.coveragePct));
-                    const tierTitle = hideDollars
-                      ? tier.label
-                      : `${tier.label} · $${tier.monthlyUsd.toLocaleString("en-US")}/mo`;
-                    const tierSummary = hideDollars
-                      ? tier.paybackDays == null
-                        ? "Run local boards to measure"
-                        : tier.isFullyCovered
-                          ? `Covered in ${
-                              tier.paybackDays < 1
-                                ? "<1 day"
-                                : `${tier.paybackDays.toFixed(1)} days`
-                            } (${tier.monthlyMultiple.toFixed(1)}×/mo)`
-                          : `Covers ${Math.round(tier.coveragePct)}% of plan`
-                      : tier.summaryText;
-
-                    return (
-                      <div
-                        key={tier.id}
-                        data-testid={`spend-payback-${tier.id}`}
-                        data-covered={tier.isFullyCovered ? "true" : "false"}
-                        className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3 dark:bg-[#0f172a]"
-                      >
-                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                          <span className="font-mono text-xs font-semibold text-[var(--al-on-surface)]">
-                            {tierTitle}
-                          </span>
-                          <span
-                            data-testid={`spend-payback-summary-${tier.id}`}
-                            className={
-                              tier.isFullyCovered
-                                ? "inline-flex max-w-full items-center rounded-full border border-emerald-600/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-200"
-                                : "inline-flex max-w-full items-center rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:border-[var(--al-gold)]/40 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            }
-                          >
-                            {tierSummary}
-                          </span>
-                        </div>
-                        <div
-                          role="progressbar"
-                          aria-label={`${tier.label} monthly payback coverage`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(barWidthPct)}
-                          className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
-                        >
-                          <div
-                            data-testid={`spend-payback-bar-${tier.id}`}
-                            className={
-                              tier.isFullyCovered
-                                ? "h-full rounded-full bg-emerald-600 transition-all duration-300 dark:bg-emerald-400"
-                                : "h-full rounded-full bg-[var(--al-gold)] transition-all duration-300"
-                            }
-                            style={{ width: `${barWidthPct.toFixed(1)}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          {summary.recordedRuns > 0 ? (
-            <section
-              data-testid="spend-unit-economics"
-              aria-label="Full Board Unit Economics"
-              className="al-print-block min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="al-eyebrow">Unit economics</div>
-                  <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
-                    Full Board Unit Economics
-                  </h2>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    href="/plans"
-                    className="inline-flex items-center rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/70 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  >
-                    Plans &amp; ROI →
-                  </Link>
-                  <Link
-                    href="/settings"
-                    className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  >
-                    Tune Models →
-                  </Link>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
-                  <div
-                    className="text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Avg 1-Desk Run
-                  </div>
-                  <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    {avgPricedRunCost == null
-                      ? "n/a"
-                      : avgPricedRunCost === 0
-                        ? "$0.00 local"
-                        : hideDollars
-                          ? MASKED_DOLLARS
-                          : formatCostUsd(avgPricedRunCost)}
-                  </div>
-                  <p
-                    className="mt-1 text-xs leading-5 tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    {avgPricedRunCost == null
-                      ? "No priced models recorded yet"
-                      : avgPricedRunCost === 0
-                        ? `Across ${pricedRunCount.toLocaleString("en-US")} zero-cost run${pricedRunCount === 1 ? "" : "s"}`
-                        : `Across ${pricedRunCount.toLocaleString("en-US")} priced run${pricedRunCount === 1 ? "" : "s"}`}
-                  </p>
-                </div>
-
-                <div
-                  className="min-w-0 rounded-xl border p-3.5"
-                  style={{
-                    borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-gold-container) 28%, var(--al-surface-elevated))",
+          <div
+            data-testid="spend-workspace-tabs"
+            role="tablist"
+            aria-label="Spend workspace sections"
+            onKeyDown={handleWorkspaceTabKeyDown}
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1.5 shadow-[var(--al-shadow-premium)]"
+          >
+            {SPEND_WORKSPACE_TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(node) => {
+                    tabButtonRefs.current[tab.id] = node;
                   }}
+                  id={`spend-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  data-testid={tab.testId}
+                  data-active={isActive ? "true" : "false"}
+                  aria-selected={isActive}
+                  aria-controls={`spend-tabpanel-${tab.id}`}
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => handleSelectWorkspaceTab(tab.id)}
+                  className={
+                    isActive
+                      ? "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-xl border border-transparent bg-[var(--al-surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm"
+                  }
                 >
-                  <div
-                    className="text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Est. Full 4-Desk + Dossier Board
-                  </div>
-                  <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    {estFullBoardCost == null
-                      ? "n/a"
-                      : estFullBoardCost === 0
-                        ? "~$0.00"
-                        : hideDollars
-                          ? MASKED_DOLLARS
-                          : `~${formatCostUsd(estFullBoardCost)} / board`}
-                  </div>
-                  <p
-                    className="mt-1 text-xs leading-5 tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    {estFullBoardCost == null
-                      ? "Price a model to project 4-desk board cost"
-                      : estFullBoardCost === 0
-                        ? "100% local · vs $24k/yr terminal"
-                        : "4× avg desk · vs $24k/yr terminal"}
-                  </p>
-                </div>
+                  {tab.id === "overview" ? (
+                    <Layers className="size-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Receipt className="size-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-                <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div
-                      className="text-[11px] font-semibold uppercase tracking-wider"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      Local Zero-Cost Routing
-                    </div>
-                    <span
-                      className="shrink-0 font-mono text-[10px] font-medium uppercase tracking-wider"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      by tokens
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5">
-                    <span className="font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                      {formatTokenSharePct(localZeroCostTokenSharePct, localZeroCostTokens)}
-                    </span>
-                    <span
-                      className="text-xs font-medium"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      of tokens at $0.00
-                    </span>
-                  </div>
-                  <div className="mt-1.5 space-y-1">
-                    <div className="bar-track h-1.5">
-                      <div
-                        className="bar-fill"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, Math.round(localZeroCostTokenSharePct)))}%`,
-                        }}
-                      />
-                    </div>
-                    <p
-                      className="text-xs leading-5 tabular-nums"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      {formatTokens(localZeroCostTokens)} of {formatTokens(summary.totalTokens)}{" "}
-                      tokens at $0.00
+          <div
+            role="tabpanel"
+            id={`spend-tabpanel-${activeTab}`}
+            aria-labelledby={`spend-tab-${activeTab}`}
+            data-testid={`spend-tabpanel-${activeTab}`}
+            data-active-tab={activeTab}
+            className="min-w-0 max-w-full space-y-6"
+          >
+            {summary.lines.length === 0 ? (
+              hasActiveFilter ? (
+                <section className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-10 text-center shadow-[var(--al-shadow-premium)]">
+                  <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
+                  <div>
+                    <p className="text-sm font-semibold">No matching runs.</p>
+                    <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Widen the window or reset filters.
                     </p>
                   </div>
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          {breakdown.length > 0 ? (
-            <section
-              className="al-print-block min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-              onMouseLeave={() => setHoveredModel(null)}
-            >
-              <div className="space-y-2.5">
-                <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="al-eyebrow">Model breakdown</div>
-                    <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
-                  </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-                    {allZeroCost ? (
-                      <Pill variant="gray" className="normal-case">
-                        <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                        Zero-cost local / sandbox
-                      </Pill>
-                    ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
-                      <Pill variant="gold" className="normal-case tabular-nums">
-                        <Coins className="size-3 shrink-0" aria-hidden />
-                        Avg {hideDollars ? MASKED_DOLLARS : formatEfficiencyCost(avgCostPerRun)} / run
-                      </Pill>
-                    ) : null}
-                    {hasMixedLocalAndCloud ? (
-                      <Pill
-                        variant="gray"
-                        className="normal-case tabular-nums"
-                        title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
-                      >
-                        <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                        {localZeroCostPct}% zero-cost local runs
-                      </Pill>
-                    ) : null}
-                    <Pill variant="gray" className="normal-case tabular-nums">
-                      {breakdown.length.toLocaleString("en-US")} model
-                      {breakdown.length === 1 ? "" : "s"}
-                    </Pill>
-                  </div>
-                </div>
-
-                {breakdown.length >= 2 ? (
-                  <div
-                    data-testid="spend-model-sort-group"
-                    role="group"
-                    aria-label="Sort model breakdown"
-                    className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playDeskSound("tick");
+                      setTimeRange("all");
+                      setRangeCutoffMs(null);
+                      setTierFilter("all");
+                      setRunsSearch("");
+                      setRunsSortBy("newest");
+                    }}
+                    className="al-chip-btn px-4 py-1.5"
                   >
-                    <span
-                      className="font-mono text-[11px] font-medium uppercase tracking-wider"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      Sort:
-                    </span>
-                    {MODEL_SORT_OPTIONS.map((opt) => {
-                      const active = modelSortBy === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`spend-model-sort-${opt.id}`}
-                          data-active={active ? "true" : "false"}
-                          aria-pressed={active}
-                          onClick={() => {
-                            if (modelSortBy === opt.id) return;
-                            playDeskSound("tick");
-                            setModelSortBy(opt.id);
-                          }}
-                          className={
-                            active
-                              ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
-                          }
-                        >
-                          {opt.label}
-                        </button>
-                      );
+                    Reset filters
+                  </button>
+                </section>
+              ) : (
+                <section className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-10 text-center shadow-[var(--al-shadow-premium)]">
+                  <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
+                  <div>
+                    <p className="text-sm font-semibold">No analysis runs yet.</p>
+                    <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Run an analyst board to track spend.
+                    </p>
+                  </div>
+                  <Link
+                    href="/tickers"
+                    className={buttonVariants({
+                      className:
+                        "al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)]",
                     })}
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Stacked Model Share Bar (aligned with /observability token-bar language) */}
-              <div className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-3.5 sm:p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Layers
-                      className="size-4 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
-                      aria-hidden
-                    />
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
-                      Token Share by Model
-                    </h3>
-                  </div>
-                  <div
-                    className="min-w-0 max-w-full text-xs tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {inspectedModel ? (
-                      <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <strong className="max-w-full truncate font-mono text-[var(--al-on-surface)]">
-                          {inspectedModel.model}
-                        </strong>
-                        <span>
-                          · {formatTokens(inspectedModel.totalTokens)} tok (
-                          {inspectedModel.exactSharePct.toFixed(1)}%)
-                        </span>
-                        <span>
-                          ·{" "}
-                          {inspectedModel.estimatedCostUsd == null
-                            ? "n/a"
-                            : hideDollars
-                              ? MASKED_DOLLARS
-                              : formatCostUsd(inspectedModel.estimatedCostUsd)}
-                        </span>
-                        {inspectedQuality ? (
-                          <span className="font-medium text-[var(--al-on-surface)]">
-                            · {inspectedQuality}
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : (
-                      <span>
-                        Total{" "}
-                        <strong className="text-[var(--al-on-surface)]">
-                          {summary.totalTokens.toLocaleString("en-US")}
-                        </strong>{" "}
-                        tokens · {promptPct}% in / {Math.max(0, 100 - promptPct)}% out
-                      </span>
-                    )}
-                  </div>
-                </div>
+                    Open Decision Desk
+                  </Link>
+                </section>
+              )
+            ) : activeTab === "overview" ? (
+              <>
+                {summary.recordedRuns > 0 ? (
+                  <section
+                    data-testid="spend-unit-economics"
+                    aria-label="Full Board Unit Economics"
+                    className="al-print-block min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="al-eyebrow">Unit economics</div>
+                        <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
+                          Full Board Unit Economics
+                        </h2>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href="/plans"
+                          className="inline-flex items-center rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/70 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        >
+                          Plans &amp; ROI →
+                        </Link>
+                        <Link
+                          href="/settings"
+                          className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        >
+                          Tune Models →
+                        </Link>
+                      </div>
+                    </div>
 
-                <div
-                  className="flex h-3.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
-                  role="img"
-                  aria-label="Token share stacked bar across tracked models"
-                >
-                  {breakdown.map((item) => {
-                    const dimmed = hoveredModel != null && hoveredModel !== item.model;
-                    const costLabel =
-                      item.estimatedCostUsd == null
-                        ? "unpriced"
-                        : hideDollars
-                          ? MASKED_DOLLARS
-                          : formatCostUsd(item.estimatedCostUsd);
-                    const qualityLabel = formatQualitySummary(item);
-                    return (
-                      <button
-                        key={item.model}
-                        type="button"
-                        onClick={() => {
-                          playDeskSound("tick");
-                          setHoveredModel((prev) => (prev === item.model ? null : item.model));
-                        }}
-                        onMouseEnter={() => setHoveredModel(item.model)}
-                        onFocus={() => setHoveredModel(item.model)}
-                        onBlur={() => setHoveredModel(null)}
-                        title={`${item.model}: ${item.totalTokens.toLocaleString("en-US")} tokens (${item.exactSharePct.toFixed(1)}%) — ${item.promptTokens.toLocaleString("en-US")} in / ${item.completionTokens.toLocaleString("en-US")} out · ${costLabel}${qualityLabel ? ` · ${qualityLabel}` : ""}`}
-                        aria-label={`${item.model}: ${item.exactSharePct.toFixed(1)}% token share`}
-                        className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
-                        style={{
-                          width: `${item.exactSharePct.toFixed(2)}%`,
-                          minWidth: item.totalTokens > 0 ? "4px" : undefined,
-                          backgroundColor: item.color,
-                          opacity: dimmed ? 0.35 : 1,
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  {breakdown.map((item) => {
-                    const active = hoveredModel === item.model;
-                    const costLabel =
-                      item.estimatedCostUsd == null
-                        ? "unpriced"
-                        : hideDollars
-                          ? MASKED_DOLLARS
-                          : formatCostUsd(item.estimatedCostUsd);
-                    return (
-                      <button
-                        key={item.model}
-                        type="button"
-                        onClick={() => {
-                          playDeskSound("tick");
-                          setHoveredModel((prev) => (prev === item.model ? null : item.model));
-                        }}
-                        onMouseEnter={() => setHoveredModel(item.model)}
-                        onFocus={() => setHoveredModel(item.model)}
-                        onBlur={() => setHoveredModel(null)}
-                        title={`Prompt: ${item.promptTokens.toLocaleString("en-US")} · Completion: ${item.completionTokens.toLocaleString("en-US")} · Cost: ${costLabel}`}
-                        className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors"
-                        style={{
-                          borderColor: active ? item.color : "var(--al-outline)",
-                          backgroundColor: active
-                            ? "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))"
-                            : "var(--al-surface-card)",
-                        }}
-                      >
-                        <span
-                          className="size-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: item.color }}
-                          aria-hidden
-                        />
-                        <span className="truncate font-mono font-medium text-[var(--al-on-surface)]">
-                          {item.model}
-                        </span>
-                        <span className="shrink-0 font-mono font-bold tabular-nums text-[var(--al-on-surface)]">
-                          {item.exactSharePct.toFixed(1)}%
-                        </span>
-                        <span
-                          className="hidden shrink-0 font-mono tabular-nums sm:inline"
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
+                        <div
+                          className="text-[11px] font-semibold uppercase tracking-wider"
                           style={{ color: "var(--al-on-surface-muted)" }}
                         >
-                          ({formatTokens(item.totalTokens)})
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {costQualityCallout ? (
-                <div
-                  role="note"
-                  aria-label="Cost-vs-quality frontier callout"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
-                  style={{
-                    borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
-                    backgroundColor: "var(--al-surface-elevated)",
-                  }}
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
-                    <Sparkles
-                      className="size-3.5 shrink-0"
-                      style={{ color: "var(--al-gold)" }}
-                      aria-hidden
-                    />
-                    <span className="font-semibold text-[var(--al-on-surface)]">
-                      Local Ollama matches cloud evidence quality at $0.00 marginal cost
-                    </span>
-                    {costQualityCallout.cloudAvgPct != null ? (
-                      <span
-                        className="tabular-nums"
-                        style={{ color: "var(--al-on-surface-muted)" }}
-                      >
-                        ({costQualityCallout.localAvgPct}% local vs {costQualityCallout.cloudAvgPct}% cloud avg)
-                      </span>
-                    ) : null}
-                  </div>
-                  <Pill variant="gray" className="shrink-0 normal-case tabular-nums">
-                    {costQualityCallout.localAvgPct}% avg evidence
-                  </Pill>
-                </div>
-              ) : null}
-
-              <div className="space-y-3.5">
-                {sortedModelBreakdown.map((item) => {
-                  const widthPct =
-                    maxModelTokens > 0
-                      ? Math.max(4, Math.round((item.totalTokens / maxModelTokens) * 100))
-                      : 0;
-                  const dimmed = hoveredModel != null && hoveredModel !== item.model;
-                  const qualityText = formatQualitySummary(item);
-                  return (
-                    <div
-                      key={item.model}
-                      data-testid="spend-model-row"
-                      data-model={item.model}
-                      onMouseEnter={() => setHoveredModel(item.model)}
-                      className="min-w-0 space-y-1.5 transition-opacity duration-150"
-                      style={{ opacity: dimmed ? 0.55 : 1 }}
-                    >
-                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span
-                            className="size-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: item.color }}
-                            aria-hidden
-                          />
-                          <span className="min-w-0 truncate font-mono font-semibold text-[var(--al-on-surface)]">
-                            {item.model}
-                          </span>
-                          <span className="tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-                            {item.runs.toLocaleString("en-US")} run{item.runs === 1 ? "" : "s"}
-                          </span>
-                          {item.isZeroCost ? (
-                            <Pill variant="gray" className="normal-case">
-                              {isLocalZeroCostModel(item.model) ? "Local" : "Zero-cost"}
-                            </Pill>
-                          ) : null}
-                          {item.hasUnpriced ? (
-                            <Pill variant="amber" className="normal-case">Unpriced</Pill>
-                          ) : null}
-                          {hasByoKey && creds.model && item.model.toLowerCase() === creds.model.toLowerCase() ? (
-                            <Pill variant="gold" className="normal-case">BYO active</Pill>
-                          ) : null}
+                          Avg 1-Desk Run
                         </div>
-                        <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums">
-                          <span style={{ color: "var(--al-on-surface-muted)" }}>
-                            {formatTokens(item.totalTokens)} ({item.exactSharePct.toFixed(1)}%)
-                          </span>
-                          <span
-                            data-masked={
-                              hideDollars && item.estimatedCostUsd != null
-                                ? "true"
-                                : "false"
-                            }
-                            className="min-w-[4.5rem] text-right font-bold"
-                            style={{ color: "var(--al-on-surface)" }}
-                          >
-                            {item.estimatedCostUsd == null
-                              ? "n/a"
+                        <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                          {avgPricedRunCost == null
+                            ? "n/a"
+                            : avgPricedRunCost === 0
+                              ? "$0.00 local"
                               : hideDollars
                                 ? MASKED_DOLLARS
-                                : formatCostUsd(item.estimatedCostUsd)}
-                          </span>
+                                : formatCostUsd(avgPricedRunCost)}
                         </div>
+                        <p
+                          className="mt-1 text-xs leading-5 tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {avgPricedRunCost == null
+                            ? "No priced models yet"
+                            : avgPricedRunCost === 0
+                              ? `Across ${pricedRunCount.toLocaleString("en-US")} zero-cost run${pricedRunCount === 1 ? "" : "s"}`
+                              : `Across ${pricedRunCount.toLocaleString("en-US")} priced run${pricedRunCount === 1 ? "" : "s"}`}
+                        </p>
                       </div>
-                      <div className="bar-track">
+
+                      <div
+                        className="min-w-0 rounded-xl border p-3.5"
+                        style={{
+                          borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold-container) 28%, var(--al-surface-elevated))",
+                        }}
+                      >
                         <div
-                          className="al-bar-fill-smooth h-full rounded-full"
-                          style={{ width: `${widthPct}%`, backgroundColor: item.color }}
-                        />
+                          className="text-[11px] font-semibold uppercase tracking-wider"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Est. Full 4-Desk + Dossier Board
+                        </div>
+                        <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                          {estFullBoardCost == null
+                            ? "n/a"
+                            : estFullBoardCost === 0
+                              ? "~$0.00"
+                              : hideDollars
+                                ? MASKED_DOLLARS
+                                : `~${formatCostUsd(estFullBoardCost)} / board`}
+                        </div>
+                        <p
+                          className="mt-1 text-xs leading-5 tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {estFullBoardCost == null
+                            ? "Add a priced model to project"
+                            : estFullBoardCost === 0
+                              ? "100% local · vs $24k/yr terminal"
+                              : "4× avg desk · vs $24k/yr terminal"}
+                        </p>
                       </div>
-                      {qualityText ? (
-                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] tabular-nums">
-                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--al-on-surface)]">
-                            <ShieldCheck
-                              className="size-3 shrink-0"
-                              style={{
-                                color:
-                                  item.avgEvidencePct != null && item.avgEvidencePct >= 80
-                                    ? "var(--al-gold)"
-                                    : "var(--al-on-surface-muted)",
-                              }}
-                              aria-hidden
-                            />
-                            <span>{qualityText}</span>
-                          </span>
-                          <span
-                            className="font-mono"
+
+                      <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className="text-[11px] font-semibold uppercase tracking-wider"
                             style={{ color: "var(--al-on-surface-muted)" }}
                           >
-                            {formatTokens(item.promptTokens)} in · {formatTokens(item.completionTokens)} out
+                            Local Zero-Cost Routing
+                          </div>
+                          <span
+                            className="shrink-0 font-mono text-[10px] font-medium uppercase tracking-wider"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            by tokens
                           </span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5">
+                          <span className="font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                            {formatTokenSharePct(localZeroCostTokenSharePct, localZeroCostTokens)}
+                          </span>
+                          <span
+                            className="text-xs font-medium"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            of tokens at $0.00
+                          </span>
+                        </div>
+                        <div className="mt-1.5 space-y-1">
+                          <div className="bar-track h-1.5">
+                            <div
+                              className="bar-fill"
+                              style={{
+                                width: `${Math.min(100, Math.max(0, Math.round(localZeroCostTokenSharePct)))}%`,
+                              }}
+                            />
+                          </div>
+                          <p
+                            className="text-xs leading-5 tabular-nums"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {formatTokens(localZeroCostTokens)} of {formatTokens(summary.totalTokens)}{" "}
+                            tokens at $0.00
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+
+                {breakdown.length > 0 ? (
+                  <section
+                    data-testid="spend-model-breakdown"
+                    className="al-print-block min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+                    onMouseLeave={() => setHoveredModel(null)}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="al-eyebrow">Model breakdown</div>
+                          <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
+                        </div>
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                          {allZeroCost ? (
+                            <Pill variant="gray" className="normal-case">
+                              <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                              Zero-cost local / sandbox
+                            </Pill>
+                          ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
+                            <Pill variant="gold" className="normal-case tabular-nums">
+                              <Coins className="size-3 shrink-0" aria-hidden />
+                              Avg {hideDollars ? MASKED_DOLLARS : formatEfficiencyCost(avgCostPerRun)} / run
+                            </Pill>
+                          ) : null}
+                          {hasMixedLocalAndCloud ? (
+                            <Pill
+                              variant="gray"
+                              className="normal-case tabular-nums"
+                              title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
+                            >
+                              <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                              {localZeroCostPct}% zero-cost local runs
+                            </Pill>
+                          ) : null}
+                          <Pill variant="gray" className="normal-case tabular-nums">
+                            {breakdown.length.toLocaleString("en-US")} model
+                            {breakdown.length === 1 ? "" : "s"}
+                          </Pill>
+                        </div>
+                      </div>
+
+                      {breakdown.length >= 2 ? (
+                        <div
+                          data-testid="spend-model-sort-group"
+                          role="group"
+                          aria-label="Sort model breakdown"
+                          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                        >
+                          <span
+                            className="font-mono text-[11px] font-medium uppercase tracking-wider"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            Sort:
+                          </span>
+                          {MODEL_SORT_OPTIONS.map((opt) => {
+                            const active = modelSortBy === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                data-testid={`spend-model-sort-${opt.id}`}
+                                data-active={active ? "true" : "false"}
+                                aria-pressed={active}
+                                onClick={() => {
+                                  if (modelSortBy === opt.id) return;
+                                  playDeskSound("tick");
+                                  setModelSortBy(opt.id);
+                                }}
+                                className={
+                                  active
+                                    ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                    : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                                }
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
                         </div>
                       ) : null}
                     </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
 
-          {summary.unrecordedRuns > 0 || summary.hasUnknownPrice ? (
-            <div className="flex flex-wrap gap-2 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              {summary.unrecordedRuns > 0 ? (
-                <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
-                  {summary.unrecordedRuns.toLocaleString("en-US")} earlier run
-                  {summary.unrecordedRuns === 1 ? "" : "s"} finished before token totals were saved
-                  and are excluded from totals.
-                </p>
-              ) : null}
-              {summary.hasUnknownPrice ? (
-                <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
-                  Some runs used a model without a price entry. Their tokens are counted; dollars show as n/a.
-                </p>
-              ) : null}
-            </div>
-          ) : null}
+                    {/* Stacked Model Share Bar (aligned with /observability token-bar language) */}
+                    <div className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-3.5 sm:p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Layers
+                            className="size-4 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden
+                          />
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+                            Token Share by Model
+                          </h3>
+                        </div>
+                        <div
+                          className="min-w-0 max-w-full text-xs tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {inspectedModel ? (
+                            <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <strong className="max-w-full truncate font-mono text-[var(--al-on-surface)]">
+                                {inspectedModel.model}
+                              </strong>
+                              <span>
+                                · {formatTokens(inspectedModel.totalTokens)} tok (
+                                {inspectedModel.exactSharePct.toFixed(1)}%)
+                              </span>
+                              <span>
+                                ·{" "}
+                                {inspectedModel.estimatedCostUsd == null
+                                  ? "n/a"
+                                  : hideDollars
+                                    ? MASKED_DOLLARS
+                                    : formatCostUsd(inspectedModel.estimatedCostUsd)}
+                              </span>
+                              {inspectedQuality ? (
+                                <span className="font-medium text-[var(--al-on-surface)]">
+                                  · {inspectedQuality}
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span>
+                              Total{" "}
+                              <strong className="text-[var(--al-on-surface)]">
+                                {summary.totalTokens.toLocaleString("en-US")}
+                              </strong>{" "}
+                              tokens · {promptPct}% in / {Math.max(0, 100 - promptPct)}% out
+                            </span>
+                          )}
+                        </div>
+                      </div>
 
-          {summary.lines.length === 0 ? (
-            hasActiveFilter ? (
-              <section className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-10 text-center shadow-[var(--al-shadow-premium)]">
-                <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
-                <div>
-                  <p className="text-sm font-semibold">No runs match the active filter.</p>
-                  <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                    Try widening the time window or switching back to all tiers.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playDeskSound("tick");
-                    setTimeRange("all");
-                    setRangeCutoffMs(null);
-                    setTierFilter("all");
-                    setRunsSearch("");
-                    setRunsSortBy("newest");
-                  }}
-                  className="al-chip-btn px-4 py-1.5"
-                >
-                  Reset filters
-                </button>
-              </section>
+                      <div
+                        className="flex h-3.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                        role="img"
+                        aria-label="Token share stacked bar across tracked models"
+                      >
+                        {breakdown.map((item) => {
+                          const dimmed = hoveredModel != null && hoveredModel !== item.model;
+                          const costLabel =
+                            item.estimatedCostUsd == null
+                              ? "unpriced"
+                              : hideDollars
+                                ? MASKED_DOLLARS
+                                : formatCostUsd(item.estimatedCostUsd);
+                          const qualityLabel = formatQualitySummary(item);
+                          return (
+                            <button
+                              key={item.model}
+                              type="button"
+                              onClick={() => {
+                                playDeskSound("tick");
+                                setHoveredModel((prev) => (prev === item.model ? null : item.model));
+                              }}
+                              onMouseEnter={() => setHoveredModel(item.model)}
+                              onFocus={() => setHoveredModel(item.model)}
+                              onBlur={() => setHoveredModel(null)}
+                              title={`${item.model}: ${item.totalTokens.toLocaleString("en-US")} tokens (${item.exactSharePct.toFixed(1)}%) — ${item.promptTokens.toLocaleString("en-US")} in / ${item.completionTokens.toLocaleString("en-US")} out · ${costLabel}${qualityLabel ? ` · ${qualityLabel}` : ""}`}
+                              aria-label={`${item.model}: ${item.exactSharePct.toFixed(1)}% token share`}
+                              className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
+                              style={{
+                                width: `${item.exactSharePct.toFixed(2)}%`,
+                                minWidth: item.totalTokens > 0 ? "4px" : undefined,
+                                backgroundColor: item.color,
+                                opacity: dimmed ? 0.35 : 1,
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {breakdown.map((item) => {
+                          const active = hoveredModel === item.model;
+                          const costLabel =
+                            item.estimatedCostUsd == null
+                              ? "unpriced"
+                              : hideDollars
+                                ? MASKED_DOLLARS
+                                : formatCostUsd(item.estimatedCostUsd);
+                          return (
+                            <button
+                              key={item.model}
+                              type="button"
+                              onClick={() => {
+                                playDeskSound("tick");
+                                setHoveredModel((prev) => (prev === item.model ? null : item.model));
+                              }}
+                              onMouseEnter={() => setHoveredModel(item.model)}
+                              onFocus={() => setHoveredModel(item.model)}
+                              onBlur={() => setHoveredModel(null)}
+                              title={`Prompt: ${item.promptTokens.toLocaleString("en-US")} · Completion: ${item.completionTokens.toLocaleString("en-US")} · Cost: ${costLabel}`}
+                              className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors"
+                              style={{
+                                borderColor: active ? item.color : "var(--al-outline)",
+                                backgroundColor: active
+                                  ? "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))"
+                                  : "var(--al-surface-card)",
+                              }}
+                            >
+                              <span
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: item.color }}
+                                aria-hidden
+                              />
+                              <span className="truncate font-mono font-medium text-[var(--al-on-surface)]">
+                                {item.model}
+                              </span>
+                              <span className="shrink-0 font-mono font-bold tabular-nums text-[var(--al-on-surface)]">
+                                {item.exactSharePct.toFixed(1)}%
+                              </span>
+                              <span
+                                className="hidden shrink-0 font-mono tabular-nums sm:inline"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                ({formatTokens(item.totalTokens)})
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {costQualityCallout ? (
+                      <div
+                        role="note"
+                        aria-label="Cost-vs-quality frontier callout"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                        style={{
+                          borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
+                          backgroundColor: "var(--al-surface-elevated)",
+                        }}
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
+                          <Sparkles
+                            className="size-3.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden
+                          />
+                          <span className="font-semibold text-[var(--al-on-surface)]">
+                            Local Ollama matches cloud evidence quality at $0.00 marginal cost
+                          </span>
+                          {costQualityCallout.cloudAvgPct != null ? (
+                            <span
+                              className="tabular-nums"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              ({costQualityCallout.localAvgPct}% local vs {costQualityCallout.cloudAvgPct}% cloud avg)
+                            </span>
+                          ) : null}
+                        </div>
+                        <Pill variant="gray" className="shrink-0 normal-case tabular-nums">
+                          {costQualityCallout.localAvgPct}% avg evidence
+                        </Pill>
+                      </div>
+                    ) : null}
+
+                    <div className="space-y-3.5">
+                      {sortedModelBreakdown.map((item) => {
+                        const widthPct =
+                          maxModelTokens > 0
+                            ? Math.max(4, Math.round((item.totalTokens / maxModelTokens) * 100))
+                            : 0;
+                        const dimmed = hoveredModel != null && hoveredModel !== item.model;
+                        const qualityText = formatQualitySummary(item);
+                        return (
+                          <div
+                            key={item.model}
+                            data-testid="spend-model-row"
+                            data-model={item.model}
+                            onMouseEnter={() => setHoveredModel(item.model)}
+                            className="min-w-0 space-y-1.5 transition-opacity duration-150"
+                            style={{ opacity: dimmed ? 0.55 : 1 }}
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <span
+                                  className="size-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: item.color }}
+                                  aria-hidden
+                                />
+                                <span className="min-w-0 truncate font-mono font-semibold text-[var(--al-on-surface)]">
+                                  {item.model}
+                                </span>
+                                <span className="tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+                                  {item.runs.toLocaleString("en-US")} run{item.runs === 1 ? "" : "s"}
+                                </span>
+                                {item.isZeroCost ? (
+                                  <Pill variant="gray" className="normal-case">
+                                    {isLocalZeroCostModel(item.model) ? "Local" : "Zero-cost"}
+                                  </Pill>
+                                ) : null}
+                                {item.hasUnpriced ? (
+                                  <Pill variant="amber" className="normal-case">Unpriced</Pill>
+                                ) : null}
+                                {hasByoKey && creds.model && item.model.toLowerCase() === creds.model.toLowerCase() ? (
+                                  <Pill variant="gold" className="normal-case">BYO active</Pill>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums">
+                                <span style={{ color: "var(--al-on-surface-muted)" }}>
+                                  {formatTokens(item.totalTokens)} ({item.exactSharePct.toFixed(1)}%)
+                                </span>
+                                <span
+                                  data-masked={
+                                    hideDollars && item.estimatedCostUsd != null
+                                      ? "true"
+                                      : "false"
+                                  }
+                                  className="min-w-[4.5rem] text-right font-bold"
+                                  style={{ color: "var(--al-on-surface)" }}
+                                >
+                                  {item.estimatedCostUsd == null
+                                    ? "n/a"
+                                    : hideDollars
+                                      ? MASKED_DOLLARS
+                                      : formatCostUsd(item.estimatedCostUsd)}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="bar-track">
+                              <div
+                                className="al-bar-fill-smooth h-full rounded-full"
+                                style={{ width: `${widthPct}%`, backgroundColor: item.color }}
+                              />
+                            </div>
+                            {qualityText ? (
+                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] tabular-nums">
+                                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--al-on-surface)]">
+                                  <ShieldCheck
+                                    className="size-3 shrink-0"
+                                    style={{
+                                      color:
+                                        item.avgEvidencePct != null && item.avgEvidencePct >= 80
+                                          ? "var(--al-gold)"
+                                          : "var(--al-on-surface-muted)",
+                                    }}
+                                    aria-hidden
+                                  />
+                                  <span>{qualityText}</span>
+                                </span>
+                                <span
+                                  className="font-mono"
+                                  style={{ color: "var(--al-on-surface-muted)" }}
+                                >
+                                  {formatTokens(item.promptTokens)} in · {formatTokens(item.completionTokens)} out
+                                </span>
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
+
+                {summary.unrecordedRuns > 0 || summary.hasUnknownPrice ? (
+                  <div className="flex flex-wrap gap-2 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                    {summary.unrecordedRuns > 0 ? (
+                      <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
+                        {summary.unrecordedRuns.toLocaleString("en-US")} earlier run
+                        {summary.unrecordedRuns === 1 ? "" : "s"} excluded (no token counts).
+                      </p>
+                    ) : null}
+                    {summary.hasUnknownPrice ? (
+                      <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
+                        Models without a price entry show n/a.
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
             ) : (
-              <section className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-10 text-center shadow-[var(--al-shadow-premium)]">
-                <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
-                <div>
-                  <p className="text-sm font-semibold">No analysis runs yet.</p>
-                  <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                    Start an analyst board run from the Decision Desk and token accounting will appear here.
-                  </p>
-                </div>
-                <Link href="/tickers">
-                  <Button className="al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)]">
-                    Open Decision Desk
-                  </Button>
-                </Link>
-              </section>
-            )
-          ) : (
-            <section className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]">
-              <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-4 py-3">
-                <span className="al-eyebrow">Recent runs</span>
-                <span
-                  data-testid="spend-runs-count"
-                  className="font-mono text-xs tabular-nums"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  {trimmedRunsSearch.length > 0
-                    ? `${visibleLines.length.toLocaleString("en-US")} of ${summary.lines.length.toLocaleString("en-US")} shown`
-                    : `${summary.lines.length.toLocaleString("en-US")} total`}
-                </span>
-              </div>
+              <>
+                {localSavings.localRuns > 0 ? (
+                  <section
+                    data-testid="spend-ollama-savings-card"
+                    aria-label="Local Ollama Cloud-API Savings"
+                    className="al-print-block min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 shadow-xs space-y-4"
+                  >
+                    <div className="flex min-w-0 max-w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0">
+                        <div className="al-eyebrow">ZERO-KEY LOCAL INFERENCE ADVANTAGE</div>
+                        <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
+                          Local Ollama Cloud-API Savings
+                        </h2>
+                        <p
+                          className="mt-1 text-xs leading-5"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Avoided cloud spend at{" "}
+                          <strong className="font-semibold text-[var(--al-on-surface)]">
+                            {activeBenchmarkRate.label}
+                          </strong>{" "}
+                          rates (${activeBenchmarkRate.inputPer1M.toFixed(2)}/$
+                          {activeBenchmarkRate.outputPer1M.toFixed(2)} per 1M).
+                        </p>
+                      </div>
 
-              {summary.lines.length > 1 ? (
-                <div
-                  data-testid="spend-runs-controls"
-                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-2.5"
+                      <div className="al-print-hide flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 self-start print:hidden">
+                        <button
+                          type="button"
+                          data-testid="spend-copy-savings-btn"
+                          onClick={() => void handleCopySavingsRoi()}
+                          title="Copy executive Markdown ROI summary of Local Ollama cloud-API savings"
+                          className={
+                            copiedSavingsRoi
+                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
+                              : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf2d0] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[var(--al-gold)]/45 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                          }
+                        >
+                          {copiedSavingsRoi ? (
+                            <>
+                              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>Copied ROI</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>Copy ROI</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="spend-savings-copy-btn"
+                          onClick={() => void handleCopySavingsProof()}
+                          title="Copy structured Markdown proof of Local Ollama cloud-API savings"
+                          className={
+                            copiedSavingsProof
+                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
+                              : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
+                          }
+                        >
+                          {copiedSavingsProof ? (
+                            <>
+                              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>Copied Proof</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>Copy Savings Proof</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
+                      <div
+                        data-testid="spend-savings-benchmark-group"
+                        role="group"
+                        aria-label="Cloud API benchmark rates"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                      >
+                        {CLOUD_BENCHMARK_ORDER.map((id) => {
+                          const rate = CLOUD_BENCHMARK_RATES[id];
+                          const active = savingsBenchmark === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              data-testid={`spend-savings-benchmark-${id}`}
+                              data-active={active ? "true" : undefined}
+                              aria-pressed={active}
+                              onClick={() => {
+                                playDeskSound("tick");
+                                setSavingsBenchmark(id);
+                              }}
+                              className={
+                                active
+                                  ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                              }
+                            >
+                              <span>{rate.label}</span>
+                              <span className="font-mono text-[11px] font-medium tabular-nums opacity-80">
+                                ${rate.inputPer1M}/${rate.outputPer1M}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                        <span
+                          className="font-mono text-[11px] font-medium uppercase tracking-wider"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Desk pace
+                        </span>
+                        <div
+                          data-testid="spend-pace-presets"
+                          role="group"
+                          aria-label="Monthly desk pace"
+                          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                        >
+                          {SAVINGS_MONTHLY_PACE_PRESETS.map((preset) => {
+                            const active = monthlyPace === preset;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                data-testid={`spend-pace-preset-${preset}`}
+                                data-active={active ? "true" : undefined}
+                                aria-pressed={active}
+                                onClick={() => {
+                                  playDeskSound("tick");
+                                  setLastPresetPace(preset);
+                                  setMonthlyPace(preset);
+                                  setCustomPaceInput("");
+                                }}
+                                className={
+                                  active
+                                    ? "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                    : "inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                                }
+                              >
+                                {preset}/mo
+                              </button>
+                            );
+                          })}
+                          <div className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              data-testid="spend-savings-custom-pace-input"
+                              data-active={isCustomPaceActive ? "true" : "false"}
+                              min={MIN_SAVINGS_PACE_TICKERS}
+                              max={MAX_SAVINGS_PACE_TICKERS}
+                              step={5}
+                              value={customPaceInput}
+                              onChange={(event) => handleCustomPaceChange(event.target.value)}
+                              onBlur={handleCustomPaceBlur}
+                              aria-label="Custom monthly tickers pace"
+                              placeholder="Custom"
+                              className={
+                                isCustomPaceActive
+                                  ? "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] placeholder:text-[#7c5a00]/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:placeholder:text-[#f5d57a]/60"
+                                  : "al-print-hide print:hidden w-20 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700 placeholder:font-sans placeholder:font-medium placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:placeholder:text-slate-400 dark:hover:border-slate-600"
+                              }
+                            />
+                            <span
+                              className="font-mono text-[11px] font-medium tabular-nums"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                              aria-hidden="true"
+                            >
+                              /mo
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div
+                        data-testid="spend-savings-usd"
+                        className="min-w-0 rounded-xl border border-[var(--al-gold)]/40 bg-[#fefcf5] p-3.5 dark:border-[var(--al-gold)]/35 dark:bg-[#1c1a12]"
+                      >
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7c5a00] dark:text-[#f5d57a]">
+                          Estimated Saved
+                        </div>
+                        <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                          {hideDollars ? (
+                            <span data-testid="spend-savings-usd-odometer" data-masked="true">
+                              {MASKED_DOLLARS}
+                            </span>
+                          ) : (
+                            <AnimatedNumber
+                              value={localSavings.savedUsd}
+                              format={formatSavingsUsd}
+                              testId="spend-savings-usd-odometer"
+                            />
+                          )}
+                        </div>
+                        <div
+                          className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          <span>
+                            {hideDollars
+                              ? MASKED_DOLLARS
+                              : `~${formatSavingsHkd(localSavings.savedHkd)}`}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                            $0.00 paid locally
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        data-testid="spend-savings-tokens"
+                        className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3.5 dark:bg-[#0f172a]"
+                      >
+                        <div
+                          className="text-[11px] font-semibold uppercase tracking-wider"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Local Tokens Processed
+                        </div>
+                        <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                          <AnimatedNumber
+                            value={localSavings.localTotalTokens}
+                            format={formatRoundedTokens}
+                            testId="spend-savings-tokens-odometer"
+                          />
+                        </div>
+                        <div
+                          className="mt-1 font-mono text-xs leading-5 tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {localSavings.localRuns.toLocaleString("en-US")} local{" "}
+                          {localSavings.localRuns === 1 ? "run" : "runs"} ·{" "}
+                          {formatTokens(localSavings.localPromptTokens)} in /{" "}
+                          {formatTokens(localSavings.localCompletionTokens)} out
+                        </div>
+                      </div>
+
+                      <div
+                        data-testid="spend-savings-monthly"
+                        className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3.5 dark:bg-[#0f172a]"
+                      >
+                        <div
+                          className="text-[11px] font-semibold uppercase tracking-wider"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          30-Day Desk Projection
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5 font-mono text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                          {hideDollars ? (
+                            <span
+                              data-testid="spend-savings-monthly-odometer"
+                              data-masked="true"
+                            >
+                              {MASKED_DOLLARS}
+                            </span>
+                          ) : (
+                            <AnimatedNumber
+                              value={localSavings.projectedMonthlyDeskUsd}
+                              format={formatSavingsUsd}
+                              testId="spend-savings-monthly-odometer"
+                            />
+                          )}
+                          <span
+                            className="text-xs font-medium"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            / mo
+                          </span>
+                        </div>
+                        <div
+                          className="mt-1 text-xs leading-5 tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          <span className="font-mono">
+                            {hideDollars
+                              ? `${MASKED_DOLLARS}/mo`
+                              : `~${formatSavingsHkd(localSavings.projectedMonthlyDeskHkd)}/mo`}
+                          </span>{" "}
+                          · Est. 30-day desk pace ({monthlyPace} tickers × 4 analysts)
+                        </div>
+                        <div
+                          data-testid="spend-savings-annual"
+                          data-masked={hideDollars ? "true" : "false"}
+                          className="mt-1.5 max-w-full break-words font-mono text-xs font-semibold tabular-nums text-[#7c5a00] dark:text-[#f5d57a]"
+                        >
+                          {hideDollars
+                            ? `${MASKED_DOLLARS}/yr`
+                            : `~${formatSavingsUsd(localSavings.projectedAnnualDeskUsd)}/yr (~${formatSavingsHkd(localSavings.projectedAnnualDeskHkd)}/yr)`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      data-testid="spend-subscription-payback-strip"
+                      className="min-w-0 max-w-full space-y-2 border-t border-[var(--al-outline)] pt-3.5"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        <span
+                          className="font-mono text-[11px] font-semibold uppercase tracking-wider"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Cloud Subscription Break-Even Payback
+                        </span>
+                        <span
+                          className="font-mono text-[11px] tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          vs {activeBenchmarkRate.label} · {monthlyPace}/mo pace
+                        </span>
+                      </div>
+
+                      <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {subscriptionPayback.map((tier) => {
+                          const barWidthPct = Math.min(100, Math.max(0, tier.coveragePct));
+                          const tierTitle = hideDollars
+                            ? tier.label
+                            : `${tier.label} · $${tier.monthlyUsd.toLocaleString("en-US")}/mo`;
+                          const tierSummary = hideDollars
+                            ? tier.paybackDays == null
+                              ? "Run local boards to measure"
+                              : tier.isFullyCovered
+                                ? `Covered in ${
+                                    tier.paybackDays < 1
+                                      ? "<1 day"
+                                      : `${tier.paybackDays.toFixed(1)} days`
+                                  } (${tier.monthlyMultiple.toFixed(1)}×/mo)`
+                                : `Covers ${Math.round(tier.coveragePct)}% of plan`
+                            : tier.summaryText;
+
+                          return (
+                            <div
+                              key={tier.id}
+                              data-testid={`spend-payback-${tier.id}`}
+                              data-covered={tier.isFullyCovered ? "true" : "false"}
+                              className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[#fafaf8] p-3 dark:bg-[#0f172a]"
+                            >
+                              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-mono text-xs font-semibold text-[var(--al-on-surface)]">
+                                  {tierTitle}
+                                </span>
+                                <span
+                                  data-testid={`spend-payback-summary-${tier.id}`}
+                                  className={
+                                    tier.isFullyCovered
+                                      ? "inline-flex max-w-full items-center rounded-full border border-emerald-600/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                      : "inline-flex max-w-full items-center rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:border-[var(--al-gold)]/40 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  }
+                                >
+                                  {tierSummary}
+                                </span>
+                              </div>
+                              <div
+                                role="progressbar"
+                                aria-label={`${tier.label} monthly payback coverage`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={Math.round(barWidthPct)}
+                                className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+                              >
+                                <div
+                                  data-testid={`spend-payback-bar-${tier.id}`}
+                                  className={
+                                    tier.isFullyCovered
+                                      ? "h-full rounded-full bg-emerald-600 transition-all duration-300 dark:bg-emerald-400"
+                                      : "h-full rounded-full bg-[var(--al-gold)] transition-all duration-300"
+                                  }
+                                  style={{ width: `${barWidthPct.toFixed(1)}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+
+                <section
+                  data-testid="spend-runs-table"
+                  className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
                 >
-                  <div className="relative flex min-w-0 max-w-full flex-1 items-center sm:max-w-xs">
-                    <Search
-                      className="pointer-events-none absolute left-3 size-3.5 shrink-0"
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-4 py-3">
+                    <span className="al-eyebrow">Recent runs</span>
+                    <span
+                      data-testid="spend-runs-count"
+                      className="font-mono text-xs tabular-nums"
                       style={{ color: "var(--al-on-surface-muted)" }}
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      data-testid="spend-runs-search"
-                      value={runsSearch}
-                      onChange={(event) => setRunsSearch(event.target.value)}
-                      aria-label="Filter recent runs"
-                      placeholder="Filter ticker or model…"
-                      className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 py-1.5 pl-8 pr-8 text-xs font-medium text-slate-900 placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-400 dark:hover:border-slate-600 [&::-webkit-search-cancel-button]:appearance-none"
-                    />
-                    {runsSearch.length > 0 ? (
+                    >
+                      {trimmedRunsSearch.length > 0
+                        ? `${visibleLines.length.toLocaleString("en-US")} of ${summary.lines.length.toLocaleString("en-US")} shown`
+                        : `${summary.lines.length.toLocaleString("en-US")} total`}
+                    </span>
+                  </div>
+
+                  {summary.lines.length > 1 ? (
+                    <div
+                      data-testid="spend-runs-controls"
+                      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-2.5"
+                    >
+                      <div className="relative flex min-w-0 max-w-full flex-1 items-center sm:max-w-xs">
+                        <Search
+                          className="pointer-events-none absolute left-3 size-3.5 shrink-0"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="search"
+                          data-testid="spend-runs-search"
+                          value={runsSearch}
+                          onChange={(event) => setRunsSearch(event.target.value)}
+                          aria-label="Filter recent runs"
+                          placeholder="Filter ticker or model…"
+                          className="w-full min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-slate-50 py-1.5 pl-8 pr-8 text-xs font-medium text-slate-900 placeholder:text-slate-500 transition-colors hover:border-slate-300 focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-400 dark:hover:border-slate-600 [&::-webkit-search-cancel-button]:appearance-none"
+                        />
+                        {runsSearch.length > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="spend-runs-search-clear"
+                            aria-label="Clear recent runs search"
+                            onClick={() => {
+                              playDeskSound("tick");
+                              setRunsSearch("");
+                            }}
+                            className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                          >
+                            <X className="size-3" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div
+                        data-testid="spend-runs-sort-group"
+                        role="group"
+                        aria-label="Sort recent runs"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                      >
+                        <span
+                          className="font-mono text-[11px] font-medium uppercase tracking-wider"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Sort:
+                        </span>
+                        {RUN_SORT_OPTIONS.map((opt) => {
+                          const active = runsSortBy === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-testid={`spend-runs-sort-${opt.id}`}
+                              data-active={active ? "true" : "false"}
+                              aria-pressed={active}
+                              onClick={() => {
+                                if (runsSortBy === opt.id) return;
+                                playDeskSound("tick");
+                                setRunsSortBy(opt.id);
+                              }}
+                              className={
+                                active
+                                  ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {visibleLines.length === 0 && trimmedRunsSearch.length > 0 ? (
+                    <div
+                      data-testid="spend-runs-empty-search"
+                      className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 px-4 py-8 text-center"
+                    >
+                      <p className="max-w-full break-words text-sm font-medium text-[var(--al-on-surface)]">
+                        No recent runs match &quot;{trimmedRunsSearch}&quot;.
+                      </p>
                       <button
                         type="button"
-                        data-testid="spend-runs-search-clear"
-                        aria-label="Clear recent runs search"
+                        data-testid="spend-runs-search-reset"
                         onClick={() => {
                           playDeskSound("tick");
                           setRunsSearch("");
                         }}
-                        className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                        className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                       >
-                        <X className="size-3" aria-hidden="true" />
+                        Clear search
                       </button>
-                    ) : null}
-                  </div>
-
-                  <div
-                    data-testid="spend-runs-sort-group"
-                    role="group"
-                    aria-label="Sort recent runs"
-                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                  >
-                    <span
-                      className="font-mono text-[11px] font-medium uppercase tracking-wider"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      Sort:
-                    </span>
-                    {RUN_SORT_OPTIONS.map((opt) => {
-                      const active = runsSortBy === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`spend-runs-sort-${opt.id}`}
-                          data-active={active ? "true" : "false"}
-                          aria-pressed={active}
-                          onClick={() => {
-                            if (runsSortBy === opt.id) return;
-                            playDeskSound("tick");
-                            setRunsSortBy(opt.id);
-                          }}
-                          className={
-                            active
-                              ? "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
-                          }
+                    </div>
+                  ) : (
+                    <>
+                      <ul>
+                        {displayedRunLines.map((line) => (
+                          <RunRow
+                            key={line.id}
+                            line={line}
+                            hideDollars={hideDollars}
+                            isByoModel={Boolean(
+                              hasByoKey &&
+                                creds.model &&
+                                line.model &&
+                                line.model.toLowerCase() === creds.model.toLowerCase(),
+                            )}
+                          />
+                        ))}
+                      </ul>
+                      {hasMoreRuns ? (
+                        <div
+                          data-testid="spend-runs-pagination-bar"
+                          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-gold)] bg-[#fef9eb] px-4 py-2.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              {visibleLines.length === 0 && trimmedRunsSearch.length > 0 ? (
-                <div
-                  data-testid="spend-runs-empty-search"
-                  className="flex min-w-0 max-w-full flex-col items-center justify-center gap-2.5 px-4 py-8 text-center"
-                >
-                  <p className="max-w-full break-words text-sm font-medium text-[var(--al-on-surface)]">
-                    No recent runs match &quot;{trimmedRunsSearch}&quot;.
-                  </p>
-                  <button
-                    type="button"
-                    data-testid="spend-runs-search-reset"
-                    onClick={() => {
-                      playDeskSound("tick");
-                      setRunsSearch("");
-                    }}
-                    className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
-                  >
-                    Clear search
-                  </button>
-                </div>
-              ) : (
-                <ul>
-                  {visibleLines.map((line) => (
-                    <RunRow
-                      key={line.id}
-                      line={line}
-                      hideDollars={hideDollars}
-                      isByoModel={Boolean(
-                        hasByoKey &&
-                          creds.model &&
-                          line.model &&
-                          line.model.toLowerCase() === creds.model.toLowerCase(),
-                      )}
-                    />
-                  ))}
-                </ul>
-              )}
-            </section>
-          )}
+                          <span className="font-mono font-semibold tabular-nums">
+                            Showing {displayedRunLines.length} of {visibleLines.length}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="spend-runs-toggle-all"
+                            aria-expanded={showAllRuns}
+                            onClick={() => {
+                              playDeskSound("tick");
+                              setExpandedRunsSignature((prev) =>
+                                prev === runsPaginationSignature
+                                  ? null
+                                  : runsPaginationSignature,
+                              );
+                            }}
+                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
+                          >
+                            <span>
+                              {showAllRuns
+                                ? `Show top ${DEFAULT_VISIBLE_SPEND_RUNS}`
+                                : `Show all ${visibleLines.length} runs`}
+                            </span>
+                            <ChevronDown
+                              className={
+                                showAllRuns
+                                  ? "size-3.5 shrink-0 rotate-180 transition-transform duration-150"
+                                  : "size-3.5 shrink-0 transition-transform duration-150"
+                              }
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </section>
+              </>
+            )}
+          </div>
         </>
       ) : null}
     </div>

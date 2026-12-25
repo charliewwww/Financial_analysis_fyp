@@ -1669,6 +1669,27 @@ export function countActiveListFilters(state: ActiveListFilterState): number {
   return count;
 }
 
+export const DEFAULT_VISIBLE_LIST_ROWS = 15;
+
+/**
+ * Pure helper slicing the filtered/sorted watchlist rows to the default
+ * visible page size (15) unless expanded, always returning a shallow copy.
+ */
+export function sliceVisibleListRows<T>(
+  rows: readonly T[],
+  showAll: boolean,
+  limit: number = DEFAULT_VISIBLE_LIST_ROWS,
+): T[] {
+  const safeLimit =
+    typeof limit === "number" && Number.isFinite(limit) && limit >= 0
+      ? Math.floor(limit)
+      : DEFAULT_VISIBLE_LIST_ROWS;
+  if (showAll || rows.length <= safeLimit) {
+    return [...rows];
+  }
+  return rows.slice(0, safeLimit);
+}
+
 export function ListBoard() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
@@ -1711,6 +1732,7 @@ export function ListBoard() {
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   const [showRiskGuard, setShowRiskGuard] = useState(false);
+  const [expandedRowsForFilter, setExpandedRowsForFilter] = useState<string | null>(null);
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [exportedPacket, setExportedPacket] = useState(false);
@@ -2024,6 +2046,7 @@ export function ListBoard() {
     setInBookOnly(false);
     setNotedOnlyState({ market, active: false });
     setUnreviewedOnlyState({ market, active: false });
+    setExpandedRowsForFilter(null);
     writeInvestorLens("all");
   }, [market]);
 
@@ -2187,6 +2210,46 @@ export function ListBoard() {
     sort,
     investorLens,
   ]);
+
+  const rowsFilterSignature = useMemo(
+    () =>
+      [
+        market,
+        query.trim().toUpperCase(),
+        effectiveSector,
+        effectiveQuickFilter,
+        sort,
+        investorLens,
+        effectiveInBookOnly ? "book" : "all",
+        effectiveNotedOnly ? "noted" : "all",
+        effectiveUnreviewedOnly ? "unreviewed" : "all",
+      ].join("|"),
+    [
+      market,
+      query,
+      effectiveSector,
+      effectiveQuickFilter,
+      sort,
+      investorLens,
+      effectiveInBookOnly,
+      effectiveNotedOnly,
+      effectiveUnreviewedOnly,
+    ],
+  );
+
+  const showAllRows = expandedRowsForFilter === rowsFilterSignature;
+
+  const visibleListRows = useMemo(
+    () => sliceVisibleListRows(visible, showAllRows),
+    [visible, showAllRows],
+  );
+
+  const handleToggleShowAllRows = useCallback(() => {
+    playDeskSound("tick");
+    setExpandedRowsForFilter((prev) =>
+      prev === rowsFilterSignature ? null : rowsFilterSignature,
+    );
+  }, [rowsFilterSignature]);
 
   const visibleCoveredTickers = useMemo(() => {
     const out: string[] = [];
@@ -2388,9 +2451,9 @@ export function ListBoard() {
   }, [catalystsByTicker]);
 
   const clampedFocusedIndex =
-    focusedIndex == null || visible.length === 0
+    focusedIndex == null || visibleListRows.length === 0
       ? null
-      : Math.min(Math.max(focusedIndex, 0), visible.length - 1);
+      : Math.min(Math.max(focusedIndex, 0), visibleListRows.length - 1);
 
   const setRowNodeRef = useCallback((tickerKey: string, el: HTMLLIElement | null) => {
     if (el) {
@@ -2414,13 +2477,13 @@ export function ListBoard() {
       setQuickBriefTicker(normalized);
       setFocusedIndex((prev) => {
         if (prev == null) return prev;
-        const nextIdx = visible.findIndex(
+        const nextIdx = visibleListRows.findIndex(
           (row) => row.ticker.trim().toUpperCase() === normalized,
         );
         return nextIdx >= 0 ? nextIdx : prev;
       });
     },
-    [visible],
+    [visibleListRows],
   );
 
   const buyCheckRow = useMemo(() => {
@@ -2553,7 +2616,7 @@ export function ListBoard() {
         return;
       }
 
-      if (visible.length === 0) return;
+      if (visibleListRows.length === 0) return;
 
       const key = event.key.toLowerCase();
       if (key === "j") {
@@ -2561,9 +2624,9 @@ export function ListBoard() {
         const nextIndex =
           clampedFocusedIndex == null
             ? 0
-            : Math.min(clampedFocusedIndex + 1, visible.length - 1);
+            : Math.min(clampedFocusedIndex + 1, visibleListRows.length - 1);
         setFocusedIndex(nextIndex);
-        scrollRowIntoView(visible[nextIndex]?.ticker.trim().toUpperCase());
+        scrollRowIntoView(visibleListRows[nextIndex]?.ticker.trim().toUpperCase());
       } else if (key === "k") {
         event.preventDefault();
         const prevIndex =
@@ -2571,10 +2634,10 @@ export function ListBoard() {
             ? 0
             : Math.max(clampedFocusedIndex - 1, 0);
         setFocusedIndex(prevIndex);
-        scrollRowIntoView(visible[prevIndex]?.ticker.trim().toUpperCase());
+        scrollRowIntoView(visibleListRows[prevIndex]?.ticker.trim().toUpperCase());
       } else if (key === "i") {
         if (clampedFocusedIndex == null) return;
-        const targetKey = visible[clampedFocusedIndex]?.ticker.trim().toUpperCase();
+        const targetKey = visibleListRows[clampedFocusedIndex]?.ticker.trim().toUpperCase();
         if (targetKey && cardsByTicker.has(targetKey)) {
           event.preventDefault();
           setQuickBriefQueueOverride(null);
@@ -2592,7 +2655,7 @@ export function ListBoard() {
     clampedFocusedIndex,
     legendOpen,
     hasSelectedCompare,
-    visible,
+    visibleListRows,
     cardsByTicker,
     scrollRowIntoView,
   ]);
@@ -3432,7 +3495,10 @@ export function ListBoard() {
             />
             <input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setExpandedRowsForFilter(null);
+              }}
               placeholder="Filter by ticker"
               aria-label="Filter by ticker"
               className={cn(
@@ -3444,7 +3510,10 @@ export function ListBoard() {
             {query ? (
               <button
                 type="button"
-                onClick={() => setQuery("")}
+                onClick={() => {
+                  setQuery("");
+                  setExpandedRowsForFilter(null);
+                }}
                 aria-label="Clear ticker filter"
                 className={cn(
                   "absolute right-2 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full",
@@ -4513,61 +4582,96 @@ export function ListBoard() {
             ) : null}
           </div>
         ) : (
-          <ul
-            key={`${market}:${investorLens}:${effectiveQuickFilter}:${effectiveInBookOnly ? "book" : "all"}:${effectiveNotedOnly ? "noted" : "all"}:${effectiveUnreviewedOnly ? "unreviewed" : "all"}:${effectiveQuickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
-          >
-            {visible.map((row, idx) => {
-              const tickerKey = row.ticker.trim().toUpperCase();
-              const desk = deskByTicker.get(tickerKey);
-              const setup = setupByTicker.get(tickerKey);
-              const setupCue = setupCueByTicker.get(tickerKey) ?? null;
-              const catalystPill = catalystPillByTicker.get(tickerKey) ?? null;
-              const holding =
-                holdingsByTicker.get(normalizePortfolioTicker(row.ticker)) ??
-                null;
-              const savedNote = getSavedNoteForTicker(row.ticker, tickerNotes);
-              return (
-                <QuoteLine
-                  key={row.ticker}
-                  row={row}
-                  maxAbs1d={maxAbs1d}
-                  batchStatus={batchStatusFor(batch.data, row.ticker)}
-                  desk={desk}
-                  setup={setup}
-                  setupCue={setupCue}
-                  catalystPill={catalystPill}
-                  holding={holding}
-                  savedNote={savedNote}
-                  outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
-                  pinned={pinnedSet.has(normalizePinnedTicker(row.ticker))}
-                  favourite={favourites.has(tickerKey)}
-                  reviewed={reviewedTickers.has(tickerKey)}
-                  compareSelected={selectedCompareTickers.includes(tickerKey)}
-                  onToggleCompare={() => toggleCompareTicker(tickerKey)}
-                  onTogglePin={() => handleTogglePin(row.ticker)}
-                  onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
-                  scanning={
-                    batchStatusFor(batch.data, row.ticker) === "running" ||
-                    Boolean(scanning[row.ticker]) ||
-                    queueTicker === row.ticker ||
-                    (scanOne.isPending && scanOne.variables === row.ticker)
-                  }
-                  onScan={() => scanOne.mutate(row.ticker)}
-                  onOpenQuickBrief={() => {
-                    setQuickBriefQueueOverride(null);
-                    setQuickBriefTicker(tickerKey);
-                  }}
-                  onOpenBuyCheck={() => {
-                    playDeskSound("tick");
-                    setBuyCheckTicker(tickerKey);
-                  }}
-                  keyboardFocused={clampedFocusedIndex === idx}
-                  staggerIdx={Math.min(idx, 8)}
-                  rowRef={(el) => setRowNodeRef(tickerKey, el)}
-                />
-              );
-            })}
-          </ul>
+          <>
+            <ul
+              key={`${market}:${investorLens}:${effectiveQuickFilter}:${effectiveInBookOnly ? "book" : "all"}:${effectiveNotedOnly ? "noted" : "all"}:${effectiveUnreviewedOnly ? "unreviewed" : "all"}:${effectiveQuickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
+            >
+              {visibleListRows.map((row, idx) => {
+                const tickerKey = row.ticker.trim().toUpperCase();
+                const desk = deskByTicker.get(tickerKey);
+                const setup = setupByTicker.get(tickerKey);
+                const setupCue = setupCueByTicker.get(tickerKey) ?? null;
+                const catalystPill = catalystPillByTicker.get(tickerKey) ?? null;
+                const holding =
+                  holdingsByTicker.get(normalizePortfolioTicker(row.ticker)) ??
+                  null;
+                const savedNote = getSavedNoteForTicker(row.ticker, tickerNotes);
+                return (
+                  <QuoteLine
+                    key={row.ticker}
+                    row={row}
+                    maxAbs1d={maxAbs1d}
+                    batchStatus={batchStatusFor(batch.data, row.ticker)}
+                    desk={desk}
+                    setup={setup}
+                    setupCue={setupCue}
+                    catalystPill={catalystPill}
+                    holding={holding}
+                    savedNote={savedNote}
+                    outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
+                    pinned={pinnedSet.has(normalizePinnedTicker(row.ticker))}
+                    favourite={favourites.has(tickerKey)}
+                    reviewed={reviewedTickers.has(tickerKey)}
+                    compareSelected={selectedCompareTickers.includes(tickerKey)}
+                    onToggleCompare={() => toggleCompareTicker(tickerKey)}
+                    onTogglePin={() => handleTogglePin(row.ticker)}
+                    onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
+                    scanning={
+                      batchStatusFor(batch.data, row.ticker) === "running" ||
+                      Boolean(scanning[row.ticker]) ||
+                      queueTicker === row.ticker ||
+                      (scanOne.isPending && scanOne.variables === row.ticker)
+                    }
+                    onScan={() => scanOne.mutate(row.ticker)}
+                    onOpenQuickBrief={() => {
+                      setQuickBriefQueueOverride(null);
+                      setQuickBriefTicker(tickerKey);
+                    }}
+                    onOpenBuyCheck={() => {
+                      playDeskSound("tick");
+                      setBuyCheckTicker(tickerKey);
+                    }}
+                    keyboardFocused={clampedFocusedIndex === idx}
+                    staggerIdx={Math.min(idx, 8)}
+                    rowRef={(el) => setRowNodeRef(tickerKey, el)}
+                  />
+                );
+              })}
+            </ul>
+            {visible.length > DEFAULT_VISIBLE_LIST_ROWS ? (
+              <div
+                data-testid="list-rows-pagination-bar"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-white px-3.5 py-2.5 dark:bg-[#161e2e]"
+              >
+                <span
+                  className="text-xs font-medium tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {`Showing ${visibleListRows.length} of ${visible.length} stocks`}
+                </span>
+                <button
+                  type="button"
+                  data-testid="list-rows-toggle-all"
+                  aria-expanded={showAllRows}
+                  onClick={handleToggleShowAllRows}
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                >
+                  <span>
+                    {showAllRows
+                      ? `Show top ${DEFAULT_VISIBLE_LIST_ROWS}`
+                      : `Show all ${visible.length}`}
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform duration-150",
+                      showAllRows && "rotate-180",
+                    )}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            ) : null}
+          </>
         )}
       </div>
 

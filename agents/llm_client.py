@@ -610,8 +610,9 @@ def check_llm_health(
 
     Respects per-request BYO credentials (api_key/base_url/model), avoids
     acquiring the global inference semaphore (preventing slot deadlocks while
-    analyst jobs are active), and caches healthy responses for 30s unless
-    ``force=True``.
+    analyst jobs are active), disables OpenAI SDK automatic retry/backoff loops
+    (``max_retries=0``) so connection-refused errors fail fast (<50ms), and
+    caches healthy responses for 30s unless ``force=True``.
 
     Returns True if healthy. Raises LLMHealthCheckError if not.
     """
@@ -648,6 +649,7 @@ def check_llm_health(
             api_key=effective_api_key,
             base_url=effective_base_url,
             timeout=timeout,
+            max_retries=0,
         )
         # GLM-4.7-Flash (and similar reasoning models) consume "reasoning
         # tokens" from the max_tokens budget before producing visible output.

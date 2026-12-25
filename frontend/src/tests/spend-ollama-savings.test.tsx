@@ -86,6 +86,10 @@ function renderSpendBoard() {
   );
 }
 
+async function openLedgerTab() {
+  fireEvent.click(await screen.findByTestId("spend-tab-ledger"));
+}
+
 const originalMatchMedia = window.matchMedia;
 
 beforeEach(() => {
@@ -293,6 +297,8 @@ describe("SpendBoard Local Ollama Cloud-API Savings Calculator UI", () => {
     renderSpendBoard();
     await screen.findByTestId("spend-unit-economics");
     expect(screen.queryByTestId("spend-ollama-savings-card")).not.toBeInTheDocument();
+    await openLedgerTab();
+    expect(screen.queryByTestId("spend-ollama-savings-card")).not.toBeInTheDocument();
   });
 
   it("mounts below the 4 KPI cards with solid editorial surface, zero .al-glass/backdrop-blur, switches GPT-4o <-> Claude Sonnet <-> Gemini Pro interactively, and hides on Cloud tier filter", async () => {
@@ -324,11 +330,12 @@ describe("SpendBoard Local Ollama Cloud-API Savings Calculator UI", () => {
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     const { container } = renderSpendBoard();
+    await openLedgerTab();
     const savingsCard = await screen.findByTestId("spend-ollama-savings-card");
 
-    // Positioned cleanly between the 4 KPI cards and Full Board Unit Economics
+    // Positioned cleanly between the 4 KPI cards / 2-tab bar and Recent Runs Ledger
     const kpiAvgCard = screen.getByTestId("spend-kpi-card-avg");
-    const unitEconomics = screen.getByTestId("spend-unit-economics");
+    const runsTable = screen.getByTestId("spend-runs-table");
     expect(
       Boolean(
         kpiAvgCard.compareDocumentPosition(savingsCard) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -336,7 +343,7 @@ describe("SpendBoard Local Ollama Cloud-API Savings Calculator UI", () => {
     ).toBe(true);
     expect(
       Boolean(
-        savingsCard.compareDocumentPosition(unitEconomics) & Node.DOCUMENT_POSITION_FOLLOWING,
+        savingsCard.compareDocumentPosition(runsTable) & Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
 
@@ -448,6 +455,7 @@ describe("SpendBoard Local Ollama Cloud-API Savings Calculator UI", () => {
 
     try {
       const { unmount } = renderSpendBoard();
+      await openLedgerTab();
       await screen.findByTestId("spend-ollama-savings-card");
 
       // Switch to Claude Sonnet first so clipboard proof matches active tier
@@ -709,6 +717,7 @@ describe("Cycle 117 Track 117B: Monthly Desk Pace Presets, Annualized Run-Rate &
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-ollama-savings-card");
 
     const paceGroup = screen.getByTestId("spend-pace-presets");
@@ -801,6 +810,7 @@ describe("Cycle 117 Track 117B: Monthly Desk Pace Presets, Annualized Run-Rate &
 
     try {
       renderSpendBoard();
+      await openLedgerTab();
       await screen.findByTestId("spend-ollama-savings-card");
 
       // Switch to Gemini Pro + 100/mo pace
@@ -872,6 +882,7 @@ describe("Cycle 117 Track 117B: Monthly Desk Pace Presets, Annualized Run-Rate &
 
     try {
       const { unmount } = renderSpendBoard();
+      await openLedgerTab();
       await screen.findByTestId("spend-ollama-savings-card");
 
       const copyRoiBtn = screen.getByTestId("spend-copy-savings-btn");
@@ -932,6 +943,7 @@ describe("Cycle 117 Track 117B: Monthly Desk Pace Presets, Annualized Run-Rate &
     });
 
     const { container } = renderSpendBoard();
+    await openLedgerTab();
     const savingsCard = await screen.findByTestId("spend-ollama-savings-card");
     const paceGroup = screen.getByTestId("spend-pace-presets");
     const annualReadout = screen.getByTestId("spend-savings-annual");
@@ -1163,6 +1175,7 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     const savingsCard = await screen.findByTestId("spend-ollama-savings-card");
     const monthlyTile = screen.getByTestId("spend-savings-monthly");
     const paybackStrip = screen.getByTestId("spend-subscription-payback-strip");
@@ -1244,6 +1257,7 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-subscription-payback-strip");
 
     const proCard = screen.getByTestId("spend-payback-pro-20");
@@ -1299,6 +1313,7 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-ollama-savings-card");
 
     const privacyBtn = screen.getByTestId("spend-privacy-toggle-btn");
@@ -1366,25 +1381,28 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     expect(paybackStrip).toHaveTextContent("Covered in 22.2 days (1.4×/mo)");
     expect(paybackStrip.textContent).not.toContain("$");
 
-    // Full Board Unit Economics masks paid avg & full board while preserving Local Zero-Cost Routing %
-    const unitEconomics = screen.getByTestId("spend-unit-economics");
-    expect(unitEconomics).toHaveTextContent("••••");
-    expect(unitEconomics.textContent).not.toContain("$0.67");
-    expect(unitEconomics).toHaveTextContent("70.6%");
-
     // Recent Runs cost column masked while preserving token counts and Local badges
     expect(screen.getByTestId("spend-run-cost-923")).toHaveTextContent("••••");
     expect(screen.getByTestId("spend-run-cost-921")).toHaveTextContent("••••");
     expect(screen.getAllByText("Local").length).toBeGreaterThanOrEqual(2);
 
-    // Toggle back OFF -> restores all dollar figures cleanly
+    // Switch to Overview & Models tab -> Full Board Unit Economics stays masked while preserving Local Zero-Cost Routing %
+    fireEvent.click(screen.getByTestId("spend-tab-overview"));
+    const unitEconomics = screen.getByTestId("spend-unit-economics");
+    expect(unitEconomics).toHaveTextContent("••••");
+    expect(unitEconomics.textContent).not.toContain("$0.67");
+    expect(unitEconomics).toHaveTextContent("70.6%");
+
+    // Switch back to Run Ledger & Pace and toggle OFF -> restores all dollar figures cleanly
+    fireEvent.click(screen.getByTestId("spend-tab-ledger"));
     fireEvent.click(privacyBtn);
     expect(privacyBtn).toHaveAttribute("aria-pressed", "false");
     expect(privacyBtn).toHaveTextContent("Hide $");
     expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("$2.00");
     expect(screen.getByTestId("spend-savings-usd")).toHaveTextContent("$4.50");
-    expect(paybackStrip).toHaveTextContent("Pro AI Plan · $20/mo");
-    expect(paybackStrip).toHaveTextContent("Covers $20/mo in 2.2 days (13.5×/mo)");
+    const restoredPaybackStrip = screen.getByTestId("spend-subscription-payback-strip");
+    expect(restoredPaybackStrip).toHaveTextContent("Pro AI Plan · $20/mo");
+    expect(restoredPaybackStrip).toHaveTextContent("Covers $20/mo in 2.2 days (13.5×/mo)");
   });
 
   it("keeps $0.00 local unit economics unmasked on 100% local boards even when Hide $ privacy mode is active", async () => {
@@ -1415,7 +1433,8 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     expect(unitEconomics).toHaveTextContent("~$0.00");
     expect(unitEconomics).toHaveTextContent("100%");
 
-    // Payback strip shows percentage without leaking $20/$200
+    // Payback strip shows percentage without leaking $20/$200 on Run Ledger & Pace tab
+    await openLedgerTab();
     const paybackStrip = screen.getByTestId("spend-subscription-payback-strip");
     expect(paybackStrip).toHaveTextContent("Covers 30% of plan");
     expect(paybackStrip).toHaveTextContent("Covers 3% of plan");
@@ -1456,6 +1475,7 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
 
     try {
       renderSpendBoard();
+      await openLedgerTab();
       await screen.findByTestId("spend-ollama-savings-card");
 
       // Activate Hide $ privacy mode
@@ -1513,6 +1533,7 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     });
 
     const { container } = renderSpendBoard();
+    await openLedgerTab();
     const paybackStrip = await screen.findByTestId("spend-subscription-payback-strip");
     const privacyBtn = screen.getByTestId("spend-privacy-toggle-btn");
 
@@ -1559,7 +1580,7 @@ describe("Cycle 142 Track 142B: Payback Strip & 1-Click Hide $ Privacy Mask UI",
     });
 
     renderSpendBoard();
-    await screen.findByTestId("spend-ollama-savings-card");
+    await screen.findByTestId("spend-model-breakdown");
 
     // Toggle Hide $ ON
     fireEvent.click(screen.getByTestId("spend-privacy-toggle-btn"));

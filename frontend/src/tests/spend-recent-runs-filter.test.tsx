@@ -146,6 +146,10 @@ function renderSpendBoard() {
   );
 }
 
+async function openLedgerTab() {
+  fireEvent.click(await screen.findByTestId("spend-tab-ledger"));
+}
+
 function getRenderedRunTickers(): string[] {
   return screen
     .queryAllByTestId("spend-run-row")
@@ -462,6 +466,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     const countBadge = await screen.findByTestId("spend-runs-count");
     expect(countBadge).toHaveTextContent("1 total");
     expect(screen.queryByTestId("spend-runs-controls")).not.toBeInTheDocument();
@@ -481,6 +486,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     const controls = await screen.findByTestId("spend-runs-controls");
     expect(controls).toBeInTheDocument();
     expect(screen.getByTestId("spend-runs-count")).toHaveTextContent("5 total");
@@ -528,6 +534,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     const searchInput = await screen.findByTestId("spend-runs-search");
 
     fireEvent.change(searchInput, { target: { value: "  0700  " } });
@@ -550,6 +557,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     const searchInput = await screen.findByTestId("spend-runs-search");
 
     fireEvent.change(searchInput, { target: { value: "GEMINI" } });
@@ -572,6 +580,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderSpendBoard();
+    await openLedgerTab();
     const searchInput = (await screen.findByTestId(
       "spend-runs-search",
     )) as HTMLInputElement;
@@ -603,6 +612,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderSpendBoard();
+    await openLedgerTab();
     const searchInput = (await screen.findByTestId(
       "spend-runs-search",
     )) as HTMLInputElement;
@@ -639,6 +649,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-runs-controls");
 
     soundSpy.mockClear();
@@ -673,6 +684,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-runs-controls");
 
     // Clicking already-active Newest must NOT play tick sound
@@ -745,6 +757,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     const searchInput = await screen.findByTestId("spend-runs-search");
 
     fireEvent.change(searchInput, { target: { value: ".hk" } });
@@ -768,6 +781,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-runs-controls");
 
     fireEvent.click(screen.getByTestId("spend-privacy-toggle-btn"));
@@ -822,6 +836,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     renderSpendBoard();
+    await openLedgerTab();
     await screen.findByTestId("spend-runs-controls");
 
     // Search for a cloud ticker while viewing All tiers
@@ -852,6 +867,7 @@ describe("SpendBoard Recent Runs Search & 3-Lens Sort UI", () => {
     });
 
     const { container } = renderSpendBoard();
+    await openLedgerTab();
     const controls = await screen.findByTestId("spend-runs-controls");
     const searchInput = screen.getByTestId("spend-runs-search");
     const sortGroup = screen.getByTestId("spend-runs-sort-group");

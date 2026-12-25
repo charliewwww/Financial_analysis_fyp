@@ -249,6 +249,7 @@ class TestCheckLlmHealthHardening:
             api_key="sk-byo-secret",
             base_url="https://custom.provider.example/v1",
             timeout=7,
+            max_retries=0,
         )
         assert mock_client.chat.completions.create.call_args.kwargs["model"] == "custom/fast-v1"
 
@@ -322,6 +323,138 @@ class TestCheckLlmHealthHardening:
         mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
         assert check_llm_health(force=False) is True
         assert mock_client.chat.completions.create.call_count == 6
+
+    @patch("agents.llm_client.OpenAI")
+    def test_health_client_sets_max_retries_zero_for_instant_fail_fast(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Default server health probe must pass max_retries=0 to skip OpenAI SDK backoff."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("OK")
+        mock_openai_cls.return_value = mock_client
+
+        assert check_llm_health(timeout=8, force=True) is True
+        mock_openai_cls.assert_called_once_with(
+            api_key="ollama",
+            base_url="http://localhost:11434/v1",
+            timeout=8,
+            max_retries=0,
+        )
+
+    @patch("agents.llm_client.OpenAI")
+    def test_connection_refused_fails_fast_without_retry_loop(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Connection-refused error must fail on attempt 1 with provider_offline classification."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        mock_client = MagicMock()
+        root_exc = ConnectionRefusedError("[WinError 10061] Connection refused")
+        mock_client.chat.completions.create.side_effect = root_exc
+        mock_openai_cls.return_value = mock_client
+
+        with pytest.raises(LLMHealthCheckError) as exc_info:
+            check_llm_health(timeout=8, force=True)
+
+        assert mock_openai_cls.call_args.kwargs["max_retries"] == 0
+        assert mock_client.chat.completions.create.call_count == 1
+        assert exc_info.value.__cause__ is root_exc
+        assert classify_llm_error(exc_info.value)["category"] == "provider_offline"
+        assert "Start Ollama" in str(exc_info.value)
+
+    @patch("agents.llm_client.OpenAI")
+    def test_empty_content_retains_single_nudge_retry_with_max_retries_zero(
+        self,
+        mock_openai_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """When the model connects and returns blank content, the single nudge retry still runs."""
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = [
+            _mock_chat_response(""),
+            _mock_chat_response("hello"),
+        ]
+        mock_openai_cls.return_value = mock_client
+
+        assert check_llm_health(timeout=6, force=True) is True
+        assert mock_openai_cls.call_args.kwargs["max_retries"] == 0
+        assert mock_client.chat.completions.create.call_count == 2
+        assert mock_client.chat.completions.create.call_args_list[1].kwargs["messages"] == [
+            {"role": "user", "content": "Say hello"}
+        ]
+
+        # Both empty -> raises LLMHealthCheckError after exactly 2 calls
+        mock_client.chat.completions.create.reset_mock()
+        mock_client.chat.completions.create.side_effect = [
+            _mock_chat_response("   "),
+            _mock_chat_response(""),
+        ]
+        with pytest.raises(LLMHealthCheckError, match="empty response"):
+            check_llm_health(timeout=6, force=True)
+        assert mock_client.chat.completions.create.call_count == 2
+
+    def test_real_openai_sdk_client_makes_single_attempt_without_sdk_backoff(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """End-to-end with the real OpenAI SDK client: max_retries=0 guarantees 1 attempt and <500ms failure."""
+        import time
+
+        import httpx
+        from openai import OpenAI as RealOpenAI
+
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "ollama")
+        monkeypatch.setattr(llm_client, "LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+        monkeypatch.setattr(llm_client, "FAST_MODEL", "qwen3.5:9b")
+
+        attempts = 0
+
+        def _refuse_transport(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            raise httpx.ConnectError(
+                "[WinError 10061] No connection could be made because the target machine actively refused it",
+                request=request,
+            )
+
+        captured_max_retries: list[int | None] = []
+
+        def _client_factory(**kwargs: Any) -> RealOpenAI:
+            captured_max_retries.append(kwargs.get("max_retries"))
+            return RealOpenAI(
+                http_client=httpx.Client(transport=httpx.MockTransport(_refuse_transport)),
+                **kwargs,
+            )
+
+        monkeypatch.setattr(llm_client, "OpenAI", _client_factory)
+
+        started = time.monotonic()
+        with pytest.raises(LLMHealthCheckError) as exc_info:
+            check_llm_health(timeout=8, force=True)
+        elapsed_ms = (time.monotonic() - started) * 1000
+
+        assert captured_max_retries == [0]
+        assert attempts == 1
+        assert elapsed_ms < 500
+        assert classify_llm_error(exc_info.value)["category"] == "provider_offline"
 
 
 # ══════════════════════════════════════════════════════════════════
