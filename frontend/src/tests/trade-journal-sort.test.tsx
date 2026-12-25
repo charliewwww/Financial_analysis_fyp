@@ -417,7 +417,7 @@ describe("TradeJournalPanel R-Multiple & Risk Sort Pills", () => {
       expect(btn.className).toContain("border-[var(--al-outline)]");
       expect(btn.className).toContain("bg-white");
       expect(btn.className).toContain("text-[var(--al-on-surface-muted)]");
-      expect(btn.className).toContain("hover:border-[var(--al-gold)]/50");
+      expect(btn.className).toContain("hover:border-[var(--al-gold)]");
       expect(btn.className).toContain("dark:bg-[#161e2e]");
     }
   });

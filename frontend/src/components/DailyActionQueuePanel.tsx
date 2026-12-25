@@ -2299,10 +2299,10 @@ export function DailyActionQueuePanel({
                     aria-label={opt.ariaLabel}
                     onClick={() => handleSelectSessionOverride(opt.id)}
                     className={cn(
-                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                     )}
                   >
                     {opt.shortLabel}
@@ -2331,7 +2331,7 @@ export function DailyActionQueuePanel({
                 href="/profile#discipline-heatmap"
                 data-testid="action-queue-streak-badge"
                 title={`Sleep-Well Discipline Streak · Best ${streak.bestStreakDays}d · ${streak.consistencyPct}% over 30d`}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
               >
                 <Flame
                   className="size-3.5 shrink-0"
@@ -2359,7 +2359,7 @@ export function DailyActionQueuePanel({
                 data-testid="daily-queue-complete-all-btn"
                 onClick={handleCompleteAllSteps}
                 aria-label="Complete all 3 daily ritual steps"
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
               >
                 <CheckCircle2
                   className="size-3 shrink-0"
@@ -2387,10 +2387,10 @@ export function DailyActionQueuePanel({
                   : "Mask personal dollar totals with •••• on screen and [Hidden] in copied daily brief"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 hideMoney
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]",
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]",
               )}
             >
               {hideMoney ? (
@@ -2416,10 +2416,10 @@ export function DailyActionQueuePanel({
                   : "Copy daily ritual brief as Markdown"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedBrief
                   ? "border-emerald-300 bg-[var(--al-green-bg)] text-[var(--al-green-fg)] dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]",
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]",
               )}
             >
               {copiedBrief ? (
@@ -2441,7 +2441,7 @@ export function DailyActionQueuePanel({
                 data-testid="action-queue-reset-btn"
                 onClick={handleReset}
                 aria-label="Reset daily action queue"
-                className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <RotateCcw className="size-3 shrink-0" aria-hidden />
                 <span>Reset</span>
@@ -2457,7 +2457,7 @@ export function DailyActionQueuePanel({
                   ? "Expand 3-step daily action queue"
                   : "Collapse 3-step daily action queue"
               }
-              className="al-print-hide print:hidden inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+              className="al-print-hide print:hidden inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
             >
               {collapsed ? (
                 <ChevronDown className="size-3.5" aria-hidden />
@@ -2623,7 +2623,7 @@ export function DailyActionQueuePanel({
                           disabled={justArmedStopsCount !== null}
                           onClick={handleArmMissingStops}
                           className={cn(
-                            "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             justArmedStopsCount !== null
                               ? "cursor-default border-emerald-300 bg-[var(--al-green-bg)] text-[var(--al-green-fg)] dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
                               : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d0] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]",
@@ -2676,7 +2676,7 @@ export function DailyActionQueuePanel({
                       type="button"
                       data-testid="action-queue-load-sample-btn"
                       onClick={() => loadSampleHkUsPortfolio()}
-                      className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                      className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                     >
                       <Sparkles
                         className="size-3 shrink-0"
@@ -2689,10 +2689,10 @@ export function DailyActionQueuePanel({
                 )}
               </div>
 
-              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5">
                 <Link
                   href="/portfolio"
-                  className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   style={{ color: "var(--al-gold)" }}
                 >
                   <span>{hasHoldings ? "Open Portfolio" : "Add Holdings"}</span>
@@ -2705,10 +2705,10 @@ export function DailyActionQueuePanel({
                   aria-pressed={step1Done}
                   onClick={handleToggleStep1}
                   className={cn(
-                    "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     step1Done
                       ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                   )}
                 >
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
@@ -2762,7 +2762,7 @@ export function DailyActionQueuePanel({
                       data-testid="action-queue-next-setup-btn"
                       aria-label="Cycle to next top setup"
                       onClick={handleCycleTopSetup}
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]"
                     >
                       <span>{`${activeSetupIndex + 1}/${topSetupList.length} · Next`}</span>
                       <ArrowRight
@@ -2823,7 +2823,7 @@ export function DailyActionQueuePanel({
                 </div>
               </div>
 
-              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5">
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                   {onQuickBrief && topSetup.hasCards ? (
                     <button
@@ -2831,7 +2831,7 @@ export function DailyActionQueuePanel({
                       data-testid="action-queue-step2-brief-btn"
                       onClick={() => onQuickBrief(topSetup.ticker)}
                       aria-label={`30s Read for ${topSetup.ticker}`}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                     >
                       <Zap
                         className="size-3 shrink-0"
@@ -2845,7 +2845,7 @@ export function DailyActionQueuePanel({
                       href={`/tickers?ticker=${encodeURIComponent(topSetup.ticker)}`}
                       data-testid="action-queue-step2-brief-btn"
                       aria-label={`30s Read for ${topSetup.ticker}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                     >
                       <Zap
                         className="size-3 shrink-0"
@@ -2867,10 +2867,10 @@ export function DailyActionQueuePanel({
                     }
                     onClick={handleTogglePinTopSetup}
                     className={cn(
-                      "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isTopSetupPinned
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                     )}
                   >
                     <Star
@@ -2896,10 +2896,10 @@ export function DailyActionQueuePanel({
                       title={`Save ${topSetup.ticker} setup summary to private ticker notebook`}
                       onClick={handleSaveTopSetupNote}
                       className={cn(
-                        "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isSetupNoteSaved
                           ? "border-emerald-300 bg-[var(--al-green-bg)] text-[var(--al-green-fg)] dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                       )}
                     >
                       {isSetupNoteSaved ? (
@@ -2930,7 +2930,7 @@ export function DailyActionQueuePanel({
                       aria-label={`Compare ${step2ComparePair.primary} vs ${step2ComparePair.peer} on Decision Desk`}
                       title={`Compare ${step2ComparePair.primary} vs ${step2ComparePair.peer} on Decision Desk`}
                       onClick={() => playDeskSound("tick")}
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                     >
                       <Scale
                         className="size-3.5 shrink-0"
@@ -2948,7 +2948,7 @@ export function DailyActionQueuePanel({
                       aria-label={`Ask Evidence Chat about ${topSetup.ticker}`}
                       title={`Ask Evidence Chat to interrogate the ${topSetup.ticker} setup`}
                       onClick={handleAskTopSetupChat}
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                     >
                       <MessageSquareText
                         className="size-3.5 shrink-0"
@@ -2966,10 +2966,10 @@ export function DailyActionQueuePanel({
                   aria-pressed={step2Done}
                   onClick={handleToggleStep2}
                   className={cn(
-                    "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     step2Done
                       ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                   )}
                 >
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
@@ -3042,7 +3042,7 @@ export function DailyActionQueuePanel({
                                 "flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-4 transition-colors",
                                 isChecked
                                   ? "border-emerald-300 bg-emerald-50 text-[var(--al-on-surface-muted)] line-through dark:border-emerald-800 dark:bg-[#0d241b]"
-                                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                               )}
                             >
                               <input
@@ -3069,17 +3069,17 @@ export function DailyActionQueuePanel({
                 )}
               </div>
 
-              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+              <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5">
                 {brokerItems.length > 0 ? (
                   <button
                     type="button"
                     data-testid="action-queue-copy-broker-btn"
                     onClick={() => void handleCopyBrokerSheet()}
                     className={cn(
-                      "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       copiedBroker
                         ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                     )}
                   >
                     {copiedBroker ? (
@@ -3097,7 +3097,7 @@ export function DailyActionQueuePanel({
                 ) : (
                   <Link
                     href="/profile#trade-journal"
-                    className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     style={{ color: "var(--al-gold)" }}
                   >
                     <span>Open Journal</span>
@@ -3111,10 +3111,10 @@ export function DailyActionQueuePanel({
                   aria-pressed={step3Done}
                   onClick={handleToggleStep3}
                   className={cn(
-                    "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     step3Done
                       ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
-                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                   )}
                 >
                   <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
@@ -3135,7 +3135,7 @@ export function DailyActionQueuePanel({
         {!collapsed && (hasHoldings || noteCount > 0) ? (
           <div
             data-testid="daily-queue-quick-bridges"
-            className="al-print-hide print:hidden flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-3"
+            className="al-print-hide print:hidden flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-3"
           >
             <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
               Quick Bridges
@@ -3145,7 +3145,7 @@ export function DailyActionQueuePanel({
                 <Link
                   href="/portfolio#portfolio-payday-dca"
                   data-testid="daily-queue-payday-link"
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c]"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]"
                 >
                   <CalendarCheck2
                     className="size-3 shrink-0"
@@ -3160,7 +3160,7 @@ export function DailyActionQueuePanel({
                 <Link
                   href="/profile#private-notebook"
                   data-testid="daily-queue-notebook-link"
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c]"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#241d0c]"
                 >
                   <NotebookPen
                     className="size-3 shrink-0"

@@ -1432,10 +1432,10 @@ export function PortfolioCopilotPanel() {
           data-testid={testId}
           title={`View ${row.ticker} in Personal Trade Journal`}
           className={cn(
-            "al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             justLogged
               ? "border-emerald-300 dark:border-emerald-800"
-              : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+              : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
           )}
           style={
             justLogged
@@ -1464,7 +1464,7 @@ export function PortfolioCopilotPanel() {
         data-testid={testId}
         onClick={() => handleLogHoldingToJournal(row, effectiveStop)}
         title={`Log ${row.ticker} holding as an open position in Trade Journal`}
-        className="al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        className="al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
       >
         <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
         <span>Log Journal</span>
@@ -2007,10 +2007,10 @@ export function PortfolioCopilotPanel() {
                     setDraftThesisTag((prev) => (prev === tag ? undefined : tag))
                   }
                   className={cn(
-                    "inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     selected
                       ? cn(
-                          "ring-1 ring-[var(--al-gold)]/40 font-bold",
+                          "ring-1 ring-[var(--al-gold)] font-bold",
                           pillAppearance.className,
                         )
                       : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -2042,14 +2042,14 @@ export function PortfolioCopilotPanel() {
                 }
               }}
               placeholder="Why you own it (anti-panic anchor)..."
-              className="h-8 w-full min-w-0 flex-1 rounded-md border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-2.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+              className="h-8 w-full min-w-0 flex-1 rounded-md border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-2.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
             />
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 data-testid={`${idPrefix}thesis-save-${row.ticker}`}
                 onClick={() => handleSaveThesis(row.ticker)}
-                className="al-gold-gradient inline-flex h-8 items-center justify-center rounded-md px-2.5 text-[11px] font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="al-gold-gradient inline-flex h-8 items-center justify-center rounded-md px-2.5 text-[11px] font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Save
               </button>
@@ -2057,7 +2057,7 @@ export function PortfolioCopilotPanel() {
                 type="button"
                 data-testid={`${idPrefix}thesis-cancel-${row.ticker}`}
                 onClick={handleCancelThesis}
-                className="al-chip-btn inline-flex h-8 items-center justify-center rounded-md px-2 text-[11px] font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="al-chip-btn inline-flex h-8 items-center justify-center rounded-md px-2 text-[11px] font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Cancel
               </button>
@@ -2098,7 +2098,7 @@ export function PortfolioCopilotPanel() {
           data-testid={`${idPrefix}edit-thesis-${row.ticker}`}
           aria-label={`Edit buy thesis for ${row.ticker}`}
           onClick={() => handleOpenThesisEditor(row, surface)}
-          className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         >
           <Pencil className="size-2.5 shrink-0" aria-hidden="true" />
           <span>{hasThesis ? "Edit" : "Add thesis"}</span>
@@ -2147,7 +2147,7 @@ export function PortfolioCopilotPanel() {
               if (formError) setFormError(null);
             }}
             placeholder="NVDA or 0700.HK"
-            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs font-semibold uppercase text-[var(--al-on-surface)] placeholder:normal-case placeholder:font-sans placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs font-semibold uppercase text-[var(--al-on-surface)] placeholder:normal-case placeholder:font-sans placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
           />
         </label>
 
@@ -2166,7 +2166,7 @@ export function PortfolioCopilotPanel() {
               if (formError) setFormError(null);
             }}
             placeholder="200"
-            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
           />
         </label>
 
@@ -2185,7 +2185,7 @@ export function PortfolioCopilotPanel() {
               if (formError) setFormError(null);
             }}
             placeholder={detectedFormCurrency === "HKD" ? "352.00" : "136.50"}
-            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
           />
         </label>
 
@@ -2193,7 +2193,7 @@ export function PortfolioCopilotPanel() {
           <button
             type="submit"
             data-testid="portfolio-submit-holding-btn"
-            className="al-gold-gradient inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-bold whitespace-nowrap lg:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className="al-gold-gradient inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-bold whitespace-nowrap lg:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <Plus className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Add / Update</span>
@@ -2296,7 +2296,7 @@ export function PortfolioCopilotPanel() {
               data-testid="portfolio-currency-toggle"
               onClick={handleToggleCurrency}
               title="Switch unified portfolio totals between HK$ and US$"
-              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <ArrowLeftRight
                 className="size-3.5 shrink-0"
@@ -2326,10 +2326,10 @@ export function PortfolioCopilotPanel() {
                     : "Mask personal dollar balances & P&L figures with •••• on screen and [Hidden] in copied plans"
                 }
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   hideMoney
                     ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 {hideMoney ? (
@@ -2350,7 +2350,7 @@ export function PortfolioCopilotPanel() {
               type="button"
               data-testid="portfolio-import-csv-btn"
               onClick={handleOpenImportModal}
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Upload className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Import CSV</span>
@@ -2362,7 +2362,7 @@ export function PortfolioCopilotPanel() {
               onClick={handleExportCsv}
               disabled={isEmpty}
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 savedCsv && "border-emerald-300 dark:border-emerald-800",
                 isEmpty && "cursor-not-allowed opacity-45",
               )}
@@ -2391,7 +2391,7 @@ export function PortfolioCopilotPanel() {
               onClick={() => void handleCopyPlan()}
               disabled={isEmpty && recommendations.length === 0}
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedPlan && "border-emerald-300 dark:border-emerald-800",
                 isEmpty &&
                   recommendations.length === 0 &&
@@ -2420,7 +2420,7 @@ export function PortfolioCopilotPanel() {
               type="button"
               data-testid="portfolio-print-btn"
               onClick={handlePrintPlan}
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Printer className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Print / PDF</span>
@@ -2452,7 +2452,7 @@ export function PortfolioCopilotPanel() {
                   clearPortfolioState();
                 }}
                 title="Clear saved portfolio holdings and idle cash"
-                className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Clear</span>
@@ -2491,7 +2491,7 @@ export function PortfolioCopilotPanel() {
                   loadSampleHkUsPortfolio();
                   playDeskSound("complete");
                 }}
-                className="al-gold-gradient inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className="al-gold-gradient inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <Sparkles className="size-4 shrink-0" aria-hidden="true" />
                 <span>Load Sample HK/US Portfolio</span>
@@ -2741,10 +2741,10 @@ export function PortfolioCopilotPanel() {
                 onClick={() => handleSelectWorkspaceTab(tab.id)}
                 onKeyDown={(e) => handleWorkspaceTabKeyDown(e, idx)}
                 className={cn(
-                  "inline-flex min-w-0 max-w-full cursor-pointer items-center justify-center rounded-lg border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "inline-flex min-w-0 max-w-full cursor-pointer items-center justify-center rounded-lg border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   active
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/50",
+                    : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]",
                   disabled && "cursor-not-allowed opacity-45",
                 )}
               >
@@ -2812,7 +2812,7 @@ export function PortfolioCopilotPanel() {
                             : "All holdings have protective stop alerts armed"
                         }
                         className={cn(
-                          "al-print-hide print:hidden inline-flex max-w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          "al-print-hide print:hidden inline-flex max-w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           justArmedAllStops && unarmedStopRows.length === 0
                             ? "al-chip-btn border-emerald-300 dark:border-emerald-800 cursor-default"
                             : "al-gold-gradient",
@@ -2924,7 +2924,7 @@ export function PortfolioCopilotPanel() {
                                 handleSelectHoldingsFilter(chip.id)
                               }
                               className={cn(
-                                "inline-flex max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                "inline-flex max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                                 active
                                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                                   : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-slate-300 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-slate-600",
@@ -2967,7 +2967,7 @@ export function PortfolioCopilotPanel() {
                         }
                       }}
                       className={cn(
-                        "w-full min-w-0 max-w-full min-h-9 shrink-0 sm:w-52 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] py-1.5 pl-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                        "w-full min-w-0 max-w-full min-h-9 shrink-0 sm:w-52 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] py-1.5 pl-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                         holdingsSearch.length > 0 ? "pr-8" : "pr-3",
                       )}
                     />
@@ -2977,7 +2977,7 @@ export function PortfolioCopilotPanel() {
                         data-testid="portfolio-holdings-search-clear"
                         aria-label="Clear holdings search"
                         onClick={handleClearHoldingsSearch}
-                        className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:hover:bg-[#1e293b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:hover:bg-[#1e293b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <X className="size-3.5 shrink-0" aria-hidden="true" />
                       </button>
@@ -3007,10 +3007,10 @@ export function PortfolioCopilotPanel() {
                         aria-pressed={active}
                         onClick={() => handleSelectHoldingsSort(opt.id)}
                         className={cn(
-                          "inline-flex max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "inline-flex max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           active
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                            : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                         )}
                       >
                         {opt.label}
@@ -3042,7 +3042,7 @@ export function PortfolioCopilotPanel() {
                     type="button"
                     data-testid="portfolio-holdings-reset-filter-btn"
                     onClick={handleResetHoldingsFilters}
-                    className="print:hidden inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-bold text-[#7c5a00] transition-colors hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="print:hidden inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-bold text-[#7c5a00] transition-colors hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     Reset Filters
                   </button>
@@ -3218,7 +3218,7 @@ export function PortfolioCopilotPanel() {
                                   onClick={() => handleArmHoldingStop(row)}
                                   title={`Arm hard stop alert at ${fmtPrice(effectiveStop, row.currencyPrefix)}`}
                                   className={cn(
-                                    "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                    "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                                     armed &&
                                       "border-emerald-300 dark:border-emerald-800",
                                   )}
@@ -3261,7 +3261,7 @@ export function PortfolioCopilotPanel() {
                                     }
                                     removePortfolioHolding(row.holding.id);
                                   }}
-                                  className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-bearish)]/40 hover:text-[var(--al-red-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                  className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-300 dark:hover:border-rose-800 hover:text-[var(--al-red-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                                 >
                                   <X className="size-3.5" aria-hidden="true" />
                                 </button>
@@ -3353,7 +3353,7 @@ export function PortfolioCopilotPanel() {
                         </button>
                       </div>
 
-                      <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-[var(--al-outline)]/70 py-2 font-mono text-xs tabular-nums">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-[var(--al-outline)] py-2 font-mono text-xs tabular-nums">
                         <span className="font-semibold text-[var(--al-on-surface)]">
                           Spot {fmtPrice(row.spotPrice, row.currencyPrefix)}
                           <span
@@ -3619,7 +3619,7 @@ export function PortfolioCopilotPanel() {
                       data-active={active ? "true" : "false"}
                       onClick={() => handleSelectRecMarketFilter(opt.id)}
                       className={cn(
-                        "inline-flex max-w-full cursor-pointer items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "inline-flex max-w-full cursor-pointer items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-slate-300 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-slate-600",
@@ -3649,10 +3649,10 @@ export function PortfolioCopilotPanel() {
                 }
                 onClick={() => void handleCopyCashPlan()}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   copiedCashPlan
                     ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                    : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60",
+                    : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-[var(--al-gold)]",
                 )}
               >
                 {copiedCashPlan ? (
@@ -3725,7 +3725,7 @@ export function PortfolioCopilotPanel() {
                     </div>
 
                     <div
-                      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
                       style={{ color: "var(--al-on-surface-muted)" }}
                     >
                       <span>
@@ -3787,7 +3787,7 @@ export function PortfolioCopilotPanel() {
                       data-testid={`portfolio-rec-arm-${rec.ticker}`}
                       onClick={() => handleArmRecommendationPullback(rec)}
                       className={cn(
-                        "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         pullbackArmed &&
                           "border-emerald-300 dark:border-emerald-800",
                       )}
@@ -3900,7 +3900,7 @@ export function PortfolioCopilotPanel() {
                 aria-label="Close CSV import modal"
                 data-testid="portfolio-import-close-btn"
                 onClick={() => setImportModalOpen(false)}
-                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <X className="size-4" aria-hidden="true" />
               </button>
@@ -3934,7 +3934,7 @@ export function PortfolioCopilotPanel() {
                   onClick={handleDownloadCsvTemplate}
                   title="Download a ready-to-fill HKEX & US starter CSV template with board lots, stops, and thesis tags"
                   className={cn(
-                    "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap bg-white dark:bg-[#161e2e] px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap bg-white dark:bg-[#161e2e] px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     savedTemplate &&
                       "border-emerald-300 dark:border-emerald-800",
                   )}
@@ -3988,7 +3988,7 @@ export function PortfolioCopilotPanel() {
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
                 placeholder={"0700.HK, 200, 340, 318\nNVDA, 15, 138, 126"}
-                className="w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                className="w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
               />
             </div>
 
@@ -4111,7 +4111,7 @@ export function PortfolioCopilotPanel() {
                 disabled={parsedCsv.holdings.length === 0}
                 onClick={handleConfirmCsvImport}
                 className={cn(
-                  "al-gold-gradient inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "al-gold-gradient inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   parsedCsv.holdings.length === 0 &&
                     "cursor-not-allowed opacity-45",
                 )}

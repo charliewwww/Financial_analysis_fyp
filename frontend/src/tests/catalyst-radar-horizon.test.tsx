@@ -144,7 +144,7 @@ const INACTIVE_EDITORIAL_CLASSES = [
   "border-[var(--al-outline)]",
   "bg-white",
   "text-[var(--al-on-surface-muted)]",
-  "hover:border-[var(--al-gold)]/50",
+  "hover:border-[var(--al-gold)]",
   "dark:bg-[#161e2e]",
 ] as const;
 

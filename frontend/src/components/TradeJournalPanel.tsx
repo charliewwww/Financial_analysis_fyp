@@ -2050,7 +2050,7 @@ function JournalArmStopButton({
           : `Arm hard stop alert at ${formattedStop} (${directionLabel})`
       }
       className={cn(
-        "al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         isArmed &&
           "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
       )}
@@ -2115,7 +2115,7 @@ function JournalQuickLifecycleButtons({
           data-testid={`${prefix}-quick-open-${entry.id}`}
           onClick={() => onQuickTransition(entry, "open")}
           title={`Mark ${entry.ticker} filled and open`}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0 text-[10px] font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0 text-[10px] font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
         >
           Fill → Open
         </button>
@@ -2138,7 +2138,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "hit_target")}
           title={`Mark ${entry.ticker} as Hit Target`}
           style={{ color: "var(--al-green-fg)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-emerald-300 px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-emerald-400 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-emerald-800 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b]"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-emerald-300 px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-emerald-400 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-800 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b]"
         >
           {hitLabel}
         </button>
@@ -2148,7 +2148,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "stopped")}
           title={`Mark ${entry.ticker} as Stopped (-1R)`}
           style={{ color: "var(--al-red-fg)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-rose-300 px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-rose-400 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-rose-800 dark:hover:border-rose-700 dark:hover:bg-[#2a1219]"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-rose-300 px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-rose-400 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-800 dark:hover:border-rose-700 dark:hover:bg-[#2a1219]"
         >
           Stopped -1R
         </button>
@@ -2229,7 +2229,7 @@ function JournalLessonInput({
             event.currentTarget.blur();
           }
         }}
-        className="h-7 min-w-0 flex-1 rounded-lg border border-transparent bg-slate-50 px-2 text-[11px] text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/75 transition-colors hover:border-[var(--al-outline)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[var(--al-gold)]/35 dark:bg-[#0f172a] dark:focus:bg-[#161e2e]"
+        className="h-7 min-w-0 flex-1 rounded-lg border border-transparent bg-slate-50 px-2 text-[11px] text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus:bg-[#161e2e]"
       />
     </div>
   );
@@ -2521,7 +2521,7 @@ function JournalEdgeAutopsyCard({
                 data-testid="journal-apply-defensive-risk-btn"
                 onClick={handleApplyDefensiveCap}
                 title="Tighten personal default risk per trade to 0.5% across sizing tools"
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold leading-tight text-[#7c5a00] transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold leading-tight text-[#7c5a00] transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
                 <span>Apply 0.5% Defensive Cap</span>
@@ -2536,7 +2536,7 @@ function JournalEdgeAutopsyCard({
               onClick={handleSaveAutopsyLesson}
               title={`Save privacy-safe Edge Autopsy lesson to ${latestAnalyzedTicker} Private Notebook`}
               className={cn(
-                "al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isLessonSaved &&
                   "border-emerald-300 dark:border-emerald-800",
               )}
@@ -2573,7 +2573,7 @@ function JournalEdgeAutopsyCard({
             onClick={() => void handleCopyAutopsy()}
             title="Copy Personal Edge & Mistake Autopsy coaching brief as Markdown"
             className={cn(
-              "al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedAutopsy && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -2745,7 +2745,7 @@ function JournalStreakStrip({
                 : "Filter to oversized trades risking >1.5%"
             }
             className={cn(
-              "al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isOversizedActive
                 ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200",
@@ -3003,7 +3003,7 @@ function ManualTradeEntryModal({
             data-testid="journal-manual-close-btn"
             aria-label="Close log trade modal"
             onClick={onClose}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
           >
             <X className="size-4" aria-hidden="true" />
           </button>
@@ -3045,7 +3045,7 @@ function ManualTradeEntryModal({
                 onChange={(event) =>
                   setForm((prev) => ({ ...prev, ticker: event.target.value }))
                 }
-                className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 font-mono text-xs font-semibold text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+                className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 font-mono text-xs font-semibold text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
               />
             </div>
 
@@ -3071,7 +3071,7 @@ function ManualTradeEntryModal({
                         setForm((prev) => ({ ...prev, direction: dir }));
                       }}
                       className={cn(
-                        "inline-flex h-9 min-w-0 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-xs tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "inline-flex h-9 min-w-0 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-xs tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active
                           ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-slate-50 font-semibold text-slate-600 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-300",
@@ -3106,7 +3106,7 @@ function ManualTradeEntryModal({
                 onChange={(event) =>
                   setForm((prev) => ({ ...prev, shares: event.target.value }))
                 }
-                className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+                className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
               />
             </div>
 
@@ -3117,7 +3117,7 @@ function ManualTradeEntryModal({
               >
                 Entry Price
               </label>
-              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
+              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
                 <span className="shrink-0 pl-2.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
                   {normalized.currencyPrefix}
                 </span>
@@ -3136,7 +3136,7 @@ function ManualTradeEntryModal({
                       entryPrice: event.target.value,
                     }))
                   }
-                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:outline-none"
+                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none"
                 />
               </div>
             </div>
@@ -3151,7 +3151,7 @@ function ManualTradeEntryModal({
               >
                 Stop Loss
               </label>
-              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
+              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
                 <span className="shrink-0 pl-2.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
                   {normalized.currencyPrefix}
                 </span>
@@ -3170,7 +3170,7 @@ function ManualTradeEntryModal({
                       stopPrice: event.target.value,
                     }))
                   }
-                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:outline-none"
+                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none"
                 />
               </div>
             </div>
@@ -3182,7 +3182,7 @@ function ManualTradeEntryModal({
               >
                 Target Price
               </label>
-              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
+              <div className="mt-1.5 flex h-9 w-full min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 transition-colors focus-within:border-[var(--al-gold)] focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus-within:bg-[#0f172a]">
                 <span className="shrink-0 pl-2.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
                   {normalized.currencyPrefix}
                 </span>
@@ -3201,7 +3201,7 @@ function ManualTradeEntryModal({
                       targetPrice: event.target.value,
                     }))
                   }
-                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:outline-none"
+                  className="h-full w-full min-w-0 flex-1 bg-transparent px-2 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:outline-none"
                 />
               </div>
             </div>
@@ -3225,7 +3225,7 @@ function ManualTradeEntryModal({
                   status: event.target.value as TradeJournalStatus,
                 }))
               }
-              className="mt-1.5 h-9 w-full min-w-0 cursor-pointer rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs font-semibold text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+              className="mt-1.5 h-9 w-full min-w-0 cursor-pointer rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs font-semibold text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
             >
               {MANUAL_STATUS_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -3264,7 +3264,7 @@ function ManualTradeEntryModal({
                   lesson: event.target.value.slice(0, MANUAL_LESSON_MAX_CHARS),
                 }))
               }
-              className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30 dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
+              className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:focus:bg-[#0f172a]"
             />
             <div
               data-testid="journal-manual-lesson-presets"
@@ -3291,10 +3291,10 @@ function ManualTradeEntryModal({
                       }));
                     }}
                     className={cn(
-                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {preset.label}
@@ -3443,14 +3443,14 @@ function ManualTradeEntryModal({
               type="button"
               data-testid="journal-manual-cancel-btn"
               onClick={onClose}
-              className="inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-white px-4 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
+              className="inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-white px-4 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
             >
               Cancel
             </button>
             <button
               type="submit"
               data-testid="journal-manual-submit-btn"
-              className="al-gold-gradient inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="al-gold-gradient inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               style={{ color: "var(--al-gold-on)" }}
             >
               <Plus className="size-3.5 shrink-0" aria-hidden="true" />
@@ -4227,7 +4227,7 @@ export function TradeJournalPanel() {
               setIsManualModalOpen(true);
             }}
             title="Log a manual US or HKEX trade directly into your journal"
-            className="al-gold-gradient al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className="al-gold-gradient al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             style={{ color: "var(--al-gold-on)" }}
           >
             <Plus className="size-3.5 shrink-0" aria-hidden="true" />
@@ -4249,10 +4249,10 @@ export function TradeJournalPanel() {
                   : "Hide personal dollar sizing & P&L amounts while keeping R-multiples & % visible"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 hideMoney
                   ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
               )}
             >
               {hideMoney ? (
@@ -4275,7 +4275,7 @@ export function TradeJournalPanel() {
             disabled={visibleEntries.length === 0}
             title={`Copy ${currencyScopeLabel} trade discipline ledger as Markdown`}
             className={cn(
-              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               visibleEntries.length === 0 && "cursor-not-allowed opacity-45",
               showCopiedBrief &&
                 "border-emerald-300 dark:border-emerald-800",
@@ -4305,7 +4305,7 @@ export function TradeJournalPanel() {
             disabled={visibleEntries.length === 0}
             title="Print or save Personal Trade Plan & Discipline Ledger as PDF"
             className={cn(
-              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               visibleEntries.length === 0 && "cursor-not-allowed opacity-45",
             )}
           >
@@ -4319,7 +4319,7 @@ export function TradeJournalPanel() {
               onClick={() => void handleShareScorecard()}
               title={`Download ${currencyScopeLabel} Personal Prop-Desk Scorecard as PNG`}
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 savedShareCard &&
                   "border-emerald-300 dark:border-emerald-800",
               )}
@@ -4599,7 +4599,7 @@ export function TradeJournalPanel() {
                       ? "Switch combined open P&L equivalent to USD ($)"
                       : "Switch combined open P&L equivalent to HKD (HK$)"
                   }
-                  className="al-chip-btn h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0 font-mono text-[10px] font-semibold tabular-nums text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                  className="al-chip-btn h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0 font-mono text-[10px] font-semibold tabular-nums text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                 >
                   {unifiedCurrency === "hkd" ? "HK$ Equiv" : "US$ Equiv"}
                 </button>
@@ -4648,7 +4648,7 @@ export function TradeJournalPanel() {
                 data-active={active ? "true" : "false"}
                 onClick={() => setFilter(opt.id)}
                 className={cn(
-                  "al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   active &&
                     "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
                 )}
@@ -4672,10 +4672,10 @@ export function TradeJournalPanel() {
               }}
               title="Filter journal to trades on stocks currently held in your Portfolio Co-Pilot"
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveInBookOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 font-semibold text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-200",
+                  : "border-[var(--al-outline)] bg-slate-50 font-semibold text-slate-700 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-200",
               )}
             >
               <Briefcase
@@ -4700,10 +4700,10 @@ export function TradeJournalPanel() {
               }}
               title="Filter journal to trades with a logged post-trade lesson"
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveWithLessonOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               <NotebookPen
@@ -4740,7 +4740,7 @@ export function TradeJournalPanel() {
                   setCurrencyFilter(opt.id);
                 }}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   active
                     ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-transparent font-semibold text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -4780,7 +4780,7 @@ export function TradeJournalPanel() {
               placeholder="Search ticker, lesson, or anchor..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              className="al-print-hide print:hidden h-8 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 transition-colors focus:border-[var(--al-gold)]/55 focus:bg-[var(--al-surface-card)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30"
+              className="al-print-hide print:hidden h-8 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] transition-colors focus:border-[var(--al-gold)] focus:bg-[var(--al-surface-card)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
             />
             {searchQuery.length > 0 ? (
               <button
@@ -4791,7 +4791,7 @@ export function TradeJournalPanel() {
                   playDeskSound("tick");
                   setSearchQuery("");
                 }}
-                className="al-print-hide print:hidden absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-card)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="al-print-hide print:hidden absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-card)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <X className="size-3" aria-hidden="true" />
               </button>
@@ -4846,7 +4846,7 @@ export function TradeJournalPanel() {
                   onClick={() => handleSelectOutcomeFilter(opt.id)}
                   style={activeStyle}
                   className={cn(
-                    "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     activeClassName,
                   )}
                 >
@@ -4885,10 +4885,10 @@ export function TradeJournalPanel() {
                     data-active={active ? "true" : "false"}
                     onClick={() => handleSelectSortMode(opt.id)}
                     className={cn(
-                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white font-semibold text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                     )}
                   >
                     {opt.label}
@@ -4929,7 +4929,7 @@ export function TradeJournalPanel() {
               type="button"
               data-testid="journal-undo-btn"
               onClick={handleUndoStatusTransition}
-              className="al-chip-btn h-6 whitespace-nowrap border-[var(--al-gold)] bg-white px-2.5 py-0 text-[11px] font-bold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+              className="al-chip-btn h-6 whitespace-nowrap border-[var(--al-gold)] bg-white px-2.5 py-0 text-[11px] font-bold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
             >
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>Undo</span>
@@ -4939,7 +4939,7 @@ export function TradeJournalPanel() {
               data-testid="journal-undo-dismiss-btn"
               aria-label="Dismiss status update notice"
               onClick={clearUndoBanner}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -4996,7 +4996,7 @@ export function TradeJournalPanel() {
               playDeskSound("tick");
               setCurrencyFilter("all");
             }}
-            className="al-chip-btn shrink-0 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+            className="al-chip-btn shrink-0 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
           >
             Show All Currencies
           </button>
@@ -5026,7 +5026,7 @@ export function TradeJournalPanel() {
               type="button"
               data-testid="journal-reset-search-filters"
               onClick={handleResetSearchAndFilters}
-              className="al-chip-btn al-print-hide print:hidden shrink-0 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+              className="al-chip-btn al-print-hide print:hidden shrink-0 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
             >
               Reset search &amp; filters
             </button>
@@ -5237,7 +5237,7 @@ export function TradeJournalPanel() {
                             handleStatusChange(entry.id, event.target.value)
                           }
                           className={cn(
-                            "h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40",
+                            "h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                             statusSelectClass(entry.status),
                           )}
                         >
@@ -5457,7 +5457,7 @@ export function TradeJournalPanel() {
                                 handleStatusChange(entry.id, event.target.value)
                               }
                               className={cn(
-                                "h-7 cursor-pointer rounded-full border px-2 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40",
+                                "h-7 cursor-pointer rounded-full border px-2 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                                 statusSelectClass(entry.status),
                               )}
                             >

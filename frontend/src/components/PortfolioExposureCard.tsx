@@ -141,7 +141,7 @@ const BUCKET_COLORS: Readonly<Record<ExposureBucketKey, string>> = {
 const WEIGHT_PILL_ACTIVE_CLASS =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 const WEIGHT_PILL_INACTIVE_CLASS =
-  "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100";
+  "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100";
 
 const WEIGHT_SORT_OPTIONS: ReadonlyArray<{
   mode: ExposureWeightSortMode;
@@ -1153,7 +1153,7 @@ export function PortfolioExposureCard({
               href={exposure.compareTop2Href}
               data-testid="exposure-compare-top2-link"
               title={`Compare ${exposure.top2Tickers[0]} vs ${exposure.top2Tickers[1]}`}
-              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <GitCompareArrows
                 className="size-3.5 shrink-0"
@@ -1176,10 +1176,10 @@ export function PortfolioExposureCard({
                 : "Privacy mask OFF — shows exact dollar & HKD balances in bucket cards, copied brief, and shared PNG"
             }
             className={cn(
-              "inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               maskBalances
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
             )}
           >
             {maskBalances ? (
@@ -1201,7 +1201,7 @@ export function PortfolioExposureCard({
                 : "Copy exposure brief as Markdown"
             }
             className={cn(
-              "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedBrief && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -1247,7 +1247,7 @@ export function PortfolioExposureCard({
                   : `Save ${exposure.maxHolding.ticker} exposure summary to private ticker note`
               }
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isNoteSaved && "border-emerald-300 dark:border-emerald-800",
               )}
               style={
@@ -1282,7 +1282,7 @@ export function PortfolioExposureCard({
             data-testid="portfolio-share-card-btn"
             onClick={() => void handleShareHealthCard()}
             className={cn(
-              "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               savedPng && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -1338,7 +1338,7 @@ export function PortfolioExposureCard({
                 data-testid="exposure-trim-sim-btn"
                 title={`Simulate trimming ${primaryOverCap.ticker} in Position Rebalance Simulator`}
                 onClick={() => handleSimulateTrimClick(primaryOverCap.ticker)}
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
               >
                 <ArrowDownRight
                   className="size-3.5 shrink-0"
@@ -1442,7 +1442,7 @@ export function PortfolioExposureCard({
                 onBlur={() => setHoveredBucket(null)}
                 onClick={() => handleTogglePinBucket(bucket.key)}
                 className={cn(
-                  "al-magnetic-card min-w-0 rounded-xl border bg-slate-50 dark:bg-[#1e293b] p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "al-magnetic-card min-w-0 rounded-xl border bg-slate-50 dark:bg-[#1e293b] p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActive
                     ? "border-[var(--al-gold)]"
                     : "border-[var(--al-outline)]",
@@ -1529,10 +1529,10 @@ export function PortfolioExposureCard({
                     aria-pressed={isActive}
                     onClick={() => handleSelectCashFloor(pct)}
                     className={cn(
-                      "cursor-pointer select-none rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "cursor-pointer select-none rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-slate-100",
+                        : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-slate-100",
                     )}
                   >
                     {pct}%
@@ -1603,10 +1603,10 @@ export function PortfolioExposureCard({
                     aria-pressed={isActive}
                     onClick={() => handleSelectSingleNameCap(pct)}
                     className={cn(
-                      "cursor-pointer select-none rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "cursor-pointer select-none rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
                     )}
                   >
                     {pct}%
@@ -1627,10 +1627,10 @@ export function PortfolioExposureCard({
                     : "Filter single-name weights to over-cap holdings only"
                 }
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   effectiveOverCapOnly
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
                 )}
               >
                 <span>
@@ -1673,7 +1673,7 @@ export function PortfolioExposureCard({
                       data-active={isActive ? "true" : "false"}
                       onClick={() => handleSelectMarketFilter(option.value)}
                       className={cn(
-                        "cursor-pointer select-none whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "cursor-pointer select-none whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? WEIGHT_PILL_ACTIVE_CLASS
                           : WEIGHT_PILL_INACTIVE_CLASS,
@@ -1710,7 +1710,7 @@ export function PortfolioExposureCard({
                       data-active={isActive ? "true" : "false"}
                       onClick={() => handleSelectSortMode(option.mode)}
                       className={cn(
-                        "cursor-pointer select-none whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "cursor-pointer select-none whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? WEIGHT_PILL_ACTIVE_CLASS
                           : WEIGHT_PILL_INACTIVE_CLASS,
@@ -1740,7 +1740,7 @@ export function PortfolioExposureCard({
                 type="button"
                 data-testid="exposure-weights-reset-btn"
                 onClick={handleResetWeightFilters}
-                className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+                className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
               >
                 Reset filters
               </button>
@@ -1804,7 +1804,7 @@ export function PortfolioExposureCard({
                     aria-label={`Simulate trimming ${holding.ticker}`}
                     title={`Simulate trimming ${holding.ticker} in Position Rebalance Simulator`}
                     onClick={() => handleSimulateTrimClick(holding.ticker)}
-                    className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+                    className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fcf1d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
                   >
                     Trim →
                   </button>

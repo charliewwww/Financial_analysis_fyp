@@ -2764,9 +2764,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
           "group inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium",
           "cursor-pointer transition-all duration-150",
           "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-          "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)]",
+          "hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)]",
           "active:scale-[0.985]",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           className,
         )}
       >
@@ -2779,7 +2779,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
           className={cn(
             "inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
             "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
-            "transition-colors duration-150 group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
+            "transition-colors duration-150 group-hover:border-[var(--al-gold)] group-hover:text-[var(--al-gold)]",
           )}
         >
           ⌘K
@@ -2850,8 +2850,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     className={cn(
                       "inline-flex size-6 items-center justify-center rounded-md border border-transparent",
                       "cursor-pointer text-[var(--al-on-surface-muted)] transition-all duration-150",
-                      "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
-                      "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+                      "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     )}
                   >
                     <X className="size-3.5" aria-hidden />
@@ -2864,8 +2864,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                   className={cn(
                     "inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold",
                     "cursor-pointer border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                    "transition-all duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-                    "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                    "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   ESC
@@ -2895,10 +2895,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
                         "transition-colors duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isBookFilterActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                          : "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                       )}
                     >
                       <Briefcase
@@ -2925,9 +2925,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
                         "transition-colors duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                        "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00]",
-                        "dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                        "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+                        "dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                       )}
                     >
                       <BellRing className="size-3 shrink-0 text-[var(--al-gold)]" aria-hidden />
@@ -2948,9 +2948,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
                         "transition-colors duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                        "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00]",
-                        "dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                        "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+                        "dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                       )}
                     >
                       <NotebookPen className="size-3 shrink-0 text-[var(--al-gold)]" aria-hidden />
@@ -2972,10 +2972,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
                         "transition-colors duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isPinnedFilterActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                          : "border-slate-200 bg-white text-slate-700 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                       )}
                     >
                       <Star
@@ -3001,10 +3001,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     className={cn(
                       "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none sm:ml-auto",
                       "transition-colors duration-150 active:scale-[0.985]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       soundOn
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-slate-200 bg-white text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:border-[var(--al-gold)]/55 dark:hover:text-slate-100",
+                        : "border-slate-200 bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:border-[var(--al-gold)] dark:hover:text-slate-100",
                     )}
                   >
                     {soundOn ? (
@@ -3035,7 +3035,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     className={cn(
                       "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none",
                       "transition-colors duration-150 active:scale-[0.985]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fcf2d2]",
                       "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]",
                     )}
@@ -3094,7 +3094,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               type="button"
                               onClick={clearRecentItems}
                               title="Clear recent inspections"
-                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                             >
                               Clear
                             </button>
@@ -3104,7 +3104,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               data-testid="cmdk-book-clear-btn"
                               onClick={handleClearBookFilter}
                               title="Clear portfolio book filter"
-                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                             >
                               Clear
                             </button>
@@ -3114,7 +3114,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               data-testid="cmdk-pinned-clear-btn"
                               onClick={handleClearPinnedItems}
                               title="Clear all pinned stock ideas"
-                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                             >
                               Clear
                             </button>
@@ -3163,12 +3163,12 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             const rowClasses = cn(
                               "group flex w-full min-w-0 items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left",
                               "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                               selected
                                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-sm dark:bg-[#241d0c] dark:text-[#f5d57a]"
                                 : item.highlight
                                   ? "border-amber-300 bg-amber-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:border-amber-800 dark:bg-[#241d0c] dark:hover:border-[var(--al-gold)]"
-                                  : "border-transparent bg-transparent text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)]",
+                                  : "border-transparent bg-transparent text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
                             );
 
                             const innerContent = (
@@ -3184,8 +3184,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                             isBookItem ||
                                             isPinnedItem ||
                                             isNoteItem
-                                          ? "border-[var(--al-gold)]/55 bg-white text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]"
-                                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
+                                          ? "border-[var(--al-gold)] bg-white text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]"
+                                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)] group-hover:text-[var(--al-gold)]",
                                     )}
                                     style={
                                       isAlertItem && alertMeta
@@ -3245,7 +3245,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                                 item.badge === "HELD" ||
                                                 item.badge === "Demo" ||
                                                 item.badge === "Reset"
-                                                ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                                                ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                                 : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                                             )}
                                           >
@@ -3325,7 +3325,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                           className={cn(
                                             "truncate text-xs",
                                             selected
-                                              ? "text-[#7c5a00]/85 dark:text-[#f5d57a]/85"
+                                              ? "text-[#7c5a00] dark:text-[#f5d57a]"
                                               : "text-[var(--al-on-surface-muted)]",
                                           )}
                                         >

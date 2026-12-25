@@ -419,7 +419,8 @@ describe("DailyActionQueuePanel Step 2 dynamic Compare vs <PEER> link", () => {
     expect(compareLink.className).toContain("border-[var(--al-outline)]");
     expect(compareLink.className).toContain("bg-white");
     expect(compareLink.className).toContain("text-[var(--al-on-surface)]");
-    expect(compareLink.className).toContain("hover:border-[var(--al-gold)]/60");
+    expect(compareLink.className).toContain("hover:border-[var(--al-gold)]");
+    expect(compareLink.className).not.toContain("hover:border-[var(--al-gold)]/60");
     expect(compareLink.className).toContain("hover:text-[var(--al-gold)]");
     expect(compareLink.className).toContain("dark:bg-[#161e2e]");
     expect(compareLink.querySelectorAll("svg")).toHaveLength(1);

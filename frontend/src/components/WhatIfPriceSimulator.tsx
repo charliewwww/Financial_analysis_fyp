@@ -1611,7 +1611,7 @@ export function WhatIfPriceSimulator({
                   : `Step down 1 tick (-${isHkex ? formatHkexTickSize(downTickSize) : fmtPrice(downTickSize, resolvedCurrencyPrefix)})`
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-slate-50 text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                "al-print-hide print:hidden inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-slate-50 text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
                 isAtMinPrice
                   ? "cursor-not-allowed opacity-40"
                   : "cursor-pointer hover:border-[var(--al-gold)] hover:text-foreground dark:hover:text-white",
@@ -1637,7 +1637,7 @@ export function WhatIfPriceSimulator({
                   : `Step up 1 tick (+${isHkex ? formatHkexTickSize(upTickSize) : fmtPrice(upTickSize, resolvedCurrencyPrefix)})`
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-slate-50 text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                "al-print-hide print:hidden inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-slate-50 text-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
                 isAtMaxPrice
                   ? "cursor-not-allowed opacity-40"
                   : "cursor-pointer hover:border-[var(--al-gold)] hover:text-foreground dark:hover:text-white",
@@ -1662,7 +1662,7 @@ export function WhatIfPriceSimulator({
             onKeyDown={handleDirectPriceKeyDown}
             onBlur={handleDirectPriceBlur}
             title={`Type exact target price (${fmtPrice(bounds.minPrice, resolvedCurrencyPrefix)}–${fmtPrice(bounds.maxPrice, resolvedCurrencyPrefix)}) and press Enter`}
-            className="al-print-hide print:hidden h-6 w-24 min-w-0 max-w-full rounded-md border border-[var(--al-outline)] bg-white px-2 font-mono text-[11px] font-medium tabular-nums text-foreground placeholder:text-slate-400 transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-500"
+            className="al-print-hide print:hidden h-6 w-24 min-w-0 max-w-full rounded-md border border-[var(--al-outline)] bg-white px-2 font-mono text-[11px] font-medium tabular-nums text-foreground placeholder:text-slate-400 transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-100 dark:placeholder:text-slate-500"
           />
           <button
             type="button"
@@ -1676,7 +1676,7 @@ export function WhatIfPriceSimulator({
                 : `Show net after-fee P&L & fee break-even (${isHk ? `HKEX stamp duty + ${brokerLabel}` : brokerLabel})`
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               includeFees
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
@@ -1702,7 +1702,7 @@ export function WhatIfPriceSimulator({
                 : "Mask personal dollar P&L and fee amounts while keeping prices, %, R-multiple & break-even visible"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
@@ -1729,7 +1729,7 @@ export function WhatIfPriceSimulator({
                 setDirectPriceDraft("");
               }}
               title={`Reset simulator to +1R (${fmtPrice(bounds.defaultPrice, currencyPrefix)})`}
-              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white"
             >
               <RotateCcw className="size-2.5 shrink-0" aria-hidden="true" />
               <span>Reset</span>
@@ -1943,7 +1943,7 @@ export function WhatIfPriceSimulator({
                     : `Jump slider back to Pinned A (${fmtPrice(pinnedEvaluation.simulatedPrice, resolvedCurrencyPrefix)})`
                 }
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isAtPinnedPrice
                     ? "cursor-not-allowed border-[var(--al-outline)] bg-white text-slate-400 opacity-55 dark:bg-[#0f172a] dark:text-slate-500"
                     : "cursor-pointer border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -1960,7 +1960,7 @@ export function WhatIfPriceSimulator({
                 onClick={() => void handleCopyComparison()}
                 title={`Copy ${normalizedTicker} Scenario A vs B comparison to clipboard`}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isCompareCopied
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                     : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -1984,7 +1984,7 @@ export function WhatIfPriceSimulator({
                 data-testid="what-if-clear-pin-btn"
                 onClick={handleClearPin}
                 title="Clear pinned baseline Scenario A"
-                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-sans text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-sans text-[11px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white"
               >
                 <PinOff className="size-3 shrink-0" aria-hidden="true" />
                 <span>Clear Pin</span>
@@ -2239,7 +2239,7 @@ export function WhatIfPriceSimulator({
               title={`Snap to ${preset.label} (${fmtPrice(preset.price, currencyPrefix)})`}
               onClick={() => handlePriceUpdate(preset.price)}
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isActive
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
@@ -2258,7 +2258,7 @@ export function WhatIfPriceSimulator({
             title={`Snap to fee-adjusted Net Break-Even (${fmtPrice(netBeTargetPrice, resolvedCurrencyPrefix)})`}
             onClick={handleJumpToNetBreakEven}
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isNetBeActive
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
@@ -2317,7 +2317,7 @@ export function WhatIfPriceSimulator({
                     : `Arm live ${alertSpec.label} alert (${alertSpec.direction} ${formattedAlertPrice})`
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               !alertSpec
                 ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-60"
                 : isAlertArmed
@@ -2357,7 +2357,7 @@ export function WhatIfPriceSimulator({
                   : `Update Baseline Scenario A from ${fmtPrice(pinnedPrice, resolvedCurrencyPrefix)} to ${fmtPrice(evaluation.simulatedPrice, resolvedCurrencyPrefix)}`
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isAtPinnedPrice
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                 : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
@@ -2379,7 +2379,7 @@ export function WhatIfPriceSimulator({
             onClick={() => void handleCopyScenario()}
             title={`Copy ${normalizedTicker} What-If scenario summary to clipboard`}
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isCopied
                 ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
@@ -2405,7 +2405,7 @@ export function WhatIfPriceSimulator({
             onClick={handleSaveToNote}
             title={`Save ${normalizedTicker} What-If scenario to private ticker note`}
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isNoteSaved
                 ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                 : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",

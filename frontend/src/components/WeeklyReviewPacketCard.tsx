@@ -2116,10 +2116,10 @@ export function WeeklyReviewPacketCard({
                       onClick={() => handleSelectPillarSort(opt.mode)}
                       className={cn(
                         "inline-flex cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                       )}
                     >
                       {opt.label}
@@ -2152,10 +2152,10 @@ export function WeeklyReviewPacketCard({
                   onClick={() => handleTogglePillarInspector(row.key)}
                   className={cn(
                     "block w-full min-w-0 max-w-full cursor-pointer space-y-1.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isInspected
                       ? "border-[var(--al-gold)] bg-[#fef9eb] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c]"
-                      : "border-[var(--al-outline)] bg-white hover:border-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+                      : "border-[var(--al-outline)] bg-white hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                   )}
                 >
                   <span className="flex min-w-0 items-center justify-between gap-2">
@@ -2263,7 +2263,7 @@ export function WeeklyReviewPacketCard({
                       data-testid="weekly-review-pillar-inspector-close"
                       aria-label="Close pillar inspector"
                       onClick={handleClosePillarInspector}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
                     >
                       <X className="size-3 shrink-0" aria-hidden="true" />
                       <span>Close</span>
@@ -2283,7 +2283,7 @@ export function WeeklyReviewPacketCard({
                         href={inspectedPillarDetail.ctaHref}
                         data-testid="weekly-review-pillar-inspector-cta"
                         onClick={() => playDeskSound("tick")}
-                        className="inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                        className="inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                       >
                         {inspectedPillarDetail.ctaLabel}
                       </Link>
@@ -2292,7 +2292,7 @@ export function WeeklyReviewPacketCard({
                         href={inspectedPillarDetail.ctaHref}
                         data-testid="weekly-review-pillar-inspector-cta"
                         onClick={() => playDeskSound("tick")}
-                        className="inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                        className="inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                       >
                         {inspectedPillarDetail.ctaLabel}
                       </a>
@@ -2346,7 +2346,7 @@ export function WeeklyReviewPacketCard({
                   href={weakestPillarAction.href}
                   data-testid="weekly-review-fix-pillar-link"
                   onClick={() => playDeskSound("tick")}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                 >
                   {weakestPillarAction.label}
                 </Link>
@@ -2355,7 +2355,7 @@ export function WeeklyReviewPacketCard({
                   href={weakestPillarAction.href}
                   data-testid="weekly-review-fix-pillar-link"
                   onClick={() => playDeskSound("tick")}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                 >
                   {weakestPillarAction.label}
                 </a>
@@ -2406,10 +2406,10 @@ export function WeeklyReviewPacketCard({
                     title={`${snap.weekKey} (${snap.dateStamp}) · ${snap.processScore}/100 · Grade ${snap.grade}`}
                     className={cn(
                       "flex min-w-0 max-w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isCurrentWeek || isSelected
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+                        : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#161e2e]",
                       isSelected && "ring-1 ring-[var(--al-gold)]",
                     )}
                   >
@@ -2468,7 +2468,7 @@ export function WeeklyReviewPacketCard({
                   data-testid="weekly-review-history-inspector-close"
                   aria-label="Close snapshot comparison"
                   onClick={handleCloseHistoryInspector}
-                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#0f172a]"
+                  className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
                 >
                   <X className="size-3 shrink-0" aria-hidden="true" />
                   <span>Close</span>
@@ -2496,10 +2496,10 @@ export function WeeklyReviewPacketCard({
               }
               className={cn(
                 "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 hideBalances
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
               )}
             >
               {hideBalances ? (
@@ -2517,7 +2517,7 @@ export function WeeklyReviewPacketCard({
               title="Copy structured Weekly Execution & Discipline Review Markdown for Notion, Obsidian, or Apple Notes"
               className={cn(
                 "al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedReview
                   ? "border-emerald-300 dark:border-emerald-800"
                   : "al-gold-gradient border-transparent text-[var(--al-gold-on)]",
@@ -2550,7 +2550,7 @@ export function WeeklyReviewPacketCard({
               onClick={handleDownloadMarkdown}
               title={`Download ${weeklyReviewFilename(dateStamp)}`}
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 savedMarkdown &&
                   "border-emerald-300 dark:border-emerald-800",
               )}
@@ -2582,7 +2582,7 @@ export function WeeklyReviewPacketCard({
               onClick={() => void handleShareCard()}
               title="Download a 1200×630 privacy-safe Weekly Executive Review PNG scorecard (zero account balances)"
               className={cn(
-                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 savedShareCard &&
                   "border-emerald-300 dark:border-emerald-800",
               )}
@@ -2613,7 +2613,7 @@ export function WeeklyReviewPacketCard({
               data-testid="weekly-review-print-btn"
               onClick={handlePrintPdf}
               title="Print or save Weekly Review Executive Packet as PDF"
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <Printer className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Print / PDF</span>
@@ -2631,7 +2631,7 @@ export function WeeklyReviewPacketCard({
               }
               className={cn(
                 "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 savedSnapshot
                   ? "border-emerald-300 dark:border-emerald-800"
                   : currentWeekLogged

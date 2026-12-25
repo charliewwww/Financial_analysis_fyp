@@ -48,7 +48,7 @@ const INACTIVE_SORT_CLASSES = [
   "border-[var(--al-outline)]",
   "bg-slate-50",
   "text-[var(--al-on-surface-muted)]",
-  "hover:border-[var(--al-gold)]/55",
+  "hover:border-[var(--al-gold)]",
   "hover:text-[var(--al-on-surface)]",
   "dark:bg-[#1e293b]",
 ] as const;

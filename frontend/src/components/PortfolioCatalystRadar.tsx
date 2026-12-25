@@ -1171,10 +1171,10 @@ export function PortfolioCatalystRadar({
             aria-pressed={isActive}
             onClick={() => handleSelectHorizon(preset.days)}
             className={cn(
-              "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isActive
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
             )}
           >
             {preset.label}
@@ -1487,7 +1487,7 @@ export function PortfolioCatalystRadar({
                   : `Arm stop alerts for all ${unprotectedVisibleTickers.length} unprotected visible holding${unprotectedVisibleTickers.length === 1 ? "" : "s"}`
               }
               className={cn(
-                "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 armedAllCount !== null &&
                   "border-emerald-300 dark:border-emerald-800",
               )}
@@ -1530,10 +1530,10 @@ export function PortfolioCatalystRadar({
                 : "Mask dollar & HK$ position values and ±8% stakes on screen and in copied brief"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
             )}
           >
             {hideMoney ? (
@@ -1560,7 +1560,7 @@ export function PortfolioCatalystRadar({
             onClick={() => void handleCopyBrief()}
             title="Copy visible holdings catalyst calendar as Markdown table"
             className={cn(
-              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
+              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50",
               copiedBrief && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -1595,7 +1595,7 @@ export function PortfolioCatalystRadar({
             onClick={handleExportIcs}
             title="Download RFC-5545 Calendar (.ics) with 08:30 HKT morning reminders for your holdings catalysts"
             className={cn(
-              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-chip-btn al-print-hide print:hidden shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               savedIcs && "border-emerald-300 dark:border-emerald-800",
             )}
             style={
@@ -1645,10 +1645,10 @@ export function PortfolioCatalystRadar({
                   aria-pressed={isActive}
                   onClick={() => handleSelectFilter(chip.id)}
                   className={cn(
-                    "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                   )}
                 >
                   {chip.label} ({chip.count})
@@ -1665,7 +1665,7 @@ export function PortfolioCatalystRadar({
           data-testid="catalyst-radar-search-and-sort"
           className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
         >
-          <div className="relative flex min-w-0 max-w-full flex-1 basis-48 items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/40 dark:bg-[#1e293b]">
+          <div className="relative flex min-w-0 max-w-full flex-1 basis-48 items-center rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 transition-colors focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)] dark:bg-[#1e293b]">
             <Search
               className="mr-1.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
               aria-hidden="true"
@@ -1687,7 +1687,7 @@ export function PortfolioCatalystRadar({
                 data-testid="catalyst-radar-search-clear"
                 aria-label="Clear catalyst search"
                 onClick={handleClearSearch}
-                className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
+                className="ml-1 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
               >
                 <X className="size-3 shrink-0" aria-hidden="true" />
               </button>
@@ -1714,10 +1714,10 @@ export function PortfolioCatalystRadar({
                   aria-pressed={active}
                   onClick={() => handleSelectSort(option.id)}
                   className={cn(
-                    "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
                   )}
                 >
                   {option.label}
@@ -1745,7 +1745,7 @@ export function PortfolioCatalystRadar({
             type="button"
             data-testid="catalyst-radar-search-reset"
             onClick={handleClearSearch}
-            className="inline-flex shrink-0 max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+            className="inline-flex shrink-0 max-w-full cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
           >
             Reset search
           </button>
@@ -1869,7 +1869,7 @@ export function PortfolioCatalystRadar({
                         : `catalyst-radar-arm-stop-${event.ticker}-${event.type}`
                     }
                     onClick={() => onArmStop(event.ticker)}
-                    className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <Bell className="size-3 shrink-0" aria-hidden="true" />
                     <span>Arm Stop</span>
@@ -1883,7 +1883,7 @@ export function PortfolioCatalystRadar({
                   onClick={() => handleSaveCatalystNote(event)}
                   title={`Save ${event.ticker} catalyst reminder to private ticker notebook`}
                   className={cn(
-                    "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isSavedRow &&
                       "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                   )}
@@ -1908,7 +1908,7 @@ export function PortfolioCatalystRadar({
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(event.ticker)}#trade-discipline-planner`}
                   data-testid={`catalyst-radar-plan-link-${event.ticker}-${event.type}`}
-                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   Plan →
                 </Link>

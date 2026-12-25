@@ -13,6 +13,10 @@ from app.db.tables import agents, skills
 from app.schemas.agents import AgentRuntimeSchema, AgentSummarySchema
 
 
+class AgentNameConflictError(Exception):
+    """Raised when a custom agent name collides case-insensitively with a visible agent."""
+
+
 def _normalize_ts(value: Any) -> str:
     if value is None:
         return ""
@@ -168,6 +172,31 @@ async def get_default_agent(db: AsyncConnection) -> AgentRuntimeSchema:
     return await _row_to_runtime_with_skills(db, row)
 
 
+async def has_visible_agent_name(
+    db: AsyncConnection,
+    *,
+    name: str,
+    user_email: str,
+) -> bool:
+    """Return True if ``name`` matches any built-in or caller-owned agent name
+    case-insensitively (ignoring surrounding whitespace)."""
+    await ensure_builtin_agents(db)
+    target = name.strip().lower()
+    if not target:
+        return False
+    rows = (
+        await db.execute(
+            select(agents.c.name).where(
+                or_(
+                    agents.c.is_builtin.is_(True),
+                    agents.c.user_email == user_email,
+                )
+            )
+        )
+    ).scalars().all()
+    return any(str(existing).strip().lower() == target for existing in rows)
+
+
 async def create_agent_with_skill(
     db: AsyncConnection,
     *,
@@ -181,12 +210,18 @@ async def create_agent_with_skill(
     """Create a custom analyst agent and attach its first domain skill.
 
     The agent is owned by ``user_email`` and is visible only to that user.
+    Rejects case-insensitive name collisions against built-in agents or the
+    caller's existing custom agents before inserting.
     """
 
     await ensure_builtin_agents(db)
+    cleaned_name = name.strip()
+    if await has_visible_agent_name(db, name=cleaned_name, user_email=user_email):
+        raise AgentNameConflictError(f"Agent {cleaned_name!r} already exists.")
+
     now = datetime.now(timezone.utc)
     identity_layer = (
-        f"You are {name}, a custom MarketPulse analyst. Apply the attached "
+        f"You are {cleaned_name}, a custom MarketPulse analyst. Apply the attached "
         "skill as your specialty lens while staying evidence-gated, source-aware, "
         "and conservative."
     )
@@ -194,7 +229,7 @@ async def create_agent_with_skill(
         await db.execute(
             insert(agents)
             .values(
-                name=name,
+                name=cleaned_name,
                 description=description,
                 identity_layer=identity_layer,
                 is_builtin=False,
@@ -208,7 +243,7 @@ async def create_agent_with_skill(
     await db.execute(
         insert(skills).values(
             agent_id=agent_id,
-            name=skill_name or f"{name} Skill",
+            name=skill_name or f"{cleaned_name} Skill",
             skill_type=skill_type,
             content=skill_content,
             version=1,
