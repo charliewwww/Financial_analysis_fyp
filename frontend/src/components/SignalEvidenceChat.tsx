@@ -2,6 +2,7 @@
 
 import type { FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useMutation } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -31,6 +32,157 @@ import { Pill } from "@/components/primitives";
 import { cn } from "@/lib/utils";
 
 export type EvidenceChatAngle = "thesis" | "risk" | "positioning";
+
+export type EvidenceChatErrorCategory =
+  | "engine_offline"
+  | "rate_limit"
+  | "timeout"
+  | "auth"
+  | "generic";
+
+export interface EvidenceChatErrorClassification {
+  category: EvidenceChatErrorCategory;
+  hint: string;
+}
+
+const EVIDENCE_CHAT_ERROR_HINTS: Record<EvidenceChatErrorCategory, string> = {
+  engine_offline: "Engine offline — start Ollama or switch provider.",
+  rate_limit: "Rate limit hit — retry in a moment.",
+  timeout: "Model timeout — retry or switch to faster model.",
+  auth: "API key or provider auth issue — check Settings.",
+  generic: "Evidence chat failed — check engine and retry.",
+};
+
+function extractEvidenceChatErrorMetadata(error: unknown): {
+  detail: string | null;
+  searchText: string;
+  status: number | null;
+} {
+  if (error instanceof Error) {
+    const extra = error as Error & {
+      detail?: unknown;
+      code?: unknown;
+      status?: unknown;
+    };
+    const message =
+      typeof error.message === "string" ? error.message.trim() : "";
+    const detail = typeof extra.detail === "string" ? extra.detail.trim() : "";
+    const code = typeof extra.code === "string" ? extra.code.trim() : "";
+    const status =
+      typeof extra.status === "number" && Number.isFinite(extra.status)
+        ? extra.status
+        : null;
+    const parts = [message, detail, code].filter(Boolean);
+    return {
+      detail: message || detail || code || null,
+      searchText: parts.join(" "),
+      status,
+    };
+  }
+
+  if (typeof error === "string") {
+    const trimmed = error.trim();
+    return {
+      detail: trimmed || null,
+      searchText: trimmed,
+      status: null,
+    };
+  }
+
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const message =
+      typeof record.message === "string" ? record.message.trim() : "";
+    const detail =
+      typeof record.detail === "string" ? record.detail.trim() : "";
+    const nestedError =
+      typeof record.error === "string" ? record.error.trim() : "";
+    const code = typeof record.code === "string" ? record.code.trim() : "";
+    const status =
+      typeof record.status === "number" && Number.isFinite(record.status)
+        ? record.status
+        : null;
+    const parts = [message, detail, nestedError, code].filter(Boolean);
+    return {
+      detail: message || detail || nestedError || code || null,
+      searchText: parts.join(" "),
+      status,
+    };
+  }
+
+  return { detail: null, searchText: "", status: null };
+}
+
+export function classifyEvidenceChatError(
+  error: unknown,
+): EvidenceChatErrorClassification {
+  const { searchText, status } = extractEvidenceChatErrorMetadata(error);
+  const msg = searchText.trim().toLowerCase();
+
+  if (!msg && status === null) {
+    return {
+      category: "generic",
+      hint: EVIDENCE_CHAT_ERROR_HINTS.generic,
+    };
+  }
+
+  if (
+    /cannot connect to local engine|engine offline|provider[\s_-]?offline|ollama.*(?:offline|down|unreachable|not running)|(?:offline|unreachable).*ollama|connection refused|econnrefused|winerror 10061|connecterror|connection error|cannot reach|failed to fetch|networkerror|11434/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "engine_offline",
+      hint: EVIDENCE_CHAT_ERROR_HINTS.engine_offline,
+    };
+  }
+
+  if (
+    status === 429 ||
+    /\b429\b|rate[\s_-]?limit|too many requests|quota|credit|overloaded/.test(msg)
+  ) {
+    return {
+      category: "rate_limit",
+      hint: EVIDENCE_CHAT_ERROR_HINTS.rate_limit,
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    /\b401\b|\b403\b|unauthorized|forbidden|api[\s_-]?key|invalid key|authentication|auth[\s_-]?failed|auth[\s_-]?issue|not signed in|disable_deepseek/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "auth",
+      hint: EVIDENCE_CHAT_ERROR_HINTS.auth,
+    };
+  }
+
+  if (
+    status === 504 ||
+    status === 408 ||
+    /timeout|timed[\s_-]?out|deadline|\b504\b|\b408\b/.test(msg)
+  ) {
+    return {
+      category: "timeout",
+      hint: EVIDENCE_CHAT_ERROR_HINTS.timeout,
+    };
+  }
+
+  if (/ollama|name resolution|service unavailable|\b503\b/.test(msg)) {
+    return {
+      category: "engine_offline",
+      hint: EVIDENCE_CHAT_ERROR_HINTS.engine_offline,
+    };
+  }
+
+  return {
+    category: "generic",
+    hint: EVIDENCE_CHAT_ERROR_HINTS.generic,
+  };
+}
 
 export type EvidenceChatResponseStyle =
   | "standard"
@@ -1242,7 +1394,14 @@ export function SignalEvidenceChat({
     base: string[];
     items: string[];
   } | null>(null);
-  const disabled = cardId == null;
+  const [failedSubmission, setFailedSubmission] = useState<{
+    cardId: number | null;
+    question: string;
+    history: SignalChatTurn[];
+    error: unknown;
+  } | null>(null);
+  const currentCardId = cardId ?? null;
+  const disabled = currentCardId == null;
 
   const activeAngle: EvidenceChatAngle =
     angleState.cardId === cardId ? angleState.value : "thesis";
@@ -1275,15 +1434,38 @@ export function SignalEvidenceChat({
       : baseSuggestions;
 
   const mutation = useMutation({
-    mutationFn: async ({ question, history }: { question: string; history: SignalChatTurn[] }) => {
-      if (cardId == null) throw new Error("No signal card selected.");
-      return askSignalEvidence(cardId, {
+    mutationFn: async ({
+      cardId: targetCardId,
+      question,
+      history,
+    }: {
+      cardId: number | null;
+      question: string;
+      history: SignalChatTurn[];
+      isRetry?: boolean;
+    }) => {
+      if (targetCardId == null) throw new Error("No signal card selected.");
+      return askSignalEvidence(targetCardId, {
         question,
         history,
         context: decisionContext ?? null,
       });
     },
+    onMutate: (variables) => {
+      if (!variables.isRetry) {
+        setFailedSubmission(null);
+      }
+    },
+    onError: (error, variables) => {
+      setFailedSubmission({
+        cardId: variables.cardId,
+        question: variables.question,
+        history: variables.history,
+        error,
+      });
+    },
     onSuccess: (response) => {
+      setFailedSubmission(null);
       setMessageState((current) => ({
         cardId,
         items: [
@@ -1307,6 +1489,29 @@ export function SignalEvidenceChat({
       }
     },
   });
+
+  const activeFailedSubmission =
+    failedSubmission && failedSubmission.cardId === currentCardId
+      ? failedSubmission
+      : null;
+  const activeError =
+    mutation.isError && (!failedSubmission || failedSubmission.cardId === currentCardId)
+      ? mutation.error
+      : mutation.isPending && activeFailedSubmission
+        ? activeFailedSubmission.error
+        : null;
+  const showErrorRecovery =
+    (mutation.isError &&
+      (!failedSubmission || failedSubmission.cardId === currentCardId)) ||
+    (mutation.isPending && activeFailedSubmission !== null);
+  const classifiedError = showErrorRecovery
+    ? classifyEvidenceChatError(activeError)
+    : null;
+  const errorDetail = showErrorRecovery
+    ? extractEvidenceChatErrorMetadata(activeError).detail
+    : null;
+  const canRetryFailedSubmission =
+    Boolean(activeFailedSubmission?.question.trim()) && !disabled;
 
   const visibleSuggestions = useMemo(
     () => suggestions.filter((item) => item.trim()).slice(0, compact ? 3 : 4),
@@ -1349,6 +1554,7 @@ export function SignalEvidenceChat({
     setMessageState({ cardId, items: [] });
     setSuggestionOverride(null);
     setAngleState({ cardId, value: "thesis" });
+    setFailedSubmission(null);
     if (prefillId > 0) {
       setDraftState({
         scope: draftScope,
@@ -1359,6 +1565,19 @@ export function SignalEvidenceChat({
     onClearPrefill?.();
     mutation.reset();
     playDeskSound("tick");
+  }
+
+  function handleRetryFailedSubmission() {
+    if (disabled || mutation.isPending || !activeFailedSubmission) return;
+    const retryQuestion = activeFailedSubmission.question.trim();
+    if (!retryQuestion) return;
+    playDeskSound("tick");
+    mutation.mutate({
+      cardId: activeFailedSubmission.cardId,
+      question: retryQuestion,
+      history: activeFailedSubmission.history,
+      isRetry: true,
+    });
   }
 
   function ask(question: string) {
@@ -1384,7 +1603,12 @@ export function SignalEvidenceChat({
     if (prefillId > 0) {
       onClearPrefill?.();
     }
-    mutation.mutate({ question: styledQuestion, history });
+    mutation.mutate({
+      cardId: currentCardId,
+      question: styledQuestion,
+      history,
+      isRetry: false,
+    });
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -1533,12 +1757,75 @@ export function SignalEvidenceChat({
         ) : null}
       </div>
 
-      {mutation.isError ? (
+      {showErrorRecovery && classifiedError ? (
         <div
+          data-testid="evidence-chat-error-recovery"
           role="alert"
-          className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-800 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-100"
+          className="al-print-hide print:hidden mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
-          {mutation.error instanceof Error ? mutation.error.message : "Evidence chat failed."}
+          <div className="flex min-w-0 max-w-full flex-1 items-start gap-2">
+            <AlertCircle
+              className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-300"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 max-w-full space-y-0.5">
+              <p
+                data-testid="evidence-chat-error-hint"
+                data-error-category={classifiedError.category}
+                className="min-w-0 break-words font-semibold leading-5"
+              >
+                {classifiedError.hint}
+              </p>
+              {errorDetail && errorDetail !== classifiedError.hint ? (
+                <p
+                  data-testid="evidence-chat-error-detail"
+                  className="min-w-0 break-words text-[11px] leading-4 text-rose-700 dark:text-rose-300"
+                >
+                  {errorDetail}
+                </p>
+              ) : null}
+            </div>
+          </div>
+          <div
+            data-testid="evidence-chat-error-actions"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+          >
+            {canRetryFailedSubmission ? (
+              <button
+                type="button"
+                data-testid="evidence-chat-retry-btn"
+                disabled={disabled || mutation.isPending}
+                aria-busy={mutation.isPending || undefined}
+                onClick={handleRetryFailedSubmission}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d4]",
+                  "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "disabled:pointer-events-none disabled:opacity-50",
+                )}
+              >
+                {mutation.isPending ? (
+                  <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>{mutation.isPending ? "Retrying…" : "Retry"}</span>
+              </button>
+            ) : null}
+            <Link
+              href="/settings"
+              data-testid="evidence-chat-settings-link"
+              className={cn(
+                "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-500/35 bg-white px-2.5 py-1 text-[11px] font-semibold leading-tight text-rose-800 transition-colors duration-150 active:scale-[0.97]",
+                "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
+                "dark:border-rose-500/40 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              )}
+            >
+              Settings →
+            </Link>
+          </div>
         </div>
       ) : null}
 

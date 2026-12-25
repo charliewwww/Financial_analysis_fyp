@@ -403,6 +403,20 @@ export function SupplyChainGraph({
     [flows, edgeFocus],
   );
 
+  const focusedNode = useMemo(() => {
+    const cleanFocus = (edgeFocus ?? "").trim();
+    if (!cleanFocus) return null;
+    const exact = placed.get(cleanFocus);
+    if (exact) return exact;
+    const lower = cleanFocus.toLowerCase();
+    for (const node of placed.values()) {
+      if (node.id.toLowerCase() === lower) return node;
+    }
+    return null;
+  }, [edgeFocus, placed]);
+
+  const activeLayerName = focusedNode?.layerName ?? null;
+
   const neighborChips = useMemo(() => {
     if (!focusImpact) return [];
     const seen = new Set<string>();
@@ -479,158 +493,187 @@ export function SupplyChainGraph({
   }
 
   return (
-    <div className="min-w-0 max-w-full space-y-2.5">
-      <div className="overflow-x-auto pb-1">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          width="100%"
-          role="img"
-          aria-label="Supply chain relationship graph"
-          style={{ minWidth: Math.min(width, 900), color: "var(--al-on-surface)", display: "block" }}
+    <div data-testid="supply-chain-graph" className="min-w-0 max-w-full space-y-2.5">
+      {layers.length > 0 ? (
+        <div
+          data-testid="supply-chain-graph-canvas"
+          className="min-w-0 max-w-full overflow-x-auto rounded-xl border border-[var(--al-outline)] bg-white p-2 pb-2.5 dark:bg-[#161e2e]"
         >
-          <defs>
-            <marker id="sc-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.2" orient="auto">
-              <path d="M0,0 L7,3.2 L0,6.4 Z" fill="var(--al-on-surface-muted)" opacity="0.55" />
-            </marker>
-            <marker id="sc-arrow-hot" markerWidth="8" markerHeight="8" refX="6.5" refY="3.6" orient="auto">
-              <path d="M0,0 L8,3.6 L0,7.2 Z" fill="var(--al-gold)" />
-            </marker>
-          </defs>
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            width="100%"
+            role="img"
+            aria-label="Supply chain relationship graph"
+            style={{ minWidth: Math.min(width, 900), color: "var(--al-on-surface)", display: "block" }}
+          >
+            <defs>
+              <marker id="sc-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.2" orient="auto">
+                <path d="M0,0 L7,3.2 L0,6.4 Z" fill="var(--al-on-surface-muted)" opacity="0.55" />
+              </marker>
+              <marker id="sc-arrow-hot" markerWidth="8" markerHeight="8" refX="6.5" refY="3.6" orient="auto">
+                <path d="M0,0 L8,3.6 L0,7.2 Z" fill="var(--al-gold)" />
+              </marker>
+            </defs>
 
-          {/* Layer labels + column tint */}
-          {layerLabels.map((label) => (
-            <g key={label.name}>
-              <rect x={label.x} y={14} width={22} height={5} rx={2.5} fill={label.color} />
-              <text
-                x={label.x}
-                y={32}
-                fontSize={10.5}
-                fontWeight={700}
-                letterSpacing={0.4}
-                fill="var(--al-on-surface-muted)"
-                style={{ textTransform: "uppercase" }}
-              >
-                {truncate(label.name, 16)}
-              </text>
-            </g>
-          ))}
+            {/* Layer labels + column tint */}
+            {layerLabels.map((label) => {
+              const isLayerActive = activeLayerName === label.name;
+              return (
+                <g
+                  key={label.name}
+                  data-layer-name={label.name}
+                  data-active-layer={isLayerActive ? "true" : "false"}
+                >
+                  <rect
+                    x={label.x}
+                    y={14}
+                    width={22}
+                    height={5}
+                    rx={2.5}
+                    fill={isLayerActive ? "var(--al-gold)" : label.color}
+                  />
+                  <text
+                    x={label.x}
+                    y={32}
+                    fontSize={10.5}
+                    fontWeight={700}
+                    letterSpacing={0.4}
+                    fill={isLayerActive ? "var(--al-gold)" : "var(--al-on-surface-muted)"}
+                    style={{ textTransform: "uppercase" }}
+                  >
+                    {truncate(label.name, 16)}
+                  </text>
+                </g>
+              );
+            })}
 
-          {/* Edges */}
-          {drawnFlows.map((f, idx) => {
-            const a = placed.get(f.from)!;
-            const b = placed.get(f.to)!;
-            const x1 = a.outX;
-            const y1 = a.cy;
-            const x2 = b.inX;
-            const y2 = b.cy;
-            const dx = Math.max(34, Math.abs(x2 - x1) * 0.45);
-            const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-            const edgeFocusLower = (edgeFocus ?? "").trim().toLowerCase();
-            const isDirectionFiltered =
-              edgeFocusLower.length > 0 && activeEdgeDirection !== "all";
-            const fromLower = f.from.trim().toLowerCase();
-            const toLower = f.to.trim().toLowerCase();
-            const matchesFocus =
-              edgeFocusLower.length > 0 &&
-              (activeEdgeDirection === "upstream"
-                ? toLower === edgeFocusLower
-                : activeEdgeDirection === "downstream"
-                  ? fromLower === edgeFocusLower
-                  : fromLower === edgeFocusLower || toLower === edgeFocusLower);
-            const hot = matchesFocus;
-            const directionMatch = !isDirectionFiltered || matchesFocus;
-            const dimByHover = dimFocus != null && !matchesFocus;
-            const dimByDirection = isDirectionFiltered && !matchesFocus;
-            const strokeOpacity = dimByHover
-              ? 0.12
-              : dimByDirection
-                ? 0.14
-                : hot
-                  ? 0.95
-                  : 0.4;
-            return (
-              <path
-                key={`${f.from}-${f.to}-${idx}`}
-                d={path}
-                data-from={f.from}
-                data-to={f.to}
-                data-hot={hot ? "true" : "false"}
-                data-direction-match={directionMatch ? "true" : "false"}
-                fill="none"
-                stroke={hot ? "var(--al-gold)" : "var(--al-on-surface-muted)"}
-                strokeWidth={hot ? 2.4 : 1.3}
-                strokeOpacity={strokeOpacity}
-                markerEnd={hot ? "url(#sc-arrow-hot)" : "url(#sc-arrow)"}
-              />
-            );
-          })}
-
-          {/* Nodes */}
-          {Array.from(placed.values()).map((n) => {
-            const isActive = n.id === activeTicker;
-            const isFocused = hovered === n.id;
-            const inFocus = !connected || connected.has(n.id);
-            const dim = !inFocus;
-            const stroke =
-              isActive || isFocused
-                ? "var(--al-gold)"
-                : "var(--al-outline)";
-            return (
-              <g
-                key={n.id}
-                transform={`translate(${n.x} ${n.y})`}
-                data-testid={`sc-node-${n.id}`}
-                data-company={n.hasCompany ? "true" : "false"}
-                tabIndex={n.hasCompany ? 0 : undefined}
-                role={n.hasCompany ? "button" : undefined}
-                aria-pressed={n.hasCompany ? isActive : undefined}
-                aria-label={n.hasCompany ? `Select ${n.id} (${n.name})` : undefined}
-                className={n.hasCompany ? "outline-none" : undefined}
-                style={{
-                  cursor: n.hasCompany ? "pointer" : "default",
-                  opacity: dim ? 0.28 : 1,
-                  transition: "opacity 120ms",
-                }}
-                onClick={n.hasCompany ? () => handleSelectNode(n.id) : undefined}
-                onKeyDown={
-                  n.hasCompany
-                    ? (event) => {
-                        if (
-                          event.key === "Enter" ||
-                          event.key === " " ||
-                          event.key === "Spacebar"
-                        ) {
-                          event.preventDefault();
-                          handleSelectNode(n.id);
-                        }
-                      }
-                    : undefined
-                }
-                onFocus={n.hasCompany ? () => setHovered(n.id) : undefined}
-                onBlur={n.hasCompany ? () => setHovered(null) : undefined}
-                onMouseEnter={() => setHovered(n.id)}
-                onMouseLeave={() => setHovered(null)}
-              >
-                <rect
-                  width={NODE_W}
-                  height={NODE_H}
-                  rx={11}
-                  fill={isActive ? "var(--al-gold-soft, rgba(200,169,81,0.12))" : "var(--al-surface, rgba(148,163,184,0.06))"}
-                  stroke={stroke}
-                  strokeWidth={isActive ? 2 : isFocused ? 1.6 : 1}
-                  strokeDasharray={n.hasCompany ? undefined : "4 3"}
+            {/* Edges */}
+            {drawnFlows.map((f, idx) => {
+              const a = placed.get(f.from)!;
+              const b = placed.get(f.to)!;
+              const x1 = a.outX;
+              const y1 = a.cy;
+              const x2 = b.inX;
+              const y2 = b.cy;
+              const dx = Math.max(34, Math.abs(x2 - x1) * 0.45);
+              const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+              const edgeFocusLower = (edgeFocus ?? "").trim().toLowerCase();
+              const isDirectionFiltered =
+                edgeFocusLower.length > 0 && activeEdgeDirection !== "all";
+              const fromLower = f.from.trim().toLowerCase();
+              const toLower = f.to.trim().toLowerCase();
+              const matchesFocus =
+                edgeFocusLower.length > 0 &&
+                (activeEdgeDirection === "upstream"
+                  ? toLower === edgeFocusLower
+                  : activeEdgeDirection === "downstream"
+                    ? fromLower === edgeFocusLower
+                    : fromLower === edgeFocusLower || toLower === edgeFocusLower);
+              const hot = matchesFocus;
+              const directionMatch = !isDirectionFiltered || matchesFocus;
+              const dimByHover = dimFocus != null && !matchesFocus;
+              const dimByDirection = isDirectionFiltered && !matchesFocus;
+              const strokeOpacity = dimByHover
+                ? 0.12
+                : dimByDirection
+                  ? 0.14
+                  : hot
+                    ? 0.95
+                    : 0.4;
+              return (
+                <path
+                  key={`${f.from}-${f.to}-${idx}`}
+                  d={path}
+                  data-from={f.from}
+                  data-to={f.to}
+                  data-hot={hot ? "true" : "false"}
+                  data-direction-match={directionMatch ? "true" : "false"}
+                  fill="none"
+                  stroke={hot ? "var(--al-gold)" : "var(--al-on-surface-muted)"}
+                  strokeWidth={hot ? 2.4 : 1.3}
+                  strokeOpacity={strokeOpacity}
+                  markerEnd={hot ? "url(#sc-arrow-hot)" : "url(#sc-arrow)"}
                 />
-                <text x={11} y={20} fontSize={13} fontWeight={800} fill="currentColor" style={{ fontFamily: "var(--font-mono, monospace)" }}>
-                  {truncate(n.id, 12)}
-                </text>
-                <text x={11} y={36} fontSize={9.5} fill="var(--al-on-surface-muted)">
-                  {truncate(n.hasCompany ? n.name : "External input", 17)}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
+              );
+            })}
+
+            {/* Nodes */}
+            {Array.from(placed.values()).map((n) => {
+              const isActive = n.id === activeTicker;
+              const isFocused = hovered === n.id;
+              const inFocus = !connected || connected.has(n.id);
+              const dim = !inFocus;
+              const stroke =
+                isActive || isFocused
+                  ? "var(--al-gold)"
+                  : "var(--al-outline)";
+              return (
+                <g
+                  key={n.id}
+                  transform={`translate(${n.x} ${n.y})`}
+                  data-testid={`sc-node-${n.id}`}
+                  data-company={n.hasCompany ? "true" : "false"}
+                  data-active={isActive ? "true" : "false"}
+                  tabIndex={n.hasCompany ? 0 : undefined}
+                  role={n.hasCompany ? "button" : undefined}
+                  aria-pressed={n.hasCompany ? isActive : undefined}
+                  aria-label={n.hasCompany ? `Select ${n.id} (${n.name})` : undefined}
+                  className={n.hasCompany ? "outline-none" : undefined}
+                  style={{
+                    cursor: n.hasCompany ? "pointer" : "default",
+                    opacity: dim ? 0.28 : 1,
+                    transition: "opacity 120ms",
+                  }}
+                  onClick={n.hasCompany ? () => handleSelectNode(n.id) : undefined}
+                  onKeyDown={
+                    n.hasCompany
+                      ? (event) => {
+                          if (
+                            event.key === "Enter" ||
+                            event.key === " " ||
+                            event.key === "Spacebar"
+                          ) {
+                            event.preventDefault();
+                            handleSelectNode(n.id);
+                          }
+                        }
+                      : undefined
+                  }
+                  onFocus={n.hasCompany ? () => setHovered(n.id) : undefined}
+                  onBlur={n.hasCompany ? () => setHovered(null) : undefined}
+                  onMouseEnter={() => setHovered(n.id)}
+                  onMouseLeave={() => setHovered(null)}
+                >
+                  <rect
+                    width={NODE_W}
+                    height={NODE_H}
+                    rx={11}
+                    fill={isActive ? "var(--al-gold-soft, rgba(200,169,81,0.12))" : "var(--al-surface, rgba(148,163,184,0.06))"}
+                    stroke={stroke}
+                    strokeWidth={isActive ? 2 : isFocused ? 1.6 : 1}
+                    strokeDasharray={n.hasCompany ? undefined : "4 3"}
+                  />
+                  <text x={11} y={20} fontSize={13} fontWeight={800} fill="currentColor" style={{ fontFamily: "var(--font-mono, monospace)" }}>
+                    {truncate(n.id, 12)}
+                  </text>
+                  <text x={11} y={36} fontSize={9.5} fill="var(--al-on-surface-muted)">
+                    {truncate(n.hasCompany ? n.name : "External input", 17)}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      ) : (
+        <div
+          role="status"
+          data-testid="supply-chain-graph-empty"
+          className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white px-4 py-6 text-center text-xs dark:bg-[#161e2e]"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          No supply chain layers mapped yet.
+        </div>
+      )}
 
       {/* Solid Museum-Editorial Ripple Inspector Bar */}
       <div
@@ -642,7 +685,7 @@ export function SupplyChainGraph({
             <>
               <span
                 data-testid="supply-chain-graph-connections"
-                className="inline-flex min-w-0 flex-wrap items-center gap-1.5 tabular-nums text-[var(--al-on-surface-muted)]"
+                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 tabular-nums text-[var(--al-on-surface-muted)]"
               >
                 <span className="font-mono font-bold text-[var(--al-on-surface)]">
                   {focusImpact.ticker}:
@@ -650,12 +693,21 @@ export function SupplyChainGraph({
                 <span>{focusImpact.summaryLabel}</span>
               </span>
 
+              {activeLayerName ? (
+                <span
+                  data-testid="supply-chain-active-layer"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center truncate rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  {activeLayerName}
+                </span>
+              ) : null}
+
               {showDirectionFilter && activeImpact ? (
                 <div
                   data-testid="supply-chain-direction-filter"
                   role="group"
                   aria-label="Filter supply chain ripple direction"
-                  className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
+                  className="al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
                 >
                   {(
                     [
@@ -689,7 +741,7 @@ export function SupplyChainGraph({
                         disabled={option.disabled}
                         onClick={() => handleSelectDirection(option.id)}
                         className={cn(
-                          "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors duration-150",
+                          "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors duration-150",
                           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 active:scale-[0.98]",
                           "disabled:cursor-not-allowed disabled:opacity-45",
                           isSelected
@@ -706,7 +758,7 @@ export function SupplyChainGraph({
 
               {neighborChips.length > 0 ? (
                 <div
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
                   aria-label={`Connected companies for ${focusImpact.ticker}`}
                 >
                   {neighborChips.map((chip) => (
@@ -717,11 +769,11 @@ export function SupplyChainGraph({
                       onClick={() => handleSelectNode(chip.id)}
                       title={`Select ${chip.direction} ${chip.id} (${chip.name})`}
                       aria-label={`Jump to ${chip.direction} ${chip.id} (${chip.name})`}
-                      className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)]/70 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 active:scale-[0.98]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 active:scale-[0.98] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                     >
                       <span
                         aria-hidden="true"
-                        style={{ color: "var(--al-gold)" }}
+                        className="text-[#7c5a00] dark:text-[#f5d57a]"
                       >
                         {chip.direction === "upstream" ? "←" : "→"}
                       </span>
@@ -750,8 +802,8 @@ export function SupplyChainGraph({
           onClick={() => void handleCopyMap()}
           title={
             activeTicker
-              ? `Copy ${activeTicker} supply chain ripple map as Markdown (.md)`
-              : "Copy full supply chain relationship map as Markdown (.md)"
+              ? `Copy ${activeTicker} ripple map Markdown`
+              : "Copy supply chain map Markdown"
           }
           className={cn(
             "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
@@ -771,10 +823,16 @@ export function SupplyChainGraph({
         </button>
       </div>
 
-      <p className="px-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-        Each arrow is a mapped supply relationship (supplier → customer). Hover or select a company to
-        trace its chain — <span style={{ color: "var(--al-gold)" }}>gold</span> links are the ripple paths a
-        catalyst would travel through.
+      <p
+        data-testid="supply-chain-graph-legend"
+        className="min-w-0 max-w-full break-words px-1 text-xs leading-5"
+        style={{ color: "var(--al-on-surface-muted)" }}
+      >
+        Hover or select nodes to trace{" "}
+        <span className="font-semibold text-[#7c5a00] dark:text-[#f5d57a]">
+          gold
+        </span>{" "}
+        links.
       </p>
     </div>
   );

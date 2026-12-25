@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import {
@@ -3025,6 +3026,196 @@ function RawDataLockerView({
   );
 }
 
+export type DossierErrorCategory =
+  | "engine_offline"
+  | "rate_limit"
+  | "timeout"
+  | "auth"
+  | "generic";
+
+export interface ClassifiedDossierError {
+  category: DossierErrorCategory;
+  hint: string;
+}
+
+const DOSSIER_ERROR_HINTS: Record<DossierErrorCategory, string> = {
+  engine_offline: "Engine offline — start Ollama or switch provider.",
+  rate_limit: "Rate limit hit — retry in a moment.",
+  timeout: "Model timeout — retry or switch to faster model.",
+  auth: "API key or provider auth issue — check Settings.",
+  generic: "Dossier generation failed — check engine and retry.",
+};
+
+function extractDossierErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message.trim();
+  }
+  if (typeof error === "string") {
+    return error.trim();
+  }
+  if (error && typeof error === "object") {
+    const record = error as {
+      message?: unknown;
+      detail?: unknown;
+      error?: unknown;
+    };
+    if (typeof record.message === "string" && record.message.trim()) {
+      return record.message.trim();
+    }
+    if (typeof record.detail === "string" && record.detail.trim()) {
+      return record.detail.trim();
+    }
+    if (typeof record.error === "string" && record.error.trim()) {
+      return record.error.trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * Pure error classifier mapping Stage-2 dossier generation failures into one
+ * of 5 recovery categories with a crisp 1-line actionable hint.
+ */
+export function classifyDossierError(error: unknown): ClassifiedDossierError {
+  const raw = extractDossierErrorMessage(error);
+  if (!raw) {
+    return {
+      category: "generic",
+      hint: DOSSIER_ERROR_HINTS.generic,
+    };
+  }
+  const msg = raw.toLowerCase();
+
+  if (
+    /cannot connect to local engine|engine[\s_-]?offline|provider[\s_-]?offline|ollama.*(?:offline|down|unreachable|not running)|(?:offline|unreachable).*ollama|connection refused|econnrefused|winerror 10061|connecterror|connection error|cannot reach|11434|failed to fetch/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "engine_offline",
+      hint: DOSSIER_ERROR_HINTS.engine_offline,
+    };
+  }
+
+  if (
+    /\b429\b|rate[\s_-]?limit|too many requests|quota|credit|overloaded/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "rate_limit",
+      hint: DOSSIER_ERROR_HINTS.rate_limit,
+    };
+  }
+
+  if (
+    /\b401\b|\b403\b|unauthorized|unauthenticated|forbidden|api[\s_-]?key|invalid[\s_-]?key|authentication|\bauth\b|disable_deepseek/.test(
+      msg,
+    )
+  ) {
+    return {
+      category: "auth",
+      hint: DOSSIER_ERROR_HINTS.auth,
+    };
+  }
+
+  if (/timed?[\s_-]?out|timeout|deadline|\b504\b|\b408\b/.test(msg)) {
+    return {
+      category: "timeout",
+      hint: DOSSIER_ERROR_HINTS.timeout,
+    };
+  }
+
+  if (/\bollama\b|name resolution|\boffline\b/.test(msg)) {
+    return {
+      category: "engine_offline",
+      hint: DOSSIER_ERROR_HINTS.engine_offline,
+    };
+  }
+
+  return {
+    category: "generic",
+    hint: DOSSIER_ERROR_HINTS.generic,
+  };
+}
+
+function DossierGenerateErrorRecovery({
+  error,
+  isPending,
+  onRetry,
+  className,
+}: {
+  error: unknown;
+  isPending: boolean;
+  onRetry: () => void;
+  className?: string;
+}) {
+  const classified = classifyDossierError(error);
+  const rawMessage = extractDossierErrorMessage(error);
+  const showRawMessage =
+    rawMessage.length > 0 &&
+    rawMessage.toLowerCase() !== classified.hint.toLowerCase();
+
+  return (
+    <div
+      data-testid="dossier-generate-error-recovery"
+      role="alert"
+      className={cn(
+        "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <AlertCircle
+          className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400"
+          aria-hidden
+        />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <p
+            data-testid="dossier-error-hint"
+            data-error-category={classified.category}
+            className="break-words font-semibold leading-5"
+          >
+            {classified.hint}
+          </p>
+          {showRawMessage ? (
+            <p
+              data-testid="dossier-error-raw"
+              className="break-words text-[11px] leading-4 text-rose-700 dark:text-rose-300"
+            >
+              {rawMessage}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="dossier-retry-generate-btn"
+          disabled={isPending}
+          aria-busy={isPending}
+          onClick={onRetry}
+          className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+        >
+          <RefreshCw
+            className={cn("size-3.5 shrink-0", isPending && "animate-spin")}
+            aria-hidden
+          />
+          <span>{isPending ? "Retrying..." : "Retry Generate"}</span>
+        </button>
+        <Link
+          href="/settings"
+          data-testid="dossier-error-settings-link"
+          className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+        >
+          Settings →
+        </Link>
+      </div>
+    </div>
+  );
+}
+
 export function FullResearchDossierPanel({
   ticker,
   hasStage1Cards,
@@ -3055,6 +3246,10 @@ export function FullResearchDossierPanel({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeCiteLabel, setActiveCiteLabel] = useState<string | null>(null);
+  const [generateErrorState, setGenerateErrorState] = useState<{
+    scope: string;
+    error: unknown;
+  } | null>(null);
 
   const copiedTimerRef = useRef<number | null>(null);
   const execMemoTimerRef = useRef<number | null>(null);
@@ -3106,16 +3301,32 @@ export function FullResearchDossierPanel({
     retry: false,
   });
 
-  const generateMutation = useMutation<TickerDossier, Error, void>({
-    mutationFn: async () => api.generateTickerDossier(symbol),
-    onSuccess: (created) => {
-      queryClient.setQueryData(["ticker-dossier", symbol], created);
+  const generateMutation = useMutation<TickerDossier, unknown, string>({
+    mutationFn: async (targetSymbol) => api.generateTickerDossier(targetSymbol),
+    onSuccess: (created, targetSymbol) => {
+      setGenerateErrorState((prev) =>
+        prev?.scope === targetSymbol ? null : prev,
+      );
+      queryClient.setQueryData(["ticker-dossier", targetSymbol], created);
       setActiveTab("report");
       if (created.sections[0]?.id) {
         setActiveSectionId(created.sections[0].id);
       }
     },
+    onError: (err, targetSymbol) => {
+      setGenerateErrorState({ scope: targetSymbol, error: err });
+    },
   });
+
+  const { mutate: triggerGenerate, isPending: isGenerating } = generateMutation;
+  const hasGenerateError =
+    generateErrorState !== null && generateErrorState.scope === symbol;
+
+  const handleRetryGenerate = useCallback(() => {
+    if (isGenerating) return;
+    playDeskSound("tick");
+    triggerGenerate(symbol);
+  }, [isGenerating, symbol, triggerGenerate]);
 
   const dossier = dossierQuery.data ?? null;
   const richSources = useMemo(
@@ -3581,11 +3792,11 @@ export function FullResearchDossierPanel({
           <div className="flex shrink-0 flex-col items-start gap-2 lg:items-end">
             <button
               type="button"
-              onClick={() => generateMutation.mutate()}
-              disabled={generateMutation.isPending}
+              onClick={() => triggerGenerate(symbol)}
+              disabled={isGenerating}
               className="al-gold-gradient inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-65"
             >
-              {generateMutation.isPending ? (
+              {isGenerating ? (
                 <>
                   <Loader2 className="size-4 animate-spin" aria-hidden />
                   Synthesizing Dossier...
@@ -3598,28 +3809,18 @@ export function FullResearchDossierPanel({
               )}
             </button>
             <span className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
-              Grounded 100% in persisted Stage-1 telemetry &amp; filings
+              100% grounded in Stage-1 telemetry &amp; filings
             </span>
           </div>
         </div>
 
-        {generateMutation.isError ? (
-          <div
-            className="mt-4 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
-            style={{
-              borderColor: "var(--al-amber-bold)",
-              background: "var(--al-amber-bg)",
-              color: "var(--al-amber-fg)",
-            }}
-            role="alert"
-          >
-            <AlertCircle className="size-4 shrink-0" aria-hidden />
-            <span>
-              {generateMutation.error instanceof Error
-                ? generateMutation.error.message
-                : "Could not generate the research dossier. Try again."}
-            </span>
-          </div>
+        {hasGenerateError ? (
+          <DossierGenerateErrorRecovery
+            error={generateErrorState.error}
+            isPending={isGenerating}
+            onRetry={handleRetryGenerate}
+            className="mt-4"
+          />
         ) : null}
       </section>
     );
@@ -3700,15 +3901,15 @@ export function FullResearchDossierPanel({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => generateMutation.mutate()}
-            disabled={generateMutation.isPending}
+            onClick={() => triggerGenerate(symbol)}
+            disabled={isGenerating}
             className="rounded-full print:hidden"
           >
             <RefreshCw
-              className={cn("size-3.5", generateMutation.isPending && "animate-spin")}
+              className={cn("size-3.5", isGenerating && "animate-spin")}
               aria-hidden
             />
-            {generateMutation.isPending ? "Regenerating..." : "Regenerate"}
+            {isGenerating ? "Regenerating..." : "Regenerate"}
           </Button>
           <Button
             type="button"
@@ -3865,6 +4066,14 @@ export function FullResearchDossierPanel({
           </a>
         </div>
       </div>
+
+      {hasGenerateError ? (
+        <DossierGenerateErrorRecovery
+          error={generateErrorState.error}
+          isPending={isGenerating}
+          onRetry={handleRetryGenerate}
+        />
+      ) : null}
 
       {/* Crisp Executive Bottom Line Strip + 4 Compact Headline KPI Pills */}
       <div

@@ -50,7 +50,7 @@ const SECTOR_SORT_OPTIONS: ReadonlyArray<{
 ];
 
 const TOOLBAR_PILL_BASE_CLASS =
-  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60";
+  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60";
 const TOOLBAR_PILL_ACTIVE_CLASS =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 const TOOLBAR_PILL_INACTIVE_CLASS =
@@ -489,6 +489,13 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
         ? "bg-[var(--al-gold)]"
         : "bg-rose-700 dark:bg-rose-500";
 
+  const breadthTextClass =
+    breadthTone === "emerald"
+      ? "text-emerald-700 dark:text-emerald-400"
+      : breadthTone === "gold"
+        ? "text-[#7c5a00] dark:text-[#f5d57a]"
+        : "text-rose-700 dark:text-rose-400";
+
   const renderMoverPill = (m: SectorMover, slot: "top" | "bot") => {
     const canonical = canonicalizeSectorTicker(m.ticker);
     const isInBook = canonical !== "" && heldKeys.has(canonical);
@@ -567,23 +574,23 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
 
       <div className="grid min-w-0 max-w-full gap-3 sm:grid-cols-3">
         <MetricChip
-          className="min-w-0 bg-slate-50 dark:bg-[#0f172a]"
-          label="Index / ETF · 1-week"
+          className="min-w-0 max-w-full bg-slate-50 dark:bg-[#0f172a]"
+          label="Index / ETF · 1W"
           value={<ChangeValue value={sector.instrument.change_1w_pct} />}
           sub={
             sector.instrument.price != null
-              ? `level ${sector.instrument.price}`
+              ? `Level ${sector.instrument.price}`
               : "the sector instrument"
           }
         />
         <MetricChip
-          className="min-w-0 bg-slate-50 dark:bg-[#0f172a]"
-          label="Cap-weighted basket · 1-week"
+          className="min-w-0 max-w-full bg-slate-50 dark:bg-[#0f172a]"
+          label="Cap-weighted · 1W"
           value={<ChangeValue value={sector.cap_weighted_change_1w_pct} />}
-          sub="weighted by market cap"
+          sub="Market-cap weighted"
         />
         <MetricChip
-          className="min-w-0 bg-slate-50 dark:bg-[#0f172a]"
+          className="min-w-0 max-w-full bg-slate-50 dark:bg-[#0f172a]"
           label="Breadth"
           value={total > 0 ? `${advancers} up · ${decliners} down` : "—"}
           sub={`of ${total} priced names`}
@@ -605,8 +612,7 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
               Advancer breadth
             </span>
             <span
-              className="font-mono text-xs font-semibold tabular-nums"
-              style={{ color: breadthColor }}
+              className={`font-mono text-xs font-semibold tabular-nums ${breadthTextClass}`}
             >
               {breadthPct}% advancing
             </span>
@@ -637,7 +643,7 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
       ) : null}
 
       {comparePair ? (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-3 print:hidden">
+        <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-3">
           <span
             className="min-w-0 truncate text-[11px]"
             style={{ color: "var(--al-on-surface-muted)" }}
@@ -647,7 +653,7 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
           <Link
             href={`/tickers?ticker=${encodeURIComponent(comparePair.leader)}&compare=${encodeURIComponent(comparePair.laggard)}`}
             data-testid={`sector-pulse-compare-${sector.id}`}
-            className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] print:hidden"
+            className="al-print-hide print:hidden inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
           >
             <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
             <span className="truncate">
@@ -810,14 +816,19 @@ export function SectorPulse() {
         data-testid="sector-pulse-loading"
       >
         {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} className="h-44 w-full" />
+          <Skeleton key={i} className="h-44 w-full rounded-[var(--al-radius-card)]" />
         ))}
       </div>
     );
   }
 
   if (sectors.length === 0) {
-    return <EmptyState title="No sectors configured for this market" />;
+    return (
+      <EmptyState
+        title="No sectors configured for this market"
+        detail="Switch market or refresh live sector data."
+      />
+    );
   }
 
   return (
@@ -825,7 +836,7 @@ export function SectorPulse() {
       {sectors.length > 1 ? (
         <div
           data-testid="sector-pulse-toolbar"
-          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white px-4 py-3 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] print:hidden"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white px-4 py-3 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <span
@@ -895,7 +906,7 @@ export function SectorPulse() {
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <span
               data-testid="sector-pulse-count"
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs tabular-nums text-slate-600 dark:bg-[#0f172a] dark:text-slate-300"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs tabular-nums text-slate-600 dark:bg-[#0f172a] dark:text-slate-300"
             >
               {effectiveBookOnly
                 ? `Showing ${visibleSectors.length} of ${sectors.length} sectors`
@@ -913,7 +924,7 @@ export function SectorPulse() {
                   : "Copy sector rotation brief as Markdown"
               }
               onClick={() => void handleCopyPulse()}
-              className={`al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+              className={`al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
                 isCopied
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
                   : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
@@ -945,7 +956,7 @@ export function SectorPulse() {
             {rotationSummary.overallBreadthPct !== null ? (
               <div
                 data-testid="sector-rotation-breadth"
-                className="flex min-w-0 items-center gap-1.5"
+                className="flex min-w-0 max-w-full items-center gap-1.5"
               >
                 <span
                   className="shrink-0 text-[10px] font-bold uppercase tracking-wider"
@@ -970,7 +981,7 @@ export function SectorPulse() {
             {rotationSummary.avgPerf1wPct !== null ? (
               <div
                 data-testid="sector-rotation-avg"
-                className="flex min-w-0 items-center gap-1.5"
+                className="flex min-w-0 max-w-full items-center gap-1.5"
               >
                 <span
                   className="shrink-0 text-[10px] font-bold uppercase tracking-wider"
@@ -995,7 +1006,7 @@ export function SectorPulse() {
             {rotationSummary.leader !== null ? (
               <div
                 data-testid="sector-rotation-leader"
-                className="flex min-w-0 items-center gap-1.5"
+                className="flex min-w-0 max-w-full items-center gap-1.5"
               >
                 <span
                   className="shrink-0 text-[10px] font-bold uppercase tracking-wider"
@@ -1018,7 +1029,7 @@ export function SectorPulse() {
             {rotationSummary.laggard !== null ? (
               <div
                 data-testid="sector-rotation-laggard"
-                className="flex min-w-0 items-center gap-1.5"
+                className="flex min-w-0 max-w-full items-center gap-1.5"
               >
                 <span
                   className="shrink-0 text-[10px] font-bold uppercase tracking-wider"
