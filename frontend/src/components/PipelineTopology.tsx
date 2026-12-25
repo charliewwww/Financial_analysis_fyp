@@ -35,24 +35,31 @@ export interface PipelineTopologyProps {
 
 const STATUS_STYLE: Record<NodeStatus, string> = {
   pending:
-    "border-[var(--al-outline)] bg-slate-50 text-slate-600 dark:bg-[#0f172a] dark:text-slate-300",
+    "border-[var(--al-outline)] bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-300",
   running:
-    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-[0_0_0_1px_rgba(184,134,11,0.18)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   completed:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
+    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
   failed:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
 };
 
 const SUMMARY_STATUS_PILL_STYLE: Record<NodeStatus, string> = {
   pending:
-    "border-[var(--al-outline)] bg-slate-50 text-slate-600 dark:bg-[#0f172a] dark:text-slate-300",
+    "border-[var(--al-outline)] bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-300",
   running:
-    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   completed:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
+    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200",
   failed:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200",
+};
+
+const STAGE_ACCENT_BORDER_STYLE: Record<NodeStatus, string> = {
+  pending: "border-[var(--al-outline)] dark:border-slate-700",
+  running: "border-[var(--al-gold)]",
+  completed: "border-emerald-300 dark:border-emerald-800",
+  failed: "border-rose-300 dark:border-rose-800",
 };
 
 /**
@@ -195,7 +202,7 @@ export function PipelineTopology({
     <div
       data-testid="pipeline-topology"
       className={cn(
-        "min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white shadow-xs dark:bg-[#161e2e]",
+        "min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white shadow-xs dark:border-slate-700 dark:bg-[#161e2e]",
         compact ? "space-y-3 p-3" : "space-y-3.5 p-4",
       )}
     >
@@ -285,13 +292,16 @@ export function PipelineTopology({
                 </div>
                 <div className="flex min-w-0 max-w-full flex-1 flex-col">
                   <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-1.5">
-                    <div className="min-w-0 break-words text-xs font-semibold uppercase leading-4 tracking-wide">
+                    <div className="min-w-0 max-w-full break-words text-xs font-semibold uppercase leading-4 tracking-wide">
                       {stage.label}
                     </div>
                     {formattedDuration ? (
                       <span
                         data-testid={`topology-stage-duration-${stage.id}`}
-                        className="inline-flex max-w-full shrink-0 items-center rounded-md border border-current/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full shrink-0 items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums",
+                          STAGE_ACCENT_BORDER_STYLE[status],
+                        )}
                       >
                         {formattedDuration}
                       </span>
@@ -306,7 +316,10 @@ export function PipelineTopology({
                   {!compact ? (
                     <div
                       data-testid={`topology-stage-output-${stage.id}`}
-                      className="mt-2 min-w-0 max-w-full break-words rounded-lg border border-current/15 px-2 py-1 text-[11px] leading-4 opacity-90"
+                      className={cn(
+                        "mt-2 min-w-0 max-w-full break-words rounded-lg border px-2 py-1 text-[11px] leading-4 opacity-90",
+                        STAGE_ACCENT_BORDER_STYLE[status],
+                      )}
                     >
                       {stage.output}
                     </div>

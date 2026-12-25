@@ -742,11 +742,11 @@ export function SupplyChainGraph({
                         onClick={() => handleSelectDirection(option.id)}
                         className={cn(
                           "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors duration-150",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 active:scale-[0.98]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] active:scale-[0.98]",
                           "disabled:cursor-not-allowed disabled:opacity-45",
                           isSelected
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         {option.label}
@@ -769,7 +769,7 @@ export function SupplyChainGraph({
                       onClick={() => handleSelectNode(chip.id)}
                       title={`Select ${chip.direction} ${chip.id} (${chip.name})`}
                       aria-label={`Jump to ${chip.direction} ${chip.id} (${chip.name})`}
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 active:scale-[0.98] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] active:scale-[0.98] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                     >
                       <span
                         aria-hidden="true"
@@ -786,7 +786,7 @@ export function SupplyChainGraph({
           ) : (
             <span
               data-testid="supply-chain-graph-connections"
-              className="tabular-nums text-[var(--al-on-surface-muted)]"
+              className="min-w-0 max-w-full break-words tabular-nums text-[var(--al-on-surface-muted)]"
             >
               {layers.length} {layers.length === 1 ? "layer" : "layers"} ·{" "}
               {flows.length} mapped {flows.length === 1 ? "link" : "links"}
@@ -807,11 +807,11 @@ export function SupplyChainGraph({
           }
           className={cn(
             "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.98]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             "disabled:cursor-not-allowed disabled:opacity-50",
             isCopied
               ? "border-emerald-600 bg-emerald-600 text-white hover:border-emerald-600 hover:bg-emerald-600 hover:text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950 dark:hover:border-emerald-500 dark:hover:bg-emerald-500 dark:hover:text-slate-950"
-              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
+              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
           )}
         >
           {isCopied ? (
