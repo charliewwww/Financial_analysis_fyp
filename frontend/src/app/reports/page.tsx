@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { useQuery } from "@tanstack/react-query";
 import {
   Briefcase,
+  ChevronDown,
   ChevronRight,
   Copy,
   FileText,
@@ -66,6 +67,7 @@ import {
 } from "@/lib/market-context";
 
 const PAGE_SIZE = 15;
+const DEFAULT_VISIBLE_REPORT_CARDS = 6;
 
 type ArchiveScope = "all" | MarketId;
 type ValidationFilter = "all" | "passed" | "warnings" | "failed";
@@ -1116,6 +1118,9 @@ export default function ReportsPage() {
   const [inBookOnly, setInBookOnly] = useState(false);
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [notedOnly, setNotedOnly] = useState(false);
+  const [expandedCardsForFilter, setExpandedCardsForFilter] = useState<
+    string | null
+  >(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
     null,
   );
@@ -1428,6 +1433,29 @@ export default function ReportsPage() {
     return sortReportSummaries(filteredItems, sortMode);
   }, [filteredItems, sortMode]);
 
+  const cardsFilterSignature = [
+    activeScope,
+    validationFilter,
+    sortMode,
+    effectiveInBookOnly,
+    effectivePinnedOnly,
+    effectiveNotedOnly,
+    normalizedQuery,
+    page,
+    sortedFilteredItems.length,
+  ].join("|");
+
+  const showAllCards = expandedCardsForFilter === cardsFilterSignature;
+
+  const visibleReportItems = useMemo(
+    () =>
+      showAllCards ||
+      sortedFilteredItems.length <= DEFAULT_VISIBLE_REPORT_CARDS
+        ? sortedFilteredItems
+        : sortedFilteredItems.slice(0, DEFAULT_VISIBLE_REPORT_CARDS),
+    [sortedFilteredItems, showAllCards],
+  );
+
   const filteredCoveredTickers = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -1465,6 +1493,7 @@ export default function ReportsPage() {
     }
     setScopeOverride({ baseMarket: market, scope: nextScope });
     setPagination({ scopeKey: `${market}:${nextScope}`, page: 1 });
+    setExpandedCardsForFilter(null);
   }
 
   function setPageForScope(nextPage: number) {
@@ -1472,6 +1501,14 @@ export default function ReportsPage() {
       playDeskSound("tick");
     }
     setPagination({ scopeKey: currentScopeKey, page: nextPage });
+    setExpandedCardsForFilter(null);
+  }
+
+  function handleToggleShowAllCards() {
+    playDeskSound("tick");
+    setExpandedCardsForFilter((prev) =>
+      prev === cardsFilterSignature ? null : cardsFilterSignature,
+    );
   }
 
   function handleOpenBrief(ticker: string) {
@@ -1522,6 +1559,7 @@ export default function ReportsPage() {
 
   function handleSortChange(nextMode: ReportTableSortMode) {
     setSortMode(nextMode);
+    setExpandedCardsForFilter(null);
     clearCopiedDigestFeedback();
     playDeskSound("tick");
   }
@@ -1608,12 +1646,11 @@ export default function ReportsPage() {
           <div className="al-eyebrow">Report archive</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Recent Reports</h1>
           <p
+            data-testid="reports-header-subtitle"
             className="mt-2 max-w-3xl text-sm leading-6"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Every full pipeline run is archived here with its confidence score
-            and validation status. Open one to read the full analysis,
-            predictions, and the raw data it was built on.
+            Archived runs with validation status and confidence.
           </p>
         </div>
         <Pill variant="gold" className="shrink-0 self-start md:self-auto">
@@ -1651,10 +1688,10 @@ export default function ReportsPage() {
                 </div>
                 <div className="al-metric-chip-sub">
                   {totalPages > 1
-                    ? `Showing ${data.items.length} on page ${page}`
+                    ? `${data.items.length} on page ${page}`
                     : activeScope === "all"
-                      ? "US & HKEX pipeline runs"
-                      : `${activeScopeLabel} pipeline runs`}
+                      ? "US & HKEX runs"
+                      : `${activeScopeLabel} runs`}
                 </div>
               </div>
               <FileText
@@ -1677,7 +1714,7 @@ export default function ReportsPage() {
                   </span>
                 </div>
                 <div className="al-metric-chip-sub">
-                  {health.passed} of {health.totalOnPage} on this page
+                  {health.passed} of {health.totalOnPage} on page
                 </div>
               </div>
               <ShieldCheck
@@ -1697,8 +1734,8 @@ export default function ReportsPage() {
                 </div>
                 <div className="al-metric-chip-sub">
                   {health.scoredCount > 0
-                    ? `${health.scoredCount} scored report${health.scoredCount === 1 ? "" : "s"}`
-                    : "No scores yet"}
+                    ? `${health.scoredCount} scored`
+                    : "No scores"}
                 </div>
               </div>
               <Gauge
@@ -1721,7 +1758,10 @@ export default function ReportsPage() {
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setExpandedCardsForFilter(null);
+                  }}
                   placeholder="Search archived memos by sector..."
                   aria-label="Search archived memos by sector"
                   className="w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-2 pl-9 pr-8 text-xs text-[var(--al-on-surface)] outline-none transition-colors placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:text-sm"
@@ -1729,7 +1769,10 @@ export default function ReportsPage() {
                 {searchQuery ? (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery("")}
+                    onClick={() => {
+                      setSearchQuery("");
+                      setExpandedCardsForFilter(null);
+                    }}
                     aria-label="Clear archive search"
                     className="absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                   >
@@ -1763,6 +1806,7 @@ export default function ReportsPage() {
                           playDeskSound("tick");
                         }
                         setValidationFilter(chip.key);
+                        setExpandedCardsForFilter(null);
                       }}
                       data-active={active ? "true" : undefined}
                       aria-pressed={active}
@@ -1833,6 +1877,7 @@ export default function ReportsPage() {
                       onClick={() => {
                         playDeskSound("tick");
                         setInBookOnly((prev) => !prev);
+                        setExpandedCardsForFilter(null);
                       }}
                       className={cn(
                         "print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
@@ -1859,6 +1904,7 @@ export default function ReportsPage() {
                       onClick={() => {
                         playDeskSound("tick");
                         setPinnedOnly((prev) => !prev);
+                        setExpandedCardsForFilter(null);
                       }}
                       className={cn(
                         "print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
@@ -1881,6 +1927,7 @@ export default function ReportsPage() {
                       onClick={() => {
                         playDeskSound("tick");
                         setNotedOnly((prev) => !prev);
+                        setExpandedCardsForFilter(null);
                       }}
                       className={cn(
                         "print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
@@ -1964,33 +2011,69 @@ export default function ReportsPage() {
 
           {/* Report List */}
           {sortedFilteredItems.length > 0 ? (
-            <section
-              key={`${activeScope}:${validationFilter}:${sortMode}:${effectiveInBookOnly}:${effectivePinnedOnly}:${effectiveNotedOnly}:${page}`}
-              className="space-y-2.5"
-            >
-              {sortedFilteredItems.map((report, idx) => (
-                <ReportRow
-                  key={report.id}
-                  report={report}
-                  coverage={
-                    reportCoverageById.get(report.id) ?? {
-                      market: inferReportMarket(report),
-                      covered: [],
-                      excerpt: null,
+            <div className="min-w-0 max-w-full space-y-3">
+              <section
+                key={`${activeScope}:${validationFilter}:${sortMode}:${effectiveInBookOnly}:${effectivePinnedOnly}:${effectiveNotedOnly}:${page}`}
+                className="space-y-2.5"
+              >
+                {visibleReportItems.map((report, idx) => (
+                  <ReportRow
+                    key={report.id}
+                    report={report}
+                    coverage={
+                      reportCoverageById.get(report.id) ?? {
+                        market: inferReportMarket(report),
+                        covered: [],
+                        excerpt: null,
+                      }
                     }
-                  }
-                  showMarketBadge={activeScope === "all"}
-                  reviewedTickers={reviewedTickers}
-                  holdingByTicker={holdingByTicker}
-                  pinnedTickerSet={pinnedTickerSet}
-                  noteByTicker={noteByTicker}
-                  onOpenBrief={handleOpenBrief}
-                  onTogglePin={handleTogglePin}
-                  staggerIndex={idx}
-                  magneticProps={magneticRowProps}
-                />
-              ))}
-            </section>
+                    showMarketBadge={activeScope === "all"}
+                    reviewedTickers={reviewedTickers}
+                    holdingByTicker={holdingByTicker}
+                    pinnedTickerSet={pinnedTickerSet}
+                    noteByTicker={noteByTicker}
+                    onOpenBrief={handleOpenBrief}
+                    onTogglePin={handleTogglePin}
+                    staggerIndex={idx}
+                    magneticProps={magneticRowProps}
+                  />
+                ))}
+              </section>
+
+              {sortedFilteredItems.length > DEFAULT_VISIBLE_REPORT_CARDS ? (
+                <div
+                  data-testid="reports-cards-pagination-bar"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-4 py-2.5 text-xs shadow-xs dark:bg-[#161e2e]"
+                >
+                  <span
+                    className="min-w-0 font-medium tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {`Showing ${visibleReportItems.length} of ${sortedFilteredItems.length} reports`}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="reports-toggle-all-cards"
+                    aria-expanded={showAllCards}
+                    onClick={handleToggleShowAllCards}
+                    className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+                  >
+                    <span>
+                      {showAllCards
+                        ? `Show top ${DEFAULT_VISIBLE_REPORT_CARDS}`
+                        : `Show all ${sortedFilteredItems.length}`}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        "size-3.5 shrink-0 transition-transform duration-150",
+                        showAllCards && "rotate-180",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              ) : null}
+            </div>
           ) : (
             <div className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-6 py-10 text-center shadow-[var(--al-shadow-premium)]">
               <p
@@ -2001,7 +2084,7 @@ export default function ReportsPage() {
                 effectivePinnedOnly ||
                 effectiveNotedOnly ? (
                   <>
-                    No reports match the active{" "}
+                    No reports match{" "}
                     <strong className="text-foreground">
                       {[
                         effectiveInBookOnly ? "In Book" : null,
@@ -2014,8 +2097,8 @@ export default function ReportsPage() {
                       ]
                         .filter(Boolean)
                         .join(" + ")}
-                    </strong>{" "}
-                    filters on this page.
+                    </strong>
+                    .
                   </>
                 ) : searchQuery.trim() && validationFilter !== "all" ? (
                   <>
@@ -2023,19 +2106,15 @@ export default function ReportsPage() {
                     <strong className="text-foreground">
                       &ldquo;{searchQuery.trim()}&rdquo;
                     </strong>{" "}
-                    with the{" "}
-                    <strong className="text-foreground">
-                      {validationFilter}
-                    </strong>{" "}
-                    filter on this page.
+                    ({validationFilter}).
                   </>
                 ) : searchQuery.trim() ? (
                   <>
                     No reports match{" "}
                     <strong className="text-foreground">
                       &ldquo;{searchQuery.trim()}&rdquo;
-                    </strong>{" "}
-                    on this page.
+                    </strong>
+                    .
                   </>
                 ) : (
                   <>
@@ -2043,7 +2122,7 @@ export default function ReportsPage() {
                     <strong className="text-foreground">
                       {validationFilter}
                     </strong>{" "}
-                    filter on this page.
+                    filter.
                   </>
                 )}
               </p>
@@ -2057,6 +2136,7 @@ export default function ReportsPage() {
                   setInBookOnly(false);
                   setPinnedOnly(false);
                   setNotedOnly(false);
+                  setExpandedCardsForFilter(null);
                   clearCopiedDigestFeedback();
                 }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
@@ -2101,18 +2181,16 @@ export default function ReportsPage() {
             </div>
 
             <div className="max-w-md space-y-1.5">
-              <div className="al-eyebrow">
-                {activeScopeLabel} Archive Ready
-              </div>
+              <div className="al-eyebrow">{activeScopeLabel} Archive</div>
               <h2 className="text-xl font-extrabold tracking-tight sm:text-2xl">
                 No reports yet
               </h2>
               <p
+                data-testid="reports-empty-subtitle"
                 className="text-sm leading-relaxed"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Run an analysis from the Decision Desk; finished pipeline runs
-                are archived here automatically with full provenance.
+                Finished analyses archive here automatically.
               </p>
             </div>
 
@@ -2172,7 +2250,7 @@ export default function ReportsPage() {
               className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               <Sparkles className="size-4 shrink-0" aria-hidden />
-              <span>Launch {defaultTicker} Analysis →</span>
+              <span>Analyze {defaultTicker} →</span>
             </Link>
           </section>
         </div>

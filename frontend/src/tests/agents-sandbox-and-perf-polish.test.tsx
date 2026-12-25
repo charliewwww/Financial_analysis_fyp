@@ -1228,7 +1228,11 @@ describe("Cycle 77B: /sectors and /supply-chain default-only exports, specular c
     try {
       const { container } = renderWithProviders(<SectorsPage />);
 
-      const cards = await screen.findAllByTestId("sector-pulse-card");
+      const initialCards = await screen.findAllByTestId("sector-pulse-card");
+      expect(initialCards).toHaveLength(4);
+      fireEvent.click(screen.getByTestId("sectors-toggle-all-cards"));
+      soundSpy.mockClear();
+      const cards = screen.getAllByTestId("sector-pulse-card");
       expect(cards).toHaveLength(10);
       expect(container.querySelector(".al-glass")).toBeNull();
 

@@ -1150,7 +1150,11 @@ describe("CommandPalette instant head-to-head pair compare", () => {
     try {
       // 1. /reports: .al-magnetic-card + .al-stagger-in (--stagger-idx capped at 8) + zero al-glass + tick sound on scope/filter switch
       const reportsView = renderWithProviders(<ReportsPage />);
-      const reportRows = await screen.findAllByTestId("report-archive-row");
+      const initialReportRows = await screen.findAllByTestId("report-archive-row");
+      expect(initialReportRows).toHaveLength(6);
+      fireEvent.click(screen.getByTestId("reports-toggle-all-cards"));
+      soundSpy.mockClear();
+      const reportRows = screen.getAllByTestId("report-archive-row");
       expect(reportRows).toHaveLength(10);
       reportRows.forEach((row, idx) => {
         expect(row).toHaveClass("al-magnetic-card", "al-stagger-in", "al-print-block");

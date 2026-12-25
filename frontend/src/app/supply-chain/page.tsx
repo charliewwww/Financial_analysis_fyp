@@ -440,22 +440,19 @@ const SHOCK_SCENARIOS: ShockScenarioMeta[] = [
     id: "upstream_bottleneck",
     label: "Upstream Bottleneck",
     accentColor: "var(--al-amber-bold)",
-    shortHint:
-      "Tight upstream capacity lifts supplier pricing power while squeezing midstream margins and constraining downstream fulfillment.",
+    shortHint: "Upstream tightness lifts suppliers, squeezes downstream.",
   },
   {
     id: "capex_surge",
     label: "Capex Surge (+15%)",
     accentColor: "var(--al-bullish)",
-    shortHint:
-      "Accelerated infrastructure capex creates high-beta upside for upstream & bottleneck enablers and volume tailwinds downstream.",
+    shortHint: "Higher capex drives upstream and volume tailwinds.",
   },
   {
     id: "export_tariff",
     label: "Export / Tariff Shock",
     accentColor: "var(--al-bearish)",
-    shortHint:
-      "Trade controls and tariff barriers pressure cross-border & concentration-heavy nodes while putting domestic/upstream alternatives on substitution watch.",
+    shortHint: "Tariffs pressure cross-border nodes; watch domestic substitutes.",
   },
 ];
 
@@ -1002,14 +999,10 @@ function buildCrossMarketBridge(
 ): CrossMarketBridgeSpec | null {
   if (market === "hk") {
     const noteByScenario: Record<ShockScenarioId, string> = {
-      baseline:
-        "US semiconductor & hyperscale bellwethers shaping HKEX tech positioning.",
-      upstream_bottleneck:
-        "US foundry & packaging constraints transmit into HKEX cloud capex and hardware margins.",
-      capex_surge:
-        "US hyperscale capex acceleration typically lifts Asia supply-chain orders and cloud multiples.",
-      export_tariff:
-        "Export & tariff controls drive divergence between US silicon leaders and HKEX domestic alternatives.",
+      baseline: "US tech bellwethers shaping HKEX positioning.",
+      upstream_bottleneck: "US foundry tightness ripples into HKEX cloud.",
+      capex_surge: "US hyperscale capex lifts Asia supply orders.",
+      export_tariff: "Trade controls split US and HKEX silicon.",
     };
     return {
       eyebrow: "Cross-market US bridge",
@@ -1023,14 +1016,10 @@ function buildCrossMarketBridge(
 
   if (/ai|semi|chip|tech|cloud/.test(fingerprint)) {
     const noteByScenario: Record<ShockScenarioId, string> = {
-      baseline:
-        "HKEX counterparts exposed to US AI compute & semiconductor cycles.",
-      upstream_bottleneck:
-        "Upstream US foundry tightness ripples into HKEX cloud capex (0700.HK, 9988.HK) and domestic foundry demand (0981.HK).",
-      capex_surge:
-        "US AI infrastructure capex acceleration read-through for HKEX cloud platforms and domestic chip supply.",
-      export_tariff:
-        "US export & tariff shocks put HKEX cloud resilience and domestic foundry substitution (0981.HK) in focus.",
+      baseline: "HKEX counterparts linked to US AI silicon.",
+      upstream_bottleneck: "US foundry limits ripple into HKEX cloud.",
+      capex_surge: "US AI capex read-through for HKEX platforms.",
+      export_tariff: "US tariffs highlight HKEX domestic foundry substitutes.",
     };
     return {
       eyebrow: "Cross-market HKEX bridge",
@@ -1041,14 +1030,10 @@ function buildCrossMarketBridge(
 
   if (/optical|network|comm/.test(fingerprint)) {
     const noteByScenario: Record<ShockScenarioId, string> = {
-      baseline:
-        "HKEX cloud & hardware counterparts linked to optical datacenter buildouts.",
-      upstream_bottleneck:
-        "Optical transceiver bottlenecks extend lead times across HKEX cloud & networking deployments.",
-      capex_surge:
-        "Accelerated 800G/1.6T buildouts carry positive read-through for HKEX hyperscale & hardware leaders.",
-      export_tariff:
-        "Cross-border optical tariff pressure highlights Asia datacenter & hardware supply routing.",
+      baseline: "HKEX counterparts linked to optical buildouts.",
+      upstream_bottleneck: "Optical bottlenecks extend HKEX cloud lead times.",
+      capex_surge: "800G/1.6T buildouts read through to HKEX cloud.",
+      export_tariff: "Optical tariffs reshape Asia hardware routing.",
     };
     return {
       eyebrow: "Cross-market HKEX bridge",
@@ -1529,7 +1514,12 @@ function RippleImpactSimulator({
                   aria-pressed={isPressed}
                   data-active={isPressed}
                   onClick={() => handleSelectScenario(item.id)}
-                  className="al-chip-btn max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+                    isPressed
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  )}
                 >
                   {item.label}
                 </button>
@@ -2526,8 +2516,8 @@ function CompanyAtGlance({
         </div>
       </div>
 
-      <div className="rounded-xl border p-4 text-sm leading-6" style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}>
-        <strong className="font-mono text-[var(--al-on-surface)]">{company.ticker}</strong> sits inside {chain.name}. Click any linked peer badge with an arrow to jump across the chain and trace whether a catalyst is upstream input pressure, downstream demand, or company-specific execution.
+      <div className="rounded-xl border px-3.5 py-2.5 text-xs leading-5" style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}>
+        <strong className="font-mono text-[var(--al-on-surface)]">{company.ticker}</strong> · Tap linked peers to trace flow.
       </div>
     </section>
   );
@@ -2594,8 +2584,8 @@ function NewsPulsePlaceholder({ chain }: { chain: SupplyChainData }) {
           );
         })}
       </div>
-      <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-        These are the names in the curated map — sized equally, since the bubbles show membership, not weight. The map is built from known relationships and public disclosures. Use signal-card evidence to decide whether a new catalyst is actually moving through these suppliers, customers, or cost inputs.
+      <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+        Disclosure-backed topology; confirm catalysts with signal cards.
       </p>
     </section>
   );
@@ -3066,16 +3056,20 @@ export default function SupplyChainPage() {
       <div className="al-print-hide print:hidden">
         <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       </div>
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <header className="flex min-w-0 max-w-full flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
           <div className="al-eyebrow">Supply Chain Intelligence</div>
           <h1 className="mt-1 text-2xl sm:text-3xl md:text-4xl">Market structure, not just tickers</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Curated topology from public disclosures: revenue streams, cost inputs, company relationships, and sector flow.
+          <p
+            data-testid="supply-chain-header-subtitle"
+            className="mt-2 max-w-3xl text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Value-chain flows, suppliers, and shock impacts.
           </p>
         </div>
         {hasSectors ? (
-          <label className="flex w-full flex-col gap-1 text-sm md:w-auto md:min-w-60">
+          <label className="flex min-w-0 w-full max-w-full flex-col gap-1 text-sm md:w-auto md:min-w-60">
             <span className="al-eyebrow">Sector · {MARKET_LABELS[market].short}</span>
             <select
               className="rounded-xl border bg-background px-3 py-2 text-sm"
@@ -3104,7 +3098,7 @@ export default function SupplyChainPage() {
         <div className="space-y-4">
           <EmptyState
             title={`No ${MARKET_LABELS[market].name} supply-chain coverage yet`}
-            detail={`Curated supply-chain topology currently covers ${MARKET_LABELS.us.name} sectors only (AI & Semiconductors, Space & Rocket, Optical). Switch the market toggle back to ${MARKET_LABELS.us.short} to explore them.`}
+            detail={`Switch to ${MARKET_LABELS.us.short} for curated supply-chain maps.`}
           />
           {emptyStateBridge ? (
             <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
@@ -3174,8 +3168,8 @@ export default function SupplyChainPage() {
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     {shockScenario === "baseline"
-                      ? `Owned positions mapped inside ${chain.name} — tap any holding to inspect dependencies.`
-                      : `${activeScenarioMeta.label} read-through across your ${ownedChainMatches.length} held ${pluralize(ownedChainMatches.length, "position")} in ${chain.name}.`}
+                      ? "Tap any holding to inspect dependencies."
+                      : `${activeScenarioMeta.label} impact on held positions.`}
                   </p>
                 </div>
 
@@ -3287,8 +3281,8 @@ export default function SupplyChainPage() {
           <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="al-eyebrow">Ecosystem overview &amp; company deep dive</div>
-                <h2 className="mt-1 text-lg">Value-chain position, ripple exposure &amp; company cards</h2>
+                <div className="al-eyebrow">Value chain &amp; companies</div>
+                <h2 className="mt-1 text-lg">Chain layers &amp; company cards</h2>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 {signalMap.size > 0 ? (
@@ -3666,13 +3660,13 @@ export default function SupplyChainPage() {
               <section className="grid gap-5 lg:grid-cols-2">
                 <SegmentBars
                   title={`${activeCompany.ticker} revenue`}
-                  subtitle={`How ${activeCompany.name} earns money`}
+                  subtitle="Revenue mix by segment"
                   data={activeCompany.revenue_segments}
                   tone="revenue"
                 />
                 <SegmentBars
                   title={`${activeCompany.ticker} cost inputs`}
-                  subtitle={`Where ${activeCompany.ticker}'s money and operational risk go`}
+                  subtitle="Primary cost & supply inputs"
                   data={activeCompany.cost_inputs}
                   tone="cost"
                 />
@@ -3693,8 +3687,12 @@ export default function SupplyChainPage() {
               <Activity className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
               <h2 className="text-lg">Research use</h2>
             </div>
-            <p className="mt-3 text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>
-              Treat this as the structural map behind the weekly analysis. A headline on one company should be checked against customers, suppliers, revenue concentration, and cost exposure before it becomes a thesis.
+            <p
+              data-testid="supply-chain-research-use-copy"
+              className="mt-2 text-xs leading-5"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Check headlines against suppliers, customers, and costs.
             </p>
           </section>
         </>

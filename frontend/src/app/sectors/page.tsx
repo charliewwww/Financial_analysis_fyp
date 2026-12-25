@@ -8,6 +8,7 @@ import {
   BarChart3,
   Briefcase,
   Check,
+  ChevronDown,
   Copy,
   NotebookPen,
   Printer,
@@ -55,6 +56,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 type MomentumHorizon = "1d" | "1w" | "1m";
 type SectorPageSortMode = "return" | "breadth" | "alpha";
+
+const DEFAULT_VISIBLE_SECTOR_CARDS = 4;
 
 const SECTOR_SORT_OPTIONS: ReadonlyArray<{
   mode: SectorPageSortMode;
@@ -240,23 +243,21 @@ const HORIZON_META: Record<
     shortLabel: "1D",
     eyebrow: "1-day momentum",
     columnHeader: "1D move · breadth",
-    subtitle:
-      "Ranked strongest to weakest by 1-day ETF/index or live constituent basket move.",
+    subtitle: "Ranked by 1-day ETF or basket move.",
     ariaUnit: "1-day change",
   },
   "1w": {
     shortLabel: "1W",
     eyebrow: "1-week momentum",
     columnHeader: "1W move · breadth",
-    subtitle:
-      "Ranked strongest to weakest by 1-week ETF/index move (cap-weighted basket fallback).",
+    subtitle: "Ranked by 1-week ETF or basket move.",
     ariaUnit: "1-week change",
   },
   "1m": {
     shortLabel: "1M",
     eyebrow: "1-month momentum",
     columnHeader: "1M move · breadth",
-    subtitle: "Ranked strongest to weakest by 1-month ETF/index move.",
+    subtitle: "Ranked by 1-month sector ETF move.",
     ariaUnit: "1-month change",
   },
 };
@@ -908,6 +909,7 @@ function SectorRotationLeaderboard({
   onToggleMySectorsOnly,
   onStartBlitz,
   onOpenBrief,
+  onSelectSectorRow,
   copiedBrief,
   onCopyBrief,
   onPrint,
@@ -932,6 +934,7 @@ function SectorRotationLeaderboard({
   onToggleMySectorsOnly: () => void;
   onStartBlitz: () => void;
   onOpenBrief: (ticker: string) => void;
+  onSelectSectorRow: (sectorId: string, index: number) => void;
   copiedBrief: boolean;
   onCopyBrief: () => void;
   onPrint: () => void;
@@ -1138,6 +1141,7 @@ function SectorRotationLeaderboard({
           </div>
           <h2 className="mt-1 text-lg sm:text-xl">Leadership &amp; laggards</h2>
           <p
+            data-testid="sector-rotation-subtitle"
             className="mt-0.5 text-xs leading-5"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
@@ -1505,6 +1509,7 @@ function SectorRotationLeaderboard({
             >
               <a
                 href={`#sector-${sector.id}`}
+                onClick={() => onSelectSectorRow(sector.id, index)}
                 className="block min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
               >
                 <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,200px)_1fr_minmax(0,156px)] sm:items-center sm:gap-3">
@@ -2107,11 +2112,14 @@ function SectorPulse() {
     sortSelection.market === market ? sortSelection.mode : "return";
   const [mySectorsOnlyMarket, setMySectorsOnlyMarket] =
     useState<MarketId | null>(null);
+  const [expandedSectorCardsForFilter, setExpandedSectorCardsForFilter] =
+    useState<string | null>(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
     null,
   );
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const revealScrollRafRef = useRef<number | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const portfolioState = usePortfolioState();
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
@@ -2131,6 +2139,12 @@ function SectorPulse() {
     () => () => {
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
+      }
+      if (
+        revealScrollRafRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
+        window.cancelAnimationFrame(revealScrollRafRef.current);
       }
     },
     [],
@@ -2323,6 +2337,50 @@ function SectorPulse() {
     );
   }, [sortedSectors, mySectorsOnly, ownedTickersBySector]);
 
+  const sectorCardsFilterSignature = [
+    market,
+    horizon,
+    sortMode,
+    mySectorsOnly,
+    displayedSectors.length,
+  ].join("|");
+  const isSectorCardsSliced =
+    displayedSectors.length > DEFAULT_VISIBLE_SECTOR_CARDS;
+  const showAllSectorCards =
+    expandedSectorCardsForFilter === sectorCardsFilterSignature;
+  const visibleSectorCards = useMemo(
+    () =>
+      showAllSectorCards || !isSectorCardsSliced
+        ? displayedSectors
+        : displayedSectors.slice(0, DEFAULT_VISIBLE_SECTOR_CARDS),
+    [displayedSectors, showAllSectorCards, isSectorCardsSliced],
+  );
+
+  const handleToggleAllSectorCards = () => {
+    playDeskSound("tick");
+    setExpandedSectorCardsForFilter((prev) =>
+      prev === sectorCardsFilterSignature ? null : sectorCardsFilterSignature,
+    );
+  };
+
+  const handleRevealSectorCard = (sectorId: string, index: number) => {
+    if (index >= DEFAULT_VISIBLE_SECTOR_CARDS && !showAllSectorCards) {
+      setExpandedSectorCardsForFilter(sectorCardsFilterSignature);
+      if (typeof window !== "undefined") {
+        if (revealScrollRafRef.current !== null) {
+          window.cancelAnimationFrame(revealScrollRafRef.current);
+        }
+        revealScrollRafRef.current = window.requestAnimationFrame(() => {
+          revealScrollRafRef.current = null;
+          const target = document.getElementById(`sector-${sectorId}`);
+          if (target && typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        });
+      }
+    }
+  };
+
   const coveredSectorTickersQueue = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -2355,6 +2413,7 @@ function SectorPulse() {
 
   const handleToggleMySectorsOnly = () => {
     playDeskSound("tick");
+    setExpandedSectorCardsForFilter(null);
     setMySectorsOnlyMarket((prev) => (prev === market ? null : market));
   };
 
@@ -2373,6 +2432,7 @@ function SectorPulse() {
 
   const handleHorizonChange = (next: MomentumHorizon) => {
     playDeskSound("tick");
+    setExpandedSectorCardsForFilter(null);
     setHorizon(next);
     if (copyBriefTimerRef.current !== null) {
       window.clearTimeout(copyBriefTimerRef.current);
@@ -2383,6 +2443,7 @@ function SectorPulse() {
 
   const handleSortModeChange = (next: SectorPageSortMode) => {
     playDeskSound("tick");
+    setExpandedSectorCardsForFilter(null);
     setSortSelection({ market, mode: next });
     if (copyBriefTimerRef.current !== null) {
       window.clearTimeout(copyBriefTimerRef.current);
@@ -2527,6 +2588,7 @@ function SectorPulse() {
         onToggleMySectorsOnly={handleToggleMySectorsOnly}
         onStartBlitz={handleStartBlitz}
         onOpenBrief={handleOpenBrief}
+        onSelectSectorRow={handleRevealSectorCard}
         copiedBrief={copiedBrief}
         onCopyBrief={handleCopyBrief}
         onPrint={handlePrint}
@@ -2535,7 +2597,7 @@ function SectorPulse() {
         data-testid="sector-cards-grid"
         className="grid gap-4 md:grid-cols-2"
       >
-        {displayedSectors.map((s, idx) => (
+        {visibleSectorCards.map((s, idx) => (
           <SectorPulseCard
             key={`${market}:${horizon}:${s.id}`}
             sector={s}
@@ -2552,6 +2614,40 @@ function SectorPulse() {
           />
         ))}
       </div>
+
+      {isSectorCardsSliced ? (
+        <div
+          data-testid="sectors-cards-pagination-bar"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-4 py-2.5 text-xs shadow-xs dark:bg-[#161e2e]"
+        >
+          <span
+            className="font-medium tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Showing {formatInt(visibleSectorCards.length)} of{" "}
+            {formatInt(displayedSectors.length)} sectors
+          </span>
+          <button
+            type="button"
+            data-testid="sectors-toggle-all-cards"
+            aria-expanded={showAllSectorCards}
+            onClick={handleToggleAllSectorCards}
+            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold tabular-nums text-[#7c5a00] transition-all duration-150 hover:bg-[#fdf2d4] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
+          >
+            <span>
+              {showAllSectorCards
+                ? `Show top ${DEFAULT_VISIBLE_SECTOR_CARDS}`
+                : `Show all ${formatInt(displayedSectors.length)}`}
+            </span>
+            <ChevronDown
+              className={`size-3.5 shrink-0 transition-transform duration-150${
+                showAllSectorCards ? " rotate-180" : ""
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      ) : null}
 
       <InstantThesisPulseModal
         ticker={activeBriefTicker}
@@ -2596,9 +2692,12 @@ function ArchiveTab() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-        Legacy long-form sector essays kept for audit and historical context. New analysis
-        lives on the Stocks desk as signal cards.
+      <p
+        data-testid="sectors-archive-intro"
+        className="text-sm leading-6"
+        style={{ color: "var(--al-on-surface-muted)" }}
+      >
+        Legacy sector reports kept for audit.
       </p>
       {isLoading ? (
         <div className="space-y-2">
@@ -2609,7 +2708,7 @@ function ArchiveTab() {
       ) : total === 0 ? (
         <EmptyState
           title="No archived reports yet"
-          detail="The current pipeline produces signal cards instead of long-form essays. This archive stays available for any legacy reports."
+          detail="Current runs produce per-stock signal cards."
         />
       ) : (
         <section className="overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-2 shadow-[var(--al-shadow-premium)]">
@@ -2651,36 +2750,48 @@ export default function SectorsPage() {
       <div className="al-print-hide print:hidden">
         <HubSubNav items={DESK_SUB_NAV} ariaLabel="Desk navigation" />
       </div>
-      <header className="space-y-2">
+      <header className="min-w-0 max-w-full space-y-2">
         <div className="al-eyebrow">Sector research · {MARKET_LABELS[market].name}</div>
         <h1 className="text-3xl md:text-4xl">Sectors</h1>
-        <p className="max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          Each sector is read from a real instrument — a sector ETF or index — alongside a
-          market-cap weighted aggregate of its largest names, so the number reflects the whole
-          sector rather than a handful of tickers.
+        <p
+          data-testid="sectors-header-subtitle"
+          className="max-w-3xl text-sm leading-6"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          Sector ETF momentum, breadth, and desk coverage.
         </p>
       </header>
 
       <div
         role="tablist"
         aria-label="Sector views"
-        className="al-print-hide inline-flex gap-1 rounded-full border border-border p-1 text-sm print:hidden"
+        className="al-print-hide inline-flex min-w-0 max-w-full flex-wrap gap-1 rounded-full border border-[var(--al-outline)] bg-white p-1 text-sm dark:bg-[#161e2e] print:hidden"
       >
         <button
+          type="button"
           role="tab"
           aria-selected={tab === "pulse"}
           onClick={() => setTab("pulse")}
           data-active={tab === "pulse"}
-          className="al-chip-btn"
+          className={
+            tab === "pulse"
+              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          }
         >
           Sector pulse
         </button>
         <button
+          type="button"
           role="tab"
           aria-selected={tab === "archive"}
           onClick={() => setTab("archive")}
           data-active={tab === "archive"}
-          className="al-chip-btn"
+          className={
+            tab === "archive"
+              ? "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          }
         >
           Archive
         </button>
