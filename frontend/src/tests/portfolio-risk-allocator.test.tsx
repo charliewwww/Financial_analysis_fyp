@@ -792,8 +792,9 @@ describe("PortfolioRiskAllocator 1-Click Skip Earnings ≤14d Toggle (Track 63A)
     expect(skipBtn.className).toContain("max-w-full");
     expect(skipBtn.className).toContain("shrink-0");
     expect(skipBtn.className).toContain("whitespace-nowrap");
-    expect(skipBtn.className).toContain("border-amber-500/35");
-    expect(skipBtn.className).toContain("bg-amber-500/10");
+    expect(skipBtn.className).toContain("border-amber-500/40");
+    expect(skipBtn.className).toContain("bg-amber-50");
+    expect(skipBtn.className).toContain("dark:bg-[#241d0c]");
     expect(skipBtn.querySelector("svg")).not.toBeNull();
 
     const nvdaToggle = screen.getByTestId("allocator-toggle-NVDA");
@@ -1182,9 +1183,10 @@ describe("PortfolioRiskAllocator 1-Click RFC-4180 Export CSV & Broker GTC Column
       // Flips cleanly to emerald ✓ Saved CSV for 2000ms
       expect(exportBtn).toHaveTextContent("✓ Saved CSV");
       expect(exportBtn).toHaveAttribute("data-saved", "true");
-      expect(exportBtn.className).toContain("border-emerald-500/40");
-      expect(exportBtn.className).toContain("bg-emerald-500/10");
-      expect(exportBtn.className).toContain("text-emerald-700");
+      expect(exportBtn.className).toContain("border-emerald-600/35");
+      expect(exportBtn.className).toContain("bg-emerald-50");
+      expect(exportBtn.className).toContain("text-emerald-800");
+      expect(exportBtn.className).toContain("dark:bg-[#0d241b]");
       expect(exportBtn.className).toContain("dark:text-emerald-300");
 
       act(() => {

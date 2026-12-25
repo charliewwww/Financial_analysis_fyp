@@ -1592,21 +1592,28 @@ function LatestRunNotice({
   const firstRunAt = formatDate(batch[batch.length - 1]?.created_at);
 
   return (
-    <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-950 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-50">
-      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <div>
-          <div className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-200">Latest board attempt</div>
-          <h2 className="mt-1 text-base font-semibold">
+    <section
+      role="status"
+      data-testid="ticker-board-latest-run-notice"
+      className="min-w-0 max-w-full break-words rounded-2xl border border-amber-500/40 bg-amber-50 p-4 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+    >
+      <div className="flex min-w-0 max-w-full flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <div className="min-w-0 max-w-full">
+          <div className="text-xs font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">Latest board attempt</div>
+          <h2 className="mt-1 break-words text-base font-semibold">
             {published}/{batch.length} analyst cards published, {failed.length} failed
           </h2>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-amber-900 dark:text-amber-50/85">
-            The cards below may include older published analysis for lanes that failed in the latest run. The run started around {firstRunAt}.
+          <p className="mt-1.5 max-w-3xl break-words text-sm leading-6 text-amber-900 dark:text-amber-200">
+            Failed lanes show prior cards (started {firstRunAt}).
           </p>
         </div>
         <Pill variant="amber">not fully refreshed</Pill>
       </div>
       {primaryIssue ? (
-        <div className="mt-3 rounded-xl border border-amber-300/70 bg-white/60 p-3 text-sm leading-6 dark:border-amber-400/20 dark:bg-black/10">
+        <div
+          data-testid="ticker-board-latest-run-issue"
+          className="mt-3 min-w-0 max-w-full break-words rounded-xl border border-amber-500/35 bg-white p-3 text-sm leading-6 text-amber-900 dark:border-amber-500/30 dark:bg-[#1b1508] dark:text-amber-200"
+        >
           <span className="font-semibold">{primaryIssue.title}: </span>{primaryIssue.detail}
         </div>
       ) : null}
@@ -1707,8 +1714,12 @@ function ChiefVerdictPanel({
       </div>
 
       {error ? (
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
-          {error.message || "Could not generate a verdict. Run the board first so the analysts have published cards."}
+        <div
+          role="alert"
+          data-testid="chief-verdict-error"
+          className="mt-4 min-w-0 max-w-full break-words rounded-xl border border-amber-500/40 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+        >
+          {error.message || "Could not generate verdict — run the board first."}
         </div>
       ) : null}
 
@@ -2844,7 +2855,11 @@ function AgentLane({
                 : `No ${ticker} card published yet.`}
             </p>
             {latestRun?.error ? (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-800 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-100">
+              <div
+                role="alert"
+                data-testid={`desk-lane-error-${agent.id}`}
+                className="min-w-0 max-w-full break-words rounded-xl border border-rose-500/35 bg-rose-50 p-3 text-xs leading-5 text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+              >
                 {classifyPipelineError(latestRun.error)?.detail ?? latestRun.error}
               </div>
             ) : null}
@@ -2966,7 +2981,11 @@ function AgentLane({
       </div>
 
       {showingPreviousCard ? (
-        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
+        <div
+          role="status"
+          data-testid={`desk-lane-stale-notice-${agent.id}`}
+          className="mt-3 min-w-0 max-w-full break-words rounded-xl border border-amber-500/40 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+        >
           Latest run failed — showing card from {formatDate(card.created_at)}.
         </div>
       ) : null}
@@ -3042,9 +3061,13 @@ function AgentLane({
       </div>
 
       {limiters.length ? (
-        <div className="mt-3 flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
+        <div
+          role="note"
+          data-testid={`desk-lane-limiters-${card.id}`}
+          className="mt-3 flex min-w-0 max-w-full items-start gap-2 break-words rounded-xl border border-amber-500/40 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+        >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>Limited by {formatReasonList(limiters)}.</span>
+          <span className="min-w-0 break-words">Limited by {formatReasonList(limiters)}.</span>
         </div>
       ) : null}
 
@@ -3200,8 +3223,13 @@ function ProgressPanel({
   return (
     <section className={cn("space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] transition-shadow duration-500", justCompleted && "ring-2 ring-emerald-400/70")}>
       {justCompleted ? (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100">
-          <span aria-hidden>✓</span> Analysis complete — results updated
+        <div
+          role="status"
+          data-testid="progress-panel-complete"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2 break-words rounded-xl border border-emerald-600/40 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
+        >
+          <CheckCircle2 className="size-4 shrink-0" aria-hidden />
+          <span className="min-w-0 break-words">Analysis complete — results updated</span>
         </div>
       ) : null}
       <div className="flex items-center justify-between gap-3">
@@ -3234,13 +3262,17 @@ function ProgressPanel({
       </div>
 
       {primaryIssue ? (
-        <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm dark:border-red-500/25 dark:bg-red-500/10">
-          <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-300" aria-hidden />
-          <div>
-            <div className="font-semibold text-red-800 dark:text-red-100">
+        <div
+          role="alert"
+          data-testid="progress-panel-error"
+          className="flex min-w-0 max-w-full items-start gap-3 break-words rounded-xl border border-rose-500/35 bg-rose-50 p-3 text-sm text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-300" aria-hidden />
+          <div className="min-w-0 max-w-full">
+            <div className="break-words font-semibold">
               {issueCount} analyst {issueCount === 1 ? "run" : "runs"} failed: {primaryIssue.title}
             </div>
-            <p className="mt-1 text-xs leading-5 text-red-700 dark:text-red-100/80">{primaryIssue.detail}</p>
+            <p className="mt-1 break-words text-xs leading-5 text-rose-800/90 dark:text-rose-200/90">{primaryIssue.detail}</p>
           </div>
         </div>
       ) : null}
@@ -3657,7 +3689,7 @@ function TickerBoardEnginePreflight() {
   return (
     <div
       data-testid="ticker-board-engine-preflight"
-      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-50 px-3.5 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-[#2c1419] dark:text-rose-200"
+      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 break-words rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
     >
       <div
         data-testid="ticker-board-engine-status"
@@ -5131,16 +5163,17 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
       {isOutOfCoverage ? (
         <section
-          className="flex items-start gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 text-xs leading-5 shadow-[var(--al-shadow-premium)]"
+          data-testid="ticker-board-coverage-notice"
+          className="flex min-w-0 max-w-full items-start gap-3 break-words rounded-[var(--al-radius-card)] border border-amber-500/40 bg-amber-50 p-3 text-xs leading-5 text-amber-900 shadow-[var(--al-shadow-premium)] dark:bg-[#241d0c] dark:text-amber-200"
           role="note"
           aria-label="Coverage notice"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-500" aria-hidden />
-          <p style={{ color: "var(--al-on-surface-muted)" }}>
-            <span className="font-semibold text-foreground">
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-300" aria-hidden />
+          <p className="min-w-0 max-w-full break-words">
+            <span className="font-semibold">
               {`${activeTickerSymbol} is outside curated coverage.`}
             </span>{" "}
-            Runs still work, with lighter filings and supply-chain depth.
+            Runs still work with lighter filings depth.
           </p>
         </section>
       ) : null}
@@ -5188,9 +5221,13 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             {runFavourites.isPending ? "Launching…" : `Run all ${visibleFavouriteTickers.length} at once`}
           </Button>
           {runFavourites.isError ? (
-            <span className="w-full text-xs text-amber-600 dark:text-amber-400">
+            <div
+              role="alert"
+              data-testid="ticker-board-favourites-error"
+              className="w-full min-w-0 max-w-full break-words rounded-xl border border-rose-500/35 bg-rose-50 px-3 py-2 text-xs font-medium leading-5 text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+            >
               {runFavourites.error instanceof Error ? runFavourites.error.message : "Could not launch favourites."}
-            </span>
+            </div>
           ) : null}
         </section>
       ) : null}
@@ -5404,10 +5441,14 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         <LatestRunNotice runs={recentRuns} totalAgents={agentItems.length} />
 
         {boardRun.isSuccess ? (
-          <section className="flex flex-col gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="al-eyebrow">Board run</div>
-              <p className="text-sm font-semibold">
+          <section
+            role="status"
+            data-testid="ticker-board-run-success"
+            className="flex min-w-0 max-w-full flex-col gap-2 break-words rounded-[var(--al-radius-card)] border border-emerald-600/40 bg-emerald-50 p-4 text-emerald-800 shadow-[var(--al-shadow-premium)] dark:bg-[#0d241b] dark:text-emerald-200 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 max-w-full">
+              <div className="al-eyebrow text-emerald-800 dark:text-emerald-200">Board run</div>
+              <p className="break-words text-sm font-semibold">
                 {scope === "ticker"
                   ? `Launched ${boardRun.data.reduce((sum, item) => sum + item.runs.length, 0)} analyst runs for ${boardRun.data[0]?.ticker ?? visibleTicker}.`
                   : `Launched a sector synthesis for ${selectedSector?.name ?? "the selected sector"} — track it in the progress dock.`}
@@ -5421,7 +5462,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <section
             role="alert"
             data-testid="ticker-board-run-error"
-            className="flex min-w-0 max-w-full flex-col gap-3 rounded-[var(--al-radius-card)] border border-rose-500/35 bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between"
+            className="flex min-w-0 max-w-full flex-col gap-3 break-words rounded-[var(--al-radius-card)] border border-rose-500/35 bg-rose-50 p-4 text-rose-800 shadow-[var(--al-shadow-premium)] dark:bg-[#2a1219] dark:text-rose-200 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="min-w-0 max-w-full">
               <div className="flex flex-wrap items-center gap-2">

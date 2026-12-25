@@ -188,7 +188,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-emerald-600 dark:bg-emerald-400",
     dotClass: "bg-emerald-600 dark:bg-emerald-400",
     activePillClass:
-      "border-emerald-600/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+      "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
   },
   {
     bucket: "B",
@@ -196,7 +196,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-[var(--al-gold)]",
     dotClass: "bg-[var(--al-gold)]",
     activePillClass:
-      "border-[var(--al-gold)]/55 bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+      "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
   },
   {
     bucket: "C",
@@ -204,7 +204,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-amber-500 dark:bg-amber-400",
     dotClass: "bg-amber-500 dark:bg-amber-400",
     activePillClass:
-      "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+      "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-300",
   },
   {
     bucket: "D",
@@ -212,7 +212,7 @@ const GRADE_SPECTRUM_BUCKETS: ReadonlyArray<{
     barClass: "bg-rose-600 dark:bg-rose-400",
     dotClass: "bg-rose-600 dark:bg-rose-400",
     activePillClass:
-      "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-300",
+      "border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
   },
 ];
 
@@ -402,26 +402,17 @@ export function scoreToGrade(score: number): FactorGrade {
   return "D";
 }
 
-function gradePillStyle(grade: FactorGrade): React.CSSProperties {
+function gradePillClass(grade: FactorGrade): string {
   if (grade === "A" || grade === "A-") {
-    return {
-      backgroundColor: "var(--al-gold-container)",
-      color: "var(--al-gold)",
-      borderColor: "color-mix(in srgb, var(--al-gold) 36%, transparent)",
-    };
+    return "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (grade === "B+" || grade === "B") {
-    return {
-      backgroundColor: "var(--al-gray-bg)",
-      color: "var(--al-on-surface)",
-      borderColor: "var(--al-outline)",
-    };
+    return "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
   }
-  return {
-    backgroundColor: "var(--al-surface)",
-    color: "var(--al-on-surface-muted)",
-    borderColor: "var(--al-outline)",
-  };
+  if (grade === "C+" || grade === "C") {
+    return "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-300";
+  }
+  return "border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
 }
 
 function progressBarColor(score: number): string {
@@ -1422,7 +1413,7 @@ export function FactorAngleMatrix({
       className="al-print-block scroll-mt-24 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] md:p-5 space-y-3.5"
     >
       {/* Header */}
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow flex items-center gap-1.5">
             <Layers
@@ -1439,16 +1430,18 @@ export function FactorAngleMatrix({
             className="mt-0.5 text-xs leading-5"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            3-second cross-desk scan across {cards.length} specialist{" "}
-            {cards.length === 1 ? "lens" : "lenses"} — click any axis to jump or interrogate.
+            Cross-desk scan across {cards.length} specialist{" "}
+            {cards.length === 1 ? "lens" : "lenses"} — click any axis to inspect.
           </p>
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <span
             data-testid="factor-composite-grade"
-            className="inline-block max-w-full shrink-0 rounded-full border px-3 py-1 font-mono text-xs font-bold tabular-nums"
-            style={gradePillStyle(matrix.compositeGrade)}
+            className={cn(
+              "inline-block max-w-full shrink-0 rounded-full border px-3 py-1 font-mono text-xs font-bold tabular-nums",
+              gradePillClass(matrix.compositeGrade),
+            )}
           >
             <span>Composite {matrix.compositeGrade}</span>
             <span className="opacity-75">{" · "}{matrix.compositeScore}/100</span>
@@ -1476,9 +1469,10 @@ export function FactorAngleMatrix({
               onClick={() => void handleCopyScorecard()}
               title={`Copy ${symbol} 6-axis institutional factor matrix as Markdown`}
               className={cn(
-                "al-chip-btn max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                isCopied &&
-                  "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-300",
+                "max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isCopied
+                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/35 bg-emerald-50 px-2.5 py-1 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                  : "al-chip-btn",
               )}
             >
               {isCopied ? (
@@ -1496,9 +1490,10 @@ export function FactorAngleMatrix({
               onClick={handleSaveToNote}
               title={`Save ${symbol} 6-axis factor summary to private ticker notebook`}
               className={cn(
-                "al-chip-btn max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                isSavedNote &&
-                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                "max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isSavedNote
+                  ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "al-chip-btn",
               )}
             >
               {isSavedNote ? (
@@ -1521,7 +1516,7 @@ export function FactorAngleMatrix({
         <div
           data-testid="factor-matrix-tension-strip"
           data-tension-mode={tension.mode}
-          className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-l-[3px] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+          className="flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-l-[3px] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
           style={
             tension.mode === "split"
               ? {
@@ -1802,8 +1797,8 @@ export function FactorAngleMatrix({
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               {axisFilter === "watch"
-                ? `All ${matrix.rows.length} institutional axes hold 65/100 or above.`
-                : `None of the ${matrix.rows.length} institutional axes currently clear the ≥75 strength threshold.`}
+                ? `All ${matrix.rows.length} axes score 65/100 or higher.`
+                : `No axes currently reach the ≥75 strength threshold.`}
             </p>
             <button
               type="button"
@@ -1847,7 +1842,7 @@ export function FactorAngleMatrix({
                     )}
                   >
                     {/* Row top line on mobile / Angle column on desktop */}
-                    <div className="flex items-center justify-between gap-2 sm:contents">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 sm:contents">
                       <button
                         type="button"
                         onClick={() => handleInspectRow(row)}
@@ -1861,8 +1856,10 @@ export function FactorAngleMatrix({
                       <div className="flex shrink-0 items-center gap-1.5">
                         <span
                           data-testid={`factor-grade-${row.id}`}
-                          className="inline-flex min-w-[28px] justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
-                          style={gradePillStyle(row.grade)}
+                          className={cn(
+                            "inline-flex min-w-[28px] justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums",
+                            gradePillClass(row.grade),
+                          )}
                         >
                           {row.grade}
                         </span>

@@ -3710,23 +3710,18 @@ export function PortfolioRiskAllocator({
         : allocation.wasHeatScaled
           ? "var(--al-gold)"
           : "var(--al-bullish)";
-  const heatKpiHighlightStyle: CSSProperties | undefined =
+  const heatKpiSurfaceClass =
     stress.severity === "crimson"
-      ? {
-          borderColor:
-            "color-mix(in srgb, var(--al-bearish) 48%, var(--al-outline))",
-          backgroundColor:
-            "color-mix(in srgb, var(--al-red-bg) 38%, var(--al-surface-elevated))",
-        }
+      ? "border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
       : stress.severity === "amber"
-        ? {
-            borderColor:
-              "color-mix(in srgb, var(--al-amber-bold) 48%, var(--al-outline))",
-            backgroundColor:
-              "color-mix(in srgb, var(--al-amber-bg) 38%, var(--al-surface-elevated))",
-          }
-        : undefined;
+        ? "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-300"
+        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]";
   const hydratingCount = pendingHydrationTargets.length;
+
+  const activeGoldPresetPillClass =
+    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]";
+  const inactivePresetPillClass =
+    "inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
 
   const goldBadgeStyle: CSSProperties = {
     borderColor: "color-mix(in srgb, var(--al-gold) 52%, var(--al-outline))",
@@ -3742,7 +3737,7 @@ export function PortfolioRiskAllocator({
       className="min-w-0 max-w-full space-y-4 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       {/* Header */}
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2.5">
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2.5">
         <div className="min-w-0">
           <div className="al-eyebrow flex items-center gap-1.5">
             <Calculator
@@ -3837,8 +3832,8 @@ export function PortfolioRiskAllocator({
               className={cn(
                 "al-chip-btn print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 allImminentExcluded
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
-                  : "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300",
+                  ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]"
+                  : "border-amber-500/40 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:bg-[#241d0c] dark:text-amber-300 dark:hover:bg-[#312710]",
               )}
             >
               {allImminentExcluded ? (
@@ -3856,13 +3851,7 @@ export function PortfolioRiskAllocator({
             <>
               <span
                 data-testid="allocator-earnings-summary-badge"
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums"
-                style={{
-                  borderColor:
-                    "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
-                  backgroundColor: "var(--al-amber-bg)",
-                  color: "var(--al-amber-fg)",
-                }}
+                className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-amber-900 dark:bg-[#241d0c] dark:text-amber-300"
               >
                 <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>
@@ -3888,18 +3877,12 @@ export function PortfolioRiskAllocator({
                     ? "Restore full risk budget for imminent-earnings setups"
                     : "Halve target risk budget (0.5×) for setups reporting earnings within 14d"
                 }
-                className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                style={
+                className={cn(
+                  "min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   halveEarningsRisk
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 78%, var(--al-amber-bold))",
-                        backgroundColor:
-                          "color-mix(in srgb, var(--al-amber-bg) 72%, var(--al-surface-elevated))",
-                        color: "var(--al-amber-fg)",
-                      }
-                    : undefined
-                }
+                    ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                    : "al-chip-btn",
+                )}
               >
                 {halveEarningsRisk
                   ? `✓ ½ Risk on Earnings (${imminentEarningsCount})`
@@ -3911,8 +3894,7 @@ export function PortfolioRiskAllocator({
           {allocation.wasHeatScaled ? (
             <span
               data-testid="allocator-heat-scaled-badge"
-              className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums"
-              style={goldBadgeStyle}
+              className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               <ShieldCheck
                 className="size-3.5 shrink-0"
@@ -3971,11 +3953,11 @@ export function PortfolioRiskAllocator({
       </div>
 
       {/* Controls Bar */}
-      <div className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3">
-        <div className="grid min-w-0 gap-3 lg:grid-cols-[1.45fr_0.9fr_0.85fr]">
+      <div className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3">
+        <div className="grid min-w-0 max-w-full gap-3 lg:grid-cols-[1.45fr_0.9fr_0.85fr]">
         {/* Account Size */}
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 max-w-full space-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <span className="al-eyebrow">Account Size ({currencyPrefix})</span>
             <span
               className="font-mono text-[11px] tabular-nums"
@@ -3984,7 +3966,7 @@ export function PortfolioRiskAllocator({
               {isHk ? "HKEX board lots" : "US shares"}
             </span>
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             {presets.map((preset) => {
               const active = activeAccountSize === preset.value;
               return (
@@ -3995,7 +3977,10 @@ export function PortfolioRiskAllocator({
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
                   onClick={() => handlePresetSelect(preset.value)}
-                  className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    active ? activeGoldPresetPillClass : inactivePresetPillClass,
+                    "tabular-nums",
+                  )}
                 >
                   {preset.label}
                 </button>
@@ -4039,8 +4024,8 @@ export function PortfolioRiskAllocator({
         </div>
 
         {/* Risk per trade */}
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 max-w-full space-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <span className="al-eyebrow">Risk / Trade</span>
             <span
               className="font-mono text-[11px] tabular-nums"
@@ -4054,7 +4039,7 @@ export function PortfolioRiskAllocator({
           <div
             role="group"
             aria-label="Allocator risk per trade"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
           >
             {!OVERNIGHT_HEAT_RISK_PRESETS.includes(
               riskPerTradePct as AllocatorRiskPct,
@@ -4065,7 +4050,7 @@ export function PortfolioRiskAllocator({
                 aria-pressed={true}
                 data-active="true"
                 onClick={() => playDeskSound("tick")}
-                className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className={cn(activeGoldPresetPillClass, "tabular-nums")}
               >
                 {riskPerTradePct}%
               </button>
@@ -4080,7 +4065,10 @@ export function PortfolioRiskAllocator({
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
                   onClick={() => handleRiskPresetSelect(preset)}
-                  className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    active ? activeGoldPresetPillClass : inactivePresetPillClass,
+                    "tabular-nums",
+                  )}
                 >
                   {preset}%
                 </button>
@@ -4090,8 +4078,8 @@ export function PortfolioRiskAllocator({
         </div>
 
         {/* Setup scope */}
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 max-w-full space-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <span className="al-eyebrow">Candidate Scope</span>
             {totalScopeCount > ALLOCATOR_HYDRATION_CAP ? (
               <span
@@ -4105,7 +4093,7 @@ export function PortfolioRiskAllocator({
           <div
             role="group"
             aria-label="Candidate signal scope"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
           >
             <button
               type="button"
@@ -4116,7 +4104,7 @@ export function PortfolioRiskAllocator({
                 setIncludeNeutral(false);
                 playDeskSound("tick");
               }}
-              className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={!includeNeutral ? activeGoldPresetPillClass : inactivePresetPillClass}
             >
               Directional only ({directionalRows.length})
             </button>
@@ -4129,7 +4117,7 @@ export function PortfolioRiskAllocator({
                 setIncludeNeutral(true);
                 playDeskSound("tick");
               }}
-              className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={includeNeutral ? activeGoldPresetPillClass : inactivePresetPillClass}
             >
               Include neutral ({directionalRows.length + neutralRows.length})
             </button>
@@ -4138,16 +4126,16 @@ export function PortfolioRiskAllocator({
         </div>
 
         {/* Overnight Gap Stress Test Segmented Toggle */}
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="al-eyebrow">Overnight Gap Stress</span>
             <span
               className="text-[11px]"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               {stress.isStressed
-                ? `Modeling -${stress.gapPct}% adverse gap slippage past all stops`
-                : "Test worst-case drawdown if stops slip overnight"}
+                ? `-${stress.gapPct}% gap slippage beyond stops`
+                : "Stress-test overnight gap slippage"}
             </span>
           </div>
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
@@ -4176,7 +4164,10 @@ export function PortfolioRiskAllocator({
                       setGapShockPct(option.pct);
                       playDeskSound("tick");
                     }}
-                    className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className={cn(
+                      active ? activeGoldPresetPillClass : inactivePresetPillClass,
+                      "tabular-nums",
+                    )}
                   >
                     {option.label}
                   </button>
@@ -4289,8 +4280,10 @@ export function PortfolioRiskAllocator({
           data-stress-pct={stress.gapPct}
           data-stress-breach={stress.breachesCeiling ? "true" : "false"}
           data-stress-severity={stress.severity}
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 transition-colors"
-          style={heatKpiHighlightStyle}
+          className={cn(
+            "min-w-0 rounded-xl border p-3 transition-colors",
+            heatKpiSurfaceClass,
+          )}
         >
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
             <span className="al-eyebrow whitespace-normal leading-snug">
@@ -4432,7 +4425,7 @@ export function PortfolioRiskAllocator({
       {fxEquivSummary ? (
         <div
           data-testid="allocator-fx-equiv"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/70 px-3 py-1.5 font-mono text-[11px] leading-snug tabular-nums"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 font-mono text-[11px] leading-snug tabular-nums"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
           <span className="al-eyebrow shrink-0">
@@ -4809,7 +4802,7 @@ export function PortfolioRiskAllocator({
                 className="max-w-full text-xs leading-snug"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {`Showing 0 of ${displayRowList.length} listed ${displayRowList.length === 1 ? "candidate" : "candidates"}. Full-basket totals and actions remain active.`}
+                {`0 of ${displayRowList.length} listed match · basket totals remain active.`}
               </p>
               <button
                 type="button"
@@ -4830,7 +4823,7 @@ export function PortfolioRiskAllocator({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr
-                  className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 text-[10px] font-bold uppercase tracking-wider"
+                  className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[10px] font-bold uppercase tracking-wider"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <th scope="col" className="w-10 py-2.5 pl-3 pr-1">
@@ -5061,13 +5054,8 @@ export function PortfolioRiskAllocator({
                       ) : row.status === "below_one_lot" ? (
                         <div className="inline-flex flex-col items-end gap-0.5">
                           <span
-                            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
-                            style={{
-                              borderColor:
-                                "color-mix(in srgb, var(--al-amber-bold) 35%, var(--al-outline))",
-                              backgroundColor: "var(--al-amber-bg)",
-                              color: "var(--al-amber-fg)",
-                            }}
+                            data-testid={`allocator-below-lot-badge-${row.ticker}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:bg-[#241d0c] dark:text-amber-300"
                           >
                             <AlertTriangle className="size-2.5 shrink-0" aria-hidden />
                             <span>
@@ -5413,13 +5401,13 @@ export function PortfolioRiskAllocator({
       )}
 
       {/* Footer Actions */}
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/75 pt-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/75 pt-3">
         <div className="min-w-0 flex-1 basis-52 space-y-1">
           <span
             className="block text-[11px] leading-snug"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Sized strictly from real desk technical stops · never invents levels · math-only helper, not financial advice.
+            Sized from desk technical stops only · math helper, not financial advice.
           </span>
           {showArmStopsStatus ? (
             <div
@@ -5534,18 +5522,8 @@ export function PortfolioRiskAllocator({
               "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               "disabled:cursor-not-allowed disabled:opacity-50",
               savedCsv &&
-                "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300",
+                "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]",
             )}
-            style={
-              savedCsv
-                ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                    backgroundColor: "var(--al-green-bg)",
-                    color: "var(--al-green-fg)",
-                  }
-                : undefined
-            }
           >
             {savedCsv ? (
               <span>✓ Saved CSV</span>
@@ -5565,17 +5543,9 @@ export function PortfolioRiskAllocator({
             className={cn(
               "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               "disabled:cursor-not-allowed disabled:opacity-50",
+              copiedTicket &&
+                "border-emerald-600/35 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#133226]",
             )}
-            style={
-              copiedTicket
-                ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                    backgroundColor: "var(--al-green-bg)",
-                    color: "var(--al-green-fg)",
-                  }
-                : undefined
-            }
           >
             {copiedTicket ? (
               <span>✓ Copied ticket</span>
