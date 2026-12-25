@@ -35,6 +35,7 @@ import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { useTickerNotes } from "@/lib/ticker-notes-store";
+import { isSafeHttpCitationUrl } from "@/components/CitationDrawer";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 export interface UserMenuWorkspacePulseInput {
@@ -108,6 +109,9 @@ export function buildUserMenuWorkspacePulseMarkdown(
 export function UserMenu() {
   const [open, setOpen] = React.useState(false);
   const [copiedPulse, setCopiedPulse] = React.useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = React.useState<string | null>(
+    null,
+  );
   const ref = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const mountedRef = React.useRef(true);
@@ -241,6 +245,13 @@ export function UserMenu() {
   const email = data?.email ?? null;
   const initial = (data?.username ?? email ?? "?").charAt(0).toUpperCase();
   const admin = isAdminRole(data?.role);
+  const rawPicture = data?.picture;
+  const safePictureUrl =
+    typeof rawPicture === "string" && isSafeHttpCitationUrl(rawPicture)
+      ? rawPicture.trim()
+      : null;
+  const showAvatarImg =
+    safePictureUrl !== null && failedAvatarUrl !== safePictureUrl;
 
   return (
     <div className="al-print-hide print:hidden flex min-w-0 max-w-full items-center gap-1.5">
@@ -260,15 +271,32 @@ export function UserMenu() {
           onClick={() => setOpen((v) => !v)}
           className="al-print-hide print:hidden flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-white p-1 transition-colors hover:border-[var(--al-gold)] hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#1e293b] 2xl:px-2 2xl:py-1"
         >
-          <span
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-            style={{
-              background:
-                "linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
-            }}
-          >
-            {initial}
-          </span>
+          {showAvatarImg ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={safePictureUrl}
+              alt=""
+              aria-hidden="true"
+              width={24}
+              height={24}
+              referrerPolicy="no-referrer"
+              decoding="async"
+              data-testid="user-menu-avatar-img"
+              onError={() => setFailedAvatarUrl(safePictureUrl)}
+              className="h-6 w-6 shrink-0 rounded-full border border-[var(--al-outline)] bg-slate-100 object-cover dark:border-slate-700 dark:bg-[#1e293b]"
+            />
+          ) : (
+            <span
+              data-testid="user-menu-avatar-initials"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+              style={{
+                background:
+                  "linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+              }}
+            >
+              {initial}
+            </span>
+          )}
           <span
             data-testid="user-menu-email"
             className="hidden 2xl:inline max-w-[140px] truncate text-xs"

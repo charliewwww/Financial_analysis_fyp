@@ -723,6 +723,49 @@ function canonicalizeWatchlistTicker(raw: string): string {
   return hkDigits ? `${hkDigits[1].padStart(4, "0")}.HK` : norm;
 }
 
+export interface WatchlistMarketMix {
+  usCount: number;
+  hkCount: number;
+  total: number;
+  label: string;
+}
+
+/**
+ * Pure, deterministic dual-market (US vs HKEX) split counter over active
+ * watchlist rows, deduplicating case/whitespace variants and HKEX padding
+ * aliases (`700.hk` <-> `0700.HK`). Strictly privacy-safe (zero currency values).
+ */
+export function computeWatchlistMarketMix(
+  rows: readonly WatchlistRiskRow[],
+): WatchlistMarketMix {
+  const seen = new Set<string>();
+  let usCount = 0;
+  let hkCount = 0;
+
+  for (const row of rows) {
+    const key = canonicalizeWatchlistTicker(row.ticker);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (key.endsWith(".HK")) {
+      hkCount += 1;
+    } else {
+      usCount += 1;
+    }
+  }
+
+  const total = usCount + hkCount;
+  const label =
+    usCount > 0 && hkCount > 0
+      ? `${usCount} US · ${hkCount} HKEX`
+      : usCount > 0
+        ? `${usCount} US`
+        : hkCount > 0
+          ? `${hkCount} HKEX`
+          : "";
+
+  return { usCount, hkCount, total, label };
+}
+
 /**
  * Pure, non-mutating filter that returns watchlist rows currently held in
  * the user's Personal Portfolio (positive finite shares), preserving original
@@ -1224,6 +1267,10 @@ export function WatchlistRiskGuard({
         : fullSummary,
     [effectiveInBookOnly, activeRows, fullSummary],
   );
+  const marketMix = useMemo(
+    () => computeWatchlistMarketMix(activeRows),
+    [activeRows],
+  );
   const riskPerTradePct = useSyncExternalStore(
     subscribeHeatRiskPct,
     getHeatRiskSnapshot,
@@ -1497,6 +1544,18 @@ export function WatchlistRiskGuard({
               aria-hidden="true"
             />
           </button>
+
+          {marketMix.total > 0 ? (
+            <span
+              data-testid="risk-guard-market-mix-pill"
+              data-us-count={marketMix.usCount}
+              data-hk-count={marketMix.hkCount}
+              title={`Active market mix: ${marketMix.label}`}
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+            >
+              {marketMix.label}
+            </span>
+          ) : null}
 
           {inBookOverlapTickers.length > 0 ? (
             <button
