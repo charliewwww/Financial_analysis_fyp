@@ -925,14 +925,8 @@ export function SignalQuickInspectDrawer({
 
                           {citation.pageNumber != null ? (
                             <span
-                              className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums"
-                              style={{
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                                backgroundColor:
-                                  "color-mix(in srgb, var(--al-gold) 14%, transparent)",
-                                color: "var(--al-gold)",
-                              }}
+                              data-testid="quick-inspect-citation-page"
+                              className="shrink-0 rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             >
                               p. {citation.pageNumber}
                             </span>
@@ -941,12 +935,8 @@ export function SignalQuickInspectDrawer({
 
                         {citation.quote ? (
                           <blockquote
-                            className="line-clamp-3 break-words border-l-2 pl-2.5 text-xs italic leading-relaxed"
-                            style={{
-                              borderColor:
-                                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                              color: "var(--al-on-surface-muted)",
-                            }}
+                            data-testid="quick-inspect-citation-quote"
+                            className="line-clamp-3 break-words border-l-2 border-[var(--al-gold)] pl-2.5 text-xs italic leading-relaxed text-[var(--al-on-surface-muted)]"
                           >
                             &ldquo;{citation.quote}&rdquo;
                           </blockquote>

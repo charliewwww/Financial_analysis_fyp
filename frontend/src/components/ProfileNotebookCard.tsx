@@ -954,14 +954,16 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
                 type="button"
                 data-testid="notebook-copy-btn"
                 onClick={() => void handleCopyNotebook()}
-                className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className={cn(
+                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  copiedNotebook &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                )}
                 style={
                   copiedNotebook
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                       }
                     : undefined
                 }
@@ -1341,21 +1343,12 @@ export function ProfileNotebookCard({ now }: ProfileNotebookCardProps = {}) {
 
                       <span
                         data-testid={`notebook-market-${entry.ticker}`}
-                        className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
-                        style={
+                        className={cn(
+                          "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
                           marketTag === "HKEX"
-                            ? {
-                                backgroundColor: "var(--al-amber-bg)",
-                                color: "var(--al-amber-fg)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 40%, transparent)",
-                              }
-                            : {
-                                backgroundColor: "var(--al-surface-card)",
-                                color: "var(--al-on-surface-muted)",
-                                borderColor: "var(--al-outline)",
-                              }
-                        }
+                            ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                        )}
                       >
                         {marketTag}
                       </span>

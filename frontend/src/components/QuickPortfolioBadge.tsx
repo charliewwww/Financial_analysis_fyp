@@ -657,16 +657,11 @@ export function QuickPortfolioBadge({
         title={`Track ${normalizedTicker} in Personal Portfolio Co-Pilot`}
         onClick={handleTogglePopover}
         className={cn(
-          "al-chip-btn al-print-hide max-w-full px-3 py-1.5 text-xs font-semibold print:hidden",
-          isOpen && "ring-1 ring-[var(--al-gold)]/60",
+          "al-print-hide inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+          isOpen
+            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] ring-1 ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            : "border-amber-300 bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-amber-800 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
         )}
-        style={{
-          borderColor: isOpen
-            ? "var(--al-gold)"
-            : "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-          backgroundColor: "var(--al-surface-card)",
-          color: "var(--al-on-surface)",
-        }}
       >
         <span
           className="font-bold leading-none"
@@ -987,20 +982,21 @@ export function QuickPortfolioBadge({
                     <div
                       data-testid="quick-portfolio-weight-preview"
                       data-over-cap={weightPreview.exceedsCap ? "true" : "false"}
-                      className="min-w-0 max-w-full break-words rounded-lg border px-2.5 py-1.5 text-[11px] font-medium leading-snug tabular-nums"
+                      className={cn(
+                        "min-w-0 max-w-full break-words rounded-lg border px-2.5 py-1.5 text-[11px] font-medium leading-snug tabular-nums",
+                        weightPreview.exceedsCap
+                          ? "border-amber-300 dark:border-amber-800"
+                          : "border-emerald-300 dark:border-emerald-800",
+                      )}
                       style={
                         weightPreview.exceedsCap
                           ? {
                               backgroundColor: "var(--al-amber-bg)",
                               color: "var(--al-amber-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-amber-bold) 35%, transparent)",
                             }
                           : {
                               backgroundColor: "var(--al-green-bg)",
                               color: "var(--al-green-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-green-bold) 28%, transparent)",
                             }
                       }
                     >

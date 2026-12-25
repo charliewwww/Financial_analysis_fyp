@@ -1689,12 +1689,12 @@ export function SpendBoard() {
             onClick={() => void handleCopySpendBrief()}
             disabled={isExportDisabled}
             title="Copy structured Markdown token spend and cost accounting brief"
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className={`al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60${
+              copiedBrief ? " border-emerald-300 dark:border-emerald-800" : ""
+            }`}
             style={
               copiedBrief
                 ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
                   }
@@ -2093,18 +2093,8 @@ export function SpendBoard() {
                         </p>
                       </div>
 
-                      <div
-                        className="min-w-0 rounded-xl border p-3.5"
-                        style={{
-                          borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold-container) 28%, var(--al-surface-elevated))",
-                        }}
-                      >
-                        <div
-                          className="text-[11px] font-semibold uppercase tracking-wider"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
+                      <div className="min-w-0 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] p-3.5 dark:bg-[#241d0c]">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7c5a00] dark:text-[#f5d57a]">
                           Est. Full 4-Desk + Dossier Board
                         </div>
                         <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -2370,13 +2360,12 @@ export function SpendBoard() {
                               onFocus={() => setHoveredModel(item.model)}
                               onBlur={() => setHoveredModel(null)}
                               title={`Prompt: ${item.promptTokens.toLocaleString("en-US")} · Completion: ${item.completionTokens.toLocaleString("en-US")} · Cost: ${costLabel}`}
-                              className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors"
-                              style={{
-                                borderColor: active ? item.color : "var(--al-outline)",
-                                backgroundColor: active
-                                  ? "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))"
-                                  : "var(--al-surface-card)",
-                              }}
+                              className={`inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                                active
+                                  ? "bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+                              }`}
+                              style={active ? { borderColor: item.color } : undefined}
                             >
                               <span
                                 className="size-2 shrink-0 rounded-full"
@@ -2405,11 +2394,7 @@ export function SpendBoard() {
                       <div
                         role="note"
                         aria-label="Cost-vs-quality frontier callout"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
-                        style={{
-                          borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
-                          backgroundColor: "var(--al-surface-elevated)",
-                        }}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       >
                         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
                           <Sparkles

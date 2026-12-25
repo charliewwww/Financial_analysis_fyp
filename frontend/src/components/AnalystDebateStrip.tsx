@@ -262,22 +262,12 @@ function ClashCaseSide({
 
   const sideClass = cn(
     "group relative flex min-w-0 flex-col justify-between gap-1.5 px-3.5 py-2.5 transition-colors duration-150",
-    isBull ? "border-l-[3px]" : "border-r-[3px]",
+    isBull
+      ? "border-l-[3px] border-l-[var(--al-bullish)] bg-emerald-50 dark:bg-[#0d241b]"
+      : "border-r-[3px] border-r-[var(--al-bearish)] bg-rose-50 dark:bg-[#2a1219]",
     hasLink &&
       "cursor-pointer hover:bg-[var(--al-surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50",
   );
-
-  const sideStyle: React.CSSProperties = isBull
-    ? {
-        borderLeftColor: "var(--al-bullish)",
-        background:
-          "linear-gradient(90deg, color-mix(in srgb, var(--al-green-bg) 32%, transparent) 0%, transparent 72%)",
-      }
-    : {
-        borderRightColor: "var(--al-bearish)",
-        background:
-          "linear-gradient(270deg, color-mix(in srgb, var(--al-red-bg) 32%, transparent) 0%, transparent 72%)",
-      };
 
   const inner = (
     <>
@@ -322,7 +312,6 @@ function ClashCaseSide({
         href={`/signals/${analyst.card_id}`}
         data-clash-side={side}
         className={sideClass}
-        style={sideStyle}
       >
         {inner}
       </Link>
@@ -330,7 +319,7 @@ function ClashCaseSide({
   }
 
   return (
-    <div data-clash-side={side} className={sideClass} style={sideStyle}>
+    <div data-clash-side={side} className={sideClass}>
       {inner}
     </div>
   );
@@ -1293,7 +1282,7 @@ export function AnalystDebateStrip({
           const baseCardClass = cn(
             "group relative flex h-full flex-col overflow-hidden rounded-xl border p-3.5",
             isDissent
-              ? "border-[color-mix(in_srgb,var(--al-amber-bold)_28%,var(--al-outline))] bg-[var(--al-surface-elevated)]"
+              ? "border-amber-300 bg-[var(--al-surface-elevated)] dark:border-amber-800"
               : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
             "transition-all duration-150",
           );
@@ -1423,13 +1412,7 @@ export function AnalystDebateStrip({
 
         {/* Dissent / Tension callout */}
         {trimmedDissent && (
-          <div
-            className="flex items-start gap-2.5 rounded-r-xl border border-l-[2.5px] border-[var(--al-outline)] px-3 py-2 text-xs leading-relaxed"
-            style={{
-              borderLeftColor: "color-mix(in srgb, var(--al-amber-bold) 65%, transparent)",
-              background: "var(--al-surface-card)",
-            }}
-          >
+          <div className="flex items-start gap-2.5 rounded-r-xl border border-l-[2.5px] border-amber-300 border-l-amber-500 bg-[var(--al-surface-card)] px-3 py-2 text-xs leading-relaxed dark:border-amber-800 dark:border-l-amber-400">
             <AlertTriangle
               className="mt-0.5 size-3.5 shrink-0"
               style={{ color: "var(--al-amber-bold)" }}

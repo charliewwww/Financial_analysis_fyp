@@ -1453,14 +1453,16 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             type="button"
             data-testid="workspace-backup-export-btn"
             onClick={handleExportBackup}
-            className="al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className={`al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55${
+              savedBackup
+                ? " border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : ""
+            }`}
             style={
               savedBackup
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -1539,14 +1541,16 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             data-copied={copiedRedacted ? "true" : "false"}
             title="Copy share-safe JSON backup with personal holdings, cash balances & trade logs redacted"
             onClick={() => void handleCopyRedactedJson()}
-            className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className={`al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55${
+              copiedRedacted
+                ? " border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : ""
+            }`}
             style={
               copiedRedacted
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }

@@ -1851,13 +1851,12 @@ function DeskExportToolbar({ input }: { input: DeskTearSheetInput }) {
         title="Copy full Decision Desk Markdown brief"
         className={
           copiedBrief
-            ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
+            ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 px-2.5 py-1 text-xs font-semibold transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50 dark:border-emerald-800"
             : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         }
         style={
           copiedBrief
             ? {
-                borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                 backgroundColor: "var(--al-green-bg)",
                 color: "var(--al-green-fg)",
               }
@@ -1956,13 +1955,18 @@ function DeskRosterDriftStrip({
             >
               <span
                 aria-hidden
-                className="size-2 shrink-0 rounded-full"
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  item.signal === "BULLISH" &&
+                    "ring-2 ring-emerald-200 dark:ring-emerald-900",
+                  item.signal === "BEARISH" &&
+                    "ring-2 ring-rose-200 dark:ring-rose-900",
+                  item.signal === "NEUTRAL" &&
+                    "ring-2 ring-amber-200 dark:ring-amber-900",
+                )}
                 style={{
                   backgroundColor: dotColor,
                   opacity: item.signal ? 1 : 0.45,
-                  boxShadow: item.signal
-                    ? `0 0 0 2px color-mix(in srgb, ${dotColor} 22%, transparent)`
-                    : undefined,
                 }}
               />
               <span className="truncate font-semibold text-[var(--al-on-surface)]">
@@ -2293,14 +2297,9 @@ function DecisionHero({
             className={cn(
               "mt-5 rounded-xl border p-4",
               recommendationOpen
-                ? "bg-emerald-50 dark:bg-[#0d241b]"
-                : "bg-amber-50 dark:bg-[#241d0c]",
+                ? "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]"
+                : "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]",
             )}
-            style={{
-              borderColor: recommendationOpen
-                ? "color-mix(in srgb, var(--al-bullish) 35%, var(--al-outline))"
-                : "color-mix(in srgb, var(--al-amber-bold) 35%, var(--al-outline))",
-            }}
           >
             <div className="flex items-center gap-2 text-sm font-semibold">
               {recommendationOpen ? (
@@ -2351,16 +2350,10 @@ function DecisionHero({
                     data-testid="decision-hero-inline-refresh"
                     onClick={onRefreshNow}
                     disabled={isLaunching || !canRefresh}
-                    className="al-chip-btn al-print-hide max-w-full px-3 py-1.5 text-xs font-semibold print:hidden disabled:cursor-not-allowed disabled:opacity-55"
-                    style={{
-                      borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                      backgroundColor: "var(--al-surface-card)",
-                      color: "var(--al-on-surface)",
-                    }}
+                    className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] al-print-hide print:hidden disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                   >
                     <RefreshCw
                       className={cn("size-3.5 shrink-0", isLaunching && "animate-spin")}
-                      style={{ color: "var(--al-gold)" }}
                       aria-hidden
                     />
                     <span className="truncate">

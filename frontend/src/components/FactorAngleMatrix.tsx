@@ -1519,27 +1519,15 @@ export function FactorAngleMatrix({
           className={cn(
             "flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-l-[3px] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between",
             tension.mode === "split"
-              ? "bg-[#fef9eb] dark:bg-[#241d0c]"
-              : "bg-[var(--al-surface-elevated)]",
+              ? "border-amber-300 bg-[#fef9eb] dark:border-amber-800 dark:bg-[#241d0c]"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
           )}
-          style={
-            tension.mode === "split"
-              ? {
-                  borderTopColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
-                  borderRightColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
-                  borderBottomColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
-                  borderLeftColor: "var(--al-gold)",
-                }
-              : {
-                  borderTopColor: "var(--al-outline)",
-                  borderRightColor: "var(--al-outline)",
-                  borderBottomColor: "var(--al-outline)",
-                  borderLeftColor:
-                    tension.mode === "caution"
-                      ? "var(--al-on-surface-muted)"
-                      : "var(--al-gold)",
-                }
-          }
+          style={{
+            borderLeftColor:
+              tension.mode === "caution"
+                ? "var(--al-on-surface-muted)"
+                : "var(--al-gold)",
+          }}
         >
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1578,11 +1566,7 @@ export function FactorAngleMatrix({
             type="button"
             data-testid="factor-matrix-ask-debate-btn"
             onClick={handleAskTension}
-            className="al-chip-btn max-w-full shrink-0 self-start text-left text-[11px] font-semibold sm:self-center print:hidden"
-            style={{
-              borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-              color: "var(--al-on-surface)",
-            }}
+            className="al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-full border border-amber-300 bg-[var(--al-surface-card)] px-2.5 py-1 text-left text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:self-center dark:border-amber-800 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a] print:hidden"
           >
             <MessageSquare
               className="size-3 shrink-0"
@@ -1912,12 +1896,7 @@ export function FactorAngleMatrix({
                             href="/supply-chain"
                             data-testid="factor-supply-chain-map-link"
                             title={`Simulate ${symbol} shock in Supply Chain Map`}
-                            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
-                            style={{
-                              borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                              background: "var(--al-surface)",
-                              color: "var(--al-gold)",
-                            }}
+                            className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] print:hidden"
                           >
                             Map →
                           </Link>

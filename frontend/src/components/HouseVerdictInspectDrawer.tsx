@@ -1098,12 +1098,8 @@ export function HouseVerdictInspectDrawer({
 
                   {cleanDissent ? (
                     <div
-                      className="min-w-0 space-y-1 rounded-lg border px-3 py-2.5"
-                      style={{
-                        borderColor:
-                          "color-mix(in srgb, var(--al-amber-bold) 24%, var(--al-outline))",
-                        backgroundColor: "var(--al-surface-elevated)",
-                      }}
+                      data-testid="house-verdict-dissent-card"
+                      className="min-w-0 space-y-1 rounded-lg border border-amber-300 bg-[var(--al-surface-elevated)] px-3 py-2.5 dark:border-amber-800"
                     >
                       <div
                         className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
@@ -1120,12 +1116,8 @@ export function HouseVerdictInspectDrawer({
 
                   {cleanRiskAssessment ? (
                     <div
-                      className="min-w-0 space-y-1 rounded-lg border px-3 py-2.5"
-                      style={{
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bearish) 22%, var(--al-outline))",
-                        backgroundColor: "var(--al-surface-elevated)",
-                      }}
+                      data-testid="house-verdict-risk-card"
+                      className="min-w-0 space-y-1 rounded-lg border border-rose-300 bg-[var(--al-surface-elevated)] px-3 py-2.5 dark:border-rose-800"
                     >
                       <div
                         className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"

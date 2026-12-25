@@ -113,25 +113,32 @@ function resolveSignalTone(
   return { label: upper, tone: "muted" };
 }
 
+function signalBadgeBorderClass(tone: SignalTone): string {
+  if (tone === "bullish") {
+    return "border-emerald-300 dark:border-emerald-800";
+  }
+  if (tone === "bearish") {
+    return "border-rose-300 dark:border-rose-800";
+  }
+  return "border-[var(--al-outline)]";
+}
+
 function signalBadgeStyle(tone: SignalTone): React.CSSProperties {
   if (tone === "bullish") {
     return {
       backgroundColor: "var(--al-green-bg)",
       color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
     };
   }
   if (tone === "bearish") {
     return {
       backgroundColor: "var(--al-red-bg)",
       color: "var(--al-red-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
     };
   }
   return {
     backgroundColor: "var(--al-gray-bg)",
     color: "var(--al-gray-fg)",
-    borderColor: "var(--al-outline)",
   };
 }
 
@@ -827,7 +834,10 @@ export function TickerHoverPeek({
                 <span
                   data-testid="ticker-hover-peek-signal"
                   data-signal-tone={signalTone.tone}
-                  className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-tight tracking-wider"
+                  className={cn(
+                    "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-tight tracking-wider",
+                    signalBadgeBorderClass(signalTone.tone),
+                  )}
                   style={signalBadgeStyle(signalTone.tone)}
                 >
                   {signalTone.label}
@@ -851,12 +861,10 @@ export function TickerHoverPeek({
                     changeMetric.isGap ? (
                       <span
                         data-testid="ticker-hover-peek-gap"
-                        className="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums"
+                        className="inline-flex shrink-0 items-center rounded-full border border-amber-300 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums dark:border-amber-800"
                         style={{
                           backgroundColor: "var(--al-amber-bg)",
                           color: "var(--al-amber-fg)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-amber-bold) 36%, transparent)",
                         }}
                       >
                         {`Gap ${changeMetric.text}`}

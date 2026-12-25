@@ -110,17 +110,9 @@ export function HubSubNav({
                 "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 active
-                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] shadow-xs"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-transparent bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
               )}
-              style={
-                active
-                  ? {
-                      boxShadow:
-                        "0 2px 10px color-mix(in srgb, var(--al-gold) 14%, transparent)",
-                    }
-                  : undefined
-              }
             >
               {active && (
                 <span
@@ -135,7 +127,7 @@ export function HubSubNav({
                   className={cn(
                     "tabular-nums inline-flex items-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none transition-colors duration-150",
                     active
-                      ? "bg-[#7c5a00]/12 text-[#7c5a00] dark:bg-[#f5d57a]/15 dark:text-[#f5d57a]"
+                      ? "border border-[var(--al-gold)] bg-[#fdf3d0] text-[#7c5a00] dark:bg-[#332910] dark:text-[#f5d57a]"
                       : "bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)] group-hover:text-[var(--al-on-surface)]",
                   )}
                 >

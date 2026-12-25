@@ -96,15 +96,18 @@ export interface SectorDotProps extends React.HTMLAttributes<HTMLSpanElement> {
 
 /**
  * SectorDot — small coloured disc that identifies which sector lens
- * something belongs to (AI / Space / Optical). Glow ring uses the
- * dot's own colour at 15% alpha, courtesy of color-mix() in CSS.
+ * something belongs to (AI / Space / Optical), framed with a crisp
+ * solid editorial outline ring (`ring-1 ring-[var(--al-outline)]`).
  */
 export function SectorDot({ kind, sectorId, className, ...rest }: SectorDotProps) {
   const resolved: SectorKind = kind ?? sectorKindFromId(sectorId);
   return (
     <span
       data-sector={resolved}
-      className={cn("al-sector-dot shrink-0", className)}
+      className={cn(
+        "al-sector-dot shrink-0 ring-1 ring-[var(--al-outline)]",
+        className,
+      )}
       aria-hidden="true"
       {...rest}
     />
