@@ -1164,3 +1164,167 @@ class TestWatchlistEndpoints:
             resp = client.delete("/api/v1/watchlist/NVDA")
         assert resp.status_code == 404
 
+
+# ══════════════════════════════════════════════════════════════════
+# /api/v1/signals/{card_id}/chat — Offline Preflight & Sanitization
+# ══════════════════════════════════════════════════════════════════
+
+class TestSignalChatOfflinePreflightAndSanitization:
+    def test_chat_offline_preflight_returns_fallback_without_calling_llm(self, client):
+        card = SignalCardSchema(**_signal_card_dict(
+            one_line="**Ticker:** NVDA — CoWoS capacity rose 20% QoQ.",
+            key_catalyst="**Ticker:** NVDA — Hyperscaler demand is accelerating.",
+            key_risk="**Verdict:** BUY — Export controls could limit sales.",
+        ))
+        with (
+            patch("app.api.routes.signals.signal_repo.get_signal_card", new_callable=AsyncMock) as card_mock,
+            patch(
+                "app.api.routes.signals._check_chat_llm_ready",
+                new_callable=AsyncMock,
+                return_value=(False, "Start Ollama or switch provider in Settings."),
+            ) as ready_mock,
+            patch("app.api.routes.signals.call_llm_fast") as llm_mock,
+        ):
+            card_mock.return_value = card
+            resp = client.post("/api/v1/signals/1/chat", json={"question": "What changed?"})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["grounded"] is True
+        assert body["answer"] == "Catalyst: Hyperscaler demand is accelerating."
+        assert "**Ticker:**" not in body["answer"]
+        assert body["limitations"] == [
+            "Engine offline — answered from saved card evidence. Start Ollama or switch provider in Settings."
+        ]
+        ready_mock.assert_awaited_once()
+        llm_mock.assert_not_called()
+
+    def test_chat_offline_preflight_default_hint_when_empty(self, client):
+        card = SignalCardSchema(**_signal_card_dict(
+            one_line="Strong data-center demand underpins Q4 backlog.",
+        ))
+        with (
+            patch("app.api.routes.signals.signal_repo.get_signal_card", new_callable=AsyncMock) as card_mock,
+            patch(
+                "app.api.routes.signals._check_chat_llm_ready",
+                new_callable=AsyncMock,
+                return_value=(False, ""),
+            ),
+            patch("app.api.routes.signals.call_llm_fast") as llm_mock,
+        ):
+            card_mock.return_value = card
+            resp = client.post("/api/v1/signals/1/chat", json={"question": "Summarize thesis"})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["grounded"] is True
+        assert body["answer"] == "Strong data-center demand underpins Q4 backlog."
+        assert body["limitations"] == [
+            "Engine offline — answered from saved card evidence. Check Settings to reconnect."
+        ]
+        llm_mock.assert_not_called()
+
+    def test_chat_online_preflight_invokes_call_llm_fast_normally(self, client):
+        card = SignalCardSchema(**_signal_card_dict(
+            key_catalyst="Hyperscaler demand is accelerating.",
+            sources=[{
+                "url": "https://example.com/a",
+                "title": "Reuters story",
+                "domain": "reuters.com",
+                "summary": "AI demand rose.",
+            }],
+        ))
+        model_json = '{"answer":"Demand rose.","citations":["source: reuters.com"],"limitations":[],"grounded":true}'
+        with (
+            patch("app.api.routes.signals.signal_repo.get_signal_card", new_callable=AsyncMock) as card_mock,
+            patch(
+                "app.api.routes.signals._check_chat_llm_ready",
+                new_callable=AsyncMock,
+                return_value=(True, ""),
+            ) as ready_mock,
+            patch("app.api.routes.signals.call_llm_fast", return_value=model_json) as llm_mock,
+        ):
+            card_mock.return_value = card
+            resp = client.post("/api/v1/signals/1/chat", json={"question": "What changed?"})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["answer"] == "Demand rose."
+        assert body["grounded"] is True
+        ready_mock.assert_awaited_once()
+        llm_mock.assert_called_once()
+
+    def test_check_chat_llm_ready_uses_cached_health_and_skips_when_llm_monkeypatched(self):
+        import asyncio
+        from agents.llm_client import LLMHealthCheckError
+        from app.api.routes import signals as signals_route
+
+        with patch(
+            "agents.llm_client.check_llm_health",
+            side_effect=LLMHealthCheckError(
+                "Cannot connect to local engine at http://127.0.0.1:11434/v1. "
+                "Connection refused (Ollama offline)."
+            ),
+        ) as health_mock:
+            ready, hint = asyncio.run(signals_route._check_chat_llm_ready())
+
+        assert ready is False
+        assert hint == "Start Ollama or switch provider in Settings."
+        health_mock.assert_called_once_with(timeout=3)
+
+        # When call_llm_fast is patched by unit tests, skip network health check
+        with (
+            patch("app.api.routes.signals.call_llm_fast", return_value="{}"),
+            patch("agents.llm_client.check_llm_health") as skipped_health_mock,
+        ):
+            ready_mocked, hint_mocked = asyncio.run(signals_route._check_chat_llm_ready())
+
+        assert ready_mocked is True
+        assert hint_mocked == ""
+        skipped_health_mock.assert_not_called()
+
+    def test_fallback_chat_response_strips_raw_metadata_prefixes_and_stubs(self):
+        from app.api.routes.signals import _fallback_chat_response
+
+        # 1. Leading "**Ticker:** NVDA — " and "**Verdict:** BUY — " stripped cleanly
+        prefixed_card = SignalCardSchema(**_signal_card_dict(
+            one_line="**Ticker:** NVDA — CoWoS capacity expanded 20% QoQ.",
+            key_catalyst="Ticker:** NVDA — Blackwell rack shipments accelerating.",
+            key_risk="**Verdict:** BUY — Export licensing could tighten.",
+        ))
+        thesis_resp = _fallback_chat_response(prefixed_card, "Summarize this card", [])
+        assert thesis_resp.answer == "CoWoS capacity expanded 20% QoQ."
+        assert "**Ticker:**" not in thesis_resp.answer
+
+        catalyst_resp = _fallback_chat_response(prefixed_card, "What changed?", [])
+        assert catalyst_resp.answer == "Catalyst: Blackwell rack shipments accelerating."
+        assert "Ticker:**" not in catalyst_resp.answer
+
+        risk_resp = _fallback_chat_response(prefixed_card, "What would invalidate this?", [])
+        assert risk_resp.answer == "Risk: Export licensing could tighten."
+        assert "**Verdict:**" not in risk_resp.answer
+
+        # 2. Bare malformed stub one_line ("Ticker:** NVDA") falls back to sanitized catalyst/risk
+        stub_card = SignalCardSchema(**_signal_card_dict(
+            one_line="Ticker:** NVDA",
+            key_catalyst="**Ticker:** NVDA — **Key Catalyst:** Hyperscaler orders beat plan.",
+            key_risk="**Verdict:** BUY — Margin pressure from HBM supply.",
+        ))
+        stub_resp = _fallback_chat_response(stub_card, "Give me the executive view", [])
+        assert stub_resp.answer == (
+            "Catalyst: Hyperscaler orders beat plan. "
+            "Risk: Margin pressure from HBM supply."
+        )
+        assert "Ticker:**" not in stub_resp.answer
+        assert "**Verdict:**" not in stub_resp.answer
+        assert "**Key Catalyst:**" not in stub_resp.answer
+
+        # 3. Chained HKEX metadata prefixes stripped while preserving HK$ prose
+        hk_card = SignalCardSchema(**_signal_card_dict(
+            ticker="0700.HK",
+            one_line="**Ticker:** 0700.HK | **Verdict:** BULLISH — Buybacks anchor HK$375 floor.",
+        ))
+        hk_resp = _fallback_chat_response(hk_card, "Overview please", [])
+        assert hk_resp.answer == "Buybacks anchor HK$375 floor."
+
+

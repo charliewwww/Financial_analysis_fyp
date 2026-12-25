@@ -845,7 +845,7 @@ describe("TickerBoard Overnight runs active running state", () => {
     );
     expect(runningPill).toHaveTextContent("Running");
     expect(runningPill.className).toContain("bg-emerald-50");
-    expect(runningPill.className).toContain("dark:bg-emerald-950/60");
+    expect(runningPill.className).toContain("dark:bg-[#0d241b]");
 
     // Toggle button is hidden while running so Stop can never be collapsed away
     expect(

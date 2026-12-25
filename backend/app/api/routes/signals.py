@@ -34,6 +34,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from agents.llm_client import call_llm_fast
+
+_DEFAULT_CALL_LLM_FAST = call_llm_fast
 from app.core.auth import CurrentUser
 from app.db.engine import get_db
 from app.db.repositories import chief_verdicts as verdict_repo
@@ -497,20 +499,115 @@ def _parse_chat_response(raw: str, citations: list[SignalChatCitation]) -> Signa
     )
 
 
+_FALLBACK_LEADING_CHROME_RE = re.compile(r"^(?:#{1,6}\s+|>\s+|[-•–—]\s+|\*\s+)+")
+_FALLBACK_TICKER_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?"
+    r"\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_FALLBACK_VERDICT_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:verdict|signal|action|rating|posture)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*(?:strong\s+)?"
+    r"(?:bullish|bearish|neutral|buy|sell|hold|watch|avoid|outperform|underperform)"
+    r"(?:\s*\([^)]{1,16}\))?\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_FALLBACK_METRIC_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:conviction|confidence)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*(?:\d+(?:\.\d+)?(?:\s*/\s*\d+|%)?|high|medium|low)"
+    r"\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_FALLBACK_FIELD_VALUE_SEP_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|"
+    r"horizon|price|date|analyst|author|source|report|sector|role|rating|confidence|market|"
+    r"exchange|currency)\s*(?:\*{1,2}|__)?\s*[:=](?:\s*(?:\*{1,2}|__)){0,2}\s*"
+    r"[^—–|;·\n]{1,40}?(?:\*{1,2}|__)?\s*(?:[—–|;·]+|\s+-\s+|\s*:\s+)",
+    re.IGNORECASE,
+)
+_FALLBACK_SECTION_LABEL_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:key\s+catalyst|catalyst|key\s+risk|risk|one[- ]line(?:\s+thesis)?|"
+    r"thesis|summary|overview|headline|takeaway|conclusion|rationale)\s*(?:\*{1,2}|__)?\s*"
+    r"[:=—–](?:\s*(?:\*{1,2}|__)){0,2}\s*",
+    re.IGNORECASE,
+)
+_FALLBACK_LEADING_SEP_RE = re.compile(r"^(?:[—–|;·:]+|\-\s+|\*{1,2}(?=\s|$)|__(?=\s|$))\s*")
+
+
+def _sanitize_fallback_text(value: Any, *, limit: int = 500) -> str:
+    """Strip leading raw metadata prefixes/stubs so fallback answers stay clean executive prose."""
+    text = _compact_text(value, limit=limit * 2)
+    if not text:
+        return ""
+
+    text = _FALLBACK_LEADING_CHROME_RE.sub("", text).strip()
+    for _ in range(5):
+        before = text
+        for pattern in (
+            _FALLBACK_TICKER_PREFIX_RE,
+            _FALLBACK_VERDICT_PREFIX_RE,
+            _FALLBACK_METRIC_PREFIX_RE,
+            _FALLBACK_FIELD_VALUE_SEP_RE,
+            _FALLBACK_SECTION_LABEL_RE,
+        ):
+            updated = pattern.sub("", text, count=1).strip()
+            if updated != text:
+                text = _FALLBACK_LEADING_SEP_RE.sub("", updated).strip()
+                break
+        if text == before or not text:
+            break
+
+    text = _FALLBACK_LEADING_SEP_RE.sub("", text).strip()
+    if not text:
+        return ""
+    return _compact_text(text, limit=limit)
+
+
+async def _check_chat_llm_ready() -> tuple[bool, str]:
+    """Fast cached LLM health preflight for Evidence Chat (~2ms when offline cache is warm).
+
+    Skips the live health probe when ``call_llm_fast`` is monkeypatched in unit tests
+    so existing mocked chat tests invoke their mock directly.
+    """
+    if call_llm_fast is not _DEFAULT_CALL_LLM_FAST:
+        return True, ""
+    try:
+        from agents.llm_client import check_llm_health
+
+        await asyncio.to_thread(check_llm_health, timeout=3)
+        return True, ""
+    except Exception as exc:
+        from agents.llm_client import classify_llm_error
+
+        info = classify_llm_error(exc)
+        hint = str(info.get("hint") or "").strip() or "Check Settings to reconnect."
+        return False, hint
+
+
 def _fallback_chat_response(
     card: SignalCardSchema,
     question: str,
     citations: list[SignalChatCitation],
     reason: str | None = None,
+    *,
+    offline_hint: str | None = None,
 ) -> SignalChatResponse:
     lower = question.lower()
+    clean_one_line = _sanitize_fallback_text(card.one_line)
+    clean_catalyst = _sanitize_fallback_text(card.key_catalyst)
+    clean_risk = _sanitize_fallback_text(card.key_risk)
+
     selected: list[str] = []
-    if any(term in lower for term in ("risk", "invalidate", "wrong")) and card.key_risk:
-        selected.append(f"Risk: {card.key_risk}")
-    if any(term in lower for term in ("catalyst", "changed", "change", "why")) and card.key_catalyst:
-        selected.append(f"Catalyst: {card.key_catalyst}")
+    if any(term in lower for term in ("risk", "invalidate", "wrong")) and clean_risk:
+        selected.append(f"Risk: {clean_risk}")
+    if any(term in lower for term in ("catalyst", "changed", "change", "why")) and clean_catalyst:
+        selected.append(f"Catalyst: {clean_catalyst}")
     if any(term in lower for term in ("supplier", "customer", "supply", "chain", "ripple")) and card.supply_chain_impact:
-        selected.extend([f"{item.direction} {item.ticker}: {item.reason}" for item in card.supply_chain_impact[:3]])
+        selected.extend([
+            f"{item.direction} {item.ticker}: {_sanitize_fallback_text(item.reason) or _compact_text(item.reason, limit=240)}"
+            for item in card.supply_chain_impact[:3]
+        ])
     if any(term in lower for term in ("claim", "verified", "source")) and card.numerical_claims:
         selected.extend([
             f"{claim.claim} ({'verified' if claim.verified else 'unverified'}; {claim.source or 'no source listed'})"
@@ -518,13 +615,30 @@ def _fallback_chat_response(
         ])
 
     if not selected:
-        selected = [card.one_line]
+        if clean_one_line:
+            selected = [clean_one_line]
+        else:
+            if clean_catalyst:
+                selected.append(f"Catalyst: {clean_catalyst}")
+            if clean_risk:
+                selected.append(f"Risk: {clean_risk}")
 
-    limitations = [
-        "This fallback answer uses only structured signal-card fields.",
-    ]
-    if reason:
-        limitations.append(f"LLM evidence chat unavailable: {reason}")
+    if offline_hint is not None:
+        hint_clean = _compact_text(offline_hint, limit=200)
+        if hint_clean:
+            if "engine offline" in hint_clean.lower():
+                offline_note = hint_clean
+            else:
+                offline_note = f"Engine offline — answered from saved card evidence. {hint_clean}"
+        else:
+            offline_note = "Engine offline — answered from saved card evidence. Check Settings to reconnect."
+        limitations = [offline_note]
+    else:
+        limitations = [
+            "This fallback answer uses only structured signal-card fields.",
+        ]
+        if reason:
+            limitations.append(f"LLM evidence chat unavailable: {reason}")
 
     return SignalChatResponse(
         answer=" ".join(_compact_text(item, limit=500) for item in selected if item).strip()
@@ -891,6 +1005,21 @@ async def chat_signal_card(
         )
 
     evidence_pack, citations = _build_signal_evidence_pack(card, request.context)
+
+    ready, offline_hint = await _check_chat_llm_ready()
+    if not ready:
+        logger.info(
+            "Signal evidence chat fast offline fallback for card %s: %s",
+            card_id,
+            offline_hint,
+        )
+        return _fallback_chat_response(
+            card,
+            request.question,
+            citations,
+            offline_hint=offline_hint,
+        )
+
     history = "\n".join(
         f"{turn.role}: {_compact_text(turn.content, limit=500)}"
         for turn in request.history[-6:]

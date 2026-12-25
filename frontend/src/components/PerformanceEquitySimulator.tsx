@@ -1559,7 +1559,7 @@ export function PerformanceEquitySimulator({
             className={cn(
               "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
               reportCopied
-                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-500/50 dark:bg-emerald-950/80 dark:text-emerald-300"
+                ? "border-emerald-600/50 bg-emerald-50 text-emerald-700 dark:border-emerald-500/50 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
             )}
           >
@@ -1591,7 +1591,7 @@ export function PerformanceEquitySimulator({
             className={cn(
               "al-print-hide print:hidden shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50",
               shareSaved
-                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/50 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors dark:border-emerald-500/50 dark:bg-emerald-950/80 dark:text-emerald-300"
+                ? "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-emerald-600/50 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors dark:border-emerald-500/50 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "al-chip-btn",
             )}
           >
@@ -2486,8 +2486,8 @@ export function PerformanceEquitySimulator({
                             className={cn(
                               "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
                               isUp
-                                ? "border-emerald-600/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/70 dark:text-emerald-300"
-                                : "border-rose-600/30 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/70 dark:text-rose-300",
+                                ? "border-emerald-600/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
+                                : "border-rose-600/30 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-300",
                             )}
                           >
                             {row.direction}

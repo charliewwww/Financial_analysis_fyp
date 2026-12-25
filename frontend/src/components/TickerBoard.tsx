@@ -5263,7 +5263,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             {overnight.status.running ? (
               <span
                 data-testid="ticker-board-overnight-running-pill"
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"

@@ -2585,7 +2585,7 @@ export function SpendBoard() {
                           title="Copy executive Markdown ROI summary of Local Ollama cloud-API savings"
                           className={
                             copiedSavingsRoi
-                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
+                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-200"
                               : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)]/55 bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf2d0] print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[var(--al-gold)]/45 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                           }
                         >
@@ -2609,7 +2609,7 @@ export function SpendBoard() {
                           title="Copy structured Markdown proof of Local Ollama cloud-API savings"
                           className={
                             copiedSavingsProof
-                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-emerald-950/70 dark:text-emerald-200"
+                              ? "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-400/40 dark:bg-[#0d241b] dark:text-emerald-200"
                               : "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:text-slate-950 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:border-[var(--al-gold)] dark:hover:text-white"
                           }
                         >
@@ -2905,7 +2905,7 @@ export function SpendBoard() {
                                   data-testid={`spend-payback-summary-${tier.id}`}
                                   className={
                                     tier.isFullyCovered
-                                      ? "inline-flex max-w-full items-center rounded-full border border-emerald-600/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                      ? "inline-flex max-w-full items-center rounded-full border border-emerald-600/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-200"
                                       : "inline-flex max-w-full items-center rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#7c5a00] dark:border-[var(--al-gold)]/40 dark:bg-[#241d0c] dark:text-[#f5d57a]"
                                   }
                                 >

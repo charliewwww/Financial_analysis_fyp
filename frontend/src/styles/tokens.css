@@ -160,10 +160,17 @@
   }
 
   .al-chip-btn[data-active="true"] {
-    background: linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%);
-    border-color: transparent;
-    color: var(--al-gold-on);
-    box-shadow: var(--al-shadow-gold);
+    background: #fef9eb;
+    border-color: var(--al-gold);
+    color: #7c5a00;
+    box-shadow: none;
+  }
+
+  .dark .al-chip-btn[data-active="true"] {
+    background: #241d0c;
+    border-color: var(--al-gold);
+    color: #f5d57a;
+    box-shadow: none;
   }
 
   .al-cite-pill {

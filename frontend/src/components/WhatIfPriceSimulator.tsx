@@ -2306,7 +2306,7 @@ export function WhatIfPriceSimulator({
               !alertSpec
                 ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-60"
                 : isAlertArmed
-                  ? "cursor-pointer border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/45 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  ? "cursor-pointer border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/45 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-emerald-950"
                   : "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf1cf] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]",
             )}
           >
@@ -2366,7 +2366,7 @@ export function WhatIfPriceSimulator({
             className={cn(
               "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               isCopied
-                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-950/70 dark:text-emerald-300"
+                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
             )}
           >

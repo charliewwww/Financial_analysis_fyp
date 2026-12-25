@@ -1266,7 +1266,7 @@ export function PriceLevelRuler({
             )}
           >
             <div
-              className="relative h-2.5 w-full rounded-full bg-[var(--al-bar-track)] ring-1 ring-inset ring-[var(--al-outline)]/70"
+              className="relative h-2.5 w-full rounded-full bg-[var(--al-bar-track)] ring-1 ring-inset ring-[var(--al-outline)]"
               role="presentation"
             >
               {/* Shaded zone overlays clipped neatly to rounded track */}
@@ -1432,8 +1432,8 @@ export function PriceLevelRuler({
                   className={cn(
                     "flex min-w-0 flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 sm:flex-row sm:items-center sm:gap-2",
                     isSpot
-                      ? "bg-[var(--al-gold-container)]/35"
-                      : "bg-[var(--al-surface-elevated)]/75",
+                      ? "bg-[#fef9eb] dark:bg-[#241d0c]"
+                      : "bg-[var(--al-surface-elevated)]",
                   )}
                   style={{
                     borderColor: isSpot
@@ -1503,7 +1503,12 @@ export function PriceLevelRuler({
                     data-active={activeScenario === "spot"}
                     onClick={() => selectScenario("spot")}
                     title={isSimulated ? "Reset to Spot" : "Simulate entry at Spot"}
-                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                    className={cn(
+                      "al-chip-btn px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                      activeScenario === "spot"
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                    )}
                   >
                     Spot
                   </button>
@@ -1514,7 +1519,12 @@ export function PriceLevelRuler({
                       data-active={activeScenario === "sma20"}
                       onClick={() => selectScenario("sma20")}
                       title={`Simulate pullback entry at 20d SMA (${formatCurrencyPrice(sma20Entry.value, currencyPrefix)})`}
-                      className="al-chip-btn px-2.5 py-1 text-[11px]"
+                      className={cn(
+                        "al-chip-btn px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                        activeScenario === "sma20"
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                      )}
                     >
                       20d SMA
                     </button>
@@ -1526,7 +1536,12 @@ export function PriceLevelRuler({
                       data-active={activeScenario === "sma50"}
                       onClick={() => selectScenario("sma50")}
                       title={`Simulate pullback entry at 50d SMA (${formatCurrencyPrice(sma50Entry.value, currencyPrefix)})`}
-                      className="al-chip-btn px-2.5 py-1 text-[11px]"
+                      className={cn(
+                        "al-chip-btn px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                        activeScenario === "sma50"
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                      )}
                     >
                       50d SMA
                     </button>
@@ -1537,7 +1552,12 @@ export function PriceLevelRuler({
                     data-active={activeScenario === "custom"}
                     onClick={() => selectScenario("custom")}
                     title="Simulate custom entry price"
-                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                    className={cn(
+                      "al-chip-btn px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                      activeScenario === "custom"
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                    )}
                   >
                     Custom
                   </button>
@@ -1557,7 +1577,7 @@ export function PriceLevelRuler({
                       value={customDraft}
                       onChange={(event) => handleCustomDraftChange(event.target.value)}
                       onBlur={handleCustomDraftBlur}
-                      className="h-8 w-28 min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 tabular-nums font-mono text-xs font-bold text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                      className="h-8 w-28 min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 tabular-nums font-mono text-xs font-bold text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
                     />
                   </label>
                   <span className="text-[11px] text-[var(--al-on-surface-muted)]">
@@ -1568,7 +1588,7 @@ export function PriceLevelRuler({
               ) : null}
 
               {/* Instant live R:R readout */}
-              <div className="mt-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-2 text-xs">
+              <div className="mt-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2 text-xs">
                 {isSimulated ? (
                   <>
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -1640,7 +1660,7 @@ export function PriceLevelRuler({
                           data-testid="price-ruler-scenario-readout"
                           className="text-[11px] text-[var(--al-on-surface-muted)]"
                         >
-                          Enter a positive entry price to calculate R:R asymmetry.
+                          Enter a price above zero to compute R:R.
                         </span>
                       )}
                     </div>
@@ -1649,17 +1669,20 @@ export function PriceLevelRuler({
                       type="button"
                       onClick={() => selectScenario("spot")}
                       title="Reset to Spot"
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     >
                       <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
                       Reset
                     </button>
                   </>
                 ) : (
-                  <p className="min-w-0 text-[11px] leading-5 text-[var(--al-on-surface-muted)]">
+                  <p
+                    data-testid="price-ruler-scenario-baseline"
+                    className="min-w-0 tabular-nums text-[11px] leading-5 text-[var(--al-on-surface-muted)]"
+                  >
                     {spotRR?.rrRatio != null
-                      ? `Spot baseline: +${spotRR.upsidePct.toFixed(1)}% upside to Resistance vs -${spotRR.downsidePct.toFixed(1)}% risk to ${stopAnchor.label}. Pick a pullback or custom price to test R:R asymmetry.`
-                      : `Select a pullback level or enter a custom price between ${stopAnchor.label} and Resistance to simulate R:R asymmetry.`}
+                      ? `Spot: +${spotRR.upsidePct.toFixed(1)}% to Resistance · -${spotRR.downsidePct.toFixed(1)}% to ${stopAnchor.label}.`
+                      : `Test an entry between ${stopAnchor.label} and Resistance.`}
                   </p>
                 )}
               </div>
@@ -1675,7 +1698,7 @@ export function PriceLevelRuler({
           className={cn(
             "max-w-full overflow-hidden",
             hasTacticalRuler
-              ? "mt-3 border-t border-[var(--al-outline)]/70 pt-3"
+              ? "mt-3 border-t border-[var(--al-outline)] pt-3"
               : "mt-4",
           )}
         >
@@ -1690,7 +1713,7 @@ export function PriceLevelRuler({
               {formatCurrencyPrice(week52Low, currencyPrefix)}
             </span>
             <div
-              className="relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--al-bar-track)] ring-1 ring-inset ring-[var(--al-outline)]/60"
+              className="relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--al-bar-track)] ring-1 ring-inset ring-[var(--al-outline)]"
               role="presentation"
             >
               <div

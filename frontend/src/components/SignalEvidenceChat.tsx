@@ -1328,20 +1328,62 @@ function CitationList({ citations }: { citations: SignalChatCitation[] | undefin
   );
 }
 
+const OFFLINE_FALLBACK_LIMITATION_RE =
+  /engine offline|llm evidence chat unavailable|ollama|settings|api[\s_-]?key|provider[\s_-]?offline/i;
+
+export function isOfflineFallbackLimitation(limitation: string): boolean {
+  if (typeof limitation !== "string") return false;
+  const trimmed = limitation.trim();
+  if (!trimmed) return false;
+  return OFFLINE_FALLBACK_LIMITATION_RE.test(trimmed);
+}
+
 function Limitations({ limitations }: { limitations: string[] | undefined }) {
-  if (!limitations?.length) return null;
+  const visible = (limitations ?? [])
+    .filter(
+      (item): item is string =>
+        typeof item === "string" && item.trim().length > 0,
+    )
+    .slice(0, 3);
+  if (!visible.length) return null;
+
+  const hasOfflineFallback = visible.some(isOfflineFallbackLimitation);
 
   return (
     <div
-      className="mt-2.5 space-y-1.5 rounded-xl border border-amber-500/25 px-3 py-2"
-      style={{ background: "color-mix(in srgb, var(--al-amber-bg) 45%, transparent)" }}
+      data-testid="evidence-chat-limitations"
+      data-offline-fallback={hasOfflineFallback ? "true" : "false"}
+      className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900 dark:border-amber-500/30 dark:bg-[#241d0c] dark:text-amber-200"
     >
-      {limitations.slice(0, 3).map((limitation) => (
-        <div key={limitation} className="flex gap-2 text-xs leading-5 text-amber-800 dark:text-amber-200">
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>{limitation}</span>
-        </div>
-      ))}
+      <div className="min-w-0 max-w-full flex-1 space-y-1">
+        {visible.map((limitation, idx) => (
+          <div
+            key={`${idx}-${limitation}`}
+            className="flex min-w-0 max-w-full items-start gap-2"
+          >
+            <AlertCircle
+              className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">{limitation}</span>
+          </div>
+        ))}
+      </div>
+      {hasOfflineFallback ? (
+        <Link
+          href="/settings"
+          data-testid="floating-chat-fallback-settings-link"
+          title="Open Settings to reconnect Ollama or switch LLM provider"
+          className={cn(
+            "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+            "border-[var(--al-gold)] bg-white text-[#7c5a00] hover:bg-[#fef9eb]",
+            "dark:border-[var(--al-gold)] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          )}
+        >
+          Settings →
+        </Link>
+      ) : null}
     </div>
   );
 }
