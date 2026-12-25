@@ -1031,6 +1031,7 @@ describe("PortfolioIncomeCard DRIP Compounding Horizon Preview Strip (component 
       loadSampleHkUsPortfolio();
     });
 
+    fireEvent.click(await screen.findByTestId("portfolio-tab-income"));
     const dripStrip = await screen.findByTestId("income-drip-strip");
     expect(dripStrip).toBeInTheDocument();
 

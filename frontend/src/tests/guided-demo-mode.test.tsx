@@ -129,6 +129,8 @@ vi.mock("@/lib/api", () => ({
   fetchPerformance: vi.fn().mockRejectedValue(new Error("offline")),
   fetchWatchlist: vi.fn().mockResolvedValue([]),
   fetchAgents: vi.fn().mockResolvedValue([]),
+  fetchPipelineTrust: vi.fn().mockResolvedValue(null),
+  fetchPipelineHealth: vi.fn().mockResolvedValue(null),
   fetchMarketCatalysts: vi.fn().mockRejectedValue(new Error("offline")),
   fetchMarketQuotes: vi.fn().mockRejectedValue(new Error("offline")),
   fetchMarketRegime: vi.fn().mockRejectedValue(new Error("offline")),
@@ -568,8 +570,10 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     const HomePage = HomeModule.default;
     const PlansPage = PlansModule.default;
 
-    // Home mount keeps stores empty until clicked
+    // Home mount keeps Daily Desk & Tools collapsed by default and stores empty until clicked
     const homeView = renderWithProviders(<HomePage />);
+    expect(screen.queryByTestId("guided-demo-launcher")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const homeLauncher = screen.getByTestId("guided-demo-launcher");
     expect(homeLauncher).toHaveAttribute("data-variant", "inline");
     expect(isGuidedDemoActive()).toBe(false);

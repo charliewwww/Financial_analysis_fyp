@@ -591,21 +591,22 @@ describe("PortfolioRebalanceCard integration inside PortfolioCopilotPanel", () =
       loadSampleHkUsPortfolio();
     });
 
-    const radar = await screen.findByTestId("portfolio-catalyst-radar");
-    const rebalanceCard = await screen.findByTestId("portfolio-rebalance-card");
-
-    // Verify DOM order: PortfolioRebalanceCard sits below PortfolioCatalystRadar
-    expect(
-      radar.compareDocumentPosition(rebalanceCard) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    // Wait for live quotes ($150 NVDA, HK$395 0700.HK) to settle
+    // Wait for live quotes ($150 NVDA, HK$395 0700.HK) to settle on Holdings tab
     await waitFor(() => {
       expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent(
         "$150.00",
       );
     });
+
+    // Switch to Rebalance & DCA tab -> mounts PortfolioRebalanceCard above PortfolioPaydayDcaCard
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
+    const rebalanceCard = await screen.findByTestId("portfolio-rebalance-card");
+    const paydayCard = await screen.findByTestId("portfolio-payday-dca-card");
+
+    expect(
+      rebalanceCard.compareDocumentPosition(paydayCard) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     // Select NVDA in rebalance card, click Trim 50% (15 sh -> trim 8 sh @ $150 = +$1,200 cash, 7 sh left)
     fireEvent.click(screen.getByTestId("rebalance-holding-NVDA"));
@@ -626,7 +627,6 @@ describe("PortfolioRebalanceCard integration inside PortfolioCopilotPanel", () =
       expect(stateAfterTrim.idleCashUsd).toBe(13_200);
     });
 
-    expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent("7 sh");
     expect(screen.getByTestId("rebalance-undo-btn")).toBeInTheDocument();
 
     // Click 1-click Undo -> restores EXACT previous state (15 sh NVDA @ $136.50, $12,000 idle USD cash)!
@@ -642,8 +642,13 @@ describe("PortfolioRebalanceCard integration inside PortfolioCopilotPanel", () =
       expect(restored.holdings).toHaveLength(4);
     });
 
-    expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent("15 sh");
     expect(screen.queryByTestId("rebalance-undo-btn")).not.toBeInTheDocument();
+
+    // Switch back to Holdings tab briefly to verify restored 15 sh row, then back to Rebalance & DCA
+    fireEvent.click(screen.getByTestId("portfolio-tab-holdings"));
+    expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent("15 sh");
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
+    fireEvent.click(screen.getByTestId("rebalance-holding-NVDA"));
 
     // Switch to Add (Average In), click +25% Cash ($3,000 / $150 = 20 sh) -> Apply Add -> Undo
     fireEvent.click(screen.getByTestId("rebalance-mode-add"));
@@ -692,6 +697,7 @@ describe("PortfolioRebalanceCard integration inside PortfolioCopilotPanel", () =
       );
     });
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     fireEvent.click(screen.getByTestId("rebalance-preset-trim-100"));
     fireEvent.click(screen.getByTestId("rebalance-apply-btn"));
 

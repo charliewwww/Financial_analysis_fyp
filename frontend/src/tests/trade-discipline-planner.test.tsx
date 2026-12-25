@@ -4134,8 +4134,19 @@ describe("TickerBoard HKEX decision desk context, bilingual name & inline refres
       expect(api.fetchSignalCard).toHaveBeenCalledWith(31);
     });
 
-    // 1. Market & news snapshot displays HK$341.00, keeps same-run richer fields (+1.85% 1w, mkt cap)
-    //    from sibling #30, and technicals HK$336.00 (50-day SMA) / RSI 44 (never stale HK$388.40)
+    // 1. PriceLevelRuler (visible immediately above tabs) stays coherent on HK$341.00 / HK$334.40 / HK$359.20
+    await waitFor(() => {
+      const ruler = document.getElementById("price-level-ruler");
+      expect(ruler).not.toBeNull();
+      expect(ruler).toHaveTextContent("HK$341.00");
+      expect(ruler).toHaveTextContent("HK$334.40");
+      expect(ruler).toHaveTextContent("HK$359.20");
+      expect(ruler).not.toHaveTextContent("HK$388.40");
+    });
+
+    // 2. Market & news snapshot (inside Full Dossier tab) displays HK$341.00, keeps same-run richer fields
+    //    (+1.85% 1w, mkt cap) from sibling #30, and technicals HK$336.00 (50-day SMA) / RSI 44 (never stale HK$388.40)
+    fireEvent.click(await screen.findByTestId("desk-tab-dossier"));
     const snapshotPanel = await screen.findByTestId("market-news-snapshot");
     await waitFor(() => {
       expect(snapshotPanel).toHaveTextContent("HK$341.00");
@@ -4147,15 +4158,8 @@ describe("TickerBoard HKEX decision desk context, bilingual name & inline refres
     expect(snapshotPanel).not.toHaveTextContent("HK$388.40");
     expect(snapshotPanel).not.toHaveTextContent("HK$374.20");
 
-    // 2. PriceLevelRuler stays coherent on HK$341.00 / HK$334.40 / HK$359.20
-    const ruler = document.getElementById("price-level-ruler");
-    expect(ruler).not.toBeNull();
-    expect(ruler).toHaveTextContent("HK$341.00");
-    expect(ruler).toHaveTextContent("HK$334.40");
-    expect(ruler).toHaveTextContent("HK$359.20");
-    expect(ruler).not.toHaveTextContent("HK$388.40");
-
-    // 3. TradeDisciplinePlanner stays coherent on HK$341.00
+    // 3. TradeDisciplinePlanner (inside Trade Plan & Factors tab) stays coherent on HK$341.00
+    fireEvent.click(screen.getByTestId("desk-tab-plan"));
     const planner = await screen.findByTestId("trade-discipline-planner");
     expect(within(planner).getByTestId("order-leg-entry")).toHaveTextContent("HK$341.00");
     expect(planner).not.toHaveTextContent("HK$388.40");

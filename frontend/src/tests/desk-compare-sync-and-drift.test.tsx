@@ -596,9 +596,15 @@ describe("DecisionHero Live Event-Risk Countdown Pill", () => {
     expect(pill.className).toContain("text-amber-700");
     expect(pill.className).toContain("border-amber-500/35");
 
-    // Clicking smoothly scrolls #trade-discipline-planner into view
+    // Clicking switches to the Trade Plan & Factors tab, mounts #trade-discipline-planner,
+    // and smoothly scrolls it into view
+    fireEvent.click(pill);
     const planner = await screen.findByTestId("trade-discipline-planner");
     expect(planner).toHaveAttribute("id", "trade-discipline-planner");
+    expect(screen.getByTestId("desk-tab-plan")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     const scrollIntoViewMock = vi.fn();
     Object.defineProperty(planner, "scrollIntoView", {
       value: scrollIntoViewMock,

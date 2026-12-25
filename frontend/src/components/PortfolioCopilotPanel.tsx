@@ -266,6 +266,27 @@ function getThesisTagBadgeAppearance(tag: HoldingThesisTag): {
   }
 }
 
+export type PortfolioWorkspaceTab =
+  | "holdings"
+  | "risk"
+  | "rebalance"
+  | "income";
+
+const PORTFOLIO_WORKSPACE_TABS: ReadonlyArray<{
+  id: PortfolioWorkspaceTab;
+  label: string;
+  testId: string;
+}> = [
+  { id: "holdings", label: "Holdings", testId: "portfolio-tab-holdings" },
+  { id: "risk", label: "Risk & Stress", testId: "portfolio-tab-risk" },
+  {
+    id: "rebalance",
+    label: "Rebalance & DCA",
+    testId: "portfolio-tab-rebalance",
+  },
+  { id: "income", label: "Income & Events", testId: "portfolio-tab-income" },
+];
+
 type HoldingsFilter = "all" | "hk" | "us" | "underwater" | "no_stop";
 
 export type PortfolioAction = HoldingPrescriptionAction;
@@ -659,6 +680,10 @@ export function PortfolioCopilotPanel() {
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Active 4-tab progressive disclosure workspace section
+  const [activeTab, setActiveTab] =
+    useState<PortfolioWorkspaceTab>("holdings");
+
   // Position rebalance 5-second undo state & external focus command bridge
   const [rebalanceUndo, setRebalanceUndo] = useState<{
     snapshot: PortfolioState;
@@ -668,6 +693,15 @@ export function PortfolioCopilotPanel() {
   const [rebalanceFocus, setRebalanceFocus] =
     useState<RebalanceFocusCommand | null>(null);
   const rebalanceFocusSeqRef = useRef<number>(0);
+
+  // Smooth-scroll newly mounted #portfolio-rebalance-card on cross-tab focus triggers (DOM-only, zero setState)
+  useEffect(() => {
+    if (!rebalanceFocus) return;
+    const target = document.getElementById("portfolio-rebalance-card");
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [rebalanceFocus]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1155,6 +1189,9 @@ export function PortfolioCopilotPanel() {
   );
 
   const isEmpty = portfolio.holdings.length === 0;
+  const showWorkspaceTabs = !isEmpty || rebalanceUndo !== null;
+  const effectiveActiveTab: PortfolioWorkspaceTab =
+    isEmpty && rebalanceUndo !== null ? "rebalance" : activeTab;
   const hasPortfolioBalances =
     portfolio.holdings.length > 0 ||
     portfolio.idleCashUsd > 0 ||
@@ -1530,8 +1567,46 @@ export function PortfolioCopilotPanel() {
     setRebalanceUndo(null);
   }
 
+  function handleSelectWorkspaceTab(nextTab: PortfolioWorkspaceTab) {
+    if (isEmpty && rebalanceUndo !== null && nextTab !== "rebalance") {
+      return;
+    }
+    if (effectiveActiveTab === nextTab) return;
+    setActiveTab(nextTab);
+    if (nextTab !== "rebalance") {
+      setRebalanceFocus(null);
+    }
+    playDeskSound("tick");
+  }
+
+  function handleWorkspaceTabKeyDown(
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) {
+    if (isEmpty && rebalanceUndo !== null) return;
+    let targetIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      targetIndex = (currentIndex + 1) % PORTFOLIO_WORKSPACE_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      targetIndex =
+        (currentIndex - 1 + PORTFOLIO_WORKSPACE_TABS.length) %
+        PORTFOLIO_WORKSPACE_TABS.length;
+    } else if (event.key === "Home") {
+      targetIndex = 0;
+    } else if (event.key === "End") {
+      targetIndex = PORTFOLIO_WORKSPACE_TABS.length - 1;
+    }
+    if (targetIndex === null) return;
+    event.preventDefault();
+    const targetTab = PORTFOLIO_WORKSPACE_TABS[targetIndex];
+    handleSelectWorkspaceTab(targetTab.id);
+    const targetBtn = document.getElementById(`portfolio-tab-${targetTab.id}`);
+    targetBtn?.focus();
+  }
+
   function handleFocusRebalance(ticker: string, mode: "trim" | "add") {
     rebalanceFocusSeqRef.current += 1;
+    setActiveTab("rebalance");
     setRebalanceFocus({
       ticker: normalizePortfolioTicker(ticker),
       mode,
@@ -1621,6 +1696,7 @@ export function PortfolioCopilotPanel() {
         : `Added ${payload.actionShares.toLocaleString("en-US")} sh ${payload.ticker} · New avg ${fmtPrice(payload.newAvgCost, prefix)}`;
 
     if (!mountedRef.current) return;
+    setActiveTab("rebalance");
     setRebalanceUndo({ snapshot: previousSnapshot, summary });
     if (rebalanceUndoTimerRef.current !== null) {
       window.clearTimeout(rebalanceUndoTimerRef.current);
@@ -2231,7 +2307,7 @@ export function PortfolioCopilotPanel() {
                 className="mt-0.5 text-xs"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Action prescriptions, overnight drawdown exposure, and HKEX/US idle-cash sizing.
+                Live stop coverage, P&amp;L, and HK/US sizing.
               </p>
             </div>
           </div>
@@ -2397,6 +2473,7 @@ export function PortfolioCopilotPanel() {
                   setFrozenRowOrder(null);
                   setHoldingsFilter("all");
                   setHoldingsSearch("");
+                  setActiveTab("holdings");
                   clearPortfolioState();
                 }}
                 title="Clear saved portfolio holdings and idle cash"
@@ -2419,13 +2496,13 @@ export function PortfolioCopilotPanel() {
               <div className="min-w-0 space-y-1">
                 <div className="al-eyebrow">Quick start</div>
                 <h2 className="text-base font-bold text-[var(--al-on-surface)]">
-                  What should I do with the stocks &amp; cash I already hold?
+                  Track your HK &amp; US holdings
                 </h2>
                 <p
                   className="text-xs"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  Load a realistic Hong Kong &amp; US starter book in one click, or enter your own holdings below.
+                  Load a sample book or add holdings below.
                 </p>
               </div>
               <button
@@ -2435,6 +2512,7 @@ export function PortfolioCopilotPanel() {
                   setHoldingsFilter("all");
                   setHoldingsSearch("");
                   setRecMarketFilter("all");
+                  setActiveTab("holdings");
                   loadSampleHkUsPortfolio();
                   playDeskSound("complete");
                 }}
@@ -2448,8 +2526,7 @@ export function PortfolioCopilotPanel() {
             {addHoldingForm}
           </div>
         ) : (
-          <>
-            {/* Top Executive KPI Strip */}
+            /* Top Executive KPI Strip */
             <div
               data-testid="portfolio-kpi-strip"
               className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
@@ -2656,11 +2733,63 @@ export function PortfolioCopilotPanel() {
                   className="mt-1.5 text-[11px]"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  Invested equity shock only (excludes idle cash).
+                  Invested equity only (excludes cash).
                 </div>
               </div>
             </div>
+        )}
+      </section>
 
+      {/* Clean 4-Tab Portfolio Workspace Bar */}
+      {showWorkspaceTabs && (
+        <div
+          data-testid="portfolio-workspace-tabs"
+          role="tablist"
+          aria-label="Portfolio workspace sections"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-1.5 shadow-xs"
+        >
+          {PORTFOLIO_WORKSPACE_TABS.map((tab, idx) => {
+            const active = effectiveActiveTab === tab.id;
+            const disabled =
+              isEmpty && rebalanceUndo !== null && tab.id !== "rebalance";
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`portfolio-tab-${tab.id}`}
+                data-testid={tab.testId}
+                aria-selected={active}
+                aria-controls={`portfolio-tabpanel-${tab.id}`}
+                data-active={active ? "true" : "false"}
+                disabled={disabled}
+                onClick={() => handleSelectWorkspaceTab(tab.id)}
+                onKeyDown={(e) => handleWorkspaceTabKeyDown(e, idx)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full cursor-pointer items-center justify-center rounded-lg border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  active
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/50",
+                  disabled && "cursor-not-allowed opacity-45",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Tab 1: Holdings (Default) — Holdings Table + Quick-Add + Exposure Card */}
+      {showWorkspaceTabs && effectiveActiveTab === "holdings" && !isEmpty && (
+        <div
+          id="portfolio-tabpanel-holdings"
+          role="tabpanel"
+          aria-labelledby="portfolio-tab-holdings"
+          data-testid="portfolio-tabpanel-holdings"
+          className="space-y-5"
+        >
+          <section className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-5 sm:p-6 shadow-xs space-y-5">
             {/* Concentration Alert Strip (when any holding > 25%) */}
             {evaluation.concentrationAlerts.length > 0 && (
               <div
@@ -2676,13 +2805,13 @@ export function PortfolioCopilotPanel() {
               >
                 <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
                 <span>
-                  Single-name concentration above 25%:{" "}
+                  Over 25% weight:{" "}
                   <strong className="font-mono">
                     {evaluation.concentrationAlerts
                       .map((a) => `${a.ticker} (${a.weightPct.toFixed(1)}%)`)
                       .join(" · ")}
                   </strong>{" "}
-                  — consider trimming into strength.
+                  — consider trimming.
                 </span>
               </div>
             )}
@@ -3343,127 +3472,116 @@ export function PortfolioCopilotPanel() {
 
             {/* Inline Quick-Add / Edit Form */}
             {addHoldingForm}
-          </>
-        )}
-      </section>
+          </section>
 
-      {/* Smart Portfolio Exposure & Concentration Guard + Privacy-Safe Health PNG Card */}
-      {!isEmpty && (
-        <PortfolioExposureCard
-          rows={exposureRows}
-          idleCashUsd={portfolio.idleCashUsd}
-          idleCashHkd={portfolio.idleCashHkd}
-          displayCurrency={displayCurrency}
-          fxRate={fxRate}
-          unrealizedPnlDisplay={totalPnlDisplay}
-          unrealizedPnlPct={evaluation.totalUnrealizedPnlPct}
-          overnightShock5Display={shock5Display}
-          onSimulateTrim={(ticker) => handleFocusRebalance(ticker, "trim")}
-        />
-      )}
-
-      {/* Sector Concentration & Hidden Tech-Beta Guard */}
-      {!isEmpty && (
-        <PortfolioSectorBalanceStrip
-          rows={evaluation.rows}
-          displayCurrency={displayCurrency}
-          fxRate={fxRate}
-        />
-      )}
-
-      {/* Underwater Position Recovery & Loss-Asymmetry Strip */}
-      {!isEmpty && (
-        <PortfolioRecoveryStrip
-          rows={evaluation.rows}
-          onJumpToRebalance={(ticker) => handleFocusRebalance(ticker, "add")}
-        />
-      )}
-
-      {/* Personal Holdings Catalyst & Earnings Ambush Radar + 1-Click .ics Export */}
-      {!isEmpty && (
-        <PortfolioCatalystRadar
-          holdings={catalystRadarHoldings}
-          liveQuotesByTicker={liveQuotesByTicker}
-          onArmStop={handleArmStopByTicker}
-        />
-      )}
-
-      {/* Interactive Position Trim / Add & Break-Even Rebalance Simulator */}
-      {(!isEmpty || rebalanceUndo !== null) && (
-        <div id="portfolio-rebalance-card" className="scroll-mt-24">
-          <PortfolioRebalanceCard
-            holdings={rebalanceHoldings}
+          {/* Smart Portfolio Exposure & Concentration Guard + Privacy-Safe Health PNG Card */}
+          <PortfolioExposureCard
+            rows={exposureRows}
             idleCashUsd={portfolio.idleCashUsd}
             idleCashHkd={portfolio.idleCashHkd}
-            totalPortfolioEquityDisplay={totalEquityDisplay}
-            fxRate={fxRate}
             displayCurrency={displayCurrency}
-            focusCommand={rebalanceFocus}
-            onApplyRebalance={handleApplyRebalance}
-            undoSummary={rebalanceUndo?.summary ?? null}
-            onUndoRebalance={handleUndoRebalance}
+            fxRate={fxRate}
+            unrealizedPnlDisplay={totalPnlDisplay}
+            unrealizedPnlPct={evaluation.totalUnrealizedPnlPct}
+            overnightShock5Display={shock5Display}
+            onSimulateTrim={(ticker) => handleFocusRebalance(ticker, "trim")}
           />
         </div>
       )}
 
-      {/* Idle Cash Yield & Dry Powder Runway Card */}
-      {!isEmpty && (portfolio.idleCashUsd > 0 || portfolio.idleCashHkd > 0) && (
-        <PortfolioIncomeCard
-          idleCashUsd={portfolio.idleCashUsd}
-          idleCashHkd={portfolio.idleCashHkd}
-          displayCurrency={displayCurrency}
-          fxRate={fxRate}
-          totalPortfolioEquityDisplay={totalEquityDisplay}
-          holdings={incomeHoldings}
-        />
+      {/* Tab 2: Risk & Stress — Sector Balance + Recovery Strip + Stress Simulator */}
+      {showWorkspaceTabs && effectiveActiveTab === "risk" && !isEmpty && (
+        <div
+          id="portfolio-tabpanel-risk"
+          role="tabpanel"
+          aria-labelledby="portfolio-tab-risk"
+          data-testid="portfolio-tabpanel-risk"
+          className="space-y-5"
+        >
+          {/* Sector Concentration & Hidden Tech-Beta Guard */}
+          <PortfolioSectorBalanceStrip
+            rows={evaluation.rows}
+            displayCurrency={displayCurrency}
+            fxRate={fxRate}
+          />
+
+          {/* Underwater Position Recovery & Loss-Asymmetry Strip */}
+          <PortfolioRecoveryStrip
+            rows={evaluation.rows}
+            onJumpToRebalance={(ticker) => handleFocusRebalance(ticker, "add")}
+          />
+
+          {/* Interactive 60fps Portfolio Stress-Test & FX Shock Simulator */}
+          <PortfolioStressSimulator
+            rows={stressRows}
+            idleCashUsd={portfolio.idleCashUsd}
+            idleCashHkd={portfolio.idleCashHkd}
+            displayCurrency={displayCurrency}
+            liveFxRate={fxRate}
+          />
+        </div>
       )}
 
-      {/* Monthly Payday DCA Allocator */}
-      {!isEmpty && (
-        <PortfolioPaydayDcaCard
-          holdings={paydayDcaHoldings}
-          displayCurrency={displayCurrency}
-          fxRate={fxRate}
-        />
-      )}
-
-      {/* Interactive 60fps Portfolio Stress-Test & FX Shock Simulator */}
-      {!isEmpty && (
-        <PortfolioStressSimulator
-          rows={stressRows}
-          idleCashUsd={portfolio.idleCashUsd}
-          idleCashHkd={portfolio.idleCashHkd}
-          displayCurrency={displayCurrency}
-          liveFxRate={fxRate}
-        />
-      )}
-
-      {/* Best Use of Idle Cash Module */}
-      <section
-        data-testid="portfolio-cash-recommendations"
-        aria-label="Best Use of Idle Cash"
-        className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-5 sm:p-6 shadow-xs space-y-4"
-      >
-        <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <Wallet
-              className="mt-0.5 size-4 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden="true"
+      {/* Tab 3: Rebalance & DCA — Rebalance Simulator + Payday DCA + Idle Cash Ideas */}
+      {showWorkspaceTabs && effectiveActiveTab === "rebalance" && (
+        <div
+          id="portfolio-tabpanel-rebalance"
+          role="tabpanel"
+          aria-labelledby="portfolio-tab-rebalance"
+          data-testid="portfolio-tabpanel-rebalance"
+          className="space-y-5"
+        >
+          {/* Interactive Position Trim / Add & Break-Even Rebalance Simulator */}
+          <div id="portfolio-rebalance-card" className="scroll-mt-24">
+            <PortfolioRebalanceCard
+              holdings={rebalanceHoldings}
+              idleCashUsd={portfolio.idleCashUsd}
+              idleCashHkd={portfolio.idleCashHkd}
+              totalPortfolioEquityDisplay={totalEquityDisplay}
+              fxRate={fxRate}
+              displayCurrency={displayCurrency}
+              focusCommand={rebalanceFocus}
+              onApplyRebalance={handleApplyRebalance}
+              undoSummary={rebalanceUndo?.summary ?? null}
+              onUndoRebalance={handleUndoRebalance}
             />
-            <div className="min-w-0">
-              <div className="al-eyebrow">Capital deployment</div>
-              <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
-                Best Use of Idle Cash
-              </h2>
-              <p
-                className="mt-0.5 text-xs"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                Top diversified desk setups sized to authentic HKEX board lots and US share budgets.
-              </p>
-            </div>
           </div>
+
+          {/* Monthly Payday DCA Allocator */}
+          {!isEmpty && (
+            <PortfolioPaydayDcaCard
+              holdings={paydayDcaHoldings}
+              displayCurrency={displayCurrency}
+              fxRate={fxRate}
+            />
+          )}
+
+          {/* Best Use of Idle Cash Module */}
+          <section
+            data-testid="portfolio-cash-recommendations"
+            aria-label="Best Use of Idle Cash"
+            className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-5 sm:p-6 shadow-xs space-y-4"
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <Wallet
+                  className="mt-0.5 size-4 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <div className="al-eyebrow">Capital deployment</div>
+                  <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+                    Best Use of Idle Cash
+                  </h2>
+                  <p
+                    className="mt-0.5 text-xs"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Board-lot HKEX and US pullback ideas.
+                  </p>
+                </div>
+              </div>
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
             <div
@@ -3586,7 +3704,7 @@ export function PortfolioCopilotPanel() {
               aria-hidden="true"
             />
             <span>
-              Enter idle USD/HKD cash and keep desk signals fresh to surface board-lot sized deployment ideas.
+              Add idle USD/HKD cash to size setups.
             </span>
           </div>
         ) : (
@@ -3726,7 +3844,39 @@ export function PortfolioCopilotPanel() {
             })}
           </div>
         )}
-      </section>
+          </section>
+        </div>
+      )}
+
+      {/* Tab 4: Income & Events — Passive Income & Yield + Catalyst Radar */}
+      {showWorkspaceTabs && effectiveActiveTab === "income" && !isEmpty && (
+        <div
+          id="portfolio-tabpanel-income"
+          role="tabpanel"
+          aria-labelledby="portfolio-tab-income"
+          data-testid="portfolio-tabpanel-income"
+          className="space-y-5"
+        >
+          {/* Idle Cash Yield & Dry Powder Runway Card */}
+          {(portfolio.idleCashUsd > 0 || portfolio.idleCashHkd > 0) && (
+            <PortfolioIncomeCard
+              idleCashUsd={portfolio.idleCashUsd}
+              idleCashHkd={portfolio.idleCashHkd}
+              displayCurrency={displayCurrency}
+              fxRate={fxRate}
+              totalPortfolioEquityDisplay={totalEquityDisplay}
+              holdings={incomeHoldings}
+            />
+          )}
+
+          {/* Personal Holdings Catalyst & Earnings Ambush Radar + 1-Click .ics Export */}
+          <PortfolioCatalystRadar
+            holdings={catalystRadarHoldings}
+            liveQuotesByTicker={liveQuotesByTicker}
+            onArmStop={handleArmStopByTicker}
+          />
+        </div>
+      )}
 
       {/* 1-Click Futu / IBKR / Excel CSV Import Modal (100% solid opaque Light/Dark surface) */}
       {importModalOpen && (
@@ -3771,7 +3921,7 @@ export function PortfolioCopilotPanel() {
                     className="mt-0.5 text-xs"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    Upload a CSV/TSV file or paste rows directly. HK numeric codes auto-normalize to <code className="font-mono">0700.HK</code>.
+                    Upload or paste CSV/TSV (HK codes normalize to <code className="font-mono">0700.HK</code>).
                   </p>
                 </div>
               </div>

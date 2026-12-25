@@ -1014,17 +1014,23 @@ describe("PortfolioCatalystRadar integration inside PortfolioCopilotPanel", () =
       screen.queryByTestId("portfolio-catalyst-radar"),
     ).not.toBeInTheDocument();
 
-    // Load Sample HK/US Portfolio -> mounts exposure card and catalyst radar right below it
+    // Load Sample HK/US Portfolio -> mounts exposure card on Holdings tab and catalyst radar on Income & Events tab
     act(() => {
       loadSampleHkUsPortfolio();
     });
 
-    const exposureCard = await screen.findByTestId("portfolio-exposure-card");
+    expect(await screen.findByTestId("portfolio-exposure-card")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-catalyst-radar"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("portfolio-tab-income"));
+    const incomeCard = await screen.findByTestId("portfolio-income-card");
     const radar = await screen.findByTestId("portfolio-catalyst-radar");
 
-    // Verify DOM order: PortfolioCatalystRadar is directly after PortfolioExposureCard
+    // Verify DOM order inside Income & Events tab: PortfolioIncomeCard -> PortfolioCatalystRadar
     expect(
-      exposureCard.compareDocumentPosition(radar) &
+      incomeCard.compareDocumentPosition(radar) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 

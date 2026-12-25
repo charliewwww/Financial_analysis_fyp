@@ -511,17 +511,14 @@ describe("PortfolioIncomeCard integration inside PortfolioCopilotPanel", () => {
       loadSampleHkUsPortfolio();
     });
 
-    const rebalanceCard = await screen.findByTestId("portfolio-rebalance-card");
+    // Switch to Income & Events tab -> mounts PortfolioIncomeCard above PortfolioCatalystRadar
+    fireEvent.click(await screen.findByTestId("portfolio-tab-income"));
     const incomeCard = await screen.findByTestId("portfolio-income-card");
-    const stressCard = await screen.findByTestId("portfolio-stress-simulator");
+    const catalystCard = await screen.findByTestId("portfolio-catalyst-radar");
 
-    // Verify exact DOM order: PortfolioRebalanceCard -> PortfolioIncomeCard -> PortfolioStressSimulator
+    // Verify exact DOM order inside Income & Events tab: PortfolioIncomeCard -> PortfolioCatalystRadar
     expect(
-      rebalanceCard.compareDocumentPosition(incomeCard) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      incomeCard.compareDocumentPosition(stressCard) &
+      incomeCard.compareDocumentPosition(catalystCard) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
@@ -570,9 +567,6 @@ describe("PortfolioIncomeCard integration inside PortfolioCopilotPanel", () => {
         avgCost: 210,
         currency: "USD",
       });
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("portfolio-row-AAPL")).toBeInTheDocument();
     });
     expect(
       screen.queryByTestId("portfolio-income-card"),
@@ -864,6 +858,7 @@ describe("HK/US Dividend & Tax Reality Engine (Cycle 96B)", () => {
       loadSampleHkUsPortfolio();
     });
 
+    fireEvent.click(await screen.findByTestId("portfolio-tab-income"));
     const strip = await screen.findByTestId("income-dividend-tax-strip");
     expect(strip).toBeInTheDocument();
 
@@ -1345,6 +1340,7 @@ describe("Cycle 102B: Per-Holding Dividend & Tax Jurisdiction Ledger + Copy Inco
       loadSampleHkUsPortfolio();
     });
 
+    fireEvent.click(await screen.findByTestId("portfolio-tab-income"));
     const toggle = await screen.findByTestId("income-holding-breakdown-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
 
@@ -2027,6 +2023,7 @@ describe("Cycle 119C: Monthly Passive-Income Milestone Tracker & Hide $ Privacy 
       loadSampleHkUsPortfolio();
     });
 
+    fireEvent.click(await screen.findByTestId("portfolio-tab-income"));
     const strip = await screen.findByTestId("income-milestone-strip");
     expect(strip).toBeInTheDocument();
     expect(screen.getByTestId("income-milestone-tier-coffee")).toHaveTextContent(

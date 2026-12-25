@@ -590,6 +590,7 @@ describe("PortfolioCopilotPanel conditional dual-market filter (portfolio-rec-ma
       expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     expect(
       within(section).queryByTestId("portfolio-rec-market-filter"),
@@ -611,6 +612,7 @@ describe("PortfolioCopilotPanel conditional dual-market filter (portfolio-rec-ma
 
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -630,6 +632,7 @@ describe("PortfolioCopilotPanel conditional dual-market filter (portfolio-rec-ma
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -691,6 +694,7 @@ describe("PortfolioCopilotPanel conditional dual-market filter (portfolio-rec-ma
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -751,6 +755,7 @@ describe("PortfolioCopilotPanel conditional dual-market filter (portfolio-rec-ma
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -795,6 +800,7 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -858,6 +864,7 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -908,6 +915,7 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -942,6 +950,7 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
     loadSampleHkUsPortfolio();
     const { unmount } = render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -974,6 +983,7 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
@@ -994,13 +1004,15 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
       alerts.some((rule) => rule.ticker === "AVGO" && rule.kind === "entry"),
     ).toBe(true);
 
-    // Clear portfolio -> reload sample -> filter resets cleanly to All
+    // Clear portfolio -> reload sample -> reopen Rebalance & DCA tab -> filter resets cleanly to All
     fireEvent.click(screen.getByTestId("portfolio-clear-btn"));
     fireEvent.click(screen.getByTestId("portfolio-load-sample-btn"));
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
 
+    const reloadedSection = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(
-        within(section).getByTestId("portfolio-rec-market-all"),
+        within(reloadedSection).getByTestId("portfolio-rec-market-all"),
       ).toHaveAttribute("aria-pressed", "true");
     });
   });
@@ -1009,6 +1021,7 @@ describe("PortfolioCopilotPanel Copy Cash Plan & craft invariants", () => {
     loadSampleHkUsPortfolio();
     const { container } = render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     const section = screen.getByTestId("portfolio-cash-recommendations");
     await waitFor(() => {
       expect(

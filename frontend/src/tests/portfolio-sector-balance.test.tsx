@@ -627,17 +627,15 @@ describe("PortfolioSectorBalanceStrip integration inside PortfolioCopilotPanel",
       setPortfolioIdleCash({ idleCashUsd: 12_000, idleCashHkd: 120_000 });
     });
 
-    const exposureCard = await screen.findByTestId("portfolio-exposure-card");
+    expect(await screen.findByTestId("portfolio-exposure-card")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("portfolio-tab-risk"));
+
     const sectorStrip = await screen.findByTestId(
       "portfolio-sector-balance-strip",
     );
     const recoveryStrip = await screen.findByTestId("portfolio-recovery-strip");
 
-    // Verify exact DOM order: PortfolioExposureCard -> PortfolioSectorBalanceStrip -> PortfolioRecoveryStrip
-    expect(
-      exposureCard.compareDocumentPosition(sectorStrip) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    // Verify exact DOM order inside Risk & Stress tab: PortfolioSectorBalanceStrip -> PortfolioRecoveryStrip
     expect(
       sectorStrip.compareDocumentPosition(recoveryStrip) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -1651,6 +1649,7 @@ describe("Cycle 123B: Effective Independent Sectors (HHI) & 1-Click Hide $ Priva
       });
     });
 
+    fireEvent.click(await screen.findByTestId("portfolio-tab-risk"));
     const hhiPill = await screen.findByTestId("sector-balance-hhi-pill");
     expect(hhiPill).toHaveTextContent("Eff. Sectors");
     expect(hhiPill).toHaveTextContent("1.0");

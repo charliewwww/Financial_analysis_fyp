@@ -462,6 +462,7 @@ describe("HomePage PinnedIdeasRibbon integration & export invariant", () => {
     const { default: HomePage } = await import("@/app/page");
     renderWithProviders(<HomePage />);
 
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const ribbon = await screen.findByTestId("home-pinned-ideas-ribbon");
     expect(ribbon).toHaveTextContent("STALKING · PINNED IDEAS (2)");
 

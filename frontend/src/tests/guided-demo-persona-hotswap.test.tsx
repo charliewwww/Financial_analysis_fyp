@@ -124,6 +124,8 @@ vi.mock("@/lib/api", () => ({
   fetchPerformance: vi.fn().mockRejectedValue(new Error("offline")),
   fetchWatchlist: vi.fn().mockResolvedValue([]),
   fetchAgents: vi.fn().mockResolvedValue([]),
+  fetchPipelineTrust: vi.fn().mockResolvedValue(null),
+  fetchPipelineHealth: vi.fn().mockResolvedValue(null),
   fetchMarketCatalysts: vi.fn().mockRejectedValue(new Error("offline")),
   fetchMarketQuotes: vi.fn().mockRejectedValue(new Error("offline")),
   fetchMarketRegime: vi.fn().mockRejectedValue(new Error("offline")),
@@ -809,8 +811,10 @@ describe("Cycle 179A — Active-Demo 1-Click Persona Hot-Switch Strip (GuidedDem
       import("@/app/plans/page"),
     ]);
 
-    // 1. Live Home `/` route
+    // 1. Live Home `/` route (expand Daily Desk & Tools drawer first)
     const homeView = renderWithProviders(<HomePage />);
+    expect(screen.queryByTestId("guided-demo-launcher")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const homeLauncher = screen.getByTestId("guided-demo-launcher");
     fireEvent.click(within(homeLauncher).getByTestId("load-guided-demo-btn"));
     expect(

@@ -823,22 +823,25 @@ describe("PortfolioPaydayDcaCard integration inside PortfolioCopilotPanel", () =
       screen.queryByTestId("portfolio-payday-dca-card"),
     ).not.toBeInTheDocument();
 
-    // Load Sample HK/US Portfolio
+    // Load Sample HK/US Portfolio -> switch to Rebalance & DCA tab
     act(() => {
       loadSampleHkUsPortfolio();
     });
 
-    const incomeCard = await screen.findByTestId("portfolio-income-card");
+    fireEvent.click(await screen.findByTestId("portfolio-tab-rebalance"));
+    const rebalanceCard = await screen.findByTestId("portfolio-rebalance-card");
     const paydayCard = await screen.findByTestId("portfolio-payday-dca-card");
-    const stressCard = await screen.findByTestId("portfolio-stress-simulator");
+    const cashRecSection = await screen.findByTestId(
+      "portfolio-cash-recommendations",
+    );
 
-    // Verify exact DOM order: PortfolioIncomeCard -> PortfolioPaydayDcaCard -> PortfolioStressSimulator
+    // Verify exact DOM order inside Rebalance & DCA tab: PortfolioRebalanceCard -> PortfolioPaydayDcaCard -> Best Use of Idle Cash
     expect(
-      incomeCard.compareDocumentPosition(paydayCard) &
+      rebalanceCard.compareDocumentPosition(paydayCard) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      paydayCard.compareDocumentPosition(stressCard) &
+      paydayCard.compareDocumentPosition(cashRecSection) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
@@ -900,6 +903,7 @@ describe("PortfolioPaydayDcaCard integration inside PortfolioCopilotPanel", () =
 
     const { container } = render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     await waitFor(() => {
       expect(screen.getByTestId("payday-row-NVDA")).toBeInTheDocument();
       expect(screen.getByTestId("payday-apply-plan-btn")).not.toBeDisabled();
@@ -1913,6 +1917,7 @@ describe("Cycle 121B: 12-Month Payday Pace Strip & 1-Click Hide $ Privacy Mask",
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     await waitFor(() => {
       expect(screen.getByTestId("payday-annual-pace-strip")).toBeInTheDocument();
     });

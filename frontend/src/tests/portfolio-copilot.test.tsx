@@ -892,7 +892,8 @@ describe("PortfolioCopilotPanel interactive flow", () => {
       ),
     ).toBe(true);
 
-    // Idle cash recommendations render & Arm Pullback syncs live with level-alerts-store
+    // Idle cash recommendations render on Rebalance & DCA tab & Arm Pullback syncs live with level-alerts-store
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     await waitFor(() => {
       expect(
         screen.getByTestId("portfolio-cash-recommendations"),
@@ -911,6 +912,9 @@ describe("PortfolioCopilotPanel interactive flow", () => {
         (rule) => rule.ticker === "9988.HK" && rule.kind === "entry",
       ),
     ).toBe(true);
+
+    // Return to Holdings tab before checking removal of custom AAPL holding
+    fireEvent.click(screen.getByTestId("portfolio-tab-holdings"));
 
     // Copy Plan -> 2s emerald "✓ Copied plan" via copyTextToClipboard
     vi.useFakeTimers();
@@ -2579,6 +2583,8 @@ describe("Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask", () => {
     loadSampleHkUsPortfolio();
     render(<PortfolioCopilotPanel />);
 
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
+
     await waitFor(() => {
       expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
       expect(screen.getByTestId("portfolio-rec-card-AVGO")).toBeInTheDocument();
@@ -2641,7 +2647,6 @@ describe("Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask", () => {
       expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
         "HK$395.00",
       );
-      expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
     });
 
     const beforeTotal = screen.getByTestId("portfolio-kpi-total-value").textContent;
@@ -2651,14 +2656,20 @@ describe("Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask", () => {
     const beforePrintEquity = screen.getByTestId("portfolio-print-total-equity").textContent;
     const beforeHkVal = screen.getByTestId("portfolio-holding-value-0700.HK").textContent;
     const beforeHkPnl = screen.getByTestId("portfolio-holding-pnl-0700.HK").textContent;
+
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
+    });
     const beforeRecCost = screen.getByTestId("portfolio-rec-cost-9988.HK").textContent;
 
     // Mask ON
     const toggleBtn = screen.getByTestId("portfolio-privacy-toggle-btn");
     fireEvent.click(toggleBtn);
     expect(screen.getByTestId("portfolio-kpi-total-value")).toHaveTextContent("••••");
-    expect(screen.getByTestId("portfolio-holding-value-0700.HK")).toHaveTextContent("••••");
     expect(screen.getByTestId("portfolio-rec-cost-9988.HK")).toHaveTextContent("••••");
+    fireEvent.click(screen.getByTestId("portfolio-tab-holdings"));
+    expect(screen.getByTestId("portfolio-holding-value-0700.HK")).toHaveTextContent("••••");
 
     // Mask OFF -> exact restoration across all surfaces
     fireEvent.click(toggleBtn);
@@ -2683,6 +2694,7 @@ describe("Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask", () => {
     expect(screen.getByTestId("portfolio-holding-pnl-0700.HK").textContent).toBe(
       beforeHkPnl,
     );
+    fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
     expect(screen.getByTestId("portfolio-rec-cost-9988.HK").textContent).toBe(
       beforeRecCost,
     );
@@ -2706,6 +2718,9 @@ describe("Cycle 126 Track 126A: Master 1-Click Hide $ Privacy Mask", () => {
         expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
           "HK$395.00",
         );
+      });
+      fireEvent.click(screen.getByTestId("portfolio-tab-rebalance"));
+      await waitFor(() => {
         expect(screen.getByTestId("portfolio-rec-card-9988.HK")).toBeInTheDocument();
       });
 

@@ -173,6 +173,65 @@ function getDisabledAgentsServerSnapshot(): string {
   return "[]";
 }
 
+function subscribeLocationHash(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("hashchange", onStoreChange);
+  window.addEventListener("popstate", onStoreChange);
+  return () => {
+    window.removeEventListener("hashchange", onStoreChange);
+    window.removeEventListener("popstate", onStoreChange);
+  };
+}
+
+function getLocationHashSnapshot(): string {
+  if (typeof window === "undefined") return "";
+  return window.location.hash ?? "";
+}
+
+function getLocationHashServerSnapshot(): string {
+  return "";
+}
+
+export type DeskWorkspaceTab = "overview" | "dossier" | "plan";
+
+const DESK_WORKSPACE_TABS: readonly {
+  id: DeskWorkspaceTab;
+  label: string;
+  testId: string;
+}[] = [
+  { id: "overview", label: "Overview", testId: "desk-tab-overview" },
+  { id: "dossier", label: "Full Dossier", testId: "desk-tab-dossier" },
+  { id: "plan", label: "Trade Plan & Factors", testId: "desk-tab-plan" },
+] as const;
+
+export function resolveDeskTabFromHash(
+  hash: string | null | undefined,
+): DeskWorkspaceTab | null {
+  const clean = (hash ?? "").trim().replace(/^#/, "").toLowerCase();
+  if (!clean) return null;
+  if (
+    clean === "trade-discipline-planner" ||
+    clean === "factor-angle-matrix"
+  ) {
+    return "plan";
+  }
+  if (
+    clean === "full-research-dossier" ||
+    clean === "research-dossier-panel" ||
+    clean === "trust-checklist"
+  ) {
+    return "dossier";
+  }
+  if (
+    clean === "desk-specialist-cards" ||
+    clean === "specialist-debate-matrix" ||
+    clean === "desk-verdict-hero"
+  ) {
+    return "overview";
+  }
+  return null;
+}
+
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
@@ -1449,15 +1508,15 @@ function unlockActions(trust: ReturnType<typeof buildTickerTrustSummary>): strin
   const actions = trust.checks
     .filter((check) => !check.passed)
     .map((check) => {
-      if (check.label === "Analyst agreement") return "Resolve the analyst split or wait for the required lane agreement threshold.";
-      if (check.label === "Coverage") return "Run the full board until every specialist lane publishes a current card.";
-      if (check.label === "Evidence completeness") return "Require each card to show a thesis, catalyst, risk, and source coverage.";
-      if (check.label === "Freshness") return "Rerun the board so the decision is based on fresh market data.";
-      if (check.label === "Validation") return "Attach numerical claim checks before treating the signal as decision-grade.";
+      if (check.label === "Analyst agreement") return "Align specialist lane stances.";
+      if (check.label === "Coverage") return "Run all specialist analyst lanes.";
+      if (check.label === "Evidence completeness") return "Add thesis, catalyst, risk & sources.";
+      if (check.label === "Freshness") return "Refresh stale market data.";
+      if (check.label === "Validation") return "Attach verified claim checks.";
       return check.detail;
     });
 
-  return actions.length ? actions.slice(0, 3) : ["The evidence gate is open; review sources before acting."];
+  return actions.length ? actions.slice(0, 3) : ["Gate open — verify sources first."];
 }
 
 function DecisionDeskLoading() {
@@ -1999,6 +2058,8 @@ function DecisionHero({
   exportInput,
   onOpenBuyCheck,
   onRefreshNow,
+  onJumpToTradePlan,
+  onJumpToDebate,
   isLaunching = false,
   canRefresh = true,
 }: {
@@ -2016,6 +2077,8 @@ function DecisionHero({
   exportInput?: DeskTearSheetInput | null;
   onOpenBuyCheck?: () => void;
   onRefreshNow?: () => void;
+  onJumpToTradePlan?: () => void;
+  onJumpToDebate?: () => void;
   isLaunching?: boolean;
   canRefresh?: boolean;
 }) {
@@ -2091,7 +2154,7 @@ function DecisionHero({
                     data-catalyst-kind={catalystPill.kind}
                     data-catalyst-tone={catalystPill.tone}
                     title="Jump to Trade Plan & Event-Risk Guard"
-                    onClick={scrollToTradeDisciplinePlanner}
+                    onClick={onJumpToTradePlan ?? scrollToTradeDisciplinePlanner}
                     className={cn(
                       "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                       catalystPill.tone === "imminent"
@@ -2190,12 +2253,15 @@ function DecisionHero({
           <CatalystRiskBalance
             catalyst={catalyst}
             risk={risk}
-            catalystFallback="No catalyst is strong enough to use as decision evidence yet."
-            riskFallback="No clear invalidation risk is attached yet."
+            catalystFallback="No verified catalyst yet."
+            riskFallback="No invalidation risk attached yet."
           />
 
           {liveCards.length > 0 && deskRoster && deskRoster.length > 0 ? (
-            <DeskRosterDriftStrip items={deskRoster} onJumpToDebate={scrollToDebateMatrix} />
+            <DeskRosterDriftStrip
+              items={deskRoster}
+              onJumpToDebate={onJumpToDebate ?? scrollToDebateMatrix}
+            />
           ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -2236,8 +2302,8 @@ function DecisionHero({
             </div>
             <p className="mt-2 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
               {recommendationOpen
-                ? `Suggested posture: ${recommendationLabel(trust.posture)}. The decision remains evidence-led and should be reviewed when new data lands.`
-                : "MarketPulse will keep this in decision-support mode until the board is aligned, fresh, sourced, complete, and claim-checked."}
+                ? `Posture: ${recommendationLabel(trust.posture)}. Review on new data.`
+                : "Locked until all readiness gates pass."}
             </p>
             {showInlineRefresh || onOpenBuyCheck || normalizeTicker(ticker).length > 0 ? (
               <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
@@ -2753,13 +2819,13 @@ function AgentLane({
       <article
         data-testid={`desk-lane-card-${agent.id}`}
         data-agent-name={agent.name}
-        className={cn("flex min-h-[240px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}
+        className={cn("flex min-h-[190px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="al-section-title text-base">{agent.name}</div>
             <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              {agent.description ?? "Specialist MarketPulse analyst."}
+              {agent.description ?? "Specialist analyst."}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -2769,12 +2835,12 @@ function AgentLane({
             {toggle}
           </div>
         </div>
-        <div className="mt-5 flex flex-1 flex-col justify-between gap-5">
+        <div className="mt-4 flex flex-1 flex-col justify-between gap-4">
           <div className="space-y-2">
             <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
               {latestRunFailed
-                ? `${agent.name} tried to analyze ${ticker}, but the latest run did not publish a signal card.`
-                : `${agent.name} has not published a current ${ticker} signal card.`}
+                ? `Latest ${ticker} run failed before publishing.`
+                : `No ${ticker} card published yet.`}
             </p>
             {latestRun?.error ? (
               <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-800 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-100">
@@ -2876,13 +2942,13 @@ function AgentLane({
     <article
       data-testid={`desk-lane-card-${agent.id}`}
       data-agent-name={agent.name}
-      className={cn("flex min-h-[260px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}
+      className={cn("flex min-h-[210px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="al-section-title text-base">{agent.name}</div>
-          <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-            {agent.description ?? "Specialist MarketPulse analyst."}
+          <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+            {agent.description ?? "Specialist analyst."}
           </p>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1.5">
@@ -2899,16 +2965,16 @@ function AgentLane({
       </div>
 
       {showingPreviousCard ? (
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
-          Latest run failed, so this lane is showing the previous published card from {formatDate(card.created_at)}.
+        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
+          Latest run failed — showing card from {formatDate(card.created_at)}.
         </div>
       ) : null}
 
-      <p className="mt-5 line-clamp-4 break-words text-sm leading-6">
+      <p className="mt-3.5 line-clamp-3 break-words text-sm leading-6">
         {evaluation.hasSummary
           ? stripInlineMarkupAndSourceTags(card.one_line) ||
-            "This analyst did not produce an investor-readable signal summary."
-          : "This analyst did not produce an investor-readable signal summary."}
+            "No summary published yet."
+          : "No summary published yet."}
       </p>
 
       {cleanCatalyst || cleanRisk ? (
@@ -2975,9 +3041,9 @@ function AgentLane({
       </div>
 
       {limiters.length ? (
-        <div className="mt-4 flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
+        <div className="mt-3 flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>Evidence score limited by {formatReasonList(limiters)}.</span>
+          <span>Limited by {formatReasonList(limiters)}.</span>
         </div>
       ) : null}
 
@@ -3368,7 +3434,7 @@ function BoardControlPanel({
           ))}
         </select>
         <p className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
-          Applies to the next board run only.
+          Next run only
         </p>
       </div>
 
@@ -3419,7 +3485,7 @@ function BoardControlPanel({
             )}
           </div>
           <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
-            analysts enabled · toggle each on its card
+            active · toggle on card
           </div>
         </div>
       </div>
@@ -3504,6 +3570,17 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   const [sectorFocusTicker, setSectorFocusTicker] = useState("NVDA");
   const [specialistLaneSort, setSpecialistLaneSort] =
     useState<SpecialistLaneSortMode>("default");
+  const locationHash = useSyncExternalStore(
+    subscribeLocationHash,
+    getLocationHashSnapshot,
+    getLocationHashServerSnapshot,
+  );
+  const [workspaceTabState, setWorkspaceTabState] = useState<{
+    ticker: string;
+    tab: DeskWorkspaceTab;
+    hashAtSelection: string;
+  } | null>(null);
+  const pendingScrollTargetRef = useRef<string | null>(null);
   const [activeRunsState, setActiveRunsState] = useState<{
     key: string;
     runs: ActiveRunMeta[];
@@ -3657,6 +3734,37 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
   const activeTickerSymbol = normalizeTicker(visibleTicker);
   const activeTickerMarket = marketForTicker(activeTickerSymbol);
+
+  const hashRequestedTab = resolveDeskTabFromHash(locationHash);
+  const activeWorkspaceTab: DeskWorkspaceTab =
+    workspaceTabState &&
+    workspaceTabState.ticker === activeTickerSymbol &&
+    workspaceTabState.hashAtSelection === locationHash
+      ? workspaceTabState.tab
+      : (hashRequestedTab ?? "overview");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onHashChange = () => {
+      const rawHash = window.location.hash ?? "";
+      const hashTab = resolveDeskTabFromHash(rawHash);
+      if (!hashTab) return;
+      const currentTicker = normalizeTicker(activeTickerRef.current);
+      const targetId = rawHash.replace(/^#/, "");
+      setWorkspaceTabState({
+        ticker: currentTicker,
+        tab: hashTab,
+        hashAtSelection: rawHash,
+      });
+      if (targetId) {
+        pendingScrollTargetRef.current = targetId;
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, []);
 
   const [heroCatalystState, setHeroCatalystState] = useState<{
     ticker: string;
@@ -4354,9 +4462,52 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
   ]);
   const boardLoading = agents.isLoading || signals.isLoading;
 
+  useEffect(() => {
+    if (boardLoading) return;
+    const targetId = pendingScrollTargetRef.current;
+    if (!targetId) return;
+    if (scrollToDeskSection(targetId)) {
+      pendingScrollTargetRef.current = null;
+    }
+  }, [activeWorkspaceTab, activeTickerSymbol, boardLoading]);
+
+  const handleSelectWorkspaceTab = (nextTab: DeskWorkspaceTab) => {
+    if (nextTab === activeWorkspaceTab) return;
+    setWorkspaceTabState({
+      ticker: activeTickerSymbol,
+      tab: nextTab,
+      hashAtSelection: locationHash,
+    });
+    playDeskSound("tick");
+  };
+
+  const handleJumpToSection = (
+    sectionId: string,
+    options?: { silentSound?: boolean },
+  ) => {
+    const targetTab = resolveDeskTabFromHash(sectionId);
+    if (targetTab && targetTab !== activeWorkspaceTab) {
+      pendingScrollTargetRef.current = sectionId;
+      setWorkspaceTabState({
+        ticker: activeTickerSymbol,
+        tab: targetTab,
+        hashAtSelection: locationHash,
+      });
+      if (!options?.silentSound) {
+        playDeskSound("tick");
+      }
+      return true;
+    }
+    const scrolled = scrollToDeskSection(sectionId);
+    if (scrolled && !options?.silentSound) {
+      playDeskSound("tick");
+    }
+    return scrolled;
+  };
+
   // Power-user keyboard shortcuts on Decision Desk (/tickers):
   // - `b` / `B` opens the "Should I Buy Now?" BuyRealityCheckModal when available
-  // - `p` / `P` smoothly scrolls to #trade-discipline-planner
+  // - `p` / `P` switches to Trade Plan & Factors tab and smoothly scrolls to #trade-discipline-planner
   // Strictly ignored while typing in editable elements, holding Ctrl/Meta/Alt,
   // during a `G` navigation chord, or when any modal/dialog is already open.
   const lastGChordAtRef = useRef(0);
@@ -4420,6 +4571,17 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       }
 
       if (key === "p" && canUseTradePlanShortcut) {
+        if (activeWorkspaceTab !== "plan") {
+          event.preventDefault();
+          pendingScrollTargetRef.current = "trade-discipline-planner";
+          setWorkspaceTabState({
+            ticker: activeTickerSymbol,
+            tab: "plan",
+            hashAtSelection: locationHash,
+          });
+          playDeskSound("tick");
+          return;
+        }
         if (scrollToDeskSection("trade-discipline-planner")) {
           event.preventDefault();
           playDeskSound("tick");
@@ -4431,7 +4593,14 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     return () => {
       window.removeEventListener("keydown", handleDeskShortcutKeyDown);
     };
-  }, [buyCheckOpen, canUseBuyCheckShortcut, canUseTradePlanShortcut]);
+  }, [
+    activeTickerSymbol,
+    activeWorkspaceTab,
+    buyCheckOpen,
+    canUseBuyCheckShortcut,
+    canUseTradePlanShortcut,
+    locationHash,
+  ]);
 
   // (First-run guide removed — empty decision panels now render greyed-out
   // in place instead of a separate onboarding screen.)
@@ -4578,14 +4747,13 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     <div className="space-y-6 pb-14 sm:pb-0">
       <header className="al-print-hide flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between print:hidden">
         <div>
-          <div className="al-eyebrow">Evidence-gated stock view</div>
+          <div className="al-eyebrow">Single-stock desk</div>
           <h1 className="text-3xl md:text-4xl">Stocks</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Start with one ticker. MarketPulse shows the market read, the analyst split, and what evidence is still missing before a soft recommendation is allowed.{" "}
+          <p className="mt-1.5 max-w-xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+            Evidence-gated verdict and specialist lenses.{" "}
             <Link href="/list" className="font-semibold underline underline-offset-2" style={{ color: "var(--al-gold)" }}>
-              Open the full list
+              Full list
             </Link>
-            .
           </p>
         </div>
 
@@ -4757,12 +4925,9 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-500" aria-hidden />
           <p style={{ color: "var(--al-on-surface-muted)" }}>
             <span className="font-semibold text-foreground">
-              {`${activeTickerSymbol} is outside MarketPulse's curated coverage.`}
+              {`${activeTickerSymbol} is outside curated coverage.`}
             </span>{" "}
-            The desk is tuned for its tracked sectors (AI &amp; semiconductors, optical, space and
-            their supply chains). You can still run a board on this name, but filings depth,
-            supply-chain mapping and historical context are usually thinner here — treat the read
-            with extra caution.
+            Runs still work, with lighter filings and supply-chain depth.
           </p>
         </section>
       ) : null}
@@ -4846,7 +5011,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           ) : (
             <>
               <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                Leave the board analysing while you sleep. Loop repeats until you press Stop; once runs a single pass.
+                Loop until stopped or run once.
               </span>
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 {favouriteTickers.length ? (
@@ -4909,24 +5074,24 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           ))}
           <span className="w-full text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
             {effectiveMarket === "hk"
-              ? "Search any HKEX or US ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI & Semiconductor names; other tickers show lighter supply-chain context."
-              : "Search any US ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI & Semiconductor names; other tickers show lighter supply-chain context."}
+              ? "Search any HKEX or US ticker above for live desk coverage."
+              : "Search any US ticker above for live desk coverage."}
           </span>
         </div>
       ) : (
         <div className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 text-sm shadow-[var(--al-shadow-premium)]" style={{ color: "var(--al-on-surface-muted)" }}>
-          Sector mode runs ONE board-level synthesis for <span className="font-semibold text-foreground">{selectedSector?.name ?? "the selected sector"}</span> — it reads the macro backdrop and world events, names the dominant trend, and traces the second- and third-order effects across constituents. The result is a single sector strategist card (open it from the progress dock when ready).
+          Sector synthesis runs one macro and constituent read for <span className="font-semibold text-foreground">{selectedSector?.name ?? "the selected sector"}</span>.
         </div>
       )}
 
       {/* 1 — Posture / evidence / trust / run-queue: per-ticker, ticker mode only */}
       {scope === "ticker" ? (
         <section className={cn("grid gap-3 md:grid-cols-4", liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-          <MetricChip label="Posture" value={consensusLabel(trust.posture)} sub={trust.analystAgreement.detail} className="min-w-full" hint="The board's overall lean — bullish, bearish or neutral — based on how the analysts line up. It is not a recommendation on its own." />
-          <MetricChip label="Avg evidence score" value={averageConfidence == null ? "-" : `${averageConfidence}%`} sub="source/validation weighted" className="min-w-full" hint="Average strength of the analysts' evidence, weighted by how well claims were sourced and passed validation. Higher means better-backed, not 'more bullish'." />
-          <MetricChip label="Trust score" value={`${trust.evidenceScore}%`} sub={trust.evidenceQuality} className="min-w-full" hint="How much weight to put on this read right now: a blend of analyst agreement, data freshness and how many claims checked out against real numbers." />
+          <MetricChip label="Posture" value={consensusLabel(trust.posture)} sub={trust.analystAgreement.detail} className="min-w-full" />
+          <MetricChip label="Avg evidence" value={averageConfidence == null ? "-" : `${averageConfidence}%`} sub="source weighted" className="min-w-full" />
+          <MetricChip label="Trust score" value={`${trust.evidenceScore}%`} sub={trust.evidenceQuality} className="min-w-full" />
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)]"
             data-testid="run-queue-tile"
           >
             <div className="min-w-0">
@@ -5004,6 +5169,12 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   exportInput={deskExportInput}
                   onOpenBuyCheck={() => setBuyCheckOpen(true)}
                   onRefreshNow={() => runBoard(visibleTicker)}
+                  onJumpToTradePlan={() =>
+                    handleJumpToSection("trade-discipline-planner")
+                  }
+                  onJumpToDebate={() =>
+                    handleJumpToSection("specialist-debate-matrix")
+                  }
                   isLaunching={boardRun.isPending}
                   canRefresh={!agents.isLoading && agentItems.length > 0}
                 />
@@ -5027,15 +5198,34 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               </div>
             )}
 
-            {/* Sticky Single-Stock Section Quick-Jump Ribbon */}
+            {/* Sticky Single-Stock Section Quick-Jump Ribbon (synced with 3-tab workspace) */}
             {!boardLoading && liveCards.length > 0 ? (
-              <TickerDeskJumpBar
-                ticker={visibleTicker}
-                hasTradePlan={priceLevels.spotPrice != null}
-                hasDossier={!boardLoading}
-                leadCardId={snapshotLeadCard?.id ?? null}
-                onOpenBuyCheck={() => setBuyCheckOpen(true)}
-              />
+              <div
+                onClickCapture={(event) => {
+                  const target =
+                    event.target instanceof HTMLElement ? event.target : null;
+                  if (!target) return;
+                  const pill = target.closest<HTMLElement>("[data-section-id]");
+                  const sectionId = pill?.getAttribute("data-section-id");
+                  if (sectionId) {
+                    handleJumpToSection(sectionId, { silentSound: true });
+                    return;
+                  }
+                  if (target.closest('[data-testid="jumpbar-alerts-badge"]')) {
+                    handleJumpToSection("trade-discipline-planner", {
+                      silentSound: true,
+                    });
+                  }
+                }}
+              >
+                <TickerDeskJumpBar
+                  ticker={visibleTicker}
+                  hasTradePlan={priceLevels.spotPrice != null}
+                  hasDossier={!boardLoading}
+                  leadCardId={snapshotLeadCard?.id ?? null}
+                  onOpenBuyCheck={() => setBuyCheckOpen(true)}
+                />
+              </div>
             ) : null}
 
             {/* Spatial Price-Level Geometry directly beneath DecisionHero */}
@@ -5049,192 +5239,442 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               </div>
             ) : null}
 
-            {/* 6-Angle Institutional Factor Matrix */}
-            {!boardLoading && liveCards.length > 0 ? (
-              <FactorAngleMatrix
-                ticker={visibleTicker}
-                cards={enrichedCards}
-                agents={agentItems}
-                priceLevels={priceLevels}
-                priceRow={plannerPriceRow}
-                technicalRow={plannerTechnicalRow}
-                ecosystemPeers={factorEcosystemPeers}
-                currencyPrefix={
-                  priceLevels.currency === "HKD" ||
-                  visibleTicker.toUpperCase().endsWith(".HK")
-                    ? "HK$"
-                    : "$"
-                }
-              />
-            ) : null}
-
-            {/* Sleep-Well Trade Plan, Position Sizer & Anti-FOMO Guardrail */}
-            {!boardLoading && priceLevels.spotPrice != null ? (
-              <TradeDisciplinePlanner
-                ticker={visibleTicker}
-                currencyPrefix={
-                  priceLevels.currency === "HKD" ||
-                  visibleTicker.toUpperCase().endsWith(".HK")
-                    ? "HK$"
-                    : "$"
-                }
-                spot={priceLevels.spotPrice}
-                sma20={priceLevels.sma20}
-                sma50={priceLevels.sma50}
-                support={
-                  priceLevels.supportPrice ??
-                  (priceLevels.invalidationPrice != null &&
-                  priceLevels.invalidationPrice < priceLevels.spotPrice
-                    ? priceLevels.invalidationPrice
-                    : null)
-                }
-                resistance={priceLevels.resistancePrice}
-                rsi14={plannerRsi14}
-                consensusSignal={trust.posture === "NONE" ? "NEUTRAL" : trust.posture}
-                evidenceScorePct={
-                  averageConfidence ??
-                  (liveCards.length > 0 ? trust.evidenceScore : null)
-                }
-              />
-            ) : null}
-
-            {/* Stage 2 — On-demand Full Research Dossier & Audit Proof Ledger */}
+            {/* Clean 3-Tab Single-Stock Workspace */}
             {!boardLoading ? (
-              <div id="full-research-dossier" className="scroll-mt-28">
-                <div id="research-dossier-panel" className="scroll-mt-28">
-                  <FullResearchDossierPanel
-                    ticker={visibleTicker}
-                    hasStage1Cards={liveCards.length > 0}
-                  />
+              <div className="space-y-4">
+                <div
+                  data-testid="desk-workspace-tabs"
+                  role="tablist"
+                  aria-label="Single-stock workspace sections"
+                  onKeyDown={(event) => {
+                    const currentIdx = DESK_WORKSPACE_TABS.findIndex(
+                      (tab) => tab.id === activeWorkspaceTab,
+                    );
+                    if (currentIdx === -1) return;
+                    let nextIdx: number | null = null;
+                    if (event.key === "ArrowRight") {
+                      nextIdx = (currentIdx + 1) % DESK_WORKSPACE_TABS.length;
+                    } else if (event.key === "ArrowLeft") {
+                      nextIdx =
+                        (currentIdx - 1 + DESK_WORKSPACE_TABS.length) %
+                        DESK_WORKSPACE_TABS.length;
+                    } else if (event.key === "Home") {
+                      nextIdx = 0;
+                    } else if (event.key === "End") {
+                      nextIdx = DESK_WORKSPACE_TABS.length - 1;
+                    }
+                    if (nextIdx === null) return;
+                    event.preventDefault();
+                    const nextTab = DESK_WORKSPACE_TABS[nextIdx];
+                    handleSelectWorkspaceTab(nextTab.id);
+                    const nextEl = document.getElementById(
+                      `desk-tab-${nextTab.id}`,
+                    );
+                    nextEl?.focus();
+                  }}
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
+                >
+                  {DESK_WORKSPACE_TABS.map((tab) => {
+                    const active = activeWorkspaceTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        id={`desk-tab-${tab.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        aria-controls={`desk-workspace-panel-${tab.id}`}
+                        tabIndex={active ? 0 : -1}
+                        data-testid={tab.testId}
+                        data-active={active ? "true" : "false"}
+                        onClick={() => handleSelectWorkspaceTab(tab.id)}
+                        className={cn(
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm",
+                          active
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-transparent bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-200",
+                        )}
+                      >
+                        {tab.id === "overview" ? (
+                          <Users className="size-3.5 shrink-0" aria-hidden="true" />
+                        ) : tab.id === "dossier" ? (
+                          <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Scale className="size-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
-            ) : null}
 
-            {liveCards.length > 0 ? (
-              <div id="specialist-debate-matrix" className="scroll-mt-24">
-                <AnalystDebateStrip
-                  ticker={visibleTicker}
-                  agreement={
-                    trust.posture === "MIXED"
-                      ? "mixed"
-                      : trust.analystAgreement.total > 0 &&
-                          trust.analystAgreement.agreeing === trust.analystAgreement.total
-                        ? "aligned"
-                        : undefined
-                  }
-                  dissent={
-                    trust.posture === "MIXED"
-                      ? `${stripTrailingSentencePunctuation(trust.analystAgreement.detail)} — inspect each specialist card below to weigh catalyst vs risk.`
-                      : undefined
-                  }
-                  analysts={agentItems
-                    .map((agent) => {
-                      const card = byAgent.get(agent.id);
-                      if (!card) return null;
-                      return {
-                        agent_id: agent.id,
-                        agent_name: agent.name,
-                        signal: card.signal,
-                        conviction: card.conviction_stated === false ? null : card.conviction,
-                        one_line: card.one_line
-                          ? stripInlineMarkupAndSourceTags(card.one_line)
-                          : card.one_line,
-                        card_id: card.id,
-                      };
-                    })
-                    .filter((item): item is NonNullable<typeof item> => item !== null)}
-                />
-              </div>
-            ) : null}
-            {hasDeskHorizons ? (
-              <HorizonCard
-                horizons={deskHorizons}
-                title="Multi-horizon trajectory"
-                ticker={visibleTicker}
-              />
-            ) : null}
-            <div id="desk-specialist-cards" className="scroll-mt-28 space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-3">
-                <div>
-                  <div className="al-eyebrow">Analyst lanes</div>
-                  <h2 className="mt-1 text-xl">{agentItems.length} specialist lenses</h2>
-                </div>
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
-                  {showSpecialistSortBar ? (
-                    <div
-                      data-testid="desk-specialist-sort-bar"
-                      role="group"
-                      aria-label="Sort specialist analyst lanes"
-                      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                    >
-                      <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
-                        Sort:
-                      </span>
-                      {(
-                        [
-                          {
-                            mode: "default" as const,
-                            label: "Default",
-                            testId: "desk-specialist-sort-default",
-                            title: "Keep default specialist analyst lane order",
-                          },
-                          {
-                            mode: "conviction" as const,
-                            label: "Conviction",
-                            testId: "desk-specialist-sort-conviction",
-                            title: "Sort specialist analyst lanes by highest stated conviction",
-                          },
-                          {
-                            mode: "evidence" as const,
-                            label: "Evidence %",
-                            testId: "desk-specialist-sort-evidence",
-                            title: "Sort specialist analyst lanes by highest evidence score",
-                          },
-                        ] as const
-                      ).map((option) => {
-                        const active = effectiveSpecialistSort === option.mode;
-                        return (
-                          <button
-                            key={option.mode}
-                            type="button"
-                            data-testid={option.testId}
-                            aria-pressed={active}
-                            data-active={active ? "true" : "false"}
-                            title={option.title}
-                            onClick={() => handleSelectSpecialistSort(option.mode)}
-                            className={cn(
-                              "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                              active
-                                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200",
-                            )}
-                          >
-                            {option.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  <Link href="/agents" className="inline-flex shrink-0 items-center gap-1 text-sm font-semibold hover:underline" style={{ color: "var(--al-gold)" }}>
-                    Manage agents <ArrowRight className="size-4" aria-hidden />
-                  </Link>
-                </div>
-              </div>
-              <div className="grid gap-4 lg:grid-cols-2">
-                {sortedAgentItems.map((agent) => (
-                  <AgentLane
-                    key={agent.id}
-                    agent={agent}
-                    card={byAgent.get(agent.id)}
-                    latestRun={runsByAgent.get(agent.id)}
-                    ticker={visibleTicker}
-                    loading={agents.isLoading || signals.isLoading}
-                    enabled={!disabledAgentIds.has(agent.id)}
-                    onToggleEnabled={() => toggleAgent(agent.id)}
+                {/* Inactive-tab zero-height anchors so TickerDeskJumpBar keeps all section links reachable with zero duplicate IDs */}
+                {activeWorkspaceTab !== "overview" ? (
+                  <div
+                    id="desk-specialist-cards"
+                    className="scroll-mt-28"
+                    aria-hidden="true"
                   />
-                ))}
+                ) : null}
+                {activeWorkspaceTab !== "plan" &&
+                priceLevels.spotPrice != null ? (
+                  <div
+                    id="trade-discipline-planner"
+                    className="scroll-mt-28"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {activeWorkspaceTab !== "dossier" ? (
+                  <div
+                    id="full-research-dossier"
+                    className="scroll-mt-28"
+                    aria-hidden="true"
+                  />
+                ) : null}
+
+                <div
+                  role="tabpanel"
+                  id={`desk-workspace-panel-${activeWorkspaceTab}`}
+                  aria-labelledby={`desk-tab-${activeWorkspaceTab}`}
+                  data-testid="desk-workspace-panel"
+                  data-active-tab={activeWorkspaceTab}
+                  className="space-y-4"
+                >
+                  {activeWorkspaceTab === "overview" ? (
+                    <>
+                      {liveCards.length > 0 ? (
+                        <div
+                          id="specialist-debate-matrix"
+                          className="scroll-mt-24"
+                        >
+                          <AnalystDebateStrip
+                            ticker={visibleTicker}
+                            agreement={
+                              trust.posture === "MIXED"
+                                ? "mixed"
+                                : trust.analystAgreement.total > 0 &&
+                                    trust.analystAgreement.agreeing ===
+                                      trust.analystAgreement.total
+                                  ? "aligned"
+                                  : undefined
+                            }
+                            dissent={
+                              trust.posture === "MIXED"
+                                ? `${stripTrailingSentencePunctuation(trust.analystAgreement.detail)} — weigh catalyst vs risk below.`
+                                : undefined
+                            }
+                            analysts={agentItems
+                              .map((agent) => {
+                                const card = byAgent.get(agent.id);
+                                if (!card) return null;
+                                return {
+                                  agent_id: agent.id,
+                                  agent_name: agent.name,
+                                  signal: card.signal,
+                                  conviction:
+                                    card.conviction_stated === false
+                                      ? null
+                                      : card.conviction,
+                                  one_line: card.one_line
+                                    ? stripInlineMarkupAndSourceTags(
+                                        card.one_line,
+                                      )
+                                    : card.one_line,
+                                  card_id: card.id,
+                                };
+                              })
+                              .filter(
+                                (item): item is NonNullable<typeof item> =>
+                                  item !== null,
+                              )}
+                          />
+                        </div>
+                      ) : null}
+
+                      <div
+                        id="desk-specialist-cards"
+                        className="scroll-mt-28 space-y-4"
+                      >
+                        <div className="flex flex-wrap items-end justify-between gap-3">
+                          <div>
+                            <div className="al-eyebrow">Analyst lanes</div>
+                            <h2 className="mt-1 text-xl">
+                              {agentItems.length} specialist lenses
+                            </h2>
+                          </div>
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
+                            {showSpecialistSortBar ? (
+                              <div
+                                data-testid="desk-specialist-sort-bar"
+                                role="group"
+                                aria-label="Sort specialist analyst lanes"
+                                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                              >
+                                <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                                  Sort:
+                                </span>
+                                {(
+                                  [
+                                    {
+                                      mode: "default" as const,
+                                      label: "Default",
+                                      testId: "desk-specialist-sort-default",
+                                      title:
+                                        "Keep default specialist analyst lane order",
+                                    },
+                                    {
+                                      mode: "conviction" as const,
+                                      label: "Conviction",
+                                      testId: "desk-specialist-sort-conviction",
+                                      title:
+                                        "Sort specialist analyst lanes by highest stated conviction",
+                                    },
+                                    {
+                                      mode: "evidence" as const,
+                                      label: "Evidence %",
+                                      testId: "desk-specialist-sort-evidence",
+                                      title:
+                                        "Sort specialist analyst lanes by highest evidence score",
+                                    },
+                                  ] as const
+                                ).map((option) => {
+                                  const active =
+                                    effectiveSpecialistSort === option.mode;
+                                  return (
+                                    <button
+                                      key={option.mode}
+                                      type="button"
+                                      data-testid={option.testId}
+                                      aria-pressed={active}
+                                      data-active={active ? "true" : "false"}
+                                      title={option.title}
+                                      onClick={() =>
+                                        handleSelectSpecialistSort(option.mode)
+                                      }
+                                      className={cn(
+                                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                                        active
+                                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200",
+                                      )}
+                                    >
+                                      {option.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                            <Link
+                              href="/agents"
+                              className="inline-flex shrink-0 items-center gap-1 text-sm font-semibold hover:underline"
+                              style={{ color: "var(--al-gold)" }}
+                            >
+                              Manage agents{" "}
+                              <ArrowRight className="size-4" aria-hidden />
+                            </Link>
+                          </div>
+                        </div>
+                        <div className="grid gap-4 lg:grid-cols-2">
+                          {sortedAgentItems.map((agent) => (
+                            <AgentLane
+                              key={agent.id}
+                              agent={agent}
+                              card={byAgent.get(agent.id)}
+                              latestRun={runsByAgent.get(agent.id)}
+                              ticker={visibleTicker}
+                              loading={agents.isLoading || signals.isLoading}
+                              enabled={!disabledAgentIds.has(agent.id)}
+                              onToggleEnabled={() => toggleAgent(agent.id)}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Concise 1-click quick-switch footer for deeper tabs */}
+                      <div
+                        data-testid="desk-overview-quick-switch"
+                        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-4 py-3 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
+                      >
+                        <span
+                          className="text-xs font-semibold"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Go deeper on {activeTickerSymbol || visibleTicker}
+                        </span>
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="desk-quick-open-dossier"
+                            onClick={() => handleSelectWorkspaceTab("dossier")}
+                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                          >
+                            <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>Open Full Dossier</span>
+                            <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="desk-quick-open-plan"
+                            onClick={() => handleSelectWorkspaceTab("plan")}
+                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-200"
+                          >
+                            <Scale className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>Plan Trade &amp; Risk</span>
+                            <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  ) : null}
+
+                  {activeWorkspaceTab === "dossier" ? (
+                    <>
+                      {/* Stage 2 — On-demand Full Research Dossier & Audit Proof Ledger */}
+                      <div id="full-research-dossier" className="scroll-mt-28">
+                        <div
+                          id="research-dossier-panel"
+                          className="scroll-mt-28"
+                        >
+                          <FullResearchDossierPanel
+                            ticker={visibleTicker}
+                            hasStage1Cards={liveCards.length > 0}
+                          />
+                        </div>
+                      </div>
+
+                      <MarketNewsPanel
+                        ticker={visibleTicker}
+                        cards={enrichedCards}
+                      />
+
+                      <div
+                        id="trust-checklist"
+                        className={cn(
+                          "scroll-mt-24",
+                          liveCards.length === 0 &&
+                            "opacity-45 grayscale transition-opacity",
+                        )}
+                      >
+                        <TrustChecklist checks={trust.checks} />
+                      </div>
+
+                      <div
+                        className={cn(
+                          liveCards.length === 0 &&
+                            "opacity-45 grayscale transition-opacity",
+                        )}
+                      >
+                        <DecisionBrief
+                          cards={prioritizedCards}
+                          mode={decisionMode}
+                          trust={trust}
+                        />
+                      </div>
+
+                      <div
+                        className={cn(
+                          liveCards.length === 0 &&
+                            "opacity-45 grayscale transition-opacity",
+                        )}
+                      >
+                        <ChiefVerdictPanel
+                          ticker={visibleTicker}
+                          totalAgents={agentItems.length}
+                          data={activeVerdict}
+                          isPending={chiefVerdict.isPending}
+                          error={
+                            chiefVerdict.isError &&
+                            chiefVerdict.variables != null &&
+                            normalizeTicker(chiefVerdict.variables) ===
+                              normalizeTicker(visibleTicker)
+                              ? chiefVerdict.error
+                              : null
+                          }
+                          onGenerate={() => chiefVerdict.mutate(visibleTicker)}
+                          showHorizons={!hasDeskHorizons}
+                        />
+                      </div>
+                    </>
+                  ) : null}
+
+                  {activeWorkspaceTab === "plan" ? (
+                    <>
+                      {/* Sleep-Well Trade Plan, Position Sizer & Anti-FOMO Guardrail */}
+                      {priceLevels.spotPrice != null ? (
+                        <TradeDisciplinePlanner
+                          ticker={visibleTicker}
+                          currencyPrefix={
+                            priceLevels.currency === "HKD" ||
+                            visibleTicker.toUpperCase().endsWith(".HK")
+                              ? "HK$"
+                              : "$"
+                          }
+                          spot={priceLevels.spotPrice}
+                          sma20={priceLevels.sma20}
+                          sma50={priceLevels.sma50}
+                          support={
+                            priceLevels.supportPrice ??
+                            (priceLevels.invalidationPrice != null &&
+                            priceLevels.invalidationPrice < priceLevels.spotPrice
+                              ? priceLevels.invalidationPrice
+                              : null)
+                          }
+                          resistance={priceLevels.resistancePrice}
+                          rsi14={plannerRsi14}
+                          consensusSignal={
+                            trust.posture === "NONE" ? "NEUTRAL" : trust.posture
+                          }
+                          evidenceScorePct={
+                            averageConfidence ??
+                            (liveCards.length > 0 ? trust.evidenceScore : null)
+                          }
+                        />
+                      ) : (
+                        <section
+                          id="trade-discipline-planner"
+                          data-testid="trade-plan-empty-note"
+                          className="scroll-mt-28 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 text-sm shadow-[var(--al-shadow-premium)]"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Run the board to unlock entry, stop, and position sizing for{" "}
+                          <span className="font-mono font-semibold text-foreground">
+                            {activeTickerSymbol || visibleTicker}
+                          </span>
+                          .
+                        </section>
+                      )}
+
+                      {/* 6-Angle Institutional Factor Matrix */}
+                      {liveCards.length > 0 ? (
+                        <FactorAngleMatrix
+                          ticker={visibleTicker}
+                          cards={enrichedCards}
+                          agents={agentItems}
+                          priceLevels={priceLevels}
+                          priceRow={plannerPriceRow}
+                          technicalRow={plannerTechnicalRow}
+                          ecosystemPeers={factorEcosystemPeers}
+                          currencyPrefix={
+                            priceLevels.currency === "HKD" ||
+                            visibleTicker.toUpperCase().endsWith(".HK")
+                              ? "HK$"
+                              : "$"
+                          }
+                        />
+                      ) : null}
+
+                      {hasDeskHorizons ? (
+                        <HorizonCard
+                          horizons={deskHorizons}
+                          title="Multi-horizon trajectory"
+                          ticker={visibleTicker}
+                        />
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
               </div>
-            </div>
+            ) : null}
           </>
         ) : null}
       </section>
@@ -5245,48 +5685,12 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <div>
             <div className="al-eyebrow">Sector overview</div>
             <h2 className="mt-1 text-xl">Market structure · {selectedSector?.name ?? "sectors"}</h2>
-            <p className="mt-1 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-              Press <span className="font-semibold text-foreground">Run sector synthesis</span> above for a multi-agent read (macro → dominant trend → second- and third-order effects). Below is the live market-structure snapshot across sectors.
+            <p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+              Run sector synthesis above for a macro and constituent read.
             </p>
           </div>
           <SectorPulse />
         </section>
-      ) : null}
-
-      {/* 4–6 — per-ticker decision panels: ticker mode only */}
-      {scope === "ticker" && !boardLoading ? (
-        <>
-          {/* 4 — Trust checklist (full width) */}
-          <div id="trust-checklist" className={cn("scroll-mt-24", liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-            <TrustChecklist checks={trust.checks} />
-          </div>
-
-          {/* 5 — Decision brief (full width) */}
-          <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-            <DecisionBrief cards={prioritizedCards} mode={decisionMode} trust={trust} />
-          </div>
-
-          <MarketNewsPanel ticker={visibleTicker} cards={enrichedCards} />
-
-          {/* 6 — Chief Strategist (last) */}
-          <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-            <ChiefVerdictPanel
-              ticker={visibleTicker}
-              totalAgents={agentItems.length}
-              data={activeVerdict}
-              isPending={chiefVerdict.isPending}
-              error={
-                chiefVerdict.isError &&
-                chiefVerdict.variables != null &&
-                normalizeTicker(chiefVerdict.variables) === normalizeTicker(visibleTicker)
-                  ? chiefVerdict.error
-                  : null
-              }
-              onGenerate={() => chiefVerdict.mutate(visibleTicker)}
-              showHorizons={!hasDeskHorizons}
-            />
-          </div>
-        </>
       ) : null}
     </div>
   );

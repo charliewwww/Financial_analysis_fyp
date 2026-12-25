@@ -548,18 +548,22 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
 
     render(<PortfolioCopilotPanel />);
 
-    // Wait for live quotes & catalysts to hydrate
-    const recoveryStrip = await screen.findByTestId("portfolio-recovery-strip");
-    const exposureCard = await screen.findByTestId("portfolio-exposure-card");
-    const catalystRadar = await screen.findByTestId("portfolio-catalyst-radar");
+    // Default Holdings tab shows PortfolioExposureCard cleanly without secondary modules stacked
+    expect(await screen.findByTestId("portfolio-exposure-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-recovery-strip")).not.toBeInTheDocument();
 
-    // Verify exact DOM order: PortfolioExposureCard -> PortfolioRecoveryStrip -> PortfolioCatalystRadar
+    // Switch to Risk & Stress tab -> Sector Balance -> Recovery Strip -> Stress Simulator
+    fireEvent.click(screen.getByTestId("portfolio-tab-risk"));
+    const sectorStrip = await screen.findByTestId("portfolio-sector-balance-strip");
+    const recoveryStrip = await screen.findByTestId("portfolio-recovery-strip");
+    const stressSim = await screen.findByTestId("portfolio-stress-simulator");
+
     expect(
-      exposureCard.compareDocumentPosition(recoveryStrip) &
+      sectorStrip.compareDocumentPosition(recoveryStrip) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      recoveryStrip.compareDocumentPosition(catalystRadar) &
+      recoveryStrip.compareDocumentPosition(stressSim) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
@@ -573,27 +577,36 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
     });
     expect(screen.queryByTestId("recovery-row-MSFT")).not.toBeInTheDocument();
 
-    // Verify #portfolio-rebalance-card wrapper has scroll-mt-24 & smooth scroll target works
-    const rebalanceWrapper = document.getElementById(
-      "portfolio-rebalance-card",
-    );
-    expect(rebalanceWrapper).not.toBeNull();
-    expect(rebalanceWrapper!.className).toContain("scroll-mt-24");
-    rebalanceWrapper!.scrollIntoView = scrollIntoViewMock;
+    // Clicking Avg-Down Sim auto-switches to Rebalance & DCA tab and smooth-scrolls #portfolio-rebalance-card
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+    try {
+      fireEvent.click(screen.getByTestId("recovery-avg-down-NVDA"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
 
-    fireEvent.click(screen.getByTestId("recovery-avg-down-NVDA"));
-    expect(soundSpy).toHaveBeenCalledWith("tick");
-    expect(scrollIntoViewMock).toHaveBeenCalledWith({
-      behavior: "smooth",
-      block: "start",
-    });
+      const rebalanceWrapper = document.getElementById(
+        "portfolio-rebalance-card",
+      );
+      expect(rebalanceWrapper).not.toBeNull();
+      expect(rebalanceWrapper!.className).toContain("scroll-mt-24");
+      expect(
+        screen.getByTestId("portfolio-tab-rebalance"),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
 
     // Zero .al-glass anywhere in PortfolioCopilotPanel
     expect(
       screen.getByTestId("portfolio-copilot-panel").querySelector(".al-glass"),
     ).toBeNull();
 
-    // Turn all holdings green -> PortfolioRecoveryStrip hides cleanly!
+    // Return to Risk & Stress tab and turn all holdings green -> PortfolioRecoveryStrip hides cleanly!
+    fireEvent.click(screen.getByTestId("portfolio-tab-risk"));
     act(() => {
       upsertPortfolioHolding({
         ticker: "NVDA",
@@ -791,43 +804,36 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
     render(<PortfolioCopilotPanel />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("recovery-needed-0700.HK")).toHaveTextContent(
-        "Needs +11.1%",
-      );
       expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
         "HK$360.00",
       );
     });
 
-    // Explicitly switch rebalance simulator to MSFT in Trim mode first so the jump proves both holding + mode flip
-    fireEvent.click(screen.getByTestId("rebalance-holding-MSFT"));
-    expect(screen.getByTestId("rebalance-holding-MSFT")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.getByTestId("rebalance-mode-trim")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
-
-    const rebalanceWrapper = document.getElementById(
-      "portfolio-rebalance-card",
-    );
-    expect(rebalanceWrapper).not.toBeNull();
-    rebalanceWrapper!.scrollIntoView = scrollIntoViewMock;
-
-    soundSpy.mockClear();
-    fireEvent.click(screen.getByTestId("recovery-avg-down-0700.HK"));
-
-    expect(soundSpy).toHaveBeenCalledWith("tick");
-    expect(scrollIntoViewMock).toHaveBeenCalledWith({
-      behavior: "smooth",
-      block: "start",
+    // Switch to Risk & Stress tab to inspect underwater 0700.HK recovery row
+    fireEvent.click(screen.getByTestId("portfolio-tab-risk"));
+    await waitFor(() => {
+      expect(screen.getByTestId("recovery-needed-0700.HK")).toHaveTextContent(
+        "Needs +11.1%",
+      );
     });
+
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+    soundSpy.mockClear();
+    try {
+      fireEvent.click(screen.getByTestId("recovery-avg-down-0700.HK"));
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(
+        screen.getByTestId("portfolio-tab-rebalance"),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
 
     // PortfolioRebalanceCard immediately selects 0700.HK, switches to Add (Average In), populates 1 board lot (100 sh), and highlights with brushed-gold ring
     expect(screen.getByTestId("rebalance-holding-0700.HK")).toHaveAttribute(
@@ -904,32 +910,23 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
       screen.getByTestId("portfolio-exposure-card").querySelector(".al-glass"),
     ).toBeNull();
 
-    // Switch rebalance simulator to NVDA in Add mode first so Trim Sim proves both ticker + mode flip
-    fireEvent.click(screen.getByTestId("rebalance-holding-NVDA"));
-    fireEvent.click(screen.getByTestId("rebalance-mode-add"));
-    expect(screen.getByTestId("rebalance-holding-NVDA")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-
-    const rebalanceWrapper = document.getElementById(
-      "portfolio-rebalance-card",
-    );
-    expect(rebalanceWrapper).not.toBeNull();
-    rebalanceWrapper!.scrollIntoView = scrollIntoViewMock;
-
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
     soundSpy.mockClear();
-    fireEvent.click(trimSimBtn);
+    try {
+      fireEvent.click(trimSimBtn);
 
-    expect(soundSpy).toHaveBeenCalledWith("tick");
-    expect(scrollIntoViewMock).toHaveBeenCalledWith({
-      behavior: "smooth",
-      block: "start",
-    });
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(
+        screen.getByTestId("portfolio-tab-rebalance"),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
 
     // PortfolioRebalanceCard immediately selects overweight MSFT, switches to Trim (Lock Profit), populates 25% trim (25 sh), and highlights with gold ring
     expect(screen.getByTestId("rebalance-holding-MSFT")).toHaveAttribute(

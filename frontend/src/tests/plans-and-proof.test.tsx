@@ -62,6 +62,8 @@ vi.mock("@/lib/api", () => ({
   resolveOutcomes: vi.fn(),
   fetchSignals: vi.fn(),
   fetchWatchlist: vi.fn(),
+  fetchPipelineTrust: vi.fn(),
+  fetchPipelineHealth: vi.fn(),
   createBatch: vi.fn(),
 }));
 
@@ -964,8 +966,8 @@ describe("PlansPage (/plans)", () => {
   });
 });
 
-describe("HomePage Verified Rationale Strip", () => {
-  it("renders the compact Verified Rationale Strip with metrics and /plans link right beneath Section 3", async () => {
+describe("HomePage Live Pipeline Trust Bar", () => {
+  it("renders the live PipelineTrustBar above the fold replacing the old static marketing strip", async () => {
     const api = await import("@/lib/api");
     vi.mocked(api.fetchSignals).mockResolvedValue({
       items: [],
@@ -973,22 +975,46 @@ describe("HomePage Verified Rationale Strip", () => {
       page: 1,
       page_size: 80,
     });
-    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
     vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPipelineTrust).mockResolvedValue({
+      judgement_rate_pct: 95.5,
+      judged_runs: 42,
+      completed_runs: 44,
+      directional_rate_pct: 79.5,
+      directional_cards: 35,
+      total_cards: 44,
+      reliability_pct: 100,
+      terminal_runs: 44,
+      failed_runs: 0,
+      active_runs: 0,
+      accuracy_pct: 76.5,
+      accuracy_correct: 13,
+      accuracy_scored: 17,
+      accuracy_pending: 4,
+      avg_excess_return_pct: 1.4,
+      top_failures: [],
+      recent_failed_run_ids: [],
+      provider_name: "ollama",
+      provider_model: "qwen3.5:9b",
+    });
+    vi.mocked(api.fetchPipelineHealth).mockResolvedValue({
+      ok: true,
+      provider: "ollama",
+      model: "qwen3.5:9b",
+      latency_ms: 42,
+      category: null,
+      label: "Engine ready",
+      hint: "",
+    });
 
     const { default: HomePage } = await import("@/app/page");
     renderWithProviders(<HomePage />);
 
-    const strip = screen.getByTestId("home-verified-rationale-strip");
-    expect(strip).toHaveTextContent("3 hrs → 60s");
-    expect(strip).toHaveTextContent("80.0% Zero-Lookahead Eval");
-    expect(strip).toHaveTextContent("98.8% Cited Claims");
-    expect(strip).toHaveTextContent("0/32 Leaks");
-
-    const plansLink = within(strip).getByRole("link", {
-      name: /Why MarketPulse & Plans/i,
-    });
-    expect(plansLink).toHaveAttribute("href", "/plans");
+    const bar = await screen.findByTestId("pipeline-trust-bar");
+    expect(within(bar).getByTestId("trust-kpi-judgement")).toHaveTextContent("95.5%");
+    expect(within(bar).getByTestId("trust-kpi-accuracy")).toHaveTextContent("76.5%");
+    expect(within(bar).getByTestId("trust-kpi-reliability")).toHaveTextContent("100%");
+    expect(screen.queryByTestId("home-verified-rationale-strip")).not.toBeInTheDocument();
   });
 });
 

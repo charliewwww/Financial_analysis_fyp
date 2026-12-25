@@ -660,11 +660,13 @@ describe("PortfolioCopilotPanel CSV Export/Import modal & Stress Simulator wirin
       loadSampleHkUsPortfolio();
       render(<PortfolioCopilotPanel />);
 
+      fireEvent.click(screen.getByTestId("portfolio-tab-risk"));
       await waitFor(() => {
         expect(
           screen.getByTestId("portfolio-stress-simulator"),
         ).toBeInTheDocument();
       });
+      fireEvent.click(screen.getByTestId("portfolio-tab-holdings"));
 
       // Export CSV -> downloads + flips to emerald "✓ Saved CSV" for 2s + plays tick
       vi.useFakeTimers();
@@ -802,6 +804,7 @@ describe("PortfolioCopilotPanel CSV Export/Import modal & Stress Simulator wirin
 
     fireEvent.click(screen.getByTestId("portfolio-import-submit-btn"));
 
+    fireEvent.click(await screen.findByTestId("portfolio-tab-risk"));
     await waitFor(() => {
       expect(
         screen.getByTestId("portfolio-stress-simulator"),

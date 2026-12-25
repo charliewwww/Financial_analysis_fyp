@@ -111,6 +111,8 @@ vi.mock("@/lib/api", () => ({
   fetchSignalCard: vi.fn(),
   fetchPerformance: vi.fn(),
   fetchWatchlist: vi.fn(),
+  fetchPipelineTrust: vi.fn().mockResolvedValue(null),
+  fetchPipelineHealth: vi.fn().mockResolvedValue(null),
   fetchMarketCatalysts: vi.fn(),
   fetchMarketQuotes: vi.fn(),
   fetchMarketRegime: vi.fn(),
@@ -311,7 +313,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
         });
       });
 
-      // Section 1 — Focused Hero
+      // Section 1 — Focused Hero (ultra-concise copy, zero workflow noise pills)
       const hero = screen.getByRole("region", {
         name: /one click to market insight/i,
       });
@@ -319,8 +321,13 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       expect(
         within(hero).getByRole("heading", { name: "One click to market insight." }),
       ).toBeInTheDocument();
-      expect(within(hero).getByText("1. Instant 4-Desk Signal")).toBeInTheDocument();
-      expect(within(hero).getByText("2. Optional Full Dossier & Proof")).toBeInTheDocument();
+      expect(
+        within(hero).getByText("4 AI analysts · cited sources · tracked accuracy."),
+      ).toBeInTheDocument();
+      expect(within(hero).queryByText("1. Instant 4-Desk Signal")).not.toBeInTheDocument();
+      expect(
+        within(hero).queryByText("2. Optional Full Dossier & Proof"),
+      ).not.toBeInTheDocument();
 
       // 1-click US starter chips
       expect(within(hero).getByRole("link", { name: /NVDA/i })).toHaveAttribute(
@@ -396,14 +403,6 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       fireEvent.click(within(preview).getByRole("button", { name: "Close preview" }));
       expect(screen.queryByTestId("home-ticker-preview")).not.toBeInTheDocument();
 
-      // Track Record tile shows active US market qualifier before switching to HKEX
-      const guideSectionUs = screen.getByRole("region", {
-        name: /how marketpulse is organized/i,
-      });
-      expect(
-        await within(guideSectionUs).findByTestId("home-track-record-stat"),
-      ).toHaveTextContent("Live US 5d: 75.0% (6/8)");
-
       // Switch to HKEX via section header toggle
       fireEvent.click(
         within(usPulseSection).getByRole("button", { name: "HKEX · 3 covered" }),
@@ -445,24 +444,13 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
         "/tickers?ticker=1299.HK",
       );
 
-      // Section 3 — Quiet 3-Tile Guide Strip ("How MarketPulse is Organized")
-      const guideSection = screen.getByRole("region", {
-        name: /how marketpulse is organized/i,
-      });
+      // Section 4 — Daily Desk & Tools drawer collapsed by default; redundant App Map removed
       expect(
-        within(guideSection).getByRole("heading", {
-          name: "How MarketPulse is Organized",
-        }),
-      ).toBeInTheDocument();
-      const guideLinks = within(guideSection).getAllByRole("link");
-      expect(guideLinks.map((a) => a.getAttribute("href"))).toEqual([
-        "/tickers",
-        "/signals",
-        "/performance",
-      ]);
-      expect(
-        await within(guideSection).findByTestId("home-track-record-stat"),
-      ).toHaveTextContent("Live HKEX 5d: 75.0% (6/8)");
+        screen.queryByRole("region", { name: /how marketpulse is organized/i }),
+      ).not.toBeInTheDocument();
+      const toolsToggle = screen.getByTestId("home-workspace-tools-toggle");
+      expect(toolsToggle).toHaveAttribute("aria-expanded", "false");
+      expect(toolsToggle).toHaveTextContent("Daily Desk & Tools");
 
       expect(errorSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
@@ -600,6 +588,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     const view = renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
     const briefSection = await screen.findByRole("region", {
       name: /60-second commute brief/i,
@@ -769,6 +758,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     // Remount to verify localStorage routine persistence survives reload
     view.unmount();
     renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const remountedBrief = await screen.findByRole("region", {
       name: /60-second commute brief/i,
     });
@@ -959,7 +949,8 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
 
-    // Open directly from Commute Brief row (HKEX stock 0700.HK)
+    // Open directly from Commute Brief row (HKEX stock 0700.HK) after expanding Daily Desk & Tools
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const briefSection = screen.getByRole("region", {
       name: /60-second commute brief/i,
     });
@@ -1194,6 +1185,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     // 4. Open 0700.HK from Commute Brief -> reads embedded raw_pipeline_state with zero extra fetchSignalCard call
     const detailCallsBeforeHk = vi.mocked(api.fetchSignalCard).mock.calls.length;
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const briefSection = screen.getByRole("region", {
       name: /60-second commute brief/i,
     });
@@ -1236,6 +1228,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
     const briefSection = await screen.findByRole("region", {
       name: /60-second commute brief/i,
@@ -1408,6 +1401,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     const view = renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
     const briefSection = await screen.findByRole("region", {
       name: /60-second commute brief/i,
@@ -1541,6 +1535,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     // Remount to verify HKT-scoped localStorage persistence survives reload
     view.unmount();
     renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const remountedBrief = await screen.findByRole("region", {
       name: /60-second commute brief/i,
     });
@@ -1625,6 +1620,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
     const briefSection = await screen.findByRole("region", {
       name: /60-second commute brief/i,
@@ -1777,6 +1773,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
     const briefSection = await screen.findByRole("region", {
       name: /60-second commute brief/i,
@@ -1981,6 +1978,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     try {
       const { default: HomePage } = await import("@/app/page");
       renderHomePage(<HomePage />);
+      fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
       const briefSection = await screen.findByRole("region", {
         name: /60-second commute brief/i,
@@ -2107,6 +2105,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     const emptyView = renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
     const emptyBrief = await screen.findByRole("region", {
       name: /60-second commute brief/i,
     });
@@ -2183,6 +2182,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     try {
       renderHomePage(<HomePage />);
+      fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
       const briefSection = await screen.findByRole("region", {
         name: /60-second commute brief/i,
       });
@@ -2416,6 +2416,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     try {
       const { default: HomePage } = await import("@/app/page");
       renderHomePage(<HomePage />);
+      fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
       const briefSection = await screen.findByRole("region", {
         name: /60-second commute brief/i,
@@ -3216,6 +3217,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const { default: HomePage } = await import("@/app/page");
     const homeView = renderHomePage(<HomePage />);
+    fireEvent.click(screen.getByTestId("home-workspace-tools-toggle"));
 
     const briefSection = await screen.findByRole("region", {
       name: /60-second commute brief/i,

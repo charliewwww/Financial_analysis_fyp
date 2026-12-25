@@ -1168,19 +1168,27 @@ describe("TickerBoard sticky jump bar and B / P keyboard shortcuts", () => {
     fireEvent.keyDown(window, { key: "p" });
     expect(plannerScrollSpy).not.toHaveBeenCalled();
 
-    // 6. Pressing `p` smoothly scrolls to #trade-discipline-planner & plays tick
+    // 6. Pressing `p` switches to Trade Plan & Factors tab, mounts TradeDisciplinePlanner & plays tick
     soundSpy.mockClear();
     fireEvent.keyDown(window, { key: "p" });
-    expect(plannerScrollSpy).toHaveBeenCalledTimes(1);
-    expect(plannerScrollSpy).toHaveBeenCalledWith({
+    const mountedPlanner = await screen.findByTestId("trade-discipline-planner");
+    expect(screen.getByTestId("desk-tab-plan")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // 7. Pressing `P` (uppercase) while on Trade Plan smoothly scrolls #trade-discipline-planner & plays tick
+    const mountedPlannerScrollSpy = vi.fn();
+    mountedPlanner.scrollIntoView = mountedPlannerScrollSpy;
+    soundSpy.mockClear();
+    fireEvent.keyDown(window, { key: "P", shiftKey: true });
+    expect(mountedPlannerScrollSpy).toHaveBeenCalledTimes(1);
+    expect(mountedPlannerScrollSpy).toHaveBeenCalledWith({
       behavior: "smooth",
       block: "start",
     });
     expect(soundSpy).toHaveBeenCalledWith("tick");
-
-    // 7. Pressing `P` (uppercase) also smoothly scrolls to #trade-discipline-planner
-    fireEvent.keyDown(window, { key: "P", shiftKey: true });
-    expect(plannerScrollSpy).toHaveBeenCalledTimes(2);
 
     // 8. Pressing `b` opens BuyRealityCheckModal & plays tick
     soundSpy.mockClear();
@@ -1190,9 +1198,9 @@ describe("TickerBoard sticky jump bar and B / P keyboard shortcuts", () => {
     expect(soundSpy).toHaveBeenCalledWith("tick");
 
     // While BuyRealityCheckModal is open, pressing `p` must NOT scroll behind the modal
-    plannerScrollSpy.mockClear();
+    mountedPlannerScrollSpy.mockClear();
     fireEvent.keyDown(window, { key: "p" });
-    expect(plannerScrollSpy).not.toHaveBeenCalled();
+    expect(mountedPlannerScrollSpy).not.toHaveBeenCalled();
 
     // Close modal via Escape, then reopen via uppercase `B`
     fireEvent.keyDown(window, { key: "Escape" });

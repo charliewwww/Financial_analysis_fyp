@@ -400,7 +400,7 @@ describe("TickerBoard desk micro-polish", () => {
     renderWithProviders(<TickerBoard initialTicker="ZZZZ" />);
 
     const notice = await screen.findByRole("note", { name: /coverage notice/i });
-    expect(notice).toHaveTextContent("ZZZZ is outside MarketPulse's curated coverage.");
+    expect(notice).toHaveTextContent("ZZZZ is outside curated coverage.");
     expect(notice.textContent).not.toContain("ZZZZis");
   });
 
