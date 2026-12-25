@@ -931,8 +931,8 @@ export function FloatingEvidenceChat() {
           "al-gold-gradient al-print-hide fixed bottom-4 right-3 z-50 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 p-0 text-xs font-bold tracking-tight print:hidden",
           "max-sm:bottom-3 max-sm:right-2.5 max-sm:h-9 max-sm:w-9",
           "sm:bottom-5 sm:right-5 sm:h-auto sm:w-auto sm:gap-2 sm:px-3.5 sm:py-2 sm:text-sm",
-          "text-[var(--al-gold-on)] ring-1 ring-black/10 shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985] dark:ring-white/15",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          "text-[var(--al-gold-on)] ring-1 ring-[var(--al-gold)] shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985]",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         )}
         style={{ color: "var(--al-gold-on)" }}
         aria-label="Open Evidence Chat"
@@ -973,7 +973,7 @@ export function FloatingEvidenceChat() {
         <button
           type="button"
           onClick={() => minimized && setMinimized(false)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm font-semibold tracking-tight"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-sm font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           aria-label={minimized ? "Expand evidence chat" : "Minimize evidence chat"}
         >
           <MessageSquareText
@@ -987,7 +987,7 @@ export function FloatingEvidenceChat() {
           <button
             type="button"
             onClick={() => setMinimized((value) => !value)}
-            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
+            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] active:scale-[0.95]"
             aria-label={minimized ? "Expand evidence chat" : "Minimize evidence chat"}
           >
             {minimized ? (
@@ -1002,7 +1002,7 @@ export function FloatingEvidenceChat() {
               setExpanded((value) => !value);
               setMinimized(false);
             }}
-            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
+            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] active:scale-[0.95]"
             aria-label={expanded ? "Shrink evidence chat" : "Expand evidence chat"}
           >
             {expanded ? (
@@ -1014,7 +1014,7 @@ export function FloatingEvidenceChat() {
           <button
             type="button"
             onClick={closePanel}
-            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
+            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] active:scale-[0.95]"
             aria-label="Close evidence chat"
           >
             <X className="size-3.5" aria-hidden />
@@ -1034,20 +1034,20 @@ export function FloatingEvidenceChat() {
           <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Evidence target</div>
-              <div className="mt-0.5 truncate text-sm font-bold text-[var(--al-on-surface)]">
+              <div className="mt-0.5 truncate text-sm font-bold tabular-nums text-[var(--al-on-surface)]">
                 {title}
               </div>
               {activeCard && activeMemoSubtitle ? (
                 <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                   <span
-                    className="min-w-0 truncate font-medium"
+                    className="min-w-0 truncate font-medium tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     {activeMemoSubtitle}
                   </span>
                   <Link
                     href={`/signals/${activeCard.id}`}
-                    className="inline-flex shrink-0 items-center gap-0.5 font-semibold transition-opacity hover:underline"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded font-semibold transition-opacity hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     style={{ color: "var(--al-gold)" }}
                   >
                     Open memo ↗
@@ -1081,7 +1081,7 @@ export function FloatingEvidenceChat() {
               {activeOwnedShares > 0 ? (
                 <span
                   data-testid="floating-chat-in-book"
-                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200"
                 >
                   <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
                   <span>{`In Book · ${activeOwnedShares.toLocaleString("en-US")} sh`}</span>
@@ -1118,10 +1118,10 @@ export function FloatingEvidenceChat() {
                 }
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isActivePinned
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 <Star
@@ -1144,7 +1144,7 @@ export function FloatingEvidenceChat() {
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d4]",
                   "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
@@ -1163,7 +1163,7 @@ export function FloatingEvidenceChat() {
                   className={cn(
                     "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97]",
                     "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   <ArrowLeftRight
@@ -1182,9 +1182,9 @@ export function FloatingEvidenceChat() {
                 title={`Copy ${effectiveTicker} evidence context Markdown brief`}
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isContextCopied
-                    ? "border-emerald-500/50 bg-emerald-50 text-emerald-700 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0f2922] dark:text-emerald-200"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                 )}
               >
@@ -1213,7 +1213,7 @@ export function FloatingEvidenceChat() {
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97]",
                   "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <span>Open Desk →</span>
@@ -1229,7 +1229,7 @@ export function FloatingEvidenceChat() {
                 className={cn(
                   "h-9 min-w-0 flex-1 rounded-xl border border-[var(--al-outline)] bg-white px-3 font-mono text-sm dark:bg-[#161e2e]",
                   "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 )}
                 aria-label="Chat ticker"
                 placeholder="NVDA"
@@ -1293,10 +1293,10 @@ export function FloatingEvidenceChat() {
                         }
                         className={cn(
                           "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] leading-tight transition-colors duration-150 active:scale-[0.97]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface)] font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                            : "border-[var(--al-outline)] bg-[var(--al-surface)] font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         {isBook ? (
@@ -1333,7 +1333,7 @@ export function FloatingEvidenceChat() {
                   data-testid="floating-chat-quick-filter"
                   role="group"
                   aria-label="Filter quick-jump tickers by source"
-                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-2"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)] pt-2"
                 >
                   <button
                     type="button"
@@ -1342,10 +1342,10 @@ export function FloatingEvidenceChat() {
                     onClick={() => handleSelectQuickSourceFilter("all")}
                     className={cn(
                       "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.97]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       effectiveQuickSourceFilter === "all"
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {`All (${quickTickers.length})`}
@@ -1367,10 +1367,10 @@ export function FloatingEvidenceChat() {
                         onClick={() => handleSelectQuickSourceFilter(source)}
                         className={cn(
                           "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.97]",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isSelected
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                            : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         {label}
@@ -1408,10 +1408,10 @@ export function FloatingEvidenceChat() {
                       title={`${option.deskName} · ${option.card.signal}${conviction ? ` ${conviction}` : ""}`}
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-all duration-150 active:scale-[0.97]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isActive
                           ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-[var(--al-outline)] bg-white font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                          : "border-[var(--al-outline)] bg-white font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                       )}
                     >
                       <span
@@ -1426,7 +1426,7 @@ export function FloatingEvidenceChat() {
                       {conviction ? (
                         <>
                           {" "}
-                          <span className="font-mono text-[10px] opacity-80">
+                          <span className="font-mono text-[10px] tabular-nums opacity-80">
                             {conviction}
                           </span>
                         </>
@@ -1450,7 +1450,7 @@ export function FloatingEvidenceChat() {
           {isError ? (
             <p
               data-testid="floating-chat-no-card-notice"
-              className="min-w-0 max-w-full break-words rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
+              className="min-w-0 max-w-full break-words rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
               role="status"
             >
               No signal card yet. Run the board first.
@@ -1462,7 +1462,7 @@ export function FloatingEvidenceChat() {
           <div
             data-testid="chat-active-note"
             title={activeSavedNote.note}
-            className="flex min-w-0 max-w-full items-start gap-2 border-b border-amber-600/30 bg-[#fef9eb] px-3.5 py-2 text-[11.5px] leading-snug text-slate-900 dark:border-[#d4af37]/35 dark:bg-[#241d0c] dark:text-slate-100"
+            className="flex min-w-0 max-w-full items-start gap-2 border-b border-amber-300 bg-[#fef9eb] px-3.5 py-2 text-[11.5px] leading-snug text-slate-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-slate-100"
           >
             <NotebookPen
               className="mt-0.5 size-3.5 shrink-0"
@@ -1507,7 +1507,7 @@ export function FloatingEvidenceChat() {
             className={cn(
               "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97] dark:bg-[#161e2e]",
               "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             )}
           >
             <Settings

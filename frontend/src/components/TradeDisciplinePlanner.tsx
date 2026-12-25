@@ -530,7 +530,7 @@ function hasUsableRegimePayload(res: api.MarketRegimeResponse): boolean {
 const PLANNER_GOLD_ACTIVE_PILL =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 const PLANNER_INACTIVE_PILL =
-  "border-slate-200 bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-foreground dark:border-slate-700 dark:bg-[#161e2e]";
+  "border-slate-200 bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-foreground dark:border-slate-700 dark:bg-[#161e2e]";
 
 function plannerRegimePillClasses(regime: api.MarketRegimeLabel): string {
   if (regime === "risk_off") {
@@ -3263,10 +3263,10 @@ export function TradeDisciplinePlanner({
                 : "Mask personal dollar amounts"
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               hideMoney
                 ? PLANNER_GOLD_ACTIVE_PILL
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-foreground",
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-foreground",
             )}
           >
             {hideMoney ? (
@@ -3294,10 +3294,10 @@ export function TradeDisciplinePlanner({
                 : `Include estimated ${plan.isHk ? "HKEX stamp duty & " : ""}${brokerFeeLabel} fees`
             }
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               includeEstFees
                 ? PLANNER_GOLD_ACTIVE_PILL
-                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-foreground",
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-foreground",
             )}
           >
             <Receipt className="size-3 shrink-0" aria-hidden="true" />
@@ -3406,7 +3406,7 @@ export function TradeDisciplinePlanner({
                       data-active={active}
                       onClick={() => handlePresetSelect(preset.value)}
                       className={cn(
-                        "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active ? PLANNER_GOLD_ACTIVE_PILL : PLANNER_INACTIVE_PILL,
                       )}
                     >
@@ -3441,7 +3441,7 @@ export function TradeDisciplinePlanner({
                       onChange={(event) => handleCustomAccountChange(event.target.value)}
                       onBlur={handleCustomAccountBlur}
                       className={cn(
-                        "h-7 min-w-0 rounded-full border border-[var(--al-outline)] bg-white pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#161e2e]",
+                        "h-7 min-w-0 rounded-full border border-[var(--al-outline)] bg-white pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#161e2e]",
                         isHk ? "w-32 pl-10" : "w-28 pl-6",
                       )}
                     />
@@ -3493,7 +3493,7 @@ export function TradeDisciplinePlanner({
                     data-active={true}
                     onClick={() => handleRiskChange(0.25)}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       PLANNER_GOLD_ACTIVE_PILL,
                     )}
                   >
@@ -3508,7 +3508,7 @@ export function TradeDisciplinePlanner({
                     data-active={true}
                     onClick={() => handleRiskChange(prefs.riskPct)}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       PLANNER_GOLD_ACTIVE_PILL,
                     )}
                   >
@@ -3535,7 +3535,7 @@ export function TradeDisciplinePlanner({
                       data-active={active}
                       onClick={() => handleRiskChange(opt.value)}
                       className={cn(
-                        "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                        "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         active ? PLANNER_GOLD_ACTIVE_PILL : PLANNER_INACTIVE_PILL,
                       )}
                     >
@@ -3563,7 +3563,7 @@ export function TradeDisciplinePlanner({
                         handleCustomRiskBlur();
                       }
                     }}
-                    className="h-7 w-20 min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pl-2.5 pr-6 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                    className="h-7 w-20 min-w-0 max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pl-2.5 pr-6 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]"
                   />
                   <span
                     className="pointer-events-none absolute right-2.5 font-mono text-[11px] font-semibold"
@@ -3594,7 +3594,7 @@ export function TradeDisciplinePlanner({
                       data-testid="planner-regime-defensive-btn"
                       onClick={() => handleRiskChange(0.5)}
                       title="Switch max risk per trade to 0.5%"
-                      className="al-chip-btn al-print-hide print:hidden shrink-0 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      className="al-chip-btn al-print-hide print:hidden shrink-0 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     >
                       Set 0.5%
                     </button>
@@ -3628,7 +3628,7 @@ export function TradeDisciplinePlanner({
                   data-active={plan.entryAnchor === "spot"}
                   onClick={() => handleAnchorSelect("spot")}
                   className={cn(
-                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     plan.entryAnchor === "spot"
                       ? PLANNER_GOLD_ACTIVE_PILL
                       : PLANNER_INACTIVE_PILL,
@@ -3643,7 +3643,7 @@ export function TradeDisciplinePlanner({
                     data-active={plan.entryAnchor === "sma20"}
                     onClick={() => handleAnchorSelect("sma20")}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       plan.entryAnchor === "sma20"
                         ? PLANNER_GOLD_ACTIVE_PILL
                         : PLANNER_INACTIVE_PILL,
@@ -3659,7 +3659,7 @@ export function TradeDisciplinePlanner({
                     data-active={plan.entryAnchor === "sma50"}
                     onClick={() => handleAnchorSelect("sma50")}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       plan.entryAnchor === "sma50"
                         ? PLANNER_GOLD_ACTIVE_PILL
                         : PLANNER_INACTIVE_PILL,
@@ -3674,7 +3674,7 @@ export function TradeDisciplinePlanner({
             {savedAsDefault ||
             differsFromProfile ||
             (riskProfile.customized && matchesSavedProfile) ? (
-              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-2 lg:col-span-3">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2 lg:col-span-3">
                 {savedAsDefault || differsFromProfile ? (
                   <>
                     <span
@@ -3690,7 +3690,7 @@ export function TradeDisciplinePlanner({
                       data-testid="planner-save-default-btn"
                       onClick={handleSaveAsDefault}
                       className={cn(
-                        "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         savedAsDefault &&
                           "border-emerald-300 dark:border-emerald-800",
                       )}
@@ -4585,7 +4585,7 @@ export function TradeDisciplinePlanner({
                     title="Copy compact 3-line Futu / IBKR broker bracket order"
                     onClick={() => void handleCopyBracket()}
                     className={cn(
-                      "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       copiedBracket &&
                         "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                     )}
@@ -4613,7 +4613,7 @@ export function TradeDisciplinePlanner({
                         : "Arm all 1R, 2R, and 3R scale-out alerts"
                     }
                     onClick={handleToggleAllLadderAlerts}
-                    className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                     style={
                       allLadderRungsArmed
                         ? {
@@ -4693,10 +4693,10 @@ export function TradeDisciplinePlanner({
                             }
                           }}
                           className={cn(
-                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                             isRungArmed
                               ? "border-[var(--al-gold)]"
-                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-foreground",
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-foreground",
                           )}
                           style={
                             isRungArmed
@@ -4912,10 +4912,10 @@ export function TradeDisciplinePlanner({
                       : `Show ${flaggedFlightCount} flagged ${flaggedFlightCount === 1 ? "item" : "items"} only`
                   }
                   className={cn(
-                    "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     effectiveCautionsOnly
                       ? PLANNER_GOLD_ACTIVE_PILL
-                      : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:border-slate-600 dark:bg-[#161e2e] dark:text-slate-200",
+                      : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:border-slate-600 dark:bg-[#161e2e] dark:text-slate-200",
                   )}
                 >
                   <span>{`Cautions Only (${flaggedFlightCount})`}</span>
@@ -4982,7 +4982,7 @@ export function TradeDisciplinePlanner({
                 <Link
                   href="/profile#trade-journal"
                   data-testid="planner-journal-link"
-                  className="inline-flex shrink-0 items-center text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="inline-flex shrink-0 items-center text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   style={{ color: "var(--al-gold)" }}
                 >
                   {`Journal (${journalEntries.length}) →`}
@@ -4996,7 +4996,7 @@ export function TradeDisciplinePlanner({
                 data-armed={hasArmedAlerts ? "true" : "false"}
                 onClick={handleToggleLevelAlerts}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   hasArmedAlerts
                     ? PLANNER_GOLD_ACTIVE_PILL
                     : PLANNER_INACTIVE_PILL,
@@ -5027,7 +5027,7 @@ export function TradeDisciplinePlanner({
                     : `Save ${normalizedTicker || ticker} trade plan summary to private ticker note`
                 }
                 className={cn(
-                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   plan.isEntryInvalid && "cursor-not-allowed opacity-50",
                   savedToNote && "border-emerald-300 dark:border-emerald-800",
                 )}
@@ -5062,7 +5062,7 @@ export function TradeDisciplinePlanner({
                 data-testid="planner-ask-chat-btn"
                 onClick={handleAskChatOnPlan}
                 title={`Interrogate ${normalizedTicker || ticker} trade plan levels & flight checks in Evidence Chat (privacy-safe)`}
-                className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <MessageSquareText
                   className="size-3.5 shrink-0"

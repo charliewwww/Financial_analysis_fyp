@@ -1045,11 +1045,11 @@ function CopyAnswerButton({
       aria-label="Copy cited answer"
       onClick={handleCopy}
       className={cn(
-        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         copied
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-          : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
       {copied ? (
@@ -1109,11 +1109,11 @@ function SaveToNoteButton({
       title={`Save distilled takeaway to ${ticker} private note`}
       onClick={handleSave}
       className={cn(
-        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         saved
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-          : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
       {saved ? (
@@ -1179,11 +1179,11 @@ function CopyThreadButton({
       aria-label="Copy full Q&A thread as Markdown"
       onClick={handleCopy}
       className={cn(
-        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         copied
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
       {copied ? (
@@ -1243,11 +1243,11 @@ function CopyTranscriptButton({
       aria-label="Copy full Q&A digest"
       onClick={handleCopy}
       className={cn(
-        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         copied
-          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
-          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+          ? "border-emerald-600/35 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
       )}
     >
       {copied ? (
@@ -1277,10 +1277,10 @@ function ClearThreadButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
         "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
-        "hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         "disabled:pointer-events-none disabled:opacity-50",
       )}
     >
@@ -1294,7 +1294,7 @@ function CitationList({ citations }: { citations: SignalChatCitation[] | undefin
   if (!citations?.length) return null;
 
   return (
-    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[var(--al-outline)]/65 pt-2.5">
+    <div className="mt-3 flex min-w-0 max-w-full flex-wrap gap-1.5 border-t border-[var(--al-outline)] pt-2.5">
       {citations.map((citation, idx) => {
         const content = (
           <>
@@ -1378,7 +1378,7 @@ function Limitations({ limitations }: { limitations: string[] | undefined }) {
             "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
             "border-[var(--al-gold)] bg-white text-[#7c5a00] hover:bg-[#fef9eb]",
             "dark:border-[var(--al-gold)] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           )}
         >
           Settings →
@@ -1662,8 +1662,8 @@ export function SignalEvidenceChat({
     <section
       className={cn(
         showHeader
-          ? "relative overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-sm)]"
-          : "relative overflow-hidden p-5",
+          ? "relative min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-sm)]"
+          : "relative min-w-0 max-w-full overflow-hidden p-5",
         className,
       )}
     >
@@ -1676,17 +1676,17 @@ export function SignalEvidenceChat({
       ) : null}
 
       {showHeader ? (
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="al-eyebrow">Evidence chat</div>
             <h2 className="mt-1 text-lg">{title}</h2>
             {ticker ? (
-              <p className="mt-1 font-mono text-xs font-semibold" style={{ color: "var(--al-gold)" }}>
+              <p className="mt-1 font-mono text-xs font-semibold tabular-nums" style={{ color: "var(--al-gold)" }}>
                 {ticker}
               </p>
             ) : null}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {hasMessages ? (
               <ClearThreadButton
                 onClick={handleClearThread}
@@ -1706,7 +1706,7 @@ export function SignalEvidenceChat({
           </div>
         </div>
       ) : hasMessages ? (
-        <div className="mb-2 flex flex-wrap items-center justify-end gap-1.5 print:hidden">
+        <div className="al-print-hide print:hidden mb-2 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
           <ClearThreadButton
             onClick={handleClearThread}
             disabled={mutation.isPending}
@@ -1722,7 +1722,7 @@ export function SignalEvidenceChat({
 
       <div
         className={cn(
-          "space-y-3 overflow-y-auto rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)]/75 dark:bg-[var(--al-surface)]/55",
+          "min-w-0 max-w-full space-y-3 overflow-y-auto rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#0f172a]",
           showHeader && "mt-4",
           compact ? "max-h-[250px] min-h-[126px] p-2.5" : "max-h-[480px] min-h-[220px] p-3.5",
         )}
@@ -1735,9 +1735,9 @@ export function SignalEvidenceChat({
             <div
               key={message.id}
               className={cn(
-                "max-w-[92%] min-w-0 break-words border px-3.5 py-2.5 text-sm leading-6 transition-colors",
+                "max-w-[92%] min-w-0 break-words border px-3.5 py-2.5 text-sm leading-6 tabular-nums transition-colors",
                 message.role === "user"
-                  ? "ml-auto rounded-2xl rounded-br-sm border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/60 text-[var(--al-on-surface)] dark:bg-[var(--al-gold-container)]/45"
+                  ? "ml-auto rounded-2xl rounded-br-sm border-[var(--al-gold)] bg-[#fef9eb] text-[var(--al-on-surface)] dark:bg-[#241d0c]"
                   : "mr-auto rounded-2xl rounded-bl-sm border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs",
               )}
             >
@@ -1758,7 +1758,7 @@ export function SignalEvidenceChat({
               {message.role === "assistant" ? <CitationList citations={message.citations} /> : null}
               {message.role === "assistant" ? <Limitations limitations={message.limitations} /> : null}
               {message.role === "assistant" ? (
-                <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--al-outline)]/55 pt-2 print:hidden">
+                <div className="al-print-hide print:hidden mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 border-t border-[var(--al-outline)] pt-2">
                   {saveableTicker ? (
                     <SaveToNoteButton
                       message={message}
@@ -1779,7 +1779,7 @@ export function SignalEvidenceChat({
             )}
           >
             <span
-              className="flex size-10 items-center justify-center rounded-xl border border-[var(--al-gold)]/30 bg-[var(--al-gold-container)]/50"
+              className="flex size-10 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]"
               style={{ color: "var(--al-gold)" }}
             >
               <MessageSquareText className="size-5" aria-hidden />
@@ -1803,7 +1803,7 @@ export function SignalEvidenceChat({
         <div
           data-testid="evidence-chat-error-recovery"
           role="alert"
-          className="al-print-hide print:hidden mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+          className="al-print-hide print:hidden mt-3 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <div className="flex min-w-0 max-w-full flex-1 items-start gap-2">
             <AlertCircle
@@ -1843,7 +1843,7 @@ export function SignalEvidenceChat({
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2d4]",
                   "dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   "disabled:pointer-events-none disabled:opacity-50",
                 )}
               >
@@ -1859,10 +1859,10 @@ export function SignalEvidenceChat({
               href="/settings"
               data-testid="evidence-chat-settings-link"
               className={cn(
-                "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-500/35 bg-white px-2.5 py-1 text-[11px] font-semibold leading-tight text-rose-800 transition-colors duration-150 active:scale-[0.97]",
+                "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold leading-tight text-rose-800 transition-colors duration-150 active:scale-[0.97]",
                 "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
-                "dark:border-rose-500/40 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               )}
             >
               Settings →
@@ -1875,7 +1875,7 @@ export function SignalEvidenceChat({
         data-testid="chat-angle-tabs"
         role="tablist"
         aria-label="Question angle"
-        className="mt-3.5 flex flex-wrap items-center gap-1.5 print:hidden"
+        className="al-print-hide print:hidden mt-3.5 flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
       >
         {EVIDENCE_CHAT_ANGLES.map((tab) => {
           const isActive = activeAngle === tab.id;
@@ -1889,11 +1889,11 @@ export function SignalEvidenceChat({
               onClick={() => selectAngle(tab.id)}
               disabled={disabled || mutation.isPending}
               className={cn(
-                "inline-flex shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-150",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50",
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-150",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:pointer-events-none disabled:opacity-50",
                 isActive
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {tab.label}
@@ -1925,10 +1925,10 @@ export function SignalEvidenceChat({
               disabled={disabled || mutation.isPending}
               className={cn(
                 "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-150",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:pointer-events-none disabled:opacity-50",
                 isActive
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {opt.label}
@@ -1937,14 +1937,14 @@ export function SignalEvidenceChat({
         })}
       </div>
 
-      <div className="mt-2 flex flex-wrap gap-1.5">
+      <div className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full flex-wrap gap-1.5">
         {visibleSuggestions.map((question) => (
           <button
             key={question}
             type="button"
             onClick={() => ask(question)}
             disabled={disabled || mutation.isPending}
-            className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50"
+            className="al-chip-btn max-w-full active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:pointer-events-none disabled:opacity-50"
           >
             {question}
           </button>
@@ -1967,9 +1967,9 @@ export function SignalEvidenceChat({
             disabled={mutation.isPending}
             onClick={handleClearPrefill}
             className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)]/55 bg-white px-2 py-0.5 text-[10.5px] font-semibold leading-tight text-[#7c5a00] transition-colors duration-150 active:scale-[0.97]",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-white px-2 py-0.5 text-[10.5px] font-semibold leading-tight text-[#7c5a00] transition-colors duration-150 active:scale-[0.97]",
               "hover:bg-[#fdf2d4] dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#332910]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:pointer-events-none disabled:opacity-50",
             )}
           >
             <X className="size-3 shrink-0" aria-hidden="true" />
@@ -1981,7 +1981,7 @@ export function SignalEvidenceChat({
       <form
         onSubmit={submit}
         className={cn(
-          "flex flex-col gap-2 sm:flex-row",
+          "al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 sm:flex-row",
           showPrefillBanner ? "mt-2" : "mt-3",
         )}
       >
@@ -1998,9 +1998,9 @@ export function SignalEvidenceChat({
           }}
           disabled={disabled || mutation.isPending}
           className={cn(
-            "min-h-10 min-w-0 shrink-0 sm:flex-1 sm:shrink rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 px-3.5 text-sm",
+            "min-h-10 min-w-0 shrink-0 sm:flex-1 sm:shrink rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 text-sm",
             "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-            "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 disabled:opacity-60",
+            "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] disabled:opacity-60",
           )}
           placeholder={disabled ? "No signal card selected" : "Ask a question about this evidence"}
           aria-label="Evidence question"
