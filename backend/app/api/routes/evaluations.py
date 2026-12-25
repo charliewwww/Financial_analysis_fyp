@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, is_dataclass
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -24,6 +25,30 @@ logger = logging.getLogger(__name__)
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
 router = APIRouter(tags=["evaluations"])
+
+_ALLOWED_MARKETS = frozenset({"", "all", "us", "hk"})
+_ALLOWED_SOURCES = frozenset({"all", "analyst", "house"})
+_ALLOWED_HORIZONS = frozenset({"", "all", "5", "63", "252"})
+
+
+def _parse_iso_date(value: str | None) -> tuple[date | None, str | None]:
+    """Validate and normalize an optional YYYY-MM-DD query date."""
+    if value is None or not value.strip():
+        return None, None
+    cleaned = value.strip()
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD.",
+        ) from exc
+    if parsed.isoformat() != cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date format. Use YYYY-MM-DD.",
+        )
+    return parsed, parsed.isoformat()
 
 
 def _concise_error_summary(exc: Exception, *, max_len: int = 160) -> str:
@@ -53,7 +78,9 @@ def _to_dict(obj: Any) -> Any:
     "/evaluations/ablation",
     summary="Run the validation-layer ablation study",
 )
-async def get_ablation(max_reports: int = 100) -> dict:
+async def get_ablation(
+    max_reports: int = Query(default=100, ge=1, le=500),
+) -> dict:
     try:
         from evals.ablation_study import run_ablation_study  # type: ignore[import]
     except Exception as exc:
@@ -95,18 +122,46 @@ async def get_performance(
     date_to: str | None = Query(default=None, description="YYYY-MM-DD"),
     horizon: str | None = Query(default="all", description="5 | 63 | 252 | all"),
 ) -> dict[str, Any]:
-    clean_market = market.strip().lower() if market and market.strip() else None
-    if clean_market == "all":
-        clean_market = None
+    raw_market = (market or "").strip().lower()
+    if raw_market not in _ALLOWED_MARKETS:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid market filter. Use 'us', 'hk', or 'all'.",
+        )
+    clean_market = None if raw_market in {"", "all"} else raw_market
+
+    clean_source = source.strip().lower()
+    if clean_source not in _ALLOWED_SOURCES:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid source filter. Use 'all', 'analyst', or 'house'.",
+        )
+
+    raw_horizon = (horizon or "").strip().lower()
+    if raw_horizon not in _ALLOWED_HORIZONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid horizon filter. Use 'all', '5', '63', or '252'.",
+        )
+    clean_horizon = "all" if raw_horizon in {"", "all"} else raw_horizon
+
+    from_dt, clean_date_from = _parse_iso_date(date_from)
+    to_dt, clean_date_to = _parse_iso_date(date_to)
+    if from_dt is not None and to_dt is not None and from_dt > to_dt:
+        raise HTTPException(
+            status_code=400,
+            detail="date_from cannot be later than date_to.",
+        )
+
     return await build_performance(
         db,
         user_email=user,
         market=clean_market,
-        source=source,
+        source=clean_source,
         agent=agent,
-        date_from=date_from,
-        date_to=date_to,
-        horizon=horizon,
+        date_from=clean_date_from,
+        date_to=clean_date_to,
+        horizon=clean_horizon,
     )
 
 

@@ -104,7 +104,7 @@ function LoginInner() {
           <a
             href={googleLoginUrl()}
             data-testid="login-google-link"
-            className="inline-flex w-full min-w-0 max-w-full items-center justify-center gap-3 rounded-full border border-[var(--al-outline)] bg-slate-50 px-5 py-3 text-sm font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
+            className="inline-flex w-full min-w-0 max-w-full items-center justify-center gap-3 rounded-full border border-[var(--al-outline)] bg-slate-50 px-5 py-3 text-sm font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
           >
             <GoogleIcon />
             Continue with Google
@@ -114,7 +114,7 @@ function LoginInner() {
             <a
               href={devLoginUrl()}
               data-testid="login-dev-login-link"
-              className="inline-flex w-full min-w-0 max-w-full items-center justify-center gap-2 al-gold-gradient rounded-full px-5 py-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex w-full min-w-0 max-w-full items-center justify-center gap-2 al-gold-gradient rounded-full px-5 py-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               Continue in development mode
             </a>
@@ -146,7 +146,7 @@ function LoginInner() {
           Don&apos;t have an account?{" "}
           <Link
             href="/signup"
-            className="font-semibold text-[var(--al-on-surface)] underline underline-offset-4 transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="font-semibold text-[var(--al-on-surface)] underline underline-offset-4 transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             Create one
           </Link>
@@ -156,7 +156,7 @@ function LoginInner() {
           <Link
             href="/plans"
             data-testid="auth-plans-link"
-            className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+            className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
           >
             Explore Plans &amp; Verified Proof →
           </Link>

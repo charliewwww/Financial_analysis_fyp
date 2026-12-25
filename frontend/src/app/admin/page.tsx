@@ -56,12 +56,12 @@ export default function AdminHome() {
             <Link
               key={s.href}
               href={s.href}
-              className="group al-card-interactive flex min-w-0 max-w-full flex-col justify-between gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] bg-white p-5 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e]"
+              className="group al-card-interactive flex min-w-0 max-w-full flex-col justify-between gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] bg-white p-5 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
             >
               <div className="min-w-0 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <span
-                    className="flex size-10 shrink-0 items-center justify-center rounded-full border border-[var(--al-gold)]/40 bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    className="flex size-10 shrink-0 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     aria-hidden="true"
                   >
                     <Icon className="size-5" />
@@ -98,7 +98,7 @@ export default function AdminHome() {
               <Link
                 key={tool.href}
                 href={tool.href}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
               >
                 <span>{tool.label}</span>
                 <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />

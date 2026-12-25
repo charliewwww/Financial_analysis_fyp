@@ -80,7 +80,7 @@ describe("Custom Museum-Editorial 404 Not Found page (src/app/not-found.tsx)", (
     expect(medallion).toHaveClass(
       "rounded-full",
       "border",
-      "border-[var(--al-gold)]/40",
+      "border-[var(--al-gold)]",
       "bg-[#fef9eb]",
       "dark:bg-[#241d0c]",
     );
@@ -131,7 +131,7 @@ describe("Custom Museum-Editorial 404 Not Found page (src/app/not-found.tsx)", (
       "bg-slate-50",
       "px-3.5",
       "py-3",
-      "hover:border-[var(--al-gold)]/60",
+      "hover:border-[var(--al-gold)]",
       "hover:bg-[#fef9eb]",
       "dark:bg-[#0f172a]",
       "dark:hover:bg-[#241d0c]",

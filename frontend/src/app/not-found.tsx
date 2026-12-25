@@ -64,7 +64,7 @@ export default function NotFound() {
         <div className="flex min-w-0 max-w-full flex-col items-center gap-3">
           <div
             data-testid="not-found-medallion"
-            className="flex size-14 items-center justify-center rounded-full border border-[var(--al-gold)]/40 bg-[#fef9eb] dark:bg-[#241d0c]"
+            className="flex size-14 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]"
           >
             <BrandMark size={32} aria-hidden />
           </div>
@@ -89,7 +89,7 @@ export default function NotFound() {
             <Link
               key={item.href}
               href={item.href}
-              className="group flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#241d0c]"
+              className="group flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#241d0c]"
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-semibold text-[var(--al-on-surface)]">

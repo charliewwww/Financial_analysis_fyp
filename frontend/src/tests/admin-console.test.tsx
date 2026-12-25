@@ -287,7 +287,7 @@ describe("AdminHome (/admin)", () => {
       const medallion = card.querySelector("span.rounded-full");
       expect(medallion).not.toBeNull();
       expect(medallion).toHaveClass(
-        "border-[var(--al-gold)]/40",
+        "border-[var(--al-gold)]",
         "bg-[#fef9eb]",
         "dark:bg-[#241d0c]",
       );
