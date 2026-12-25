@@ -27,6 +27,7 @@ import {
   CheckCircle2,
   Copy,
   Eye,
+  FileText,
   MessageSquareText,
   Minus,
   NotebookPen,
@@ -651,7 +652,8 @@ export function SignalCardItem({
 
   const evidencePct = computeEvidencePct(card.confidence);
 
-  const sources = card.sources ?? [];
+  const sources = Array.isArray(card.sources) ? card.sources : [];
+  const citedSourceCount = sources.length;
   const verifiedSourceCount = sources.filter((s) => s.verified !== false).length;
   const pageIndexSource = sources.find(
     (s) => typeof s.page_number === "number" && Number.isFinite(s.page_number),
@@ -734,7 +736,11 @@ export function SignalCardItem({
               {card.signal}
             </Badge>
           </div>
-          {(cleanedDeskLabel || card.signal_type || showHorizons || outcomeMeta) && (
+          {(cleanedDeskLabel ||
+            card.signal_type ||
+            showHorizons ||
+            outcomeMeta ||
+            citedSourceCount > 0) && (
             <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                 {cleanedDeskLabel ? (
@@ -758,6 +764,22 @@ export function SignalCardItem({
                       className={`inline-block size-1.5 shrink-0 rounded-full ${outcomeMeta.dotClass}`}
                     />
                     <span>{outcomeMeta.label}</span>
+                  </span>
+                ) : null}
+                {citedSourceCount > 0 ? (
+                  <span
+                    data-testid="signal-card-source-count-pill"
+                    title={`${citedSourceCount} cited ${citedSourceCount === 1 ? "source" : "sources"}`}
+                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-[var(--al-on-surface-muted)]"
+                  >
+                    <FileText
+                      className="size-2.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {citedSourceCount}{" "}
+                      {citedSourceCount === 1 ? "source" : "sources"}
+                    </span>
                   </span>
                 ) : null}
                 {card.signal_type ? (

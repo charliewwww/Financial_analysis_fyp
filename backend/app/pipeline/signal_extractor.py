@@ -10,12 +10,21 @@ Any future agent — quant, momentum, options-flow, etc. — can produce a
 
 from __future__ import annotations
 
+import math
 import re
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
+
+from app.services.prediction_resolver import _canonicalize_ticker
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 Signal = Literal["BULLISH", "BEARISH", "NEUTRAL"]
 
@@ -52,7 +61,7 @@ class SignalCardDraft(BaseModel):
 
 _SIGNAL_RE = re.compile(r"\b(BULLISH|BEARISH|NEUTRAL)\b", re.IGNORECASE)
 _CONVICTION_RE = re.compile(
-    r"conviction\s*[*_]{0,2}\s*[:=]?\s*[*_]{0,2}\s*(\d)\s*/?\s*5?",
+    r"conviction\s*[*_]{0,2}\s*[:=]?\s*[*_]{0,2}\s*(-?\d+)\s*/?\s*5?",
     re.IGNORECASE,
 )
 _METADATA_LINE_RE = re.compile(
@@ -105,11 +114,75 @@ def is_failed_validation_status(value: Any) -> bool:
     return "FAILED" in normalize_validation_status(value).upper()
 
 
+def _safe_http_url(raw: Any) -> str:
+    """Allow only trimmed http:// or https:// URLs with a valid hostname."""
+    if not isinstance(raw, str):
+        return ""
+    trimmed = raw.strip()
+    if not trimmed:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 for ch in trimmed):
+        return ""
+    try:
+        parsed = urlparse(trimmed)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if (parsed.scheme or "").lower() not in {"http", "https"}:
+        return ""
+    if not hostname or not any(ch.isalnum() for ch in hostname):
+        return ""
+    return trimmed
+
+
+def _safe_confidence(value: Any, *, scale: float = 1.0) -> float:
+    """Return a finite confidence float strictly clamped to [0.0, 1.0].
+
+    Rejects booleans, NaN, +/-Inf, None, and non-numeric values (returning 0.0).
+    Pass `scale=10.0` when converting the 0-10 `PipelineState.confidence_score`.
+    """
+    if value is None or isinstance(value, bool):
+        return 0.0
+    if (
+        isinstance(scale, bool)
+        or not isinstance(scale, (int, float))
+        or not math.isfinite(scale)
+        or scale <= 0
+    ):
+        return 0.0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(numeric):
+        return 0.0
+    scaled = numeric / float(scale)
+    if not math.isfinite(scaled):
+        return 0.0
+    return max(0.0, min(1.0, scaled))
+
+
+def _safe_conviction(value: Any, *, default: int = 3) -> int:
+    """Return an integer conviction score strictly clamped to [1, 5]."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(numeric):
+        return default
+    return max(1, min(5, int(round(numeric))))
+
+
 def extract_signal(text: str) -> Signal:
     """Find BULLISH / BEARISH / NEUTRAL near a Signal/Thesis/Verdict heading.
 
     Falls back to the first occurrence anywhere in the text, then NEUTRAL.
     """
+    if not isinstance(text, str) or not text.strip():
+        return "NEUTRAL"
     labeled = _extract_labeled_value(text, ("signal", "verdict", "posture"))
     if labeled:
         m = _SIGNAL_RE.search(labeled)
@@ -128,6 +201,8 @@ def extract_signal(text: str) -> Signal:
 
 def extract_conviction(text: str) -> int:
     """Pull a 1–5 conviction score; default 3 if missing."""
+    if not isinstance(text, str) or not text:
+        return 3
     m = _CONVICTION_RE.search(text)
     if m:
         return max(1, min(5, int(m.group(1))))
@@ -571,16 +646,20 @@ def build_sources(articles: list[Any]) -> list[dict[str, Any]]:
     """Reshape Article dataclasses into the JSONB-friendly source list."""
     out: list[dict[str, Any]] = []
     for a in articles[:10]:
-        url = getattr(a, "link", "") or getattr(a, "url", "") or ""
-        publisher_url = getattr(a, "publisher_url", "") or getattr(a, "source_url", "") or ""
+        url = _safe_http_url(getattr(a, "link", "")) or _safe_http_url(
+            getattr(a, "url", "")
+        )
+        publisher_url = _safe_http_url(
+            getattr(a, "publisher_url", "")
+        ) or _safe_http_url(getattr(a, "source_url", ""))
         source_label = getattr(a, "source", "") or ""
         try:
-            domain = urlparse(url).netloc
+            domain = urlparse(url).netloc if url else ""
         except Exception:
             domain = ""
         if _clean_domain(domain) in {"news.google.com", "google.com"}:
             try:
-                publisher_domain = urlparse(publisher_url).netloc
+                publisher_domain = urlparse(publisher_url).netloc if publisher_url else ""
             except Exception:
                 publisher_domain = ""
             domain = publisher_domain or source_label or domain
@@ -686,7 +765,7 @@ def build_enriched_sources(state: Any, ticker: str | None = None) -> list[dict[s
         for item in referenced[:12]:
             if not isinstance(item, dict):
                 continue
-            url = str(item.get("url") or "")
+            url = _safe_http_url(item.get("url"))
             title = str(item.get("title") or "")
             sec = str(item.get("section_path") or "")
             key = f"{url}|{title}|{sec}".lower()
@@ -719,11 +798,14 @@ def build_enriched_sources(state: Any, ticker: str | None = None) -> list[dict[s
             summary = _strip_inline_markup_and_source_tags(summary)
             if isinstance(quote, str):
                 quote = _strip_inline_markup_and_source_tags(quote)
+            raw_domain = str(item.get("domain") or "").strip()
+            if raw_domain.lower().startswith(("javascript:", "data:", "vbscript:", "file:")):
+                raw_domain = ""
             out.append({
                 "id": item.get("id"),
                 "url": url,
                 "title": title,
-                "domain": _clean_domain(str(item.get("domain") or "")),
+                "domain": _clean_domain(raw_domain),
                 "summary": summary,
                 "source_type": source_type,
                 "section_path": item.get("section_path"),
@@ -955,6 +1037,17 @@ def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
     if not llm_model:
         llm_model = str(data.get("model_override") or "")
 
+    raw_conf_score = data.get("confidence_score")
+    if (
+        raw_conf_score is None
+        or isinstance(raw_conf_score, bool)
+        or not isinstance(raw_conf_score, (int, float))
+        or not math.isfinite(raw_conf_score)
+    ):
+        safe_conf_score: int | float = 0
+    else:
+        safe_conf_score = raw_conf_score
+
     return {
         "analysis_text": data.get("analysis_text") or "",
         "news_summary": data.get("news_summary") or "",
@@ -973,7 +1066,7 @@ def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
         "validation_issues": data.get("validation_issues") or [],
         "reasoning_scores": data.get("reasoning_scores") or {},
         "confidence_breakdown": data.get("confidence_breakdown") or {},
-        "confidence_score": data.get("confidence_score") or 0,
+        "confidence_score": safe_conf_score,
         "rag_metadata": data.get("rag_metadata") or {},
         "evidence_items": data.get("evidence_items") or [],
         "citation_audit": data.get("citation_audit") or {},
@@ -999,12 +1092,13 @@ def cap_confidence_for_missing_evidence(
     sources: list[dict[str, Any]],
 ) -> float:
     """Prevent weakly structured cards from carrying strong confidence."""
+    safe_conf = _safe_confidence(confidence)
     has_sources = any(source.get("url") or source.get("title") for source in sources)
     if not one_line or not has_sources:
-        return min(confidence, 0.4)
+        return min(safe_conf, 0.4)
     if not key_catalyst.strip() or not key_risk.strip():
-        return min(confidence, 0.65)
-    return confidence
+        return min(safe_conf, 0.65)
+    return safe_conf
 
 
 def _mention_ratio(articles: list[Any], ticker: str) -> float | None:
@@ -1039,6 +1133,7 @@ def from_pipeline_state(
 
     Pure — safe to call from a worker thread.
     """
+    canonical_ticker = _canonicalize_ticker(ticker)
     text = getattr(state, "analysis_text", "") or ""
     from utils.structured_call import extract_structured_call
 
@@ -1053,18 +1148,32 @@ def from_pipeline_state(
     else:
         key_catalyst = structured_catalyst or prose_catalyst
     key_risk = structured.get("risk") or extract_risk(text)
-    sources = build_enriched_sources(state, ticker=ticker)
-    raw_confidence = float(getattr(state, "confidence_score", 0) or 0.0) / 10.0
+    sources = build_enriched_sources(state, ticker=canonical_ticker)
+    raw_confidence = _safe_confidence(
+        getattr(state, "confidence_score", 0),
+        scale=10.0,
+    )
     signal = structured.get("signal") or extract_signal(text)
     stated = "conviction" in structured or conviction_was_stated(text)
-    conviction = structured.get("conviction") or extract_conviction(text)
+    raw_structured_conviction = structured.get("conviction")
+    if (
+        raw_structured_conviction is not None
+        and not isinstance(raw_structured_conviction, bool)
+    ):
+        conviction = _safe_conviction(
+            raw_structured_conviction,
+            default=extract_conviction(text),
+        )
+    else:
+        conviction = extract_conviction(text)
     articles = getattr(state, "articles", []) or []
     filings = getattr(state, "filings", []) or []
     technicals = getattr(state, "technicals", []) or []
     anomaly_alerts = getattr(state, "anomaly_alerts", []) or []
-    ratio = _mention_ratio(articles, ticker)
+    ratio = _mention_ratio(articles, canonical_ticker)
     if ratio is not None and len(articles) >= 5 and ratio < 0.2:
-        conviction = min(int(conviction), 2)
+        conviction = min(conviction, 2)
+    conviction = _safe_conviction(conviction)
     raw_state = build_raw_pipeline_state(state)
     raw_state["conviction_stated"] = stated
     signal_type = classify_signal_type(
@@ -1077,7 +1186,7 @@ def from_pipeline_state(
         anomaly_alerts=anomaly_alerts,
     )
     return SignalCardDraft(
-        ticker=ticker,
+        ticker=canonical_ticker,
         run_id=run_id,
         agent_id=agent_id,
         user_email=user_email,
@@ -1097,7 +1206,7 @@ def from_pipeline_state(
         validation_score=normalize_validation_status(
             getattr(state, "validation_status", "")
         ),
-        supply_chain_impact=extract_supply_chain_impact(text, ticker=ticker),
+        supply_chain_impact=extract_supply_chain_impact(text, ticker=canonical_ticker),
         sources=sources,
         numerical_claims=build_numerical_claims(state),
         sector_context={
