@@ -2859,7 +2859,7 @@ function CompareColumnCard({
       className={cn(
         "al-magnetic-card relative flex min-w-0 flex-col gap-3.5 overflow-hidden rounded-2xl border bg-[var(--al-surface-elevated)] p-4",
         isPrimary
-          ? "border-[var(--al-gold)]/45"
+          ? "border-[var(--al-gold)]"
           : "border-[var(--al-outline)]",
       )}
     >
@@ -2893,7 +2893,7 @@ function CompareColumnCard({
                   href="/portfolio"
                   data-testid={`compare-in-book-${metrics.ticker}`}
                   title={`${metrics.ticker} in Personal Portfolio (${formatShares(ownedHolding.shares)} sh) — Open Portfolio`}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-600/40 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-300 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-amber-700 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#2d240f]"
                 >
                   <Briefcase
                     className="size-3 shrink-0"
@@ -2930,10 +2930,10 @@ function CompareColumnCard({
                 }
                 style={isPinned ? { color: "var(--al-gold)" } : undefined}
                 className={cn(
-                  "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isPinned
-                    ? "border-[var(--al-gold)]/65 bg-[#fef9eb] hover:border-[var(--al-gold)] dark:border-[#d4af37]/60 dark:bg-[#241d0c]"
-                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] hover:border-[var(--al-gold)] dark:border-[var(--al-gold)] dark:bg-[#241d0c]"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
               >
                 <Star
@@ -2958,7 +2958,7 @@ function CompareColumnCard({
                   ? `Disarm ${legAlerts.length} armed price ${legAlerts.length === 1 ? "alert" : "alerts"} for ${metrics.ticker}`
                   : `Arm Entry, Stop & Target price alerts for ${metrics.ticker}`
               }
-              className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+              className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] print:hidden"
               style={
                 isArmed
                   ? {
@@ -3006,7 +3006,7 @@ function CompareColumnCard({
                     : `Log ${metrics.ticker} trade plan (${tradePlanDraft.sizeLabel}) to journal`
               }
               className={cn(
-                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100 print:hidden",
+                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-default disabled:opacity-100 print:hidden",
                 isJustLogged
                   ? "border-emerald-300 dark:border-emerald-800"
                   : hasActiveJournalPlan
@@ -3066,7 +3066,7 @@ function CompareColumnCard({
               "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
               "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
               "hover:bg-[#fdf3d7] dark:hover:bg-[#2d240f]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             )}
           >
             <MessageSquareText
@@ -3083,7 +3083,7 @@ function CompareColumnCard({
           <div
             data-testid={`compare-note-${metrics.ticker}`}
             title={savedNote.note}
-            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-amber-600/35 bg-[#fef9eb] px-2.5 py-1.5 text-[11.5px] leading-snug text-slate-900 dark:border-[#d4af37]/40 dark:bg-[#241d0c] dark:text-slate-100"
+            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-amber-300 bg-[#fef9eb] px-2.5 py-1.5 text-[11.5px] leading-snug text-slate-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-slate-100"
           >
             <NotebookPen
               className="size-3.5 shrink-0"
@@ -3199,7 +3199,7 @@ function CompareColumnCard({
             <div
               data-testid={`compare-levels-${metrics.ticker}`}
               aria-label={`${metrics.ticker} live price and risk/reward levels`}
-              className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)]/70 sm:grid-cols-4 md:grid-cols-2 xl:grid-cols-4"
+              className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)] sm:grid-cols-4 md:grid-cols-2 xl:grid-cols-4"
             >
               <div className="min-w-0 bg-[var(--al-surface-card)] px-2.5 py-2">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
@@ -3289,9 +3289,9 @@ function CompareColumnCard({
                   className={cn(
                     "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
                     catalystPill.tone === "imminent"
-                      ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                       : catalystPill.tone === "dividend"
-                        ? "border-[var(--al-gold)]/35 bg-[var(--al-surface-card)] text-[var(--al-on-surface)]"
+                        ? "border-[var(--al-gold)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]"
                         : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                   )}
                 >
@@ -3317,7 +3317,7 @@ function CompareColumnCard({
                   className={cn(
                     "inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
                     move1dPill.tone === "gap"
-                      ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                       : move1dPill.tone === "up"
                         ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-green-fg)]"
                         : move1dPill.tone === "down"
@@ -3389,7 +3389,7 @@ function CompareColumnCard({
                       "flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-[11px]",
                       vis.surfaceClass,
                       isDivergent
-                        ? "border-[var(--al-gold)] ring-1 ring-[var(--al-gold)]/45"
+                        ? "border-[var(--al-gold)] ring-1 ring-[var(--al-gold)]"
                         : vis.borderClass,
                     )}
                   >
@@ -3492,7 +3492,7 @@ function CompareColumnCard({
           })()}
 
           {/* Column Footer Link + 1-Click Trade Plan Execution Bridge */}
-          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5 text-xs">
+          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5 text-xs">
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
               {isPrimary ? (
                 metrics.leadCard ? (
@@ -3525,8 +3525,8 @@ function CompareColumnCard({
                 className={cn(
                   "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98]",
                   "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
-                  "hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <ShieldCheck
@@ -4593,7 +4593,7 @@ export function TickerComparePanel({
               onClick={() => void handleShareCompareCard()}
               title={`Download 1200×630 ${normalizedPrimary} vs ${peerTicker} comparison PNG card`}
               className={cn(
-                "al-chip-btn al-print-hide max-w-full print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-chip-btn al-print-hide max-w-full print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 compareCardSaved &&
                   "border-emerald-300 dark:border-emerald-800",
               )}
@@ -4644,8 +4644,8 @@ export function TickerComparePanel({
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
                 bothReviewed
-                  ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/70 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-500/45 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-400/70 dark:hover:bg-[#133528]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:ring-[var(--al-gold)]/55 dark:hover:border-[#d4af37]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-500 dark:hover:bg-[#133528]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:ring-[var(--al-gold)] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
             >
               {bothReviewed ? (
@@ -4687,7 +4687,7 @@ export function TickerComparePanel({
             onClick={onClose}
             aria-label="Close head-to-head compare"
             title="Close compare mode"
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             <X className="size-4" aria-hidden />
           </button>
@@ -4737,7 +4737,7 @@ export function TickerComparePanel({
             className={cn(
               "h-8 w-28 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs font-semibold uppercase",
               "text-[var(--al-on-surface)] placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]",
-              "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:w-32",
+              "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)] sm:w-32",
             )}
           />
           <Button
@@ -4783,10 +4783,10 @@ export function TickerComparePanel({
                   title={`Compare ${normalizedPrimary} vs ${item.ticker} (${sourceLabel})`}
                   onClick={() => selectPeer(item.ticker)}
                   className={cn(
-                    "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]",
                   )}
                 >
                   {item.source === "book" ? (
@@ -4855,10 +4855,10 @@ export function TickerComparePanel({
                 }
                 onClick={handleToggleWinnerPin}
                 className={cn(
-                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   winnerPinned
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                 )}
               >
                 <Star
@@ -4881,10 +4881,10 @@ export function TickerComparePanel({
               onClick={handleSaveEdgeNote}
               title={`Save head-to-head edge summary to ${edgeSummary.winnerTicker ?? normalizedPrimary} private notebook`}
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 edgeNoteSaved
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {edgeNoteSaved ? (
@@ -4907,8 +4907,8 @@ export function TickerComparePanel({
                 aria-label={`Ask Evidence Chat to compare ${normalizedPrimary} vs ${peerTicker}`}
                 title={`Ask Evidence Chat to compare ${normalizedPrimary} vs ${peerTicker}`}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:border-[#d4af37]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                  "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
                 )}
               >
                 <MessageSquareText
@@ -4927,8 +4927,8 @@ export function TickerComparePanel({
                 onClick={handleOpenBuyCheckWinner}
                 title={`Run Anti-FOMO Buy Reality Check on ${winnerMetrics.ticker}`}
                 className={cn(
-                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                  "border-[var(--al-gold)]/55 bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf3d7] dark:border-[#d4af37]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[#d4af37] dark:hover:bg-[#2d240f]",
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fdf3d7] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:border-[#d4af37] dark:hover:bg-[#2d240f]",
                 )}
               >
                 <ShieldCheck
@@ -4951,7 +4951,7 @@ export function TickerComparePanel({
                   "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98]",
                   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
                   "hover:bg-[#fdf3d7] dark:hover:bg-[#2d240f]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <ShieldCheck
@@ -4985,7 +4985,7 @@ export function TickerComparePanel({
                 "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
                 deskDivergence.allAligned
                   ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-green-fg)]"
-                  : "border-[var(--al-gold)]/55 bg-[#fef9eb] text-[#7c5a00] dark:border-[#d4af37]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                  : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
               )}
             >
               {deskDivergence.allAligned ? (
@@ -5017,10 +5017,10 @@ export function TickerComparePanel({
                   : `Filter both legs to the ${deskDivergence.divergenceCount} divergent specialist ${deskDivergence.divergenceCount === 1 ? "desk" : "desks"}`
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveDifferencesOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               <span>{`Differences Only (${deskDivergence.divergenceCount})`}</span>

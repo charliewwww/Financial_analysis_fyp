@@ -3332,7 +3332,7 @@ export function InstantThesisPulseModal({
                             ? `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}, ${portfolioUnrealized.label} vs spot) — Open Portfolio`
                             : `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}) — Open Portfolio`
                       }
-                      className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-amber-600/40 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+                      className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-amber-700 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#2d240f]"
                     >
                       <Briefcase
                         className="size-3 shrink-0"
@@ -3378,10 +3378,10 @@ export function InstantThesisPulseModal({
                       }
                       onClick={handleToggleHideMoney}
                       className={cn(
-                        "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         hideMoney
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                          : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
                       )}
                     >
                       {hideMoney ? (
@@ -3412,10 +3412,10 @@ export function InstantThesisPulseModal({
                       : `Pin ${normalizedTicker} to Stalk (P)`
                   }
                   className={cn(
-                    "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isPinned
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
-                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
                   )}
                 >
                   <Star
@@ -3431,8 +3431,8 @@ export function InstantThesisPulseModal({
                     className={cn(
                       "hidden sm:inline-flex min-w-[1.0625rem] shrink-0 items-center justify-center rounded border px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none",
                       isPinned
-                        ? "border-[var(--al-gold)]/45 bg-white text-[#7c5a00] dark:bg-[#0f172a] dark:text-[#f5d57a]"
-                        : "border-slate-300/80 bg-white text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]",
+                        ? "border-[var(--al-gold)] bg-white text-[#7c5a00] dark:bg-[#0f172a] dark:text-[#f5d57a]"
+                        : "border-slate-300 bg-white text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]",
                     )}
                   >
                     P
@@ -3452,10 +3452,10 @@ export function InstantThesisPulseModal({
                   }
                   style={savedNote ? { color: "var(--al-gold)" } : undefined}
                   className={cn(
-                    "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     savedNote || noteEditorOpen
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
-                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
                   )}
                 >
                   <NotebookPen
@@ -3487,7 +3487,7 @@ export function InstantThesisPulseModal({
                 }
                 className={cn(
                   "al-chip-btn h-8 min-w-0 shrink-0 justify-center whitespace-nowrap rounded-xl px-2 text-xs font-semibold sm:px-2.5",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isWatchlisted &&
                     "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]",
                 )}
@@ -3526,8 +3526,8 @@ export function InstantThesisPulseModal({
                 className={cn(
                   "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold",
                   "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                  "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isCopied && "text-[var(--al-on-surface)]",
                 )}
               >
@@ -3550,8 +3550,8 @@ export function InstantThesisPulseModal({
                 className={cn(
                   "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
                   "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                  "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "transition-all duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
+                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 )}
               >
                 <X className="size-4" aria-hidden="true" />
@@ -3580,8 +3580,8 @@ export function InstantThesisPulseModal({
                     className={cn(
                       "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
                       "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                      "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "transition-all duration-150 hover:border-[var(--al-gold)] active:scale-[0.985]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     )}
                   >
                     <span aria-hidden="true">←</span>
@@ -3606,8 +3606,8 @@ export function InstantThesisPulseModal({
                     className={cn(
                       "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
                       "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                      "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      "transition-all duration-150 hover:border-[var(--al-gold)] active:scale-[0.985]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     )}
                   >
                     <span>Next</span>
@@ -3638,10 +3638,10 @@ export function InstantThesisPulseModal({
                       }
                       className={cn(
                         "inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.985]",
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         isReviewed
-                          ? "border-[var(--al-on-surface-muted)]/35 bg-[var(--al-gray-bg)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                          ? "border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                       )}
                     >
                       {isReviewed ? (
@@ -3662,7 +3662,7 @@ export function InstantThesisPulseModal({
                 </div>
               </div>
 
-              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-1.5">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-1.5">
                 <span
                   data-testid="pulse-unreviewed-count"
                   data-remaining={String(remainingUnreviewedCount)}
@@ -3673,7 +3673,7 @@ export function InstantThesisPulseModal({
                   className={cn(
                     "inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
                     remainingUnreviewedCount === 0
-                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
                       : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
                   )}
                 >
@@ -3693,12 +3693,12 @@ export function InstantThesisPulseModal({
                         : `Jump to next unreviewed: ${nextUnreviewedTicker} (U)`
                     }
                     aria-label={`Next unreviewed stock: ${nextUnreviewedTicker}`}
-                    className="print:hidden inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 text-xs font-semibold text-[#7c5a00] transition-[background-color,border-color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                    className="print:hidden inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 text-xs font-semibold text-[#7c5a00] transition-[background-color,border-color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                   >
                     <span>Next Unreviewed →</span>
                     <kbd
                       aria-hidden="true"
-                      className="hidden rounded border border-[var(--al-gold)]/45 bg-white px-1 font-mono text-[10px] font-bold leading-4 text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a] sm:inline"
+                      className="hidden rounded border border-[var(--al-gold)] bg-white px-1 font-mono text-[10px] font-bold leading-4 text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a] sm:inline"
                     >
                       U
                     </kbd>
@@ -3706,7 +3706,7 @@ export function InstantThesisPulseModal({
                 ) : null}
               </div>
 
-              <div className="flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-1.5">
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-1.5">
                 <div
                   data-testid="instant-brief-dots"
                   role="group"
@@ -3727,7 +3727,7 @@ export function InstantThesisPulseModal({
                         data-active={dotActive ? "true" : "false"}
                         data-reviewed={dotReviewed ? "true" : "false"}
                         title={`${sym}${dotReviewed ? " · Reviewed" : ""}`}
-                        className="group inline-flex h-5 cursor-pointer items-center justify-center rounded-full px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        className="group inline-flex h-5 cursor-pointer items-center justify-center rounded-full px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         <span
                           aria-hidden="true"
@@ -3737,7 +3737,7 @@ export function InstantThesisPulseModal({
                               ? "h-2 w-5"
                               : dotReviewed
                                 ? "size-2 bg-[var(--al-on-surface-muted)] group-hover:bg-[var(--al-on-surface)]"
-                                : "size-2 border border-[var(--al-on-surface-muted)]/55 bg-transparent group-hover:border-[var(--al-on-surface)]/80",
+                                : "size-2 border border-[var(--al-outline)] bg-transparent group-hover:border-[var(--al-on-surface)]",
                           )}
                           style={
                             dotActive
@@ -3769,7 +3769,7 @@ export function InstantThesisPulseModal({
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
                   remainingUnreviewedCount === 0
-                    ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
                 )}
               >
@@ -3789,12 +3789,12 @@ export function InstantThesisPulseModal({
                       : `Jump to next unreviewed: ${nextUnreviewedTicker} (U)`
                   }
                   aria-label={`Next unreviewed stock: ${nextUnreviewedTicker}`}
-                  className="print:hidden inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 text-xs font-semibold text-[#7c5a00] transition-[background-color,border-color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  className="print:hidden inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 text-xs font-semibold text-[#7c5a00] transition-[background-color,border-color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                 >
                   <span>Next Unreviewed →</span>
                   <kbd
                     aria-hidden="true"
-                    className="hidden rounded border border-[var(--al-gold)]/45 bg-white px-1 font-mono text-[10px] font-bold leading-4 text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a] sm:inline"
+                    className="hidden rounded border border-[var(--al-gold)] bg-white px-1 font-mono text-[10px] font-bold leading-4 text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a] sm:inline"
                   >
                     U
                   </kbd>
@@ -3816,7 +3816,7 @@ export function InstantThesisPulseModal({
               data-testid="pulse-saved-note-preview"
               onClick={handleOpenNoteEditorFromPreview}
               title={`Edit private note for ${normalizedTicker}: ${savedNote.note}`}
-              className="print:hidden flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border border-amber-600/35 bg-[#fef9eb] px-3 py-2 text-left text-xs text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-[#d4af37]/40 dark:bg-[#241d0c]"
+              className="print:hidden flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border border-amber-300 bg-[#fef9eb] px-3 py-2 text-left text-xs text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-amber-700 dark:bg-[#241d0c]"
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <NotebookPen
@@ -3838,7 +3838,7 @@ export function InstantThesisPulseModal({
             <div
               id="pulse-note-editor"
               data-testid="pulse-note-editor"
-              className="print:hidden min-w-0 space-y-2 rounded-xl border border-[var(--al-gold)]/55 bg-white p-3 text-[var(--al-on-surface)] shadow-sm dark:border-[#d4af37]/50 dark:bg-[#161e2e]"
+              className="print:hidden min-w-0 space-y-2 rounded-xl border border-[var(--al-gold)] bg-white p-3 text-[var(--al-on-surface)] shadow-sm dark:border-[var(--al-gold)] dark:bg-[#161e2e]"
             >
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-bold tracking-tight text-[var(--al-on-surface)]">
@@ -3900,7 +3900,7 @@ export function InstantThesisPulseModal({
                   }
                 }}
                 placeholder="1-line reminder (e.g. Wait for CoWoS earnings pullback)…"
-                className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-600 dark:bg-[#0f172a]"
+                className="w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-600 dark:bg-[#0f172a]"
               />
 
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -3913,7 +3913,7 @@ export function InstantThesisPulseModal({
                       type="button"
                       data-testid="pulse-note-clear-btn"
                       onClick={handleClearNote}
-                      className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-400/60 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:text-rose-400"
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-300 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-rose-800 dark:hover:text-rose-400"
                     >
                       Clear
                     </button>
@@ -3922,7 +3922,7 @@ export function InstantThesisPulseModal({
                     type="button"
                     data-testid="pulse-note-cancel-btn"
                     onClick={handleCloseNoteEditor}
-                    className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a]"
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]"
                   >
                     Cancel
                   </button>
@@ -3930,7 +3930,7 @@ export function InstantThesisPulseModal({
                     type="button"
                     data-testid="pulse-note-save-btn"
                     onClick={handleSaveNote}
-                    className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-[var(--al-gold)]/70 bg-[var(--al-gold-container)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     Save
                   </button>
@@ -3968,7 +3968,7 @@ export function InstantThesisPulseModal({
               ) : null}
             </div>
 
-            <div className="mt-3 grid grid-cols-3 divide-x divide-[var(--al-outline)]/75 border-t border-[var(--al-outline)]/75 pt-3">
+            <div className="mt-3 grid grid-cols-3 divide-x divide-[var(--al-outline)] border-t border-[var(--al-outline)] pt-3">
               <div className="min-w-0 pr-2.5">
                 <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
                   Desk Split
@@ -4014,7 +4014,7 @@ export function InstantThesisPulseModal({
                 <section
                   aria-label="Key price levels"
                   data-testid="instant-brief-price-levels"
-                  className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)]/75 sm:grid-cols-4"
+                  className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)] sm:grid-cols-4"
                 >
                   <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
                     <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
@@ -4114,7 +4114,7 @@ export function InstantThesisPulseModal({
                             : `Arm 1-click protective stop for ${normalizedTicker} (${pulseStopDirection === "above" ? "≥" : "≤"} ${priceLevels.stopPriceLabel})`
                         }
                         className={cn(
-                          "al-chip-btn print:hidden h-7 shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          "al-chip-btn print:hidden h-7 shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isStopArmed &&
                             "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                         )}
@@ -4173,9 +4173,9 @@ export function InstantThesisPulseModal({
                       className={cn(
                         "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums",
                         pulseCatalystPill.tone === "imminent"
-                          ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                          ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                           : pulseCatalystPill.tone === "dividend"
-                            ? "border-[var(--al-gold)]/40 bg-[var(--al-surface-card)] text-[var(--al-on-surface)]"
+                            ? "border-[var(--al-gold)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]"
                             : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                       )}
                     >
@@ -4201,7 +4201,7 @@ export function InstantThesisPulseModal({
                       className={cn(
                         "inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums",
                         pulseMove1dPill.tone === "gap"
-                          ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                          ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                           : pulseMove1dPill.tone === "up"
                             ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-green-fg)]"
                             : pulseMove1dPill.tone === "down"
@@ -4242,7 +4242,7 @@ export function InstantThesisPulseModal({
             data-testid="instant-brief-synthesis"
             className="min-w-0 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
           >
-            <dl className="divide-y divide-[var(--al-outline)]/75">
+            <dl className="divide-y divide-[var(--al-outline)]">
               <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:items-baseline sm:gap-3">
                 <dt className="text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
                   Core Thesis
@@ -4291,7 +4291,7 @@ export function InstantThesisPulseModal({
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/75 text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                      <tr className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
                         <th scope="col" className="whitespace-nowrap px-3 py-2">
                           Desk
                         </th>
@@ -4318,7 +4318,7 @@ export function InstantThesisPulseModal({
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[var(--al-outline)]/65">
+                    <tbody className="divide-y divide-[var(--al-outline)]">
                       {brief.deskRows.map((row) => (
                         <tr
                           key={row.key}
@@ -4370,7 +4370,7 @@ export function InstantThesisPulseModal({
               onClick={handleAskChat}
               title={`Ask Evidence Chat about ${normalizedTicker} (C)`}
               aria-label={`Ask Chat about ${normalizedTicker}`}
-              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <MessageSquareText
                 className="size-3.5 shrink-0"
@@ -4381,7 +4381,7 @@ export function InstantThesisPulseModal({
               <kbd
                 data-testid="pulse-ask-chat-kbd"
                 aria-hidden="true"
-                className="hidden sm:inline-flex min-w-[1.0625rem] shrink-0 items-center justify-center rounded border border-slate-300/80 bg-white px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]"
+                className="hidden sm:inline-flex min-w-[1.0625rem] shrink-0 items-center justify-center rounded border border-slate-300 bg-white px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]"
               >
                 C
               </kbd>
@@ -4394,7 +4394,7 @@ export function InstantThesisPulseModal({
                 onClick={handleOpenBuyCheck}
                 title={`Run 5-check Anti-FOMO Buy Check for ${normalizedTicker} (B)`}
                 aria-label={`Run Buy Check for ${normalizedTicker}`}
-                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <ShieldCheck
                   className="size-3.5 shrink-0"
@@ -4405,7 +4405,7 @@ export function InstantThesisPulseModal({
                 <kbd
                   data-testid="pulse-buy-check-kbd"
                   aria-hidden="true"
-                  className="hidden sm:inline-flex min-w-[1.125rem] shrink-0 items-center justify-center rounded border border-[var(--al-gold)]/45 bg-white px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-gold)] dark:bg-[#0f172a]"
+                  className="hidden sm:inline-flex min-w-[1.125rem] shrink-0 items-center justify-center rounded border border-[var(--al-gold)] bg-white px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-gold)] dark:bg-[#0f172a]"
                 >
                   B
                 </kbd>
@@ -4421,7 +4421,7 @@ export function InstantThesisPulseModal({
                   handleClose();
                 }}
                 title={`Compare ${normalizedTicker} side-by-side against ${comparePeerTicker}`}
-                className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <ArrowLeftRight
                   className="size-3.5 shrink-0"
@@ -4445,7 +4445,7 @@ export function InstantThesisPulseModal({
                     : `Arm Entry, Stop & Target price alerts for ${normalizedTicker}`
                 }
                 className={cn(
-                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   isAlertsArmed &&
                     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
                 )}
@@ -4496,7 +4496,7 @@ export function InstantThesisPulseModal({
                       : `Log ${normalizedTicker} trade plan (${pulseTradePlanDraft.sizeLabel}) to journal`
                 }
                 className={cn(
-                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100",
+                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-default disabled:opacity-100",
                   isJustLogged
                     ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                     : hasActiveJournalPlan
@@ -4592,7 +4592,7 @@ export function InstantThesisPulseModal({
             <Link
               href={deskHref}
               onClick={handleClose}
-              className="al-gold-gradient inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:w-auto"
+              className="al-gold-gradient inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:w-auto"
             >
               <span>Open Full Desk &amp; Trade Plan →</span>
             </Link>

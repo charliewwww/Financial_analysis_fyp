@@ -3,13 +3,13 @@
  * `TickerBoard` Solid Opaque Dark-Mode Alert Surface Sweep & Concise Alert Copy.
  *
  * Covers:
- * - Solid opaque Rose/Error surfaces (`border-rose-500/35 bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-200`)
+ * - Solid opaque Rose/Error surfaces (`border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200`)
  *   across board run error, failed specialist lane error, active progress failure,
  *   Engine Offline preflight strip, and favourites launch error
- * - Solid opaque Amber/Warning surfaces (`border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200`)
+ * - Solid opaque Amber/Warning surfaces (`border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200`)
  *   across LatestRunNotice (plus solid opaque nested issue callout), stale older-card notice,
  *   low-evidence/partial limiters notice, out-of-coverage notice, and ChiefVerdictPanel error + concise fallback
- * - Solid opaque Emerald/Success surfaces (`border-emerald-600/40 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200`)
+ * - Solid opaque Emerald/Success surfaces (`border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200`)
  *   across queued board run banners (ticker & sector) and ProgressPanel completion banner
  * - Zero translucent `/10`, `/15`, `/20` semantic alert backgrounds in source AND live rendered DOM,
  *   mobile 390x844 `min-w-0 max-w-full` + `break-words` safety, zero nested interactive controls,
@@ -50,7 +50,8 @@ import type {
 } from "@/types/api";
 
 const ROSE_OPAQUE_TOKENS = [
-  "border-rose-500/35",
+  "border-rose-300",
+  "dark:border-rose-800",
   "bg-rose-50",
   "text-rose-800",
   "dark:bg-[#2a1219]",
@@ -58,7 +59,8 @@ const ROSE_OPAQUE_TOKENS = [
 ] as const;
 
 const AMBER_OPAQUE_TOKENS = [
-  "border-amber-500/40",
+  "border-amber-300",
+  "dark:border-amber-700",
   "bg-amber-50",
   "text-amber-900",
   "dark:bg-[#241d0c]",
@@ -66,7 +68,8 @@ const AMBER_OPAQUE_TOKENS = [
 ] as const;
 
 const EMERALD_OPAQUE_TOKENS = [
-  "border-emerald-600/40",
+  "border-emerald-300",
+  "dark:border-emerald-700",
   "bg-emerald-50",
   "text-emerald-800",
   "dark:bg-[#0d241b]",

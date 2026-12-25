@@ -792,9 +792,12 @@ describe("InstantThesisPulseModal event-risk countdown & HKEX min-lot affordabil
     expect(catalystPill).toHaveAttribute("data-catalyst-kind", "earnings");
     expect(catalystPill).toHaveAttribute("data-catalyst-tone", "imminent");
     expect(catalystPill).toHaveTextContent("Earnings in 4d · Dec 24");
-    expect(catalystPill.className).toContain("bg-amber-500/12");
-    expect(catalystPill.className).toContain("text-amber-700");
-    expect(catalystPill.className).toContain("border-amber-500/35");
+    expect(catalystPill.className).toContain("bg-amber-50");
+    expect(catalystPill.className).toContain("text-amber-800");
+    expect(catalystPill.className).toContain("border-amber-300");
+    expect(catalystPill.className).toContain("dark:bg-[#241d0c]");
+    expect(catalystPill.className).toContain("dark:text-amber-200");
+    expect(catalystPill.className).toContain("dark:border-amber-700");
 
     const minTicketPill = within(drawer).getByTestId("pulse-min-ticket-pill");
     expect(minTicketPill).toHaveTextContent("1 share: $196.40");
@@ -2185,10 +2188,12 @@ describe("InstantThesisPulseModal live 1D % / Gap ±3.0% pre-trade pill", () => 
       "title",
       "Overnight gap +3.0% (>=3.0% threshold)",
     );
-    expect(msftPill.className).toContain("border-amber-500/35");
-    expect(msftPill.className).toContain("bg-amber-500/12");
-    expect(msftPill.className).toContain("text-amber-700");
-    expect(msftPill.className).toContain("dark:text-amber-300");
+    expect(msftPill.className).toContain("border-amber-300");
+    expect(msftPill.className).toContain("bg-amber-50");
+    expect(msftPill.className).toContain("text-amber-800");
+    expect(msftPill.className).toContain("dark:border-amber-700");
+    expect(msftPill.className).toContain("dark:bg-[#241d0c]");
+    expect(msftPill.className).toContain("dark:text-amber-200");
     expect(msftPill.className).toContain("min-w-0");
     expect(msftPill.className).toContain("max-w-full");
     expect(msftPill.className).toContain("shrink-0");
@@ -2869,9 +2874,12 @@ describe("InstantThesisPulseModal Next Unreviewed queue accelerator & hotkey U",
     expect(pill).toHaveAttribute("data-remaining", "0");
     expect(pill).toHaveAttribute("data-complete", "true");
     expect(pill.className).toContain("font-mono");
-    expect(pill.className).toContain("text-emerald-700");
-    expect(pill.className).toContain("border-emerald-500/35");
-    expect(pill.className).toContain("bg-emerald-500/12");
+    expect(pill.className).toContain("text-emerald-800");
+    expect(pill.className).toContain("border-emerald-300");
+    expect(pill.className).toContain("bg-emerald-50");
+    expect(pill.className).toContain("dark:border-emerald-700");
+    expect(pill.className).toContain("dark:bg-[#0f2922]");
+    expect(pill.className).toContain("dark:text-emerald-200");
     expect(pill.innerHTML).not.toContain("✓");
     expect(
       within(drawer).queryByTestId("pulse-next-unreviewed-btn"),

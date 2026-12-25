@@ -592,9 +592,12 @@ describe("DecisionHero Live Event-Risk Countdown Pill", () => {
     expect(pill).toHaveAttribute("data-catalyst-kind", "earnings");
     expect(pill).toHaveAttribute("data-catalyst-tone", "imminent");
     expect(pill).toHaveTextContent("Earnings in 4d · Dec 24");
-    expect(pill.className).toContain("bg-amber-500/12");
-    expect(pill.className).toContain("text-amber-700");
-    expect(pill.className).toContain("border-amber-500/35");
+    expect(pill.className).toContain("bg-amber-50");
+    expect(pill.className).toContain("text-amber-800");
+    expect(pill.className).toContain("border-amber-300");
+    expect(pill.className).toContain("dark:bg-[#241d0c]");
+    expect(pill.className).toContain("dark:text-amber-200");
+    expect(pill.className).toContain("dark:border-amber-700");
 
     // Clicking switches to the Trade Plan & Factors tab, mounts #trade-discipline-planner,
     // and smoothly scrolls it into view
@@ -655,7 +658,9 @@ describe("DecisionHero Live Event-Risk Countdown Pill", () => {
     render(<TickerBoard initialTicker="NVDA" />, { wrapper: Wrapper2 });
     const todayPill = await screen.findByTestId("ticker-hero-catalyst-pill");
     expect(todayPill).toHaveTextContent("Earnings Today");
-    expect(todayPill.className).toContain("bg-amber-500/12");
+    expect(todayPill.className).toContain("bg-amber-50");
+    expect(todayPill.className).toContain("border-amber-300");
+    expect(todayPill.className).toContain("dark:bg-[#241d0c]");
   });
 
   it("renders imminent upcoming dividend (ignoring past ex_dividend_date) when earnings are > 14d away, and supports Ex-Dividend label", async () => {

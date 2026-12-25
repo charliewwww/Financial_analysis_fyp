@@ -188,7 +188,7 @@ export function buildDeskShareUrl(
 const COPY_FEEDBACK_RESET_MS = 1800;
 
 const CYCLER_PILL_CLASS =
-  "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full whitespace-nowrap items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)]/65 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]";
+  "al-print-hide print:hidden inline-flex min-w-0 shrink-0 max-w-full whitespace-nowrap items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]";
 
 const QUICK_NOTE_SNIPPETS = [
   "Wait for pullback",
@@ -880,7 +880,7 @@ export function TickerDeskJumpBar({
         >
           <span
             data-testid="jump-bar-ticker-badge"
-            className="inline-flex shrink-0 items-center rounded-lg border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-2 py-1 font-mono text-xs font-bold tracking-tight text-[var(--al-gold)]"
+            className="inline-flex shrink-0 items-center rounded-lg border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-2 py-1 font-mono text-xs font-bold tracking-tight text-[var(--al-gold)]"
           >
             {normalizedTicker}
           </span>
@@ -890,7 +890,7 @@ export function TickerDeskJumpBar({
               href="/portfolio"
               data-testid="jumpbar-in-book-badge"
               title={`View ${normalizedTicker} (${ownedHolding.shares.toLocaleString("en-US")} sh) in Personal Portfolio Co-Pilot`}
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-800 transition-colors hover:border-emerald-600/55 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/55 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/60 dark:hover:bg-[#14352c]"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-800 transition-colors hover:border-emerald-500 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
             >
               {`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}
             </Link>
@@ -902,7 +902,7 @@ export function TickerDeskJumpBar({
               data-testid="jumpbar-alerts-badge"
               onClick={handleAlertsBadgeClick}
               title={`Jump to Trade Plan — ${armedAlertCount} armed price ${armedAlertCount === 1 ? "alert" : "alerts"} for ${normalizedTicker}`}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-[border-color,background-color,color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-[border-color,background-color,color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
             >
               <BellRing className="size-3 shrink-0" aria-hidden="true" />
               <span>
@@ -981,10 +981,10 @@ export function TickerDeskJumpBar({
                   onClick={() => handleJumpClick(section.id)}
                   className={cn(
                     "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-[border-color,background-color,color,box-shadow,transform] duration-150 active:scale-[0.98]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
-                      ? "border-[var(--al-gold)]/75 bg-[var(--al-gold-container)] font-semibold text-[var(--al-on-surface)] ring-1 ring-[var(--al-gold)]/55"
-                      : "border-slate-200 bg-slate-50 font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                      ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] font-semibold text-[var(--al-on-surface)] ring-1 ring-[var(--al-gold)]"
+                      : "border-slate-200 bg-slate-50 font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
                   )}
                 >
                   <span>{section.label}</span>
@@ -997,7 +997,7 @@ export function TickerDeskJumpBar({
         {/* Right: 1-click Triage Reviewed, Peer Compare, Buy Check, Ask Chat, Pin & Note utilities */}
         <div
           data-testid="jump-bar-actions-row"
-          className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-1.5 border-t border-slate-200/80 pt-2 dark:border-slate-700/80 md:w-auto md:shrink-0 md:justify-end md:border-t-0 md:pt-0"
+          className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-1.5 border-t border-[var(--al-outline)] pt-2 md:w-auto md:shrink-0 md:justify-end md:border-t-0 md:pt-0"
         >
           <button
             type="button"
@@ -1012,8 +1012,8 @@ export function TickerDeskJumpBar({
             className={cn(
               "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
               isReviewedToday
-                ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
-                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
+                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]",
             )}
           >
             {isReviewedToday ? (
@@ -1035,7 +1035,7 @@ export function TickerDeskJumpBar({
               data-testid="desk-jump-compare-peer-link"
               onClick={() => playDeskSound("tick")}
               title={`Compare ${normalizedTicker} vs ${comparePeer} head-to-head`}
-              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
             >
               <ArrowLeftRight
                 className="size-3.5 shrink-0"
@@ -1052,7 +1052,7 @@ export function TickerDeskJumpBar({
               data-testid="jump-bar-buy-check-btn"
               onClick={handleBuyCheckClick}
               title={`Open "Should I Buy Now?" Anti-FOMO check for ${normalizedTicker} (B)`}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <ShieldCheck
                 className="size-3.5 shrink-0"
@@ -1060,7 +1060,7 @@ export function TickerDeskJumpBar({
                 aria-hidden="true"
               />
               <span>Buy Check</span>
-              <kbd className="hidden min-w-[1.125rem] items-center justify-center rounded border border-[var(--al-gold)]/45 bg-white px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-gold)] dark:bg-[#0f172a] sm:inline-flex">
+              <kbd className="hidden min-w-[1.125rem] items-center justify-center rounded border border-[var(--al-gold)] bg-white px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-gold)] dark:bg-[#0f172a] sm:inline-flex">
                 B
               </kbd>
             </button>
@@ -1071,7 +1071,7 @@ export function TickerDeskJumpBar({
             data-testid="jump-bar-ask-chat-btn"
             onClick={handleAskChatClick}
             title={`Open grounded Evidence Chat for ${normalizedTicker}`}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,color,transform] duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]"
           >
             <MessageSquareText
               className="size-3.5 shrink-0"
@@ -1094,8 +1094,8 @@ export function TickerDeskJumpBar({
             className={cn(
               "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
               isLinkCopied
-                ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
-                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
+                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]",
             )}
           >
             {isLinkCopied ? (
@@ -1127,10 +1127,10 @@ export function TickerDeskJumpBar({
             }
             style={pinned ? { color: "var(--al-gold)" } : undefined}
             className={cn(
-              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               pinned
-                ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
-                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
             )}
           >
             <Star
@@ -1158,10 +1158,10 @@ export function TickerDeskJumpBar({
               }
               style={hasSavedNote ? { color: "var(--al-gold)" } : undefined}
               className={cn(
-                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 hasSavedNote
-                  ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
-                  : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                  : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
               )}
             >
               <NotebookPen
@@ -1230,7 +1230,7 @@ export function TickerDeskJumpBar({
                   data-testid="ticker-note-close-btn"
                   onClick={handleCloseNotePopover}
                   aria-label="Close personal note editor"
-                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-800"
                 >
                   <X className="size-3.5" aria-hidden="true" />
                 </button>
@@ -1256,7 +1256,7 @@ export function TickerDeskJumpBar({
                     }
                   }}
                   placeholder="Your personal thesis, entry trigger, or anti-panic rule..."
-                  className="w-full resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs leading-5 text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-600 dark:bg-[#0f172a]"
+                  className="w-full resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs leading-5 text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-600 dark:bg-[#0f172a]"
                 />
 
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--al-on-surface-muted)]">
@@ -1285,7 +1285,7 @@ export function TickerDeskJumpBar({
                       type="button"
                       data-testid={`ticker-note-snippet-${index}`}
                       onClick={() => handleQuickSnippet(snippet)}
-                      className="inline-flex cursor-pointer items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a]"
+                      className="inline-flex cursor-pointer items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]"
                     >
                       + {snippet}
                     </button>
@@ -1300,7 +1300,7 @@ export function TickerDeskJumpBar({
                         type="button"
                         data-testid="ticker-note-clear-btn"
                         onClick={handleClearNote}
-                        className="inline-flex cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-400/60 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:text-rose-400"
+                        className="inline-flex cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-300 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:hover:border-rose-800 dark:hover:text-rose-400"
                       >
                         Clear
                       </button>
@@ -1320,8 +1320,8 @@ export function TickerDeskJumpBar({
                         className={cn(
                           "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
                           isNoteCopied
-                            ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/65 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/70 dark:hover:bg-[#14352c]"
-                            : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]",
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-500 hover:bg-emerald-100 focus-visible:ring-emerald-500 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-500 dark:hover:bg-[#14352c]"
+                            : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a]",
                         )}
                       >
                         {isNoteCopied ? (
@@ -1350,7 +1350,7 @@ export function TickerDeskJumpBar({
                     data-testid="ticker-note-save-btn"
                     onClick={handleSaveNote}
                     title="Save private note (Cmd/Ctrl+Enter)"
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)]/70 bg-[var(--al-gold-container)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[var(--al-gold-container)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <span>Save Note</span>
                   </button>

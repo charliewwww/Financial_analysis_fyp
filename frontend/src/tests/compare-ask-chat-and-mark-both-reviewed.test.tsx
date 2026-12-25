@@ -935,10 +935,10 @@ describe("TickerComparePanel 1-click Mark Both Reviewed / Both Reviewed (HKT syn
     expect(reviewBtn.querySelectorAll("svg")).toHaveLength(1);
 
     // Exact solid emerald verified light/dark classes
-    expect(reviewBtn.className).toContain("border-emerald-600/45");
+    expect(reviewBtn.className).toContain("border-emerald-300");
     expect(reviewBtn.className).toContain("bg-emerald-50");
     expect(reviewBtn.className).toContain("text-emerald-800");
-    expect(reviewBtn.className).toContain("dark:border-emerald-500/45");
+    expect(reviewBtn.className).toContain("dark:border-emerald-700");
     expect(reviewBtn.className).toContain("dark:bg-[#0d241b]");
     expect(reviewBtn.className).toContain("dark:text-emerald-300");
   });

@@ -603,10 +603,10 @@ describe("TickerDeskJumpBar live In Book holding pill and Armed Alerts counter b
     expect(badge.tagName).toBe("A");
     expect(badge).toHaveAttribute("href", "/portfolio");
     expect(badge).toHaveTextContent("In Book · 25 sh");
-    expect(badge.className).toContain("border-emerald-500/35");
+    expect(badge.className).toContain("border-emerald-300");
     expect(badge.className).toContain("bg-emerald-50");
     expect(badge.className).toContain("text-emerald-800");
-    expect(badge.className).toContain("dark:border-emerald-400/35");
+    expect(badge.className).toContain("dark:border-emerald-700");
     expect(badge.className).toContain("dark:bg-[#0f2922]");
     expect(badge.className).toContain("dark:text-emerald-200");
     expect(badge.className).toContain("whitespace-nowrap");

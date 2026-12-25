@@ -682,7 +682,7 @@ const DESK_AUDIO_CUES: readonly DeskAudioCueSpec[] = [
 ] as const;
 
 const INPUT_CLASS =
-  "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a]";
+  "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-slate-500 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:placeholder:text-slate-400";
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
@@ -1331,7 +1331,7 @@ export default function SettingsPage() {
                 Engine Offline
               </span>
               {engineHealth.hint?.trim() ? (
-                <span className="min-w-0 break-words text-rose-700/90 dark:text-rose-200/90">
+                <span className="min-w-0 break-words text-rose-700 dark:text-rose-200">
                   {`· ${engineHealth.hint.trim()}`}
                 </span>
               ) : null}
@@ -1368,7 +1368,7 @@ export default function SettingsPage() {
               <span className="font-semibold text-rose-700 dark:text-rose-300">
                 Engine Offline
               </span>
-              <span className="min-w-0 break-words text-rose-700/90 dark:text-rose-200/90">
+              <span className="min-w-0 break-words text-rose-700 dark:text-rose-200">
                 · Backend unreachable.
               </span>
             </>
@@ -1381,7 +1381,7 @@ export default function SettingsPage() {
           aria-busy={testingEngine}
           disabled={!canProbePipelineHealth || testingEngine}
           onClick={() => void handleTestEngineConnection()}
-          className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+          className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
         >
           {testingEngine ? (
             <>
@@ -1424,8 +1424,8 @@ export default function SettingsPage() {
               onClick={() => handleSelectSettingsTab(tab.id)}
               className={
                 isActive
-                  ? "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] sm:text-sm"
-                  : "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-transparent bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-600 transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white sm:text-sm"
+                  ? "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] sm:text-sm"
+                  : "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-transparent bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-600 transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white sm:text-sm"
               }
             >
               {tab.id === "engine" ? (
@@ -1582,7 +1582,7 @@ export default function SettingsPage() {
                   aria-busy={testingEngine}
                   disabled={!canProbePipelineHealth || testingEngine}
                   onClick={() => void handleTestEngineConnection()}
-                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
                 >
                   {testingEngine ? (
                     <>
@@ -1770,7 +1770,7 @@ export default function SettingsPage() {
                 onClick={() => void handleCopyLocalOllamaEnv()}
                 title={`Copy zero-key .env snippet (${activeOllamaModel})`}
                 className={cn(
-                  "al-chip-btn max-w-full shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "al-chip-btn max-w-full shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   copiedOllamaEnv &&
                     "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                 )}
@@ -1892,9 +1892,10 @@ export default function SettingsPage() {
                     >
                       <span className="min-w-0 break-words font-semibold">{preset.label}</span>
                       <span
+                        data-testid={`settings-preset-badge-${preset.id}`}
                         className={
                           isActiveGoldBadge
-                            ? "shrink-0 rounded-full border border-black/15 bg-black/20 px-2 py-0.5 text-[11px] font-bold text-[var(--al-gold-on)] tabular-nums dark:bg-black/15"
+                            ? "shrink-0 rounded-full border border-[#5f4300] bg-[#7c5a00] px-2 py-0.5 text-[11px] font-bold text-[#fffbeb] tabular-nums dark:border-[#9e7715] dark:bg-[#2a2008] dark:text-[#fde68a]"
                             : "shrink-0 rounded-full border border-transparent px-2 py-0.5 text-[11px] font-bold tabular-nums"
                         }
                         style={badgeStyle}
@@ -1939,7 +1940,7 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setShowKey((s) => !s)}
-                  className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-slate-50 text-muted-foreground outline-none transition-colors hover:border-[var(--al-gold)]/60 hover:bg-slate-100 hover:text-foreground focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
+                  className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-slate-50 text-muted-foreground outline-none transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 hover:text-foreground focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
                   aria-label={showKey ? "Hide API key" : "Show API key"}
                 >
                   {showKey ? (
@@ -1999,7 +2000,7 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={handleSave}
-                className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 <Save className="size-4" aria-hidden />
                 Save
@@ -2151,8 +2152,8 @@ export default function SettingsPage() {
                         onClick={() => handleSelectMonthlyPace(pace)}
                         className={
                           isSelected
-                            ? "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 tabular-nums transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
+                            ? "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 tabular-nums transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
                         }
                       >
                         {pace}/mo
@@ -2323,8 +2324,8 @@ export default function SettingsPage() {
                   onClick={() => handleSelectTheme("light")}
                   className={
                     activeTheme === "light"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white"
                   }
                 >
                   <Sun className="size-3.5 shrink-0" aria-hidden />
@@ -2337,8 +2338,8 @@ export default function SettingsPage() {
                   onClick={() => handleSelectTheme("dark")}
                   className={
                     activeTheme === "dark"
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white"
                   }
                 >
                   <Moon className="size-3.5 shrink-0" aria-hidden />
@@ -2369,8 +2370,8 @@ export default function SettingsPage() {
                   onClick={handleToggleDeskAudio}
                   className={
                     audioEnabled
-                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-slate-500"
+                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-slate-500"
                   }
                 >
                   {audioEnabled ? (
@@ -2404,10 +2405,10 @@ export default function SettingsPage() {
                       onClick={() => handleAuditionCue(cue.id)}
                       className={
                         isPlaying
-                          ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : audioEnabled
-                            ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)]"
-                            : "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-500 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-400 dark:hover:border-slate-500"
+                            ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)]"
+                            : "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-500 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-400 dark:hover:border-slate-500"
                       }
                     >
                       <Play className="size-3 shrink-0" aria-hidden />
@@ -2500,14 +2501,14 @@ export default function SettingsPage() {
                 <Link
                   href="/profile#risk-defaults"
                   data-testid="settings-link-risk-defaults"
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   Tune Risk &amp; Broker Rules →
                 </Link>
                 <Link
                   href="/profile#workspace-backup"
                   data-testid="settings-link-workspace-backup"
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 >
                   9-Store Workspace Backup →
                 </Link>
@@ -2525,8 +2526,8 @@ export default function SettingsPage() {
                 onClick={() => void handleCopyDiagnostics()}
                 className={
                   copiedDiagnostics
-                    ? "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
-                    : "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                    ? "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                    : "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
                 }
               >
                 {copiedDiagnostics ? (
@@ -2546,7 +2547,7 @@ export default function SettingsPage() {
                 type="button"
                 data-testid="settings-reset-ui-btn"
                 onClick={handleResetUiAndAudioDefaults}
-                className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
               >
                 <RotateCcw className="size-3.5 shrink-0" aria-hidden />
                 <span>Reset UI &amp; Audio Defaults</span>

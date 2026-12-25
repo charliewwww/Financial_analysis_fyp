@@ -155,7 +155,8 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
       expect(inactivePill.className).toContain("border-[var(--al-outline)]");
       expect(inactivePill.className).toContain("bg-slate-50");
       expect(inactivePill.className).toContain("text-slate-600");
-      expect(inactivePill.className).toContain("hover:border-[var(--al-gold)]/60");
+      expect(inactivePill.className).toContain("hover:border-[var(--al-gold)]");
+      expect(inactivePill.className).not.toContain("hover:border-[var(--al-gold)]/60");
       expect(inactivePill.className).toContain("hover:text-slate-900");
       expect(inactivePill.className).toContain("dark:bg-[#0f172a]");
       expect(inactivePill.className).toContain("dark:text-slate-300");

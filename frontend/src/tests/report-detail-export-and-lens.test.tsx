@@ -988,10 +988,14 @@ describe("SettingsPage selected gold preset badge contrast", () => {
     expect(geminiBtn).toHaveAttribute("data-active", "true");
 
     const costBadge = within(geminiBtn).getByText("~$0.0065 / board");
-    expect(costBadge.className).toContain("bg-black/20");
-    expect(costBadge.className).toContain("text-[var(--al-gold-on)]");
-    expect(costBadge.className).toContain("border-black/15");
-    expect(costBadge.className).toContain("dark:bg-black/15");
+    expect(costBadge.className).toContain("bg-[#7c5a00]");
+    expect(costBadge.className).toContain("text-[#fffbeb]");
+    expect(costBadge.className).toContain("border-[#5f4300]");
+    expect(costBadge.className).toContain("dark:bg-[#2a2008]");
+    expect(costBadge.className).toContain("dark:border-[#9e7715]");
+    expect(costBadge.className).toContain("dark:text-[#fde68a]");
+    expect(costBadge.className).not.toContain("bg-black/20");
+    expect(costBadge.className).not.toContain("dark:bg-black/15");
     expect(costBadge.style.background).toBe("");
   });
 });

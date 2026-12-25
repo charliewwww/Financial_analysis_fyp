@@ -87,6 +87,7 @@ FLAGSHIP_WARMUP_TICKERS: tuple[str, ...] = (
 )
 
 _CATALYST_TICKER_RE = re.compile(r"^[A-Z0-9.\-^]{1,16}$")
+_CATALYST_HKEX_SHORT_RE = re.compile(r"(\d{1,4})\.HK")
 _CATALYST_MAX_TICKERS = 20
 _CATALYST_MAX_CONCURRENCY = 6
 _CATALYST_SEMAPHORES: weakref.WeakKeyDictionary[
@@ -683,6 +684,9 @@ def _normalize_calendar_payload(
 ) -> dict:
     """Normalize a raw yfinance calendar dict into the Catalyst API item contract."""
     symbol = (ticker or "").strip().upper()
+    hk_match = _CATALYST_HKEX_SHORT_RE.fullmatch(symbol)
+    if hk_match:
+        symbol = f"{hk_match.group(1).zfill(4)}.HK"
     if isinstance(today, datetime):
         ref_date = today.date()
     elif today is not None:
@@ -764,12 +768,17 @@ def _normalize_calendar_payload(
 
 
 def _parse_catalyst_tickers(raw: str) -> list[str]:
-    """Deduplicate, uppercase, validate, and cap comma-separated ticker symbols."""
+    """Canonicalize HKEX 4-digit codes, validate, deduplicate, and cap ticker symbols."""
     seen: set[str] = set()
     cleaned: list[str] = []
     for token in (raw or "").split(","):
         sym = token.strip().upper()
-        if not sym or sym in seen or not _CATALYST_TICKER_RE.match(sym):
+        if not sym or not _CATALYST_TICKER_RE.match(sym):
+            continue
+        hk_match = _CATALYST_HKEX_SHORT_RE.fullmatch(sym)
+        if hk_match:
+            sym = f"{hk_match.group(1).zfill(4)}.HK"
+        if sym in seen:
             continue
         seen.add(sym)
         cleaned.append(sym)

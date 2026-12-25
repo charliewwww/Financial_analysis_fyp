@@ -2000,9 +2000,12 @@ describe("TickerComparePanel Live Event-Risk Countdowns & Board-Lot Affordabilit
       expect(hkCatalyst).toHaveTextContent("Earnings in 5d · Dec 25");
       expect(hkCatalyst).toHaveAttribute("data-catalyst-kind", "earnings");
       expect(hkCatalyst).toHaveAttribute("data-catalyst-tone", "imminent");
-      expect(hkCatalyst.className).toContain("bg-amber-500/12");
-      expect(hkCatalyst.className).toContain("border-amber-500/35");
-      expect(hkCatalyst.className).toContain("text-amber-700");
+      expect(hkCatalyst.className).toContain("bg-amber-50");
+      expect(hkCatalyst.className).toContain("border-amber-300");
+      expect(hkCatalyst.className).toContain("text-amber-800");
+      expect(hkCatalyst.className).toContain("dark:border-amber-700");
+      expect(hkCatalyst.className).toContain("dark:bg-[#241d0c]");
+      expect(hkCatalyst.className).toContain("dark:text-amber-200");
 
       const hkMinTicket = screen.getByTestId("compare-min-ticket-0700.HK");
       expect(hkMinTicket).toHaveTextContent("Min 1 lot (100 sh): HK$48,560");
@@ -3077,10 +3080,12 @@ describe("TickerBoard Hero 1D Move & Gap ±3.0% Pill (Cycle 66A)", () => {
       "title",
       "Overnight gap +3.0% (>=3.0% threshold)",
     );
-    expect(msftPill.className).toContain("border-amber-500/35");
-    expect(msftPill.className).toContain("bg-amber-500/12");
-    expect(msftPill.className).toContain("text-amber-700");
-    expect(msftPill.className).toContain("dark:text-amber-300");
+    expect(msftPill.className).toContain("border-amber-300");
+    expect(msftPill.className).toContain("bg-amber-50");
+    expect(msftPill.className).toContain("text-amber-800");
+    expect(msftPill.className).toContain("dark:border-amber-700");
+    expect(msftPill.className).toContain("dark:bg-[#241d0c]");
+    expect(msftPill.className).toContain("dark:text-amber-200");
     expect(msftPill.className).toContain("min-w-0");
     expect(msftPill.className).toContain("max-w-full");
     expect(msftPill.className).toContain("shrink-0");
@@ -3635,10 +3640,12 @@ describe("TickerComparePanel Live 1D/Gap Move Pills & 1-Click Log Plan (Cycle 67
       "title",
       "Overnight gap +3.0% (>=3.0% threshold)",
     );
-    expect(primaryMove.className).toContain("border-amber-500/35");
-    expect(primaryMove.className).toContain("bg-amber-500/12");
-    expect(primaryMove.className).toContain("text-amber-700");
-    expect(primaryMove.className).toContain("dark:text-amber-300");
+    expect(primaryMove.className).toContain("border-amber-300");
+    expect(primaryMove.className).toContain("bg-amber-50");
+    expect(primaryMove.className).toContain("text-amber-800");
+    expect(primaryMove.className).toContain("dark:border-amber-700");
+    expect(primaryMove.className).toContain("dark:bg-[#241d0c]");
+    expect(primaryMove.className).toContain("dark:text-amber-200");
     expect(primaryMove.className).toContain("min-w-0");
     expect(primaryMove.className).toContain("max-w-full");
     expect(primaryMove.className).toContain("shrink-0");

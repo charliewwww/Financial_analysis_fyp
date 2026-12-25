@@ -1595,7 +1595,7 @@ function LatestRunNotice({
     <section
       role="status"
       data-testid="ticker-board-latest-run-notice"
-      className="min-w-0 max-w-full break-words rounded-2xl border border-amber-500/40 bg-amber-50 p-4 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+      className="min-w-0 max-w-full break-words rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
     >
       <div className="flex min-w-0 max-w-full flex-col gap-3 md:flex-row md:items-start md:justify-between">
         <div className="min-w-0 max-w-full">
@@ -1612,7 +1612,7 @@ function LatestRunNotice({
       {primaryIssue ? (
         <div
           data-testid="ticker-board-latest-run-issue"
-          className="mt-3 min-w-0 max-w-full break-words rounded-xl border border-amber-500/35 bg-white p-3 text-sm leading-6 text-amber-900 dark:border-amber-500/30 dark:bg-[#1b1508] dark:text-amber-200"
+          className="mt-3 min-w-0 max-w-full break-words rounded-xl border border-amber-300 bg-white p-3 text-sm leading-6 text-amber-900 dark:border-amber-700 dark:bg-[#1b1508] dark:text-amber-200"
         >
           <span className="font-semibold">{primaryIssue.title}: </span>{primaryIssue.detail}
         </div>
@@ -1693,7 +1693,7 @@ function ChiefVerdictPanel({
     <section className="overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6" style={{ borderColor: "var(--al-gold)" }}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]">
             <Gavel className="size-5" aria-hidden />
           </span>
           <div>
@@ -1717,7 +1717,7 @@ function ChiefVerdictPanel({
         <div
           role="alert"
           data-testid="chief-verdict-error"
-          className="mt-4 min-w-0 max-w-full break-words rounded-xl border border-amber-500/40 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+          className="mt-4 min-w-0 max-w-full break-words rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
         >
           {error.message || "Could not generate verdict — run the board first."}
         </div>
@@ -1851,8 +1851,8 @@ function DeskExportToolbar({ input }: { input: DeskTearSheetInput }) {
         title="Copy full Decision Desk Markdown brief"
         className={
           copiedBrief
-            ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 px-2.5 py-1 text-xs font-semibold transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50 dark:border-emerald-800"
-            : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 px-2.5 py-1 text-xs font-semibold transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)] dark:border-emerald-800"
+            : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
         }
         style={
           copiedBrief
@@ -1875,7 +1875,7 @@ function DeskExportToolbar({ input }: { input: DeskTearSheetInput }) {
         type="button"
         onClick={handleDownloadDeskBrief}
         title={`Download ${filename}`}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
       >
         <Download className="size-3.5 shrink-0" aria-hidden />
         <span>Download .md</span>
@@ -1885,7 +1885,7 @@ function DeskExportToolbar({ input }: { input: DeskTearSheetInput }) {
         type="button"
         onClick={handlePrintDeskBrief}
         title="Print or save Decision Desk brief as PDF"
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
       >
         <Printer className="size-3.5 shrink-0" aria-hidden />
         <span>Print / PDF</span>
@@ -1951,7 +1951,7 @@ function DeskRosterDriftStrip({
               data-drift={item.drift}
               title={tooltip}
               aria-label={tooltip}
-              className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
             >
               <span
                 aria-hidden
@@ -2170,12 +2170,12 @@ function DecisionHero({
                     title="Jump to Trade Plan & Event-Risk Guard"
                     onClick={onJumpToTradePlan ?? scrollToTradeDisciplinePlanner}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       catalystPill.tone === "imminent"
-                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/18"
+                        ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 dark:bg-[#241d0c] dark:text-amber-200 dark:border-amber-700 dark:hover:bg-[#322810]"
                         : catalystPill.tone === "dividend"
-                          ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55"
-                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                          ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     <Calendar
@@ -2199,7 +2199,7 @@ function DecisionHero({
                     className={cn(
                       "inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums",
                       move1dPill.tone === "gap"
-                        ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                        ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
                         : move1dPill.tone === "up"
                           ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-green-fg)]"
                           : move1dPill.tone === "down"
@@ -2350,7 +2350,7 @@ function DecisionHero({
                     data-testid="decision-hero-inline-refresh"
                     onClick={onRefreshNow}
                     disabled={isLaunching || !canRefresh}
-                    className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] al-print-hide print:hidden disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] al-print-hide print:hidden disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                   >
                     <RefreshCw
                       className={cn("size-3.5 shrink-0", isLaunching && "animate-spin")}
@@ -2849,7 +2849,7 @@ function AgentLane({
               <div
                 role="alert"
                 data-testid={`desk-lane-error-${agent.id}`}
-                className="min-w-0 max-w-full break-words rounded-xl border border-rose-500/35 bg-rose-50 p-3 text-xs leading-5 text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+                className="min-w-0 max-w-full break-words rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs leading-5 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
               >
                 {classifyPipelineError(latestRun.error)?.detail ?? latestRun.error}
               </div>
@@ -2975,7 +2975,7 @@ function AgentLane({
         <div
           role="status"
           data-testid={`desk-lane-stale-notice-${agent.id}`}
-          className="mt-3 min-w-0 max-w-full break-words rounded-xl border border-amber-500/40 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+          className="mt-3 min-w-0 max-w-full break-words rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
         >
           Latest run failed — showing card from {formatDate(card.created_at)}.
         </div>
@@ -2991,7 +2991,7 @@ function AgentLane({
       {cleanCatalyst || cleanRisk ? (
         <div
           data-testid={`desk-card-triggers-${card.id}`}
-          className="mt-3.5 min-w-0 max-w-full divide-y divide-[var(--al-outline)]/65 overflow-hidden rounded-xl border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/55"
+          className="mt-3.5 min-w-0 max-w-full divide-y divide-[var(--al-outline)] overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
         >
           {cleanCatalyst ? (
             <div className="min-w-0 px-3 py-2">
@@ -3019,7 +3019,7 @@ function AgentLane({
             <div className="min-w-0 px-3 py-2">
               <p
                 title={cleanRisk}
-                className="line-clamp-2 break-words text-xs leading-5 text-[var(--al-on-surface)]/90"
+                className="line-clamp-2 break-words text-xs leading-5 text-[var(--al-on-surface)]"
               >
                 <span
                   className="text-[10px] font-bold uppercase tracking-[0.08em]"
@@ -3055,7 +3055,7 @@ function AgentLane({
         <div
           role="note"
           data-testid={`desk-lane-limiters-${card.id}`}
-          className="mt-3 flex min-w-0 max-w-full items-start gap-2 break-words rounded-xl border border-amber-500/40 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:bg-[#241d0c] dark:text-amber-200"
+          className="mt-3 flex min-w-0 max-w-full items-start gap-2 break-words rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900 dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
         >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 break-words">Limited by {formatReasonList(limiters)}.</span>
@@ -3101,10 +3101,10 @@ function AgentLane({
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight",
                 "transition-[border-color,color,background-color,transform] duration-150 active:scale-[0.98]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isCopied
-                  ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-200"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/35 hover:text-[var(--al-gold)] dark:bg-[#0f172a]",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)] dark:bg-[#0f172a]",
               )}
             >
               {isCopied ? (
@@ -3128,10 +3128,10 @@ function AgentLane({
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight",
                 "transition-[border-color,color,background-color,transform] duration-150 active:scale-[0.98]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 isSavedNote
-                  ? "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-200"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/35 hover:text-[var(--al-gold)] dark:bg-[#0f172a]",
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)] dark:bg-[#0f172a]",
               )}
             >
               {isSavedNote ? (
@@ -3149,10 +3149,10 @@ function AgentLane({
               aria-label={`Ask Desk about ${agent.name} ${card.signal.toLowerCase()} card #${card.id} for ${targetTicker}`}
               className={cn(
                 "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight print:hidden",
-                "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 text-[var(--al-on-surface-muted)]",
+                "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
                 "transition-[border-color,color,background-color,transform] duration-150 active:scale-[0.98]",
-                "hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/35 hover:text-[var(--al-gold)]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)] hover:text-[var(--al-gold)]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               )}
             >
               <MessageSquareText className="size-3 shrink-0" aria-hidden />
@@ -3161,7 +3161,7 @@ function AgentLane({
             <Link
               href={`/signals/${card.id}`}
               data-testid={`desk-card-open-${card.id}`}
-              className="inline-flex max-w-full shrink-0 items-center gap-1 rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="inline-flex max-w-full shrink-0 items-center gap-1 rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               style={{ color: "var(--al-gold)" }}
             >
               <span>Open Full Card →</span>
@@ -3212,12 +3212,12 @@ function ProgressPanel({
   const issueCount = Math.max(runProgress.failed, failedIssues.length);
 
   return (
-    <section className={cn("space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] transition-shadow duration-500", justCompleted && "ring-2 ring-emerald-400/70")}>
+    <section className={cn("space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] transition-shadow duration-500", justCompleted && "ring-2 ring-emerald-500 dark:ring-emerald-400")}>
       {justCompleted ? (
         <div
           role="status"
           data-testid="progress-panel-complete"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-2 break-words rounded-xl border border-emerald-600/40 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2 break-words rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200"
         >
           <CheckCircle2 className="size-4 shrink-0" aria-hidden />
           <span className="min-w-0 break-words">Analysis complete — results updated</span>
@@ -3256,14 +3256,14 @@ function ProgressPanel({
         <div
           role="alert"
           data-testid="progress-panel-error"
-          className="flex min-w-0 max-w-full items-start gap-3 break-words rounded-xl border border-rose-500/35 bg-rose-50 p-3 text-sm text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+          className="flex min-w-0 max-w-full items-start gap-3 break-words rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-300" aria-hidden />
           <div className="min-w-0 max-w-full">
             <div className="break-words font-semibold">
               {issueCount} analyst {issueCount === 1 ? "run" : "runs"} failed: {primaryIssue.title}
             </div>
-            <p className="mt-1 break-words text-xs leading-5 text-rose-800/90 dark:text-rose-200/90">{primaryIssue.detail}</p>
+            <p className="mt-1 break-words text-xs leading-5 text-rose-800 dark:text-rose-200">{primaryIssue.detail}</p>
           </div>
         </div>
       ) : null}
@@ -3638,7 +3638,7 @@ function TickerBoardEnginePreflight() {
     return (
       <div
         data-testid="ticker-board-engine-preflight"
-        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-700 dark:bg-[#0f2922] dark:text-emerald-200"
       >
         <div
           data-testid="ticker-board-engine-status"
@@ -3649,7 +3649,7 @@ function TickerBoardEnginePreflight() {
           <span className="shrink-0 font-semibold">Engine Ready</span>
           {modelLabel ? (
             <>
-              <span aria-hidden className="text-emerald-700/60 dark:text-emerald-300/60">
+              <span aria-hidden className="text-emerald-700 dark:text-emerald-300">
                 ·
               </span>
               <span className="min-w-0 max-w-full truncate font-mono text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
@@ -3663,7 +3663,7 @@ function TickerBoardEnginePreflight() {
           data-testid="ticker-board-recheck-engine-btn"
           disabled={checkingEngine}
           onClick={() => void handleRecheckEngine()}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-600/30 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 transition-colors hover:border-[var(--al-gold)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-emerald-600/40 dark:bg-[#0b1f1a] dark:text-emerald-200 dark:hover:text-white"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 transition-colors hover:border-[var(--al-gold)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-emerald-700 dark:bg-[#0b1f1a] dark:text-emerald-200 dark:hover:text-white"
         >
           <RefreshCw
             className={cn("size-3 shrink-0", checkingEngine && "animate-spin")}
@@ -3680,14 +3680,14 @@ function TickerBoardEnginePreflight() {
   return (
     <div
       data-testid="ticker-board-engine-preflight"
-      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 break-words rounded-xl border border-rose-500/35 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+      className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 break-words rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
     >
       <div
         data-testid="ticker-board-engine-status"
         data-state="offline"
         className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1"
       >
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900 dark:border-rose-700/60 dark:bg-[#3f1a22] dark:text-rose-200">
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-rose-300 bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900 dark:border-rose-800 dark:bg-[#3f1a22] dark:text-rose-200">
           <span className="size-1.5 shrink-0 rounded-full bg-rose-500" aria-hidden />
           Engine Offline
         </span>
@@ -3701,7 +3701,7 @@ function TickerBoardEnginePreflight() {
         <Link
           href="/settings"
           data-testid="ticker-board-engine-settings-link"
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
         >
           Settings →
         </Link>
@@ -3710,7 +3710,7 @@ function TickerBoardEnginePreflight() {
           data-testid="ticker-board-recheck-engine-btn"
           disabled={checkingEngine}
           onClick={() => void handleRecheckEngine()}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-rose-500/35 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-rose-700/50 dark:bg-[#1f0f13] dark:text-rose-200 dark:hover:text-white"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-900 transition-colors hover:border-[var(--al-gold)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-rose-800 dark:bg-[#1f0f13] dark:text-rose-200 dark:hover:text-white"
         >
           <RefreshCw
             className={cn("size-3 shrink-0", checkingEngine && "animate-spin")}
@@ -5155,7 +5155,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       {isOutOfCoverage ? (
         <section
           data-testid="ticker-board-coverage-notice"
-          className="flex min-w-0 max-w-full items-start gap-3 break-words rounded-[var(--al-radius-card)] border border-amber-500/40 bg-amber-50 p-3 text-xs leading-5 text-amber-900 shadow-[var(--al-shadow-premium)] dark:bg-[#241d0c] dark:text-amber-200"
+          className="flex min-w-0 max-w-full items-start gap-3 break-words rounded-[var(--al-radius-card)] border border-amber-300 bg-amber-50 p-3 text-xs leading-5 text-amber-900 shadow-[var(--al-shadow-premium)] dark:border-amber-700 dark:bg-[#241d0c] dark:text-amber-200"
           role="note"
           aria-label="Coverage notice"
         >
@@ -5215,7 +5215,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             <div
               role="alert"
               data-testid="ticker-board-favourites-error"
-              className="w-full min-w-0 max-w-full break-words rounded-xl border border-rose-500/35 bg-rose-50 px-3 py-2 text-xs font-medium leading-5 text-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+              className="w-full min-w-0 max-w-full break-words rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium leading-5 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
             >
               {runFavourites.error instanceof Error ? runFavourites.error.message : "Could not launch favourites."}
             </div>
@@ -5254,7 +5254,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             {overnight.status.running ? (
               <span
                 data-testid="ticker-board-overnight-running-pill"
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-400/35 dark:bg-[#0d241b] dark:text-emerald-300"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"
@@ -5273,10 +5273,10 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   playDeskSound("tick");
                 }}
                 className={cn(
-                  "inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   showOvernightControls
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-100",
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-100",
                 )}
               >
                 <span>{showOvernightControls ? "Hide" : "Expand"}</span>
@@ -5435,7 +5435,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <section
             role="status"
             data-testid="ticker-board-run-success"
-            className="flex min-w-0 max-w-full flex-col gap-2 break-words rounded-[var(--al-radius-card)] border border-emerald-600/40 bg-emerald-50 p-4 text-emerald-800 shadow-[var(--al-shadow-premium)] dark:bg-[#0d241b] dark:text-emerald-200 sm:flex-row sm:items-center sm:justify-between"
+            className="flex min-w-0 max-w-full flex-col gap-2 break-words rounded-[var(--al-radius-card)] border border-emerald-300 bg-emerald-50 p-4 text-emerald-800 shadow-[var(--al-shadow-premium)] dark:border-emerald-700 dark:bg-[#0d241b] dark:text-emerald-200 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="min-w-0 max-w-full">
               <div className="al-eyebrow text-emerald-800 dark:text-emerald-200">Board run</div>
@@ -5453,7 +5453,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <section
             role="alert"
             data-testid="ticker-board-run-error"
-            className="flex min-w-0 max-w-full flex-col gap-3 break-words rounded-[var(--al-radius-card)] border border-rose-500/35 bg-rose-50 p-4 text-rose-800 shadow-[var(--al-shadow-premium)] dark:bg-[#2a1219] dark:text-rose-200 sm:flex-row sm:items-center sm:justify-between"
+            className="flex min-w-0 max-w-full flex-col gap-3 break-words rounded-[var(--al-radius-card)] border border-rose-300 bg-rose-50 p-4 text-rose-800 shadow-[var(--al-shadow-premium)] dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="min-w-0 max-w-full">
               <div className="flex flex-wrap items-center gap-2">
@@ -5478,7 +5478,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   playDeskSound("tick");
                   runBoard();
                 }}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 <RefreshCw className="size-3.5 shrink-0" aria-hidden />
                 <span>Retry Run</span>
@@ -5486,7 +5486,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               <Link
                 href="/settings"
                 data-testid="ticker-board-error-settings-link"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
               >
                 Settings →
               </Link>
@@ -5642,10 +5642,10 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                         data-active={active ? "true" : "false"}
                         onClick={() => handleSelectWorkspaceTab(tab.id)}
                         className={cn(
-                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm",
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:text-sm",
                           active
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-transparent bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-200",
+                            : "border-transparent bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a] dark:text-slate-200",
                         )}
                       >
                         {tab.id === "overview" ? (
@@ -5805,10 +5805,10 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                                         handleSelectSpecialistSort(option.mode)
                                       }
                                       className={cn(
-                                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                                        "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                                         active
                                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200",
+                                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#1e293b] dark:text-slate-200",
                                       )}
                                     >
                                       {option.label}
@@ -5859,7 +5859,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                             type="button"
                             data-testid="desk-quick-open-dossier"
                             onClick={() => handleSelectWorkspaceTab("dossier")}
-                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                           >
                             <FileText className="size-3.5 shrink-0" aria-hidden="true" />
                             <span>Open Full Dossier</span>
@@ -5869,7 +5869,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                             type="button"
                             data-testid="desk-quick-open-plan"
                             onClick={() => handleSelectWorkspaceTab("plan")}
-                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-200"
+                            className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-slate-700 dark:bg-[#0f172a] dark:text-slate-200"
                           >
                             <Scale className="size-3.5 shrink-0" aria-hidden="true" />
                             <span>Plan Trade &amp; Risk</span>
