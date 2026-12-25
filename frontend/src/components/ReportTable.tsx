@@ -255,15 +255,15 @@ export function filterReportSummaries(
 
 function validationPillClass(tone: ValidationTone): string {
   if (tone === "emerald") {
-    return "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (tone === "amber") {
     return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/80 dark:bg-[#2a1f0b] dark:text-amber-300";
   }
   if (tone === "rose") {
-    return "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
   }
-  return "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300";
+  return "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300";
 }
 
 type ConfidenceTone = "emerald" | "gold" | "rose";
@@ -487,10 +487,10 @@ export function ReportTable({ reports }: ReportTableProps) {
                   aria-pressed={active}
                   onClick={() => handleSelectSort(option.id)}
                   className={cn(
-                    "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                      : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
                   )}
                 >
                   {option.label}
@@ -519,10 +519,10 @@ export function ReportTable({ reports }: ReportTableProps) {
                     aria-pressed={active}
                     onClick={() => handleSelectValidation(option.id)}
                     className={cn(
-                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
+                        : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
                     )}
                   >
                     {option.label}
@@ -551,7 +551,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                   "h-7 w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-white pl-8 text-xs text-foreground transition-colors dark:bg-[#161e2e]",
                   searchQuery.length > 0 ? "pr-7" : "pr-3",
                   "placeholder:text-muted-foreground",
-                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40",
+                  "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]",
                 )}
               />
               {searchQuery.length > 0 ? (
@@ -560,7 +560,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                   data-testid="report-table-search-clear"
                   aria-label="Clear sector report filter"
                   onClick={handleClearSearch}
-                  className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-slate-200 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:hover:bg-slate-700"
+                  className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-slate-200 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
                 >
                   <X className="size-3" aria-hidden="true" />
                 </button>
@@ -588,7 +588,7 @@ export function ReportTable({ reports }: ReportTableProps) {
             }
             title="Copy Table (.md)"
             className={cn(
-              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50",
+              "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-50",
               copiedTable
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                 : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white",
@@ -626,7 +626,7 @@ export function ReportTable({ reports }: ReportTableProps) {
             type="button"
             data-testid="report-table-reset-filter-btn"
             onClick={handleResetFilters}
-            className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+            className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
           >
             Reset filters
           </button>
@@ -659,7 +659,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                 >
                   <Link
                     href={`/reports/${r.id}`}
-                    className="block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white p-4 transition-colors hover:border-[var(--al-gold)]/70 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#161e2e] dark:hover:bg-[#1d273b]"
+                    className="block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white p-4 transition-colors hover:border-[var(--al-gold)] hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:hover:bg-[#1d273b]"
                   >
                     <div className="flex min-w-0 items-start justify-between gap-3">
                       <span className="min-w-0 break-words font-semibold text-foreground">
@@ -789,7 +789,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                       <TableCell>
                         <Link
                           href={`/reports/${r.id}`}
-                          className="font-semibold text-foreground transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                          className="font-semibold text-foreground transition-colors hover:text-[var(--al-gold)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                         >
                           {r.sector_name}
                         </Link>
@@ -837,7 +837,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                             data-testid={`report-validation-${r.id}`}
                             data-validation-tone={validationTone}
                             className={cn(
-                              "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold capitalize",
+                              "inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-xs font-semibold capitalize",
                               validationPillClass(validationTone),
                             )}
                           >

@@ -31,6 +31,7 @@ from typing import Annotated
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from agents.llm_client import call_llm_fast
@@ -42,6 +43,7 @@ from app.db.repositories import chief_verdicts as verdict_repo
 from app.db.repositories import dossiers as dossier_repo
 from app.db.repositories import predictions as pred_repo
 from app.db.repositories import signals as signal_repo
+from app.db.tables import predictions, signal_cards
 from app.schemas.analysis import (
     ChiefVerdictAccuracy,
     ChiefVerdictResponse,
@@ -652,19 +654,286 @@ def _fallback_chat_response(
 
 # ── Accuracy stats  (declared first — static path) ─────────────────
 
+
+class AccuracyStatsResponse(AccuracyStats):
+    """Track Record accuracy stats with additive verification-transparency fields."""
+
+    scored_rate_pct: float | None = None
+    pending_predictions: int = 0
+    directional_share_pct: float | None = None
+
+
+def _normalize_market(market: str | None) -> str | None:
+    if not market:
+        return None
+    normalized = market.strip().lower()
+    if normalized in {"hk", "us"}:
+        return normalized
+    return None
+
+
+def _predictions_market_scope(market: str | None):
+    m = _normalize_market(market)
+    if m == "hk":
+        return func.upper(predictions.c.ticker).like("%.HK")
+    if m == "us":
+        return func.upper(predictions.c.ticker).notlike("%.HK")
+    return None
+
+
+def _directional_share_from_by_signal(by_signal: Any) -> float | None:
+    if not isinstance(by_signal, dict) or not by_signal:
+        return None
+    directional = 0
+    total_scored = 0
+    for signal_key, bucket in by_signal.items():
+        if isinstance(bucket, dict):
+            count = int(
+                bucket.get("checked")
+                or bucket.get("scored")
+                or bucket.get("total")
+                or 0
+            )
+        elif isinstance(bucket, (int, float)) and not isinstance(bucket, bool):
+            count = int(bucket)
+        else:
+            count = 0
+        if count <= 0:
+            continue
+        total_scored += count
+        if str(signal_key).strip().upper() in {"BULLISH", "BEARISH"}:
+            directional += count
+    if total_scored <= 0:
+        return None
+    return round((directional / total_scored) * 100, 1)
+
+
+async def _query_directional_share_pct(
+    db: AsyncConnection,
+    *,
+    user_email: str | None,
+    market: str | None = None,
+) -> float | None:
+    scored_cond = or_(
+        predictions.c.price_1w_later.isnot(None),
+        predictions.c.prediction_correct.isnot(None),
+    )
+    direction_upper = func.upper(func.trim(func.coalesce(predictions.c.ai_direction, "")))
+    query = select(
+        func.count(predictions.c.id).label("scored_total"),
+        func.count(
+            case((direction_upper.in_(("BULLISH", "BEARISH")), 1))
+        ).label("directional_scored"),
+    ).where(scored_cond)
+    if user_email:
+        query = query.where(
+            or_(
+                predictions.c.user_email == user_email,
+                predictions.c.user_email.is_(None),
+            )
+        )
+    market_scope = _predictions_market_scope(market)
+    if market_scope is not None:
+        query = query.where(market_scope)
+
+    row = (await db.execute(query)).mappings().first()
+    if not row:
+        return None
+    scored_total = int(row["scored_total"] or 0)
+    if scored_total <= 0:
+        return None
+    directional_scored = int(row["directional_scored"] or 0)
+    return round((directional_scored / scored_total) * 100, 1)
+
+
+async def _query_market_scoped_accuracy(
+    db: AsyncConnection,
+    *,
+    user_email: str | None,
+    market: str,
+) -> dict[str, Any]:
+    scored_cond = or_(
+        predictions.c.price_1w_later.isnot(None),
+        predictions.c.prediction_correct.isnot(None),
+    )
+    direction_upper = func.upper(func.trim(func.coalesce(predictions.c.ai_direction, "")))
+    market_scope = _predictions_market_scope(market)
+
+    agg_q = select(
+        func.count(predictions.c.id).label("total"),
+        func.count(case((predictions.c.price_1w_later.isnot(None), 1))).label("checked"),
+        func.count(case((predictions.c.prediction_correct == True, 1))).label("correct"),  # noqa: E712
+        func.count(case((predictions.c.prediction_correct == False, 1))).label("incorrect"),  # noqa: E712
+        func.avg(func.abs(predictions.c.actual_change_1w)).label("avg_err"),
+        func.count(case((scored_cond, 1))).label("scored_total"),
+        func.count(
+            case((and_(scored_cond, direction_upper.in_(("BULLISH", "BEARISH"))), 1))
+        ).label("directional_scored"),
+    ).select_from(predictions)
+
+    if user_email:
+        user_scope = or_(
+            predictions.c.user_email == user_email,
+            predictions.c.user_email.is_(None),
+        )
+        agg_q = agg_q.where(user_scope)
+    if market_scope is not None:
+        agg_q = agg_q.where(market_scope)
+
+    row = (await db.execute(agg_q)).mappings().first()
+    total = int(row["total"] or 0) if row else 0
+    checked = int(row["checked"] or 0) if row else 0
+    correct = int(row["correct"] or 0) if row else 0
+    incorrect = int(row["incorrect"] or 0) if row else 0
+    scored_total = int(row["scored_total"] or 0) if row else 0
+    directional_scored = int(row["directional_scored"] or 0) if row else 0
+    total_rated = correct + incorrect
+    accuracy_pct = round(correct / total_rated * 100, 1) if total_rated > 0 else None
+    avg_err_raw = row["avg_err"] if row else None
+    avg_err = round(float(avg_err_raw), 2) if avg_err_raw is not None else None
+
+    by_type: dict[str, Any] = {}
+    type_q = (
+        select(
+            signal_cards.c.signal_type.label("signal_type"),
+            func.count(predictions.c.id).label("checked"),
+            func.count(case((predictions.c.prediction_correct == True, 1))).label("correct"),  # noqa: E712
+        )
+        .select_from(
+            predictions.join(
+                signal_cards, predictions.c.signal_card_id == signal_cards.c.id
+            )
+        )
+        .where(predictions.c.prediction_correct.isnot(None))
+        .where(signal_cards.c.signal_type.isnot(None))
+        .group_by(signal_cards.c.signal_type)
+    )
+    if user_email:
+        type_q = type_q.where(
+            or_(
+                predictions.c.user_email == user_email,
+                predictions.c.user_email.is_(None),
+            )
+        )
+    if market_scope is not None:
+        type_q = type_q.where(market_scope)
+
+    for trow in (await db.execute(type_q)).mappings().all():
+        checked_for_type = int(trow["checked"] or 0)
+        correct_for_type = int(trow["correct"] or 0)
+        by_type[str(trow["signal_type"])] = {
+            "total": checked_for_type,
+            "correct": correct_for_type,
+            "accuracy_pct": round(correct_for_type / checked_for_type * 100, 1)
+            if checked_for_type
+            else None,
+        }
+
+    scored = min(total, max(checked, scored_total)) if total > 0 else 0
+    scored_rate_pct = round((scored / total) * 100, 1) if total > 0 else None
+    pending_predictions = max(0, total - scored)
+    directional_share_pct = (
+        round((directional_scored / scored_total) * 100, 1)
+        if scored_total > 0
+        else None
+    )
+
+    return {
+        "total": total,
+        "checked": checked,
+        "unchecked": max(0, total - checked),
+        "direction_correct": correct,
+        "direction_incorrect": incorrect,
+        "direction_accuracy_pct": accuracy_pct,
+        "avg_absolute_error_pct": avg_err,
+        "by_signal_type": by_type,
+        "scored_rate_pct": scored_rate_pct,
+        "pending_predictions": pending_predictions,
+        "directional_share_pct": directional_share_pct,
+    }
+
+
+def _enrich_accuracy_payload(
+    payload: dict[str, Any],
+    *,
+    directional_share_override: float | None = None,
+) -> dict[str, Any]:
+    total_predictions = int(payload.get("total") or 0)
+    checked = int(payload.get("checked") or 0)
+    rated = int(payload.get("direction_correct") or 0) + int(
+        payload.get("direction_incorrect") or 0
+    )
+    scored = min(total_predictions, max(checked, rated)) if total_predictions > 0 else 0
+    scored_rate_pct = (
+        round((scored / total_predictions) * 100, 1)
+        if total_predictions > 0
+        else None
+    )
+    pending_predictions = max(0, total_predictions - scored)
+
+    if directional_share_override is not None:
+        directional_share_pct: float | None = directional_share_override
+    else:
+        directional_share_pct = _directional_share_from_by_signal(
+            payload.get("by_signal")
+        )
+
+    return {
+        **payload,
+        "scored_rate_pct": scored_rate_pct,
+        "pending_predictions": pending_predictions,
+        "directional_share_pct": directional_share_pct,
+    }
+
+
 @router.get(
     "/accuracy",
-    response_model=AccuracyStats,
+    response_model=AccuracyStatsResponse,
     summary="Prediction accuracy stats",
     description=(
         "Aggregated directional accuracy across all checked predictions. "
         "Drives the Track Record page (Phase 2.3). "
         "`direction_accuracy_pct` is null until at least one prediction "
-        "has been verified by the weekly accuracy-check job."
+        "has been verified by the weekly accuracy-check job. "
+        "Pass `market=us` or `market=hk` to scope metrics to one exchange."
     ),
 )
-async def get_accuracy(db: DB, user: CurrentUser) -> AccuracyStats:
-    return await pred_repo.get_accuracy_stats(db, user_email=user)
+async def get_accuracy(
+    db: DB,
+    user: CurrentUser,
+    market: str | None = Query(default=None, description="us | hk"),
+) -> AccuracyStatsResponse:
+    normalized_market = _normalize_market(market)
+    if normalized_market is not None and isinstance(db, AsyncConnection):
+        scoped = await _query_market_scoped_accuracy(
+            db, user_email=user, market=normalized_market
+        )
+        return AccuracyStatsResponse.model_validate(scoped)
+
+    stats = await pred_repo.get_accuracy_stats(db, user_email=user)
+    payload = stats.model_dump() if hasattr(stats, "model_dump") else dict(stats)
+
+    directional_override: float | None = None
+    if (
+        payload.get("by_signal") is None
+        and isinstance(db, AsyncConnection)
+        and (
+            int(payload.get("checked") or 0) > 0
+            or (
+                int(payload.get("direction_correct") or 0)
+                + int(payload.get("direction_incorrect") or 0)
+            )
+            > 0
+        )
+    ):
+        directional_override = await _query_directional_share_pct(
+            db, user_email=user, market=normalized_market
+        )
+
+    enriched = _enrich_accuracy_payload(
+        payload, directional_share_override=directional_override
+    )
+    return AccuracyStatsResponse.model_validate(enriched)
 
 
 # ── Latest signal for a ticker  (declared before /{card_id}) ────────
