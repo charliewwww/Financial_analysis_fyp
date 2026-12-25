@@ -240,12 +240,11 @@ function LiveSignalDot({
       aria-label={label}
       title={label}
       className={cn(
-        "inline-block shrink-0 rounded-full",
+        "inline-block shrink-0 rounded-full ring-1 ring-[var(--al-outline)]",
         size === "xs" ? "size-2" : "size-2.5",
       )}
       style={{
         background: color,
-        boxShadow: `0 0 0 2px color-mix(in srgb, ${color} 16%, transparent)`,
       }}
     />
   );
@@ -643,9 +642,7 @@ function formatSharesLabel(shares: number): string {
 function getExposureShockSpec(impact: RippleImpact): {
   label: string;
   direction: "tailwind" | "at_risk" | "headwind";
-  bg: string;
-  fg: string;
-  border: string;
+  badgeClassName: string;
 } {
   if (impact.polarity === "positive") {
     const label = impact.label.toLowerCase().includes("tailwind")
@@ -654,26 +651,23 @@ function getExposureShockSpec(impact: RippleImpact): {
     return {
       label,
       direction: "tailwind",
-      bg: "var(--al-green-bg)",
-      fg: "var(--al-green-fg)",
-      border: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
+      badgeClassName:
+        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
     };
   }
   if (impact.polarity === "negative") {
     return {
       label: `Headwind · ${impact.label}`,
       direction: "headwind",
-      bg: "var(--al-red-bg)",
-      fg: "var(--al-red-fg)",
-      border: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
+      badgeClassName:
+        "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
     };
   }
   return {
     label: `At Risk · ${impact.label}`,
     direction: "at_risk",
-    bg: "var(--al-amber-bg)",
-    fg: "var(--al-amber-fg)",
-    border: "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+    badgeClassName:
+      "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
   };
 }
 
@@ -1528,12 +1522,14 @@ function RippleImpactSimulator({
             data-testid="supply-chain-copy-shock-btn"
             onClick={handleCopyShockTable}
             title={`Copy ${activeMeta.label} supply-chain shock matrix as Markdown`}
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+            className={cn(
+              "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70",
+              copiedTable &&
+                "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+            )}
             style={
               copiedTable
                 ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
                   }
@@ -1592,10 +1588,7 @@ function RippleImpactSimulator({
           {coveredPressured.length > 0 || coveredBeneficiaries.length > 0 ? (
             <div
               data-testid="ripple-covered-exposure"
-              className="min-w-0 space-y-2 border-t pt-2.5"
-              style={{
-                borderColor: "color-mix(in srgb, var(--al-outline) 80%, transparent)",
-              }}
+              className="min-w-0 space-y-2 border-t border-[var(--al-outline)] pt-2.5"
             >
               {isShockActive && shockExposedTickers.length > 0 ? (
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -3155,12 +3148,12 @@ export default function SupplyChainPage() {
                     <div
                       key={item.ticker}
                       data-testid={`supply-chain-exposure-item-${item.ticker}`}
-                      className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border bg-[var(--al-surface-elevated)] px-2.5 py-1.5 text-xs transition-colors"
-                      style={{
-                        borderColor: isFocused
-                          ? "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))"
-                          : "var(--al-outline)",
-                      }}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors",
+                        isFocused
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] dark:bg-[#241d0c]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
+                      )}
                     >
                       <button
                         type="button"
@@ -3198,12 +3191,10 @@ export default function SupplyChainPage() {
                             data-shock-polarity={item.impact.polarity}
                             data-shock-direction={shockSpec.direction}
                             title={item.impact.rationale}
-                            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight"
-                            style={{
-                              background: shockSpec.bg,
-                              color: shockSpec.fg,
-                              borderColor: shockSpec.border,
-                            }}
+                            className={cn(
+                              "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight",
+                              shockSpec.badgeClassName,
+                            )}
                           >
                             {shockSpec.label}
                           </span>
@@ -3547,12 +3538,7 @@ export default function SupplyChainPage() {
                     </TickerHoverPeek>
 
                     {companySignal ? (
-                      <div
-                        className="mt-2 flex min-w-0 items-center justify-between gap-1.5 border-t pt-1.5"
-                        style={{
-                          borderColor: "color-mix(in srgb, var(--al-outline) 70%, transparent)",
-                        }}
-                      >
+                      <div className="mt-2 flex min-w-0 items-center justify-between gap-1.5 border-t border-[var(--al-outline)] pt-1.5">
                         <span
                           className="truncate font-mono text-[10px] font-medium tabular-nums"
                           style={{ color: "var(--al-on-surface-muted)" }}

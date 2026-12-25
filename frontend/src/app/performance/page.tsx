@@ -319,22 +319,12 @@ function BreakdownTable({
               Click any row to cross-filter
             </span>
             <span
-              className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
-              style={
+              className={cn(
+                "inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
                 hasActiveRow
-                  ? {
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 15%, var(--al-surface-elevated))",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      color: "var(--al-on-surface)",
-                    }
-                  : {
-                      backgroundColor: "var(--al-gray-bg)",
-                      borderColor: "transparent",
-                      color: "var(--al-gray-fg)",
-                    }
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-transparent bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)]",
+              )}
             >
               {hasActiveRow ? "Active" : "Filter"}
             </span>
@@ -413,16 +403,12 @@ function BreakdownTable({
                 onClick={() => onSelect(row.key)}
                 aria-pressed={isActive}
                 data-active={isActive}
-                className="al-row-interactive block w-full min-w-0 space-y-1.5 rounded-xl border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                style={{
-                  borderColor: isActive ? "var(--al-gold)" : "var(--al-outline)",
-                  backgroundColor: isActive
-                    ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))"
-                    : "transparent",
-                  boxShadow: isActive
-                    ? "0 2px 10px color-mix(in srgb, var(--al-gold) 16%, transparent)"
-                    : undefined,
-                }}
+                className={cn(
+                  "al-row-interactive block w-full min-w-0 space-y-1.5 rounded-xl border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-transparent",
+                )}
               >
                 {rowContent}
               </button>
@@ -779,9 +765,7 @@ function ActiveFilterBanner({
       aria-label="Active filters"
       data-testid="active-filters-banner"
       className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 shadow-2xs print:hidden"
-      style={{
-        borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-      }}
+      style={{ borderColor: "var(--al-gold)" }}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className="al-eyebrow mr-1 inline-flex shrink-0 items-center gap-1.5">
@@ -795,22 +779,15 @@ function ActiveFilterBanner({
             onClick={chip.onRemove}
             aria-label={chip.ariaLabel}
             data-testid={`active-filter-chip-${chip.id}`}
-            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={{
-              backgroundColor:
-                "color-mix(in srgb, var(--al-gold) 13%, var(--al-surface-elevated))",
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-              color: "var(--al-on-surface)",
-            }}
+            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
           >
-            <span className="shrink-0 text-[11px] font-medium" style={{ color: "var(--al-on-surface-muted)" }}>
+            <span className="shrink-0 text-[11px] font-medium opacity-80">
               {chip.label}:
             </span>
             <span className="truncate font-mono text-[11px] font-bold">
               {chip.value}
             </span>
-            <X className="size-3 shrink-0" aria-hidden="true" style={{ color: "var(--al-gold)" }} />
+            <X className="size-3 shrink-0" aria-hidden="true" />
           </button>
         ))}
         {isUpdating ? (
@@ -1091,14 +1068,7 @@ function PerTickerAttribution({
             {selectedTicker ? (
               <span
                 data-testid="ticker-attribution-active-badge"
-                className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
-                style={{
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-gold) 15%, var(--al-surface-elevated))",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  color: "var(--al-on-surface)",
-                }}
+                className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 Filtered: {selectedTicker}
               </span>
@@ -1245,16 +1215,12 @@ function PerTickerAttribution({
                 key={row.ticker}
                 data-testid={`ticker-attribution-row-${row.ticker}`}
                 data-active={isSelected}
-                className="al-row-interactive flex min-w-0 items-start gap-2 rounded-xl border p-2.5 sm:items-center sm:gap-3 sm:px-3.5 sm:py-3"
-                style={{
-                  borderColor: isSelected ? "var(--al-gold)" : "var(--al-outline)",
-                  backgroundColor: isSelected
-                    ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))"
-                    : "transparent",
-                  boxShadow: isSelected
-                    ? "0 2px 10px color-mix(in srgb, var(--al-gold) 16%, transparent)"
-                    : undefined,
-                }}
+                className={cn(
+                  "al-row-interactive flex min-w-0 items-start gap-2 rounded-xl border p-2.5 sm:items-center sm:gap-3 sm:px-3.5 sm:py-3",
+                  isSelected
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] shadow-xs dark:bg-[#241d0c]"
+                    : "border-[var(--al-outline)] bg-transparent",
+                )}
               >
                 <button
                   type="button"
@@ -2014,14 +1980,15 @@ function ZeroLookaheadBenchmarkProof({
             onClick={onCopyRecord}
             disabled={copyDisabled}
             title="Copy structured Markdown Track Record summary"
-            className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50 print:hidden"
+            className={cn(
+              "al-chip-btn al-print-hide shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50 print:hidden",
+              recordCopied && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               recordCopied
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                   }
                 : undefined
             }
@@ -3211,14 +3178,7 @@ export default function PerformancePage() {
             {effectiveSelectedTicker ? (
               <span
                 data-testid="calls-ticker-badge"
-                className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
-                style={{
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-gold) 15%, var(--al-surface-elevated))",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  color: "var(--al-on-surface)",
-                }}
+                className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 {effectiveSelectedTicker} · {filteredCalls.length} of {data.calls.length}
               </span>
@@ -3368,18 +3328,10 @@ export default function PerformancePage() {
                         }}
                         aria-label={`Inspect ${call.ticker} house verdict`}
                         title={`Inspect ${call.ticker} Chief Strategist house verdict`}
-                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
-                        style={{
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold) 13%, var(--al-surface-elevated))",
-                          color: "var(--al-on-surface)",
-                        }}
+                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fcf2d6] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
                       >
                         <Gavel
                           className="size-3 shrink-0"
-                          style={{ color: "var(--al-gold)" }}
                           aria-hidden="true"
                         />
                         <span>Inspect</span>

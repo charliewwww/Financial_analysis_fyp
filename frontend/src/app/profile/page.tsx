@@ -1247,14 +1247,16 @@ export default function ProfilePage() {
               data-testid="profile-copy-summary-btn"
               onClick={() => void handleCopyProfile()}
               title="Copy workspace profile, risk defaults, routine, and watchlist as Markdown"
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                copiedProfile &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 copiedProfile
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }

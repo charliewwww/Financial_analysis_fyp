@@ -1148,13 +1148,7 @@ function HouseCallRow({
           }
           aria-label={`Inspect ${record.ticker} house verdict`}
           title={`Inspect ${record.ticker} Chief Strategist house verdict`}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-          style={{
-            borderColor: "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
-            backgroundColor:
-              "color-mix(in srgb, var(--al-gold) 13%, var(--al-surface-elevated))",
-            color: "var(--al-on-surface)",
-          }}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
         >
           <Gavel
             className="size-3 shrink-0"
@@ -1951,14 +1945,13 @@ export default function AccuracyPage() {
             title="Copy structured Markdown institutional accuracy & ablation audit brief"
             className={cn(
               "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-              !copiedAudit &&
-                "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/65 hover:bg-[var(--al-hover)]",
+              copiedAudit
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/65 hover:bg-[var(--al-hover)]",
             )}
             style={
               copiedAudit
                 ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
                   }

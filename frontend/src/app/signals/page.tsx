@@ -512,19 +512,8 @@ function SignalsScopeToggle({
             onClick={() => onChange(option.key)}
             className={
               active
-                ? "cursor-pointer rounded-full border px-2.5 py-1 font-mono text-[11px] font-bold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                 : "cursor-pointer rounded-full border border-transparent px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-            }
-            style={
-              active
-                ? {
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                    background:
-                      "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                  }
-                : undefined
             }
           >
             {option.label}
@@ -602,14 +591,13 @@ function SignalRow({
       data-testid={`signal-row-${card.id}`}
       className={cn(
         "al-row-interactive al-print-block al-stagger-in group relative flex min-w-0 items-center overflow-hidden rounded-xl border bg-[var(--al-surface-card)]",
-        keyboardFocused && "shadow-[var(--al-shadow-hover)]",
+        keyboardFocused
+          ? "border-[var(--al-gold)] shadow-[var(--al-shadow-hover)]"
+          : "border-[var(--al-outline)]",
       )}
       style={
         {
           "--stagger-idx": cappedStaggerIdx,
-          borderColor: keyboardFocused
-            ? "color-mix(in srgb, var(--al-gold) 60%, var(--al-outline))"
-            : "var(--al-outline)",
         } as CSSProperties
       }
     >
@@ -692,14 +680,7 @@ function SignalRow({
                   <span
                     data-testid={`signals-in-book-badge-${card.id}`}
                     title={formatHoldingSharesTitle(holding)}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
-                    style={{
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                      color: "var(--al-amber-fg)",
-                    }}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
                     <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
                     <span>In Book</span>
@@ -710,13 +691,7 @@ function SignalRow({
                     data-testid={`signals-note-badge-${card.id}`}
                     title={savedNote.note}
                     aria-label={`Private note: ${savedNote.note}`}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none"
-                    style={{
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                    }}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   >
                     <NotebookPen className="size-2.5 shrink-0" aria-hidden="true" />
                     <span>Note</span>
@@ -1280,19 +1255,10 @@ function SignalQuickInspectDrawer({
                 className={cn(
                   "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  !isCopied &&
-                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
-                )}
-                style={
                   isCopied
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                        backgroundColor: "var(--al-green-bg)",
-                        color: "var(--al-green-fg)",
-                      }
-                    : undefined
-                }
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                )}
               >
                 {isCopied ? (
                   <Check className="size-3.5 shrink-0" aria-hidden="true" />
@@ -2117,11 +2083,7 @@ export default function SignalsPage() {
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <span
-                    className="inline-block size-2 rounded-full"
-                    style={{
-                      backgroundColor: "var(--al-gold)",
-                      boxShadow: "0 0 0 3px color-mix(in srgb, var(--al-gold) 20%, transparent)",
-                    }}
+                    className="inline-block size-2 rounded-full bg-[var(--al-gold)] ring-2 ring-amber-200 dark:ring-amber-800"
                     aria-hidden="true"
                   />
                   <span className="al-eyebrow">Live Signal Pulse</span>
@@ -2200,34 +2162,40 @@ export default function SignalsPage() {
 
                 <div
                   title={`PageIndex verified filings (${pulseStats.pageIndexBacked})`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs"
-                  style={
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs",
                     pulseStats.pageIndexBacked > 0
-                      ? {
-                          borderColor: "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold-container) 35%, var(--al-surface-elevated))",
-                        }
-                      : {
-                          borderColor: "var(--al-outline)",
-                          backgroundColor: "var(--al-surface-elevated)",
-                        }
-                  }
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
+                  )}
                 >
                   <FileCheck2
-                    className="size-3.5 shrink-0"
-                    style={{
-                      color:
-                        pulseStats.pageIndexBacked > 0
-                          ? "var(--al-gold)"
-                          : "var(--al-on-surface-muted)",
-                    }}
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      pulseStats.pageIndexBacked > 0
+                        ? "text-[#7c5a00] dark:text-[#f5d57a]"
+                        : "text-[var(--al-on-surface-muted)]",
+                    )}
                     aria-hidden="true"
                   />
-                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                  <span
+                    className={cn(
+                      "text-[11px] font-medium",
+                      pulseStats.pageIndexBacked > 0
+                        ? "text-[#7c5a00] dark:text-[#f5d57a]"
+                        : "text-[var(--al-on-surface-muted)]",
+                    )}
+                  >
                     Filings
                   </span>
-                  <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                  <span
+                    className={cn(
+                      "font-mono text-xs font-extrabold tabular-nums",
+                      pulseStats.pageIndexBacked > 0
+                        ? "text-[#7c5a00] dark:text-[#f5d57a]"
+                        : "text-[var(--al-on-surface)]",
+                    )}
+                  >
                     {pulseStats.pageIndexBacked}
                   </span>
                 </div>
@@ -2369,18 +2337,12 @@ export default function SignalsPage() {
                 playDeskSound("tick");
                 setPersonalFilter((prev) => (prev === "in_book" ? "all" : "in_book"));
               }}
-              className="al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={
+              className={cn(
+                "al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 effectivePersonalFilter === "in_book"
-                  ? undefined
-                  : {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
-                      color: "var(--al-on-surface)",
-                    }
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
             >
               <Briefcase
                 className="size-3.5 shrink-0"
@@ -2407,18 +2369,12 @@ export default function SignalsPage() {
                 playDeskSound("tick");
                 setPersonalFilter((prev) => (prev === "pinned" ? "all" : "pinned"));
               }}
-              className="al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={
+              className={cn(
+                "al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 effectivePersonalFilter === "pinned"
-                  ? undefined
-                  : {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
-                      color: "var(--al-on-surface)",
-                    }
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
             >
               <Star
                 className={cn(
@@ -2608,12 +2564,13 @@ export default function SignalsPage() {
                   ? "No visible signal cards to copy"
                   : `Copy ${displayedItems.length} visible ${displayedItems.length === 1 ? "signal card" : "signal cards"} as Markdown ledger`
               }
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                copiedLedger && "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 copiedLedger
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
                     }
@@ -2656,17 +2613,11 @@ export default function SignalsPage() {
                   ? "No visible signal cards to copy"
                   : `Copy ${displayedItems.length} visible ${displayedItems.length === 1 ? "signal card" : "signal cards"} as Markdown digest`
               }
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={
-                copiedDigest
-                  ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                      backgroundColor: "var(--al-green-bg)",
-                      color: "var(--al-green-fg)",
-                    }
-                  : undefined
-              }
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                copiedDigest &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
             >
               {copiedDigest ? (
                 <>
@@ -2824,14 +2775,7 @@ export default function SignalsPage() {
                           <span
                             data-testid={`signals-in-book-badge-${card.id}`}
                             title={formatHoldingSharesTitle(holding)}
-                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none"
-                            style={{
-                              borderColor:
-                                "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                              backgroundColor:
-                                "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-card))",
-                              color: "var(--al-amber-fg)",
-                            }}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           >
                             <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
                             <span>In Book</span>
@@ -2842,13 +2786,7 @@ export default function SignalsPage() {
                             data-testid={`signals-note-badge-${card.id}`}
                             title={savedNote.note}
                             aria-label={`Private note: ${savedNote.note}`}
-                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-none"
-                            style={{
-                              borderColor:
-                                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                              backgroundColor: "var(--al-gold-container)",
-                              color: "var(--al-gold)",
-                            }}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           >
                             <NotebookPen className="size-2.5 shrink-0" aria-hidden="true" />
                             <span>Note</span>

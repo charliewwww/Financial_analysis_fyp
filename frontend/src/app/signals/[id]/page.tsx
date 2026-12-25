@@ -1346,11 +1346,10 @@ function CitationPillWithPreview({
         <span
           id={tooltipId}
           role="tooltip"
-          className={`not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border border-slate-200 bg-white p-3 text-left font-sans font-normal tracking-normal opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-80 ${
+          className={`not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border border-[var(--al-gold)] bg-white p-3 text-left font-sans font-normal tracking-normal opacity-100 shadow-2xl dark:bg-[#161e2e] sm:w-80 ${
             align === "right" ? "right-0" : "left-0"
           }`}
           style={{
-            borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
             background: "var(--al-surface-elevated)",
             boxShadow: "var(--al-shadow-hover)",
           }}
@@ -1408,9 +1407,8 @@ function CitationPillWithPreview({
           ) : null}
 
           <span
-            className="mt-2 flex items-center justify-between gap-2 border-t pt-1.5 text-[10px]"
+            className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-1.5 text-[10px]"
             style={{
-              borderColor: "color-mix(in srgb, var(--al-outline) 75%, transparent)",
               color: "var(--al-on-surface-muted)",
             }}
           >
@@ -2550,12 +2548,13 @@ function SourcePackGrid({
           return (
             <article
               key={`${source.id ?? source.url}-${originalIndex}`}
-              className="al-card-interactive al-print-block flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-3.5"
+              className={cn(
+                "al-card-interactive al-print-block flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-3.5",
+                activeLens !== "all"
+                  ? "border-[var(--al-gold)]"
+                  : "border-[var(--al-outline)]",
+              )}
               style={{
-                borderColor:
-                  activeLens !== "all"
-                    ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
-                    : "var(--al-outline)",
                 background: "var(--al-surface)",
               }}
               onClick={() => onInspectSource(source)}
@@ -3677,18 +3676,22 @@ export default function SignalDetailPage() {
                         ? `In Journal (${activeTickerJournalCount} active) — log another ${normalizedTicker} plan (${tradePlanDraft.sizeLabel})`
                         : `Log Plan for ${normalizedTicker} (${tradePlanDraft.sizeLabel}) to journal`
                   }
-                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-default disabled:opacity-100 print:hidden"
+                  className={cn(
+                    "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-default disabled:opacity-100 print:hidden",
+                    isJustLogged
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                      : hasActiveJournalPlan
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                  )}
                   style={
                     isJustLogged
                       ? {
-                          borderColor: "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
                         }
                       : hasActiveJournalPlan
                         ? {
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
                             backgroundColor: "var(--al-gold-container)",
                             color: "var(--al-on-surface)",
                           }
@@ -3734,13 +3737,12 @@ export default function SignalDetailPage() {
                   title="Copy institutional Markdown brief"
                   className={
                     copiedBrief
-                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                       : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                   }
                   style={
                     copiedBrief
                       ? {
-                          borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
                         }

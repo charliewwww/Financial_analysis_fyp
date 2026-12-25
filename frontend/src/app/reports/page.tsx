@@ -102,6 +102,12 @@ const STANCE_DOT_COLOR: Record<Signal, string> = {
   NEUTRAL: "var(--al-neutral)",
 };
 
+const STANCE_DOT_RING: Record<Signal, string> = {
+  BULLISH: "ring-2 ring-emerald-200 dark:ring-emerald-900",
+  BEARISH: "ring-2 ring-rose-200 dark:ring-rose-900",
+  NEUTRAL: "ring-2 ring-amber-200 dark:ring-amber-900",
+};
+
 interface SectorTickerRule {
   market: MarketId;
   ids: readonly string[];
@@ -828,19 +834,8 @@ function ArchiveScopeToggle({
             onClick={() => onChange(option.key)}
             className={
               active
-                ? "cursor-pointer rounded-full border px-2.5 py-1 font-mono text-[11px] font-bold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                ? "cursor-pointer rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                 : "cursor-pointer rounded-full border border-transparent px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-            }
-            style={
-              active
-                ? {
-                    color: "var(--al-gold)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                    background:
-                      "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
-                  }
-                : undefined
             }
           >
             {option.label}
@@ -961,15 +956,7 @@ function ReportRow({
       </Link>
 
       {covered.length > 0 ? (
-        <div
-          className="flex min-w-0 max-w-full flex-col gap-2 border-t px-4 py-2.5"
-          style={{
-            borderColor:
-              "color-mix(in srgb, var(--al-outline) 70%, transparent)",
-            background:
-              "color-mix(in srgb, var(--al-surface-elevated) 45%, transparent)",
-          }}
-        >
+        <div className="flex min-w-0 max-w-full flex-col gap-2 border-t border-[var(--al-outline)] bg-slate-50 px-4 py-2.5 dark:bg-[#0f172a]">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1.5">
             {covered.map((item) => {
               const reviewed = reviewedTickers.has(item.ticker);
@@ -1003,11 +990,11 @@ function ReportRow({
                     <span
                       aria-hidden="true"
                       data-stance-dot={item.signal}
-                      className="inline-block size-2 shrink-0 rounded-full"
-                      style={{
-                        background: dotColor,
-                        boxShadow: `0 0 0 2px color-mix(in srgb, ${dotColor} 20%, transparent)`,
-                      }}
+                      className={cn(
+                        "inline-block size-2 shrink-0 rounded-full",
+                        STANCE_DOT_RING[item.signal],
+                      )}
+                      style={{ backgroundColor: dotColor }}
                     />
                     <span className="font-mono font-bold text-[var(--al-on-surface)]">
                       {item.ticker}
@@ -1981,12 +1968,13 @@ export default function ReportsPage() {
                     ? "No visible reports to copy"
                     : `Copy ${sortedFilteredItems.length} visible ${sortedFilteredItems.length === 1 ? "report" : "reports"} as Markdown archive digest`
                 }
-                className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                className={cn(
+                  "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  copiedDigest && "border-emerald-300 dark:border-emerald-800",
+                )}
                 style={
                   copiedDigest
                     ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
                       }
@@ -2176,18 +2164,9 @@ export default function ReportsPage() {
             aria-label="Empty report archive"
             className="al-signal-glow-gold flex flex-col items-center gap-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-6 py-10 text-center shadow-[var(--al-shadow-premium)] sm:px-10 sm:py-12"
           >
-            <div
-              className="flex size-12 items-center justify-center rounded-2xl border"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-                background:
-                  "color-mix(in srgb, var(--al-gold) 12%, transparent)",
-              }}
-            >
+            <div className="flex size-12 items-center justify-center rounded-2xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
               <FileText
                 className="size-5"
-                style={{ color: "var(--al-gold)" }}
                 aria-hidden
               />
             </div>

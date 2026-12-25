@@ -52,6 +52,7 @@ import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { ReportTable } from "@/components/ReportTable";
 import { HubSubNav } from "@/components/HubSubNav";
 import { DESK_SUB_NAV } from "@/lib/hub-nav";
+import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 
 type MomentumHorizon = "1d" | "1w" | "1m";
@@ -781,10 +782,9 @@ function LiveDeskDot({
       aria-label={tooltip}
       title={tooltip}
       data-consensus={consensus.signal}
-      className="inline-block size-2 shrink-0 rounded-full"
+      className="inline-block size-2 shrink-0 rounded-full ring-1 ring-[var(--al-outline)]"
       style={{
         background: color,
-        boxShadow: `0 0 0 2px color-mix(in srgb, ${color} 22%, transparent)`,
       }}
     />
   );
@@ -1293,12 +1293,14 @@ function SectorRotationLeaderboard({
               data-saved={isLeaderNoteSaved ? "true" : "false"}
               onClick={handleSaveLeaderNote}
               title={`Save ${meta.shortLabel} #1 sector rotation leader (${topRow?.sector.name ?? "Leader"}: ${topSectorRepTicker}) to private ticker note`}
-              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className={cn(
+                "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isLeaderNoteSaved &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 isLeaderNoteSaved
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
                     }
@@ -1333,12 +1335,14 @@ function SectorRotationLeaderboard({
               data-testid="sectors-copy-brief-btn"
               onClick={onCopyBrief}
               title={`Copy ${meta.shortLabel} sector rotation brief as Markdown`}
-              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                copiedBrief &&
+                  "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+              )}
               style={
                 copiedBrief
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
                     }
@@ -1933,11 +1937,9 @@ function SectorPulseCard({
                       }
                       title={`In Book (${formatSharesLabel(ownedHolding.shares)})`}
                       aria-hidden="true"
-                      className="inline-block size-2 shrink-0 rounded-full"
+                      className="inline-block size-2 shrink-0 rounded-full ring-1 ring-[var(--al-outline)]"
                       style={{
                         background: "var(--al-gold)",
-                        boxShadow:
-                          "0 0 0 2px color-mix(in srgb, var(--al-gold) 26%, transparent)",
                       }}
                     />
                   ) : null}

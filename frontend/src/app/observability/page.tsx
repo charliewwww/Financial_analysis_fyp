@@ -996,16 +996,12 @@ export default function ObservabilityPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span
-              className="inline-flex h-5 min-w-[1.5rem] shrink-0 items-center justify-center rounded-md border px-1 font-mono text-[10px] font-bold tabular-nums"
-              style={{
-                borderColor: isBottleneck
-                  ? "color-mix(in srgb, var(--al-gold) 40%, transparent)"
-                  : "var(--al-outline)",
-                backgroundColor: isBottleneck
-                  ? "var(--al-gold-container)"
-                  : "var(--al-gray-bg)",
-                color: isBottleneck ? "var(--al-gold)" : "var(--al-on-surface-muted)",
-              }}
+              className={cn(
+                "inline-flex h-5 min-w-[1.5rem] shrink-0 items-center justify-center rounded-md border px-1 font-mono text-[10px] font-bold tabular-nums",
+                isBottleneck
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[var(--al-on-surface-muted)]",
+              )}
             >
               {String(stageNumber).padStart(2, "0")}
             </span>
@@ -1230,12 +1226,14 @@ export default function ObservabilityPage() {
             onClick={handleCopyTelemetryBrief}
             disabled={isExportDisabled}
             title="Copy structured Markdown pipeline telemetry and SLA brief"
-            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            className={cn(
+              "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              copiedBrief &&
+                "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+            )}
             style={
               copiedBrief
                 ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
                   }

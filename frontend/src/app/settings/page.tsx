@@ -80,6 +80,7 @@ import {
   createWorkspaceBackupSnapshot,
   type WorkspaceBackupCounts,
 } from "@/lib/workspace-backup";
+import { cn } from "@/lib/utils";
 
 interface ProviderPreset {
   id: string;
@@ -1368,12 +1369,12 @@ export default function SettingsPage() {
           {/* Active Routing Status Banner */}
           <section
             aria-label="Active routing status"
-            className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-            style={{
-              borderColor: customActive
-                ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
-                : "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))",
-            }}
+            className={cn(
+              "min-w-0 max-w-full rounded-[var(--al-radius-card)] border bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5",
+              customActive
+                ? "border-[var(--al-gold)]"
+                : "border-emerald-300 dark:border-emerald-800",
+            )}
           >
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1443,12 +1444,12 @@ export default function SettingsPage() {
           <section
             data-testid="settings-local-ollama-probe"
             aria-label="Active Server Runtime & Local Ollama Probe"
-            className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-            style={{
-              borderColor: localRuntime?.reachable
-                ? "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))"
-                : "var(--al-outline)",
-            }}
+            className={cn(
+              "min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5",
+              localRuntime?.reachable
+                ? "border-emerald-300 dark:border-emerald-800"
+                : "border-[var(--al-outline)]",
+            )}
           >
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
@@ -1608,14 +1609,16 @@ export default function SettingsPage() {
                 data-testid="settings-copy-ollama-env-btn"
                 onClick={() => void handleCopyLocalOllamaEnv()}
                 title={`Copy zero-key .env snippet (${activeOllamaModel})`}
-                className="al-chip-btn max-w-full shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className={cn(
+                  "al-chip-btn max-w-full shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  copiedOllamaEnv &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                )}
                 style={
                   copiedOllamaEnv
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-green-bold) 40%, transparent)",
                       }
                     : undefined
                 }
@@ -1883,13 +1886,11 @@ export default function SettingsPage() {
             data-testid="settings-cost-estimator-card"
             aria-label="Routing Readiness & Cost Preview"
             {...estimatorMagneticProps}
-            className="al-magnetic-card min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-            style={{
-              borderColor:
-                liveCostEstimate.kind === "local"
-                  ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
-                  : "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
-            }}
+            className={`al-magnetic-card min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 ${
+              liveCostEstimate.kind === "local"
+                ? "border-emerald-300 dark:border-emerald-800"
+                : "border-[var(--al-gold)]"
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">

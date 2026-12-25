@@ -1067,11 +1067,10 @@ function CitationPillWithPreview({
           id={tooltipId}
           role="tooltip"
           className={cn(
-            "not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border border-slate-200 bg-white p-3 text-left font-sans font-normal tracking-normal opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-80",
+            "not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border border-[var(--al-gold)] bg-white p-3 text-left font-sans font-normal tracking-normal opacity-100 shadow-2xl dark:bg-[#161e2e] sm:w-80",
             align === "right" ? "right-0" : "left-0",
           )}
           style={{
-            borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
             background: "var(--al-surface-elevated)",
             boxShadow: "var(--al-shadow-hover)",
           }}
@@ -1135,9 +1134,8 @@ function CitationPillWithPreview({
           ) : null}
 
           <span
-            className="mt-2 flex items-center justify-between gap-2 border-t pt-1.5 text-[10px]"
+            className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-1.5 text-[10px]"
             style={{
-              borderColor: "color-mix(in srgb, var(--al-outline) 75%, transparent)",
               color: "var(--al-on-surface-muted)",
             }}
           >
@@ -2470,12 +2468,13 @@ function SourcePackSection({
             return (
               <article
                 key={`${source.id ?? source.url}-${originalIndex}`}
-                className="al-card-interactive al-print-block flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-3.5"
+                className={cn(
+                  "al-card-interactive al-print-block flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-3.5",
+                  activeLens !== "all"
+                    ? "border-[var(--al-gold)]"
+                    : "border-[var(--al-outline)]",
+                )}
                 style={{
-                  borderColor:
-                    activeLens !== "all"
-                      ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
-                      : "var(--al-outline)",
                   background: "var(--al-surface)",
                 }}
                 onClick={() => onInspectSource(source)}
@@ -3336,13 +3335,12 @@ export default function ReportDetailPage() {
                 title="Copy sector synthesis report Markdown brief"
                 className={
                   copiedBrief
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                     : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                 }
                 style={
                   copiedBrief
                     ? {
-                        borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
                       }
