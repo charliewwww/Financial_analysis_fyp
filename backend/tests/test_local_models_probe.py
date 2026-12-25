@@ -159,5 +159,10 @@ def test_local_models_probe_unreachable_returns_graceful_200(
         "llm_max_concurrency": 2,
         "deepseek_disabled": False,
         "models": [],
+        "recommended_model": None,
+        "ollama_hint": (
+            "Ollama is offline — start it with 'ollama serve' or switch "
+            "provider in /settings."
+        ),
     }
     inner_client.get.assert_awaited_once_with("http://127.0.0.1:11434/api/tags")

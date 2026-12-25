@@ -504,6 +504,51 @@ const SETTINGS_TABS: readonly SettingsTabSpec[] = [
 ] as const;
 
 const DEFAULT_LOCAL_OLLAMA_MODEL = "qwen3.5:9b";
+const OLLAMA_SERVE_COMMAND = "ollama serve";
+const OLLAMA_PULL_DEFAULT_COMMAND = `ollama pull ${DEFAULT_LOCAL_OLLAMA_MODEL}`;
+
+type LocalModelsWithGuidance = LocalLlmRuntimeSnapshot & {
+  recommended_model?: string | null;
+  ollama_hint?: string | null;
+};
+
+function resolveRecommendedLocalModel(
+  runtime: LocalLlmRuntimeSnapshot | null,
+): string | null {
+  if (!runtime?.reachable || runtime.models.length === 0) return null;
+  const extended = runtime as LocalModelsWithGuidance;
+  const backendRecommended =
+    typeof extended.recommended_model === "string"
+      ? extended.recommended_model.trim()
+      : "";
+  if (backendRecommended) {
+    return backendRecommended;
+  }
+  const serverModel = runtime.server_model?.trim() ?? "";
+  if (serverModel && runtime.models.some((m) => m.name === serverModel)) {
+    return serverModel;
+  }
+  return runtime.models[0]?.name?.trim() || null;
+}
+
+function resolveOllamaGuidanceHint(
+  runtime: LocalLlmRuntimeSnapshot | null,
+): string {
+  if (!runtime) return "";
+  const extended = runtime as LocalModelsWithGuidance;
+  const backendHint =
+    typeof extended.ollama_hint === "string" ? extended.ollama_hint.trim() : "";
+  if (backendHint) {
+    return backendHint;
+  }
+  if (!runtime.reachable) {
+    return "Ollama is offline — run 'ollama serve' or select a cloud provider above.";
+  }
+  if (runtime.models.length === 0) {
+    return `Ollama is reachable, but no models are installed yet (run: ${OLLAMA_PULL_DEFAULT_COMMAND}).`;
+  }
+  return "";
+}
 
 function buildLocalOllamaEnvSnippet(modelName: string): string {
   const resolvedModel = modelName.trim() || DEFAULT_LOCAL_OLLAMA_MODEL;
@@ -603,6 +648,7 @@ function buildDeskDiagnosticsMarkdown(input: DeskDiagnosticsInput): string {
     ? "Configured (redacted · browser-local only)"
     : "Not set (managed / local)";
 
+  const recommendedLocalModel = resolveRecommendedLocalModel(localRuntime);
   const serverRuntimeLines = localRuntime
     ? [
         `- **Server Provider / Model:** ${localRuntime.server_provider} · ${localRuntime.server_model}`,
@@ -612,8 +658,12 @@ function buildDeskDiagnosticsMarkdown(input: DeskDiagnosticsInput): string {
             ? `Ollama live · ${localRuntime.models.length} ${localRuntime.models.length === 1 ? "local model" : "local models"}`
             : "Ollama offline"
         }`,
+        `- **Recommended Local Model:** ${recommendedLocalModel ?? "None detected"}`,
       ]
-    : ["- **Status:** Not probed / offline"];
+    : [
+        "- **Status:** Not probed / offline",
+        "- **Recommended Local Model:** None detected",
+      ];
 
   const activeMarketLabel = market === "hk" ? "HKEX Hong Kong" : "US Equities";
   const activeThemeLabel = theme === "dark" ? "Dark" : "Light";
@@ -715,12 +765,14 @@ export default function SettingsPage() {
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<ReadinessReport | null>(null);
   const [copiedOllamaEnv, setCopiedOllamaEnv] = useState(false);
+  const [copiedOllamaCmd, setCopiedOllamaCmd] = useState(false);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
   const [resetUiNotice, setResetUiNotice] = useState(false);
   const [quickOllamaConfirmedModel, setQuickOllamaConfirmedModel] = useState<string | null>(null);
   const [activeAuditionCue, setActiveAuditionCue] = useState<AuditionCueId | null>(null);
   const [showMutedAuditionHint, setShowMutedAuditionHint] = useState(false);
   const copyOllamaEnvTimerRef = useRef<number | null>(null);
+  const copyOllamaCmdTimerRef = useRef<number | null>(null);
   const copyDiagnosticsTimerRef = useRef<number | null>(null);
   const resetUiTimerRef = useRef<number | null>(null);
   const quickOllamaTimerRef = useRef<number | null>(null);
@@ -740,6 +792,10 @@ export default function SettingsPage() {
       if (copyOllamaEnvTimerRef.current != null) {
         window.clearTimeout(copyOllamaEnvTimerRef.current);
         copyOllamaEnvTimerRef.current = null;
+      }
+      if (copyOllamaCmdTimerRef.current != null) {
+        window.clearTimeout(copyOllamaCmdTimerRef.current);
+        copyOllamaCmdTimerRef.current = null;
       }
       if (copyDiagnosticsTimerRef.current != null) {
         window.clearTimeout(copyDiagnosticsTimerRef.current);
@@ -800,13 +856,24 @@ export default function SettingsPage() {
   });
   const engineHealth = pipelineHealthQuery.data ?? null;
 
-  const detectedLocalModel = useMemo<string | null>(() => {
-    if (!localRuntime?.reachable || localRuntime.models.length === 0) return null;
-    return (
-      localRuntime.models.find((m) => m.name === localRuntime.server_model)?.name ??
-      localRuntime.models[0].name
-    );
-  }, [localRuntime]);
+  const detectedLocalModel = useMemo<string | null>(
+    () => resolveRecommendedLocalModel(localRuntime),
+    [localRuntime],
+  );
+  const recommendedLocalModel = detectedLocalModel;
+  const targetOllamaBaseUrl =
+    localRuntime?.base_url?.trim() || "http://127.0.0.1:11434/v1";
+  const ollamaGuidanceHint = useMemo<string>(
+    () => resolveOllamaGuidanceHint(localRuntime),
+    [localRuntime],
+  );
+  const ollamaRecoveryCommand = localRuntime
+    ? !localRuntime.reachable
+      ? OLLAMA_SERVE_COMMAND
+      : localRuntime.models.length === 0
+        ? OLLAMA_PULL_DEFAULT_COMMAND
+        : ""
+    : "";
 
   const providerPresets = useMemo<readonly ProviderPreset[]>(() => {
     const detectedBaseUrl =
@@ -827,6 +894,11 @@ export default function SettingsPage() {
   }, [detectedLocalModel, localRuntime]);
 
   const creds = draft ?? savedCreds;
+  const isRecommendedLocalActive =
+    Boolean(recommendedLocalModel) &&
+    creds.model.trim() === recommendedLocalModel &&
+    (creds.baseUrl.trim() === targetOllamaBaseUrl ||
+      isOllamaLoopbackEndpoint(creds.baseUrl));
   const customActive = hasCustomConfig(savedCreds);
   const hasUnsavedChanges =
     draft !== null &&
@@ -890,6 +962,34 @@ export default function SettingsPage() {
     }, 2000);
   }, [activeOllamaModel]);
 
+  const handleCopyOllamaCommand = useCallback(async () => {
+    if (!ollamaRecoveryCommand) return;
+    playDeskSound("tick");
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(ollamaRecoveryCommand);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(ollamaRecoveryCommand);
+    }
+
+    if (!mountedRef.current) return;
+    setCopiedOllamaCmd(true);
+    if (copyOllamaCmdTimerRef.current != null) {
+      window.clearTimeout(copyOllamaCmdTimerRef.current);
+    }
+    copyOllamaCmdTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedOllamaCmd(false);
+      }
+      copyOllamaCmdTimerRef.current = null;
+    }, 2000);
+  }, [ollamaRecoveryCommand]);
+
   const pendingKeyPreset =
     providerPresets.find(
       (preset) =>
@@ -927,11 +1027,23 @@ export default function SettingsPage() {
 
   function applyLocalOllamaModel(model: LocalOllamaModel) {
     playDeskSound("tick");
-    const targetBaseUrl = localRuntime?.base_url?.trim() || "http://127.0.0.1:11434/v1";
     setDraft((prev) => ({
       ...(prev ?? savedCreds),
-      baseUrl: targetBaseUrl,
+      baseUrl: targetOllamaBaseUrl,
       model: model.name,
+    }));
+    setSelectedPresetId(null);
+    setSavedNotice(false);
+    setReadiness(null);
+  }
+
+  function handleUseRecommendedOllamaModel() {
+    if (!recommendedLocalModel) return;
+    playDeskSound("tick");
+    setDraft((prev) => ({
+      ...(prev ?? savedCreds),
+      baseUrl: targetOllamaBaseUrl,
+      model: recommendedLocalModel,
     }));
     setSelectedPresetId(null);
     setSavedNotice(false);
@@ -1672,16 +1784,40 @@ export default function SettingsPage() {
 
             {localRuntime?.reachable && localRuntime.models.length > 0 ? (
               <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">
                     Detected local models
                   </span>
-                  <span
-                    className="text-[11px]"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Click to apply model.
-                  </span>
+                  {recommendedLocalModel ? (
+                    isRecommendedLocalActive ? (
+                      <span
+                        data-testid="settings-recommended-active-badge"
+                        className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                      >
+                        <Check className="size-3 shrink-0" aria-hidden />
+                        <span className="truncate">Active Recommended</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="settings-use-recommended-ollama-btn"
+                        onClick={handleUseRecommendedOllamaModel}
+                        className="al-print-hide print:hidden inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+                      >
+                        <Sparkles className="size-3 shrink-0" aria-hidden />
+                        <span className="truncate">
+                          Use Recommended ({recommendedLocalModel})
+                        </span>
+                      </button>
+                    )
+                  ) : (
+                    <span
+                      className="text-[11px]"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Click to apply model.
+                    </span>
+                  )}
                 </div>
                 <div
                   className="flex min-w-0 flex-wrap gap-2"
@@ -1689,11 +1825,9 @@ export default function SettingsPage() {
                   aria-label="Detected local Ollama models"
                 >
                   {localRuntime.models.map((model) => {
-                    const targetBaseUrl =
-                      localRuntime.base_url.trim() || "http://127.0.0.1:11434/v1";
                     const isSelected =
                       creds.model.trim() === model.name &&
-                      creds.baseUrl.trim() === targetBaseUrl;
+                      creds.baseUrl.trim() === targetOllamaBaseUrl;
                     return (
                       <button
                         key={model.name}
@@ -1717,21 +1851,90 @@ export default function SettingsPage() {
                 </div>
               </div>
             ) : localRuntime?.reachable ? (
-              <p
-                className="break-words text-xs leading-relaxed"
-                style={{ color: "var(--al-on-surface-muted)" }}
+              <div
+                data-testid="settings-ollama-guidance-banner"
+                data-guidance-mode="no-models"
+                role="status"
+                aria-live="polite"
+                className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
               >
-                Ollama live at <span className="font-mono">{localRuntime.base_url}</span>.
-                Run <span className="font-mono">ollama pull</span>.
-              </p>
+                <div className="flex min-w-0 max-w-full flex-1 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                  <p className="min-w-0 break-words text-xs font-medium leading-snug">
+                    {ollamaGuidanceHint}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-copy-ollama-cmd-btn"
+                  onClick={() => void handleCopyOllamaCommand()}
+                  title={`Copy command: ${ollamaRecoveryCommand}`}
+                  className={
+                    copiedOllamaCmd
+                      ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-700 bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                      : "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-outline)] bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                  }
+                >
+                  {copiedOllamaCmd ? (
+                    <>
+                      <Check className="size-3.5 shrink-0" aria-hidden />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-3.5 shrink-0" aria-hidden />
+                      <span>Copy Command</span>
+                    </>
+                  )}
+                </button>
+              </div>
             ) : localRuntime ? (
-              <p
-                className="break-words text-xs leading-relaxed"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                Local Ollama not detected on this host — start Ollama or choose a cloud preset
-                below.
-              </p>
+              <div className="min-w-0 space-y-2">
+                <p
+                  className="break-words text-xs leading-relaxed"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Local Ollama not detected on this host — start Ollama or choose a cloud preset
+                  below.
+                </p>
+                <div
+                  data-testid="settings-ollama-guidance-banner"
+                  data-guidance-mode="offline"
+                  role="status"
+                  aria-live="polite"
+                  className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 text-rose-900 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+                >
+                  <div className="flex min-w-0 max-w-full flex-1 items-start gap-2">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                    <p className="min-w-0 break-words text-xs font-medium leading-snug">
+                      {ollamaGuidanceHint}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-copy-ollama-cmd-btn"
+                    onClick={() => void handleCopyOllamaCommand()}
+                    title={`Copy command: ${ollamaRecoveryCommand}`}
+                    className={
+                      copiedOllamaCmd
+                        ? "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-700 bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                        : "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-outline)] bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                    }
+                  >
+                    {copiedOllamaCmd ? (
+                      <>
+                        <Check className="size-3.5 shrink-0" aria-hidden />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3.5 shrink-0" aria-hidden />
+                        <span>Copy Command</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
             ) : canProbeLocalLlm && localRuntimeQuery.isPending ? (
               <p
                 className="text-xs leading-relaxed"

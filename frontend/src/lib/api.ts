@@ -750,6 +750,9 @@ export interface SystemHealth {
   llm_ready?: boolean;
   llm_latency_ms?: number;
   llm_hint?: string;
+  deepseek_disabled?: boolean;
+  llm_max_concurrency?: number;
+  recovery_steps?: string[];
   langgraph_ok: boolean;
   chromadb_docs: number;
   fred_key_set: boolean;
@@ -805,6 +808,8 @@ export interface LocalLlmRuntimeSnapshot {
   llm_max_concurrency: number;
   deepseek_disabled: boolean;
   models: LocalOllamaModel[];
+  recommended_model?: string | null;
+  ollama_hint?: string;
 }
 
 export function fetchLocalLlmRuntime(): Promise<LocalLlmRuntimeSnapshot> {

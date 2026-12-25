@@ -56,6 +56,26 @@ function formatLlmLatencyMs(latencyMs: number | undefined): string | null {
   return `${Math.round(latencyMs)}ms`;
 }
 
+function formatMaxConcurrency(value: number | undefined): number | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value <= 0
+  ) {
+    return null;
+  }
+  return Math.round(value);
+}
+
+function getRecoverySteps(data: SystemHealth): string[] {
+  if (data.llm_ready !== false || !Array.isArray(data.recovery_steps)) {
+    return [];
+  }
+  return data.recovery_steps
+    .map((step) => step.trim())
+    .filter((step) => step.length > 0);
+}
+
 function buildSystemHealthMarkdown(
   data: SystemHealth,
   dataUpdatedAt?: number,
@@ -68,6 +88,15 @@ function buildSystemHealthMarkdown(
     `- **Provider:** ${data.llm_provider}`,
     `- **Model:** ${data.llm_model}`,
   ];
+
+  if (data.deepseek_disabled) {
+    lines.push("- **Mode:** Local-Only ($0.00)");
+  }
+
+  const maxConcurrency = formatMaxConcurrency(data.llm_max_concurrency);
+  if (maxConcurrency !== null) {
+    lines.push(`- **Max Concurrency:** ${maxConcurrency}`);
+  }
 
   if (typeof data.llm_ready === "boolean") {
     const latencyLabel = data.llm_ready
@@ -82,6 +111,14 @@ function buildSystemHealthMarkdown(
         ? `Offline — ${hintText}`
         : "Offline";
     lines.push(`- **LLM Engine:** ${engineSummary}`);
+  }
+
+  const recoverySteps = getRecoverySteps(data);
+  if (recoverySteps.length > 0) {
+    lines.push("- **Recovery Steps:**");
+    for (let i = 0; i < recoverySteps.length; i += 1) {
+      lines.push(`  ${i + 1}. ${recoverySteps[i]}`);
+    }
   }
 
   lines.push(
@@ -191,6 +228,10 @@ export default function SystemHealthPage() {
 
   const allReady = data ? isSystemAllReady(data) : false;
   const llmLatencyLabel = data ? formatLlmLatencyMs(data.llm_latency_ms) : null;
+  const maxConcurrency = data
+    ? formatMaxConcurrency(data.llm_max_concurrency)
+    : null;
+  const recoverySteps = data ? getRecoverySteps(data) : [];
   const llmOfflineHint =
     data && data.llm_ready === false
       ? (data.llm_hint ?? "").trim() || "Check LLM provider settings."
@@ -316,7 +357,21 @@ export default function SystemHealthPage() {
             className={EDITORIAL_CARD_CLASS}
           >
             <CardHeader>
-              <CardTitle className="text-sm font-semibold">LLM</CardTitle>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-sm font-semibold">LLM</CardTitle>
+                {data.deepseek_disabled ? (
+                  <Badge
+                    variant="outline"
+                    data-testid="system-health-deepseek-disabled-badge"
+                    className={cn(
+                      "font-medium tabular-nums",
+                      STATUS_OK_CLASS,
+                    )}
+                  >
+                    Local-Only ($0.00)
+                  </Badge>
+                ) : null}
+              </div>
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
               <div className="flex min-w-0 items-center justify-between gap-3">
@@ -335,6 +390,19 @@ export default function SystemHealthPage() {
                   {data.llm_model}
                 </span>
               </div>
+              {maxConcurrency !== null ? (
+                <div className="flex min-w-0 items-center justify-between gap-3">
+                  <span style={{ color: "var(--al-on-surface-muted)" }}>
+                    Max Concurrency
+                  </span>
+                  <span
+                    data-testid="system-health-concurrency-value"
+                    className="font-mono text-xs tabular-nums"
+                  >
+                    {maxConcurrency}
+                  </span>
+                </div>
+              ) : null}
               {typeof data.llm_ready === "boolean" ? (
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-1">
                   <span style={{ color: "var(--al-on-surface-muted)" }}>
@@ -360,7 +428,7 @@ export default function SystemHealthPage() {
                 >
                   <span
                     data-testid="admin-system-llm-hint"
-                    className="min-w-0 break-words"
+                    className="min-w-0 flex-1 break-words"
                   >
                     {llmOfflineHint}
                   </span>
@@ -371,6 +439,21 @@ export default function SystemHealthPage() {
                   >
                     Settings →
                   </Link>
+                  {recoverySteps.length > 0 ? (
+                    <ol
+                      data-testid="system-health-recovery-steps"
+                      className="min-w-0 max-w-full w-full list-decimal space-y-1 border-t border-rose-300 pt-2 pl-4 text-xs text-rose-800 dark:border-rose-800 dark:text-rose-200"
+                    >
+                      {recoverySteps.map((step, idx) => (
+                        <li
+                          key={`${idx}-${step}`}
+                          className="min-w-0 break-words"
+                        >
+                          {step}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : null}
                 </div>
               ) : null}
             </CardContent>

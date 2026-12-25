@@ -648,7 +648,7 @@ export function SupplyChainGraph({
                     width={NODE_W}
                     height={NODE_H}
                     rx={11}
-                    fill={isActive ? "var(--al-gold-soft, rgba(200,169,81,0.12))" : "var(--al-surface, rgba(148,163,184,0.06))"}
+                    fill={isActive ? "var(--al-gold-soft, #fef9eb)" : "var(--al-surface, #ffffff)"}
                     stroke={stroke}
                     strokeWidth={isActive ? 2 : isFocused ? 1.6 : 1}
                     strokeDasharray={n.hasCompany ? undefined : "4 3"}
