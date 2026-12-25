@@ -628,21 +628,24 @@ function livePnlPillStyle(pnlAmount: number): React.CSSProperties {
     return {
       backgroundColor: "var(--al-green-bg)",
       color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
     };
   }
   if (pnlAmount < 0) {
     return {
       backgroundColor: "var(--al-red-bg)",
       color: "var(--al-red-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
     };
   }
   return {
     backgroundColor: "var(--al-surface-card)",
     color: "var(--al-on-surface-muted)",
-    borderColor: "var(--al-outline)",
   };
+}
+
+function livePnlBorderClass(pnlAmount: number): string {
+  if (pnlAmount > 0) return "border-emerald-300 dark:border-emerald-800";
+  if (pnlAmount < 0) return "border-rose-300 dark:border-rose-800";
+  return "border-[var(--al-outline)]";
 }
 
 function pnlValueColor(pnlAmount: number): string {
@@ -1526,41 +1529,20 @@ function stancePillVariant(stance: string): PillVariant {
   return "gray";
 }
 
-function statusSelectStyle(status: TradeJournalStatus): React.CSSProperties {
+function statusSelectClass(status: TradeJournalStatus): string {
   if (status === "hit_target") {
-    return {
-      backgroundColor: "var(--al-green-bg)",
-      color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-    };
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200";
   }
   if (status === "stopped") {
-    return {
-      backgroundColor: "var(--al-red-bg)",
-      color: "var(--al-red-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
-    };
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
   }
   if (status === "open") {
-    return {
-      backgroundColor:
-        "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-card))",
-      color: "var(--al-gold)",
-      borderColor: "color-mix(in srgb, var(--al-gold) 42%, transparent)",
-    };
+    return "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
   }
   if (status === "skipped") {
-    return {
-      backgroundColor: "var(--al-surface-card)",
-      color: "var(--al-on-surface-muted)",
-      borderColor: "var(--al-outline)",
-    };
+    return "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]";
   }
-  return {
-    backgroundColor: "var(--al-surface-card)",
-    color: "var(--al-on-surface)",
-    borderColor: "var(--al-outline)",
-  };
+  return "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] dark:bg-[#161e2e]";
 }
 
 function matchesFilter(
@@ -1961,7 +1943,10 @@ function LivePnlBadge({
     <span
       data-testid={testId}
       title={`Live quote ${fmtPrice(livePrice, entry.currencyPrefix)} · after-hours quotes may match entry spot`}
-      className="inline-flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 whitespace-normal rounded-xl border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      className={cn(
+        "inline-flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 whitespace-normal rounded-xl border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums",
+        livePnlBorderClass(livePnl.pnlAmount),
+      )}
       style={livePnlPillStyle(livePnl.pnlAmount)}
     >
       <span>
@@ -1988,16 +1973,7 @@ function LivePnlBadge({
           <span aria-hidden="true" className="opacity-60">
             ·
           </span>{" "}
-          <span
-            className="whitespace-nowrap rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
-            style={{
-              backgroundColor:
-                "color-mix(in srgb, var(--al-bearish) 16%, var(--al-surface-card))",
-              borderColor:
-                "color-mix(in srgb, var(--al-bearish) 42%, transparent)",
-              color: "var(--al-red-fg)",
-            }}
-          >
+          <span className="whitespace-nowrap rounded-full border border-rose-300 bg-rose-50 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200">
             Near stop
           </span>
         </>
@@ -2007,16 +1983,7 @@ function LivePnlBadge({
           <span aria-hidden="true" className="opacity-60">
             ·
           </span>{" "}
-          <span
-            className="whitespace-nowrap rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
-            style={{
-              backgroundColor:
-                "color-mix(in srgb, var(--al-bullish) 14%, var(--al-surface-card))",
-              borderColor:
-                "color-mix(in srgb, var(--al-bullish) 38%, transparent)",
-              color: "var(--al-green-fg)",
-            }}
-          >
+          <span className="whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200">
             Near target
           </span>
         </>
@@ -2045,7 +2012,10 @@ function RealizedRBadge({
       data-testid={testId}
       title={tooltip}
       aria-label={`Realized ${formatted}`}
-      className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      className={cn(
+        "inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums",
+        livePnlBorderClass(realizedR),
+      )}
       style={livePnlPillStyle(realizedR)}
     >
       {formatted}
@@ -2079,17 +2049,11 @@ function JournalArmStopButton({
           ? `Hard stop alert armed at ${formattedStop} (${directionLabel})`
           : `Arm hard stop alert at ${formattedStop} (${directionLabel})`
       }
-      className="al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-      style={
-        isArmed
-          ? {
-              borderColor: "var(--al-gold)",
-              backgroundColor:
-                "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-              color: "var(--al-gold)",
-            }
-          : undefined
-      }
+      className={cn(
+        "al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        isArmed &&
+          "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+      )}
     >
       {isArmed ? (
         <>
@@ -2151,8 +2115,7 @@ function JournalQuickLifecycleButtons({
           data-testid={`${prefix}-quick-open-${entry.id}`}
           onClick={() => onQuickTransition(entry, "open")}
           title={`Mark ${entry.ticker} filled and open`}
-          style={{ color: "var(--al-gold)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)]/45 px-1.5 py-0 text-[10px] font-semibold hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0 text-[10px] font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
         >
           Fill → Open
         </button>
@@ -2175,7 +2138,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "hit_target")}
           title={`Mark ${entry.ticker} as Hit Target`}
           style={{ color: "var(--al-green-fg)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bullish)]/45 hover:bg-[var(--al-green-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-emerald-300 px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-emerald-400 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-emerald-800 dark:hover:border-emerald-700 dark:hover:bg-[#0d241b]"
         >
           {hitLabel}
         </button>
@@ -2185,7 +2148,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "stopped")}
           title={`Mark ${entry.ticker} as Stopped (-1R)`}
           style={{ color: "var(--al-red-fg)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bearish)]/45 hover:bg-[var(--al-red-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-rose-300 px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-rose-400 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-rose-800 dark:hover:border-rose-700 dark:hover:bg-[#2a1219]"
         >
           Stopped -1R
         </button>
@@ -2266,7 +2229,7 @@ function JournalLessonInput({
             event.currentTarget.blur();
           }
         }}
-        className="h-7 min-w-0 flex-1 rounded-lg border border-transparent bg-[var(--al-surface-card)]/60 px-2 text-[11px] text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/75 transition-colors hover:border-[var(--al-outline)] focus:border-[var(--al-gold)]/55 focus:bg-[var(--al-surface-card)] focus:outline-none focus:ring-1 focus:ring-[var(--al-gold)]/35"
+        className="h-7 min-w-0 flex-1 rounded-lg border border-transparent bg-slate-50 px-2 text-[11px] text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/75 transition-colors hover:border-[var(--al-outline)] focus:border-[var(--al-gold)] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[var(--al-gold)]/35 dark:bg-[#0f172a] dark:focus:bg-[#161e2e]"
       />
     </div>
   );
@@ -2309,14 +2272,17 @@ function JournalRCurveStrip({ summary }: { summary: JournalRCurveSummary }) {
   return (
     <div
       data-testid="journal-r-curve"
-      className="al-print-block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2.5"
+      className="al-print-block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5"
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="al-eyebrow">Cumulative R-Curve</span>
           <span
             data-testid="journal-r-curve-net"
-            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold leading-tight tabular-nums"
+            className={cn(
+              "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold leading-tight tabular-nums",
+              livePnlBorderClass(summary.netR),
+            )}
             style={livePnlPillStyle(summary.netR)}
           >
             {fmtSignedR2(summary.netR)}
@@ -2378,57 +2344,29 @@ function JournalRCurveStrip({ summary }: { summary: JournalRCurveSummary }) {
   );
 }
 
-function edgeAutopsyTagStyle(kind: EdgeAutopsyKind): React.CSSProperties {
+function edgeAutopsyTagClass(kind: EdgeAutopsyKind): string {
   if (kind === "strength") {
-    return {
-      backgroundColor: "var(--al-green-bg)",
-      color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-    };
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200";
   }
   if (kind === "leak") {
-    return {
-      backgroundColor: "var(--al-red-bg)",
-      color: "var(--al-red-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
-    };
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
   }
-  return {
-    backgroundColor: "var(--al-amber-bg)",
-    color: "var(--al-amber-fg)",
-    borderColor: "color-mix(in srgb, var(--al-gold) 38%, transparent)",
-  };
+  return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
 }
 
-function edgeGradeBadgeStyle(
+function edgeGradeBadgeClass(
   grade: JournalEdgeAutopsySummary["edgeGrade"],
-): React.CSSProperties {
+): string {
   if (grade === "A") {
-    return {
-      backgroundColor: "var(--al-green-bg)",
-      color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-    };
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200";
   }
   if (grade === "B") {
-    return {
-      backgroundColor: "var(--al-amber-bg)",
-      color: "var(--al-amber-fg)",
-      borderColor: "color-mix(in srgb, var(--al-gold) 38%, transparent)",
-    };
+    return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
   }
   if (grade === "D") {
-    return {
-      backgroundColor: "var(--al-red-bg)",
-      color: "var(--al-red-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
-    };
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
   }
-  return {
-    backgroundColor: "var(--al-surface-card)",
-    color: "var(--al-on-surface-muted)",
-    borderColor: "var(--al-outline)",
-  };
+  return "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]";
 }
 
 function JournalEdgeAutopsyCard({
@@ -2541,7 +2479,7 @@ function JournalEdgeAutopsyCard({
   return (
     <div
       data-testid="journal-edge-autopsy"
-      className="al-print-block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+      className="al-print-block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3"
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -2550,8 +2488,10 @@ function JournalEdgeAutopsyCard({
           </span>
           <span
             data-testid="journal-edge-grade"
-            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
-            style={edgeGradeBadgeStyle(summary.edgeGrade)}
+            className={cn(
+              "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums",
+              edgeGradeBadgeClass(summary.edgeGrade),
+            )}
           >
             Discipline Grade {summary.edgeGrade}
           </span>
@@ -2566,12 +2506,10 @@ function JournalEdgeAutopsyCard({
             defensiveCapActive ? (
               <span
                 data-testid="journal-defensive-cap-active"
-                className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight"
+                className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 px-2.5 py-1 text-[11px] font-semibold leading-tight dark:border-emerald-800"
                 style={{
                   backgroundColor: "var(--al-green-bg)",
                   color: "var(--al-green-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                 }}
               >
                 <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
@@ -2597,14 +2535,16 @@ function JournalEdgeAutopsyCard({
               data-testid="journal-save-autopsy-note-btn"
               onClick={handleSaveAutopsyLesson}
               title={`Save privacy-safe Edge Autopsy lesson to ${latestAnalyzedTicker} Private Notebook`}
-              className="al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isLessonSaved &&
+                  "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 isLessonSaved
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }
@@ -2632,14 +2572,15 @@ function JournalEdgeAutopsyCard({
             data-testid="journal-copy-autopsy-btn"
             onClick={() => void handleCopyAutopsy()}
             title="Copy Personal Edge & Mistake Autopsy coaching brief as Markdown"
-            className="al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              copiedAutopsy && "border-emerald-300 dark:border-emerald-800",
+            )}
             style={
               copiedAutopsy
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : undefined
             }
@@ -2664,13 +2605,15 @@ function JournalEdgeAutopsyCard({
           <div
             key={insight.id}
             data-testid={`journal-autopsy-insight-${insight.id}`}
-            className="flex min-w-0 max-w-full flex-col gap-1 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)]/75 px-3 py-2.5"
+            className="flex min-w-0 max-w-full flex-col gap-1 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2.5 dark:bg-[#161e2e]"
           >
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               <span
                 data-testid={`journal-autopsy-tag-${insight.id}`}
-                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-px font-mono text-[9px] font-extrabold uppercase tracking-wider leading-tight"
-                style={edgeAutopsyTagStyle(insight.kind)}
+                className={cn(
+                  "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-px font-mono text-[9px] font-extrabold uppercase tracking-wider leading-tight",
+                  edgeAutopsyTagClass(insight.kind),
+                )}
               >
                 {EDGE_AUTOPSY_TAG_LABELS[insight.kind]}
               </span>
@@ -2717,20 +2660,21 @@ function JournalStreakStrip({
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <span
             data-testid="journal-current-streak"
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold leading-tight tabular-nums"
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold leading-tight tabular-nums",
+              stats.currentStreakType === "win"
+                ? "border-emerald-300 dark:border-emerald-800"
+                : "border-amber-300 dark:border-amber-800",
+            )}
             style={
               stats.currentStreakType === "win"
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : {
                     backgroundColor: "var(--al-amber-bg)",
                     color: "var(--al-amber-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 36%, transparent)",
                   }
             }
           >
@@ -2800,21 +2744,12 @@ function JournalStreakStrip({
                 ? "Clear oversized risk filter"
                 : "Filter to oversized trades risking >1.5%"
             }
-            className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               isOversizedActive
-                ? {
-                    backgroundColor: "var(--al-amber-bg)",
-                    color: "var(--al-amber-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                  }
-                : {
-                    color: "var(--al-amber-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
-                  }
-            }
+                ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200",
+            )}
           >
             {stats.oversizedCount} oversized (&gt;1.5%)
           </button>
@@ -3018,7 +2953,7 @@ function ManualTradeEntryModal({
 
   return createPortal(
     <div className="fixed inset-0 z-[75] flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
-      {/* Solid translucent scrim — ZERO backdrop-blur */}
+      {/* Solid modal scrim */}
       <button
         type="button"
         aria-label="Close manual trade entry modal backdrop"
@@ -3390,13 +3325,7 @@ function ManualTradeEntryModal({
                 {normalized.exceededRiskCap ? (
                   <span
                     data-testid="journal-manual-risk-cap-warning"
-                    className="inline-flex items-center rounded-full border px-1.5 py-px text-[9px] font-bold uppercase tracking-wide"
-                    style={{
-                      backgroundColor: "var(--al-amber-bg)",
-                      color: "var(--al-amber-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 42%, transparent)",
-                    }}
+                    className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
                   >
                     &gt;1.5% cap
                   </span>
@@ -3497,13 +3426,7 @@ function ManualTradeEntryModal({
               <div
                 role="alert"
                 data-testid="journal-manual-error"
-                className="mt-2.5 flex min-w-0 items-start gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium"
-                style={{
-                  backgroundColor: "var(--al-red-bg)",
-                  color: "var(--al-red-fg)",
-                  borderColor:
-                    "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
-                }}
+                className="mt-2.5 flex min-w-0 items-start gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-2 text-xs font-medium text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
               >
                 <AlertTriangle
                   className="mt-0.5 size-3.5 shrink-0"
@@ -4354,14 +4277,14 @@ export function TradeJournalPanel() {
             className={cn(
               "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               visibleEntries.length === 0 && "cursor-not-allowed opacity-45",
+              showCopiedBrief &&
+                "border-emerald-300 dark:border-emerald-800",
             )}
             style={
               showCopiedBrief
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   }
                 : undefined
             }
@@ -4395,14 +4318,16 @@ export function TradeJournalPanel() {
               data-testid="journal-share-card-btn"
               onClick={() => void handleShareScorecard()}
               title={`Download ${currencyScopeLabel} Personal Prop-Desk Scorecard as PNG`}
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                savedShareCard &&
+                  "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 savedShareCard
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : undefined
               }
@@ -4459,7 +4384,7 @@ export function TradeJournalPanel() {
         <div
           {...magneticKpiProps}
           data-testid="journal-kpi-total"
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Logged Plans</div>
           <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -4476,7 +4401,7 @@ export function TradeJournalPanel() {
         <div
           {...magneticKpiProps}
           data-testid="journal-kpi-stop-pct"
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Defined Stop %</div>
           <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -4502,7 +4427,7 @@ export function TradeJournalPanel() {
         <div
           {...magneticKpiProps}
           data-testid="journal-kpi-avg-rr"
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Avg Planned R:R</div>
           <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -4520,7 +4445,7 @@ export function TradeJournalPanel() {
         <div
           {...magneticKpiProps}
           data-testid="journal-kpi-win-rate"
-          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Closed Win Rate</div>
           <div
@@ -4567,7 +4492,7 @@ export function TradeJournalPanel() {
         {aggregatedOpenPnl.openWithQuoteCount > 0 ? (
           <div
             data-testid="journal-open-pnl-summary"
-            className="col-span-2 flex min-w-0 max-w-full flex-col gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2 text-xs lg:col-span-4"
+            className="col-span-2 flex min-w-0 max-w-full flex-col gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2 text-xs lg:col-span-4"
           >
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
@@ -4631,7 +4556,7 @@ export function TradeJournalPanel() {
             fxRate > 0 ? (
               <div
                 data-testid="journal-unified-pnl"
-                className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[var(--al-outline)]/65 pt-1.5"
+                className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[var(--al-outline)] pt-1.5"
               >
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
                   <span
@@ -4674,12 +4599,7 @@ export function TradeJournalPanel() {
                       ? "Switch combined open P&L equivalent to USD ($)"
                       : "Switch combined open P&L equivalent to HKD (HK$)"
                   }
-                  className="al-chip-btn h-6 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  style={{
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                    color: "var(--al-on-surface)",
-                  }}
+                  className="al-chip-btn h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0 font-mono text-[10px] font-semibold tabular-nums text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                 >
                   {unifiedCurrency === "hkd" ? "HK$ Equiv" : "US$ Equiv"}
                 </button>
@@ -4727,7 +4647,11 @@ export function TradeJournalPanel() {
                 aria-pressed={active}
                 data-active={active ? "true" : "false"}
                 onClick={() => setFilter(opt.id)}
-                className="al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className={cn(
+                  "al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  active &&
+                    "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                )}
               >
                 <span>{opt.label}</span>
                 <span className="font-mono text-[11px] opacity-75">
@@ -4818,20 +4742,9 @@ export function TradeJournalPanel() {
                 className={cn(
                   "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                   active
-                    ? "font-bold"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-transparent font-semibold text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
                 )}
-                style={
-                  active
-                    ? {
-                        color: "var(--al-gold)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                        background:
-                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                      }
-                    : undefined
-                }
               >
                 <span>{opt.label}</span>
                 {entries.length > 0 ? (
@@ -4894,27 +4807,32 @@ export function TradeJournalPanel() {
             {outcomeOptions.map((opt) => {
               const active = outcomeFilter === opt.id;
               let activeStyle: React.CSSProperties | undefined;
+              let activeClassName = "";
               if (active) {
                 if (opt.id === "wins") {
                   activeStyle = {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                   };
+                  activeClassName =
+                    "border-emerald-300 font-bold dark:border-emerald-800";
                 } else if (opt.id === "losses") {
                   activeStyle = {
                     backgroundColor: "var(--al-surface-elevated)",
                     color: "var(--al-on-surface)",
                     borderColor: "var(--al-on-surface-muted)",
                   };
+                  activeClassName = "font-bold";
                 } else if (opt.id === "oversized" && (opt.count ?? 0) > 0) {
                   activeStyle = {
                     backgroundColor: "var(--al-amber-bg)",
                     color: "var(--al-amber-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 45%, transparent)",
                   };
+                  activeClassName =
+                    "border-amber-300 font-bold dark:border-amber-800";
+                } else {
+                  activeClassName =
+                    "border-[var(--al-gold)] bg-[#fef9eb] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
                 }
               }
 
@@ -4927,7 +4845,10 @@ export function TradeJournalPanel() {
                   data-active={active ? "true" : "false"}
                   onClick={() => handleSelectOutcomeFilter(opt.id)}
                   style={activeStyle}
-                  className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className={cn(
+                    "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    activeClassName,
+                  )}
                 >
                   <span>{opt.label}</span>
                   {opt.count !== null ? (
@@ -4985,13 +4906,7 @@ export function TradeJournalPanel() {
           data-testid="journal-undo-banner"
           role="status"
           aria-live="polite"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
-          style={{
-            borderColor:
-              "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-            backgroundColor:
-              "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
-          }}
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-xs dark:bg-[#241d0c]"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[var(--al-on-surface)]">
             <span>
@@ -5014,12 +4929,7 @@ export function TradeJournalPanel() {
               type="button"
               data-testid="journal-undo-btn"
               onClick={handleUndoStatusTransition}
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
-                color: "var(--al-gold)",
-              }}
-              className="al-chip-btn h-6 whitespace-nowrap px-2.5 py-0 text-[11px] font-bold hover:bg-[var(--al-gold)]/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="al-chip-btn h-6 whitespace-nowrap border-[var(--al-gold)] bg-white px-2.5 py-0 text-[11px] font-bold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
             >
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>Undo</span>
@@ -5086,12 +4996,7 @@ export function TradeJournalPanel() {
               playDeskSound("tick");
               setCurrencyFilter("all");
             }}
-            className="al-chip-btn shrink-0 px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-              color: "var(--al-gold)",
-            }}
+            className="al-chip-btn shrink-0 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
           >
             Show All Currencies
           </button>
@@ -5121,12 +5026,7 @@ export function TradeJournalPanel() {
               type="button"
               data-testid="journal-reset-search-filters"
               onClick={handleResetSearchAndFilters}
-              className="al-chip-btn al-print-hide print:hidden shrink-0 px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                color: "var(--al-gold)",
-              }}
+              className="al-chip-btn al-print-hide print:hidden shrink-0 border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
             >
               Reset search &amp; filters
             </button>
@@ -5165,7 +5065,7 @@ export function TradeJournalPanel() {
                 <article
                   key={entry.id}
                   data-testid={`journal-mobile-card-${entry.id}`}
-                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 p-3.5 space-y-2.5"
+                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5 space-y-2.5"
                 >
                   <div className="flex min-w-0 items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -5252,7 +5152,7 @@ export function TradeJournalPanel() {
                     </div>
                   ) : null}
 
-                  <div className="grid min-w-0 grid-cols-3 gap-1.5 rounded-lg border border-[var(--al-outline)]/75 bg-[var(--al-surface-card)]/70 px-2.5 py-2 font-mono text-[11px] tabular-nums">
+                  <div className="grid min-w-0 grid-cols-3 gap-1.5 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2.5 py-2 font-mono text-[11px] tabular-nums dark:bg-[#0f172a]">
                     <div className="min-w-0">
                       <div
                         className="text-[10px] uppercase"
@@ -5336,8 +5236,10 @@ export function TradeJournalPanel() {
                           onChange={(event) =>
                             handleStatusChange(entry.id, event.target.value)
                           }
-                          style={statusSelectStyle(entry.status)}
-                          className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                          className={cn(
+                            "h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40",
+                            statusSelectClass(entry.status),
+                          )}
                         >
                           {STATUS_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -5361,7 +5263,7 @@ export function TradeJournalPanel() {
           {/* Desktop Institutional Table (>= md) */}
           <div
             data-testid="journal-desktop-table"
-            className="hidden overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 md:block"
+            className="hidden overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] md:block"
           >
             <table className="w-full min-w-0 border-collapse text-left text-xs">
               <thead>
@@ -5399,7 +5301,7 @@ export function TradeJournalPanel() {
                     <tr
                       key={entry.id}
                       data-testid={`journal-row-${entry.id}`}
-                      className="align-middle transition-colors hover:bg-[var(--al-surface-card)]/55"
+                      className="align-middle transition-colors hover:bg-slate-50 dark:hover:bg-[#161e2e]"
                     >
                       {/* Ticker */}
                       <td className="px-3 py-3">
@@ -5554,8 +5456,10 @@ export function TradeJournalPanel() {
                               onChange={(event) =>
                                 handleStatusChange(entry.id, event.target.value)
                               }
-                              style={statusSelectStyle(entry.status)}
-                              className="h-7 cursor-pointer rounded-full border px-2 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                              className={cn(
+                                "h-7 cursor-pointer rounded-full border px-2 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40",
+                                statusSelectClass(entry.status),
+                              )}
                             >
                               {STATUS_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>

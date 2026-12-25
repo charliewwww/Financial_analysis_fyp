@@ -1055,33 +1055,17 @@ export function buildWeeklyReviewMarkdown(
   return lines.join("\n");
 }
 
-function gradeBadgeStyle(grade: WeeklyReviewGrade): React.CSSProperties {
+function gradeBadgeClass(grade: WeeklyReviewGrade): string {
   if (grade === "A") {
-    return {
-      backgroundColor: "var(--al-green-bg)",
-      color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
-    };
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200";
   }
   if (grade === "B") {
-    return {
-      backgroundColor: "var(--al-amber-bg)",
-      color: "var(--al-amber-fg)",
-      borderColor: "color-mix(in srgb, var(--al-gold) 42%, transparent)",
-    };
+    return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
   }
   if (grade === "D") {
-    return {
-      backgroundColor: "var(--al-red-bg)",
-      color: "var(--al-red-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
-    };
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
   }
-  return {
-    backgroundColor: "var(--al-surface)",
-    color: "var(--al-on-surface-muted)",
-    borderColor: "var(--al-outline)",
-  };
+  return "border-[var(--al-outline)] bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300";
 }
 
 function scoreBarFillColor(grade: WeeklyReviewGrade): string {
@@ -1901,8 +1885,10 @@ export function WeeklyReviewPacketCard({
               </span>
               <span
                 data-testid="weekly-review-grade-badge"
-                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold leading-tight"
-                style={gradeBadgeStyle(summary.grade)}
+                className={cn(
+                  "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold leading-tight",
+                  gradeBadgeClass(summary.grade),
+                )}
               >
                 Grade {summary.grade}
               </span>
@@ -1913,9 +1899,9 @@ export function WeeklyReviewPacketCard({
                   className={cn(
                     "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
                     scoreDelta.direction === "up"
-                      ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                       : scoreDelta.direction === "down"
-                        ? "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-rose-950 dark:text-rose-300"
+                        ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
                         : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300",
                   )}
                 >
@@ -2183,15 +2169,7 @@ export function WeeklyReviewPacketCard({
                         {row.label}
                       </span>
                       {isLowest ? (
-                        <span
-                          className="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide"
-                          style={{
-                            backgroundColor: "var(--al-amber-bg)",
-                            color: "var(--al-amber-fg)",
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 38%, transparent)",
-                          }}
-                        >
+                        <span className="inline-flex shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200">
                           Focus
                         </span>
                       ) : null}
@@ -2243,7 +2221,7 @@ export function WeeklyReviewPacketCard({
                   data-testid="weekly-review-pillar-inspector"
                   data-inspected-pillar={inspectedPillarDetail.key}
                   aria-live="polite"
-                  className="al-print-hide print:hidden min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-gold)]/55 bg-white px-3.5 py-3 text-xs dark:bg-[#161e2e]"
+                  className="al-print-hide print:hidden min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-gold)] bg-white px-3.5 py-3 text-xs dark:bg-[#161e2e]"
                 >
                   <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -2271,7 +2249,7 @@ export function WeeklyReviewPacketCard({
                         className={cn(
                           "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
                           isMaxed
-                            ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                             : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
                         )}
                       >
@@ -2429,7 +2407,7 @@ export function WeeklyReviewPacketCard({
                     className={cn(
                       "flex min-w-0 max-w-full cursor-pointer flex-col items-center gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                      isCurrentWeek
+                      isCurrentWeek || isSelected
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:bg-[#161e2e]",
                       isSelected && "ring-1 ring-[var(--al-gold)]",
@@ -2476,9 +2454,9 @@ export function WeeklyReviewPacketCard({
                     className={cn(
                       "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums",
                       inspectedComparison.direction === "up"
-                        ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950 dark:text-emerald-300"
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                         : inspectedComparison.direction === "down"
-                          ? "border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-rose-950 dark:text-rose-300"
+                          ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
                           : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300",
                     )}
                   >
@@ -2503,7 +2481,7 @@ export function WeeklyReviewPacketCard({
         {/* Action Controls Bar (hidden in print) */}
         <div
           data-testid="weekly-review-actions"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/80 pt-3.5"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)] pt-3.5"
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
@@ -2541,7 +2519,7 @@ export function WeeklyReviewPacketCard({
                 "al-print-hide print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 copiedReview
-                  ? ""
+                  ? "border-emerald-300 dark:border-emerald-800"
                   : "al-gold-gradient border-transparent text-[var(--al-gold-on)]",
               )}
               style={
@@ -2549,8 +2527,6 @@ export function WeeklyReviewPacketCard({
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -2573,14 +2549,16 @@ export function WeeklyReviewPacketCard({
               data-testid="weekly-review-download-btn"
               onClick={handleDownloadMarkdown}
               title={`Download ${weeklyReviewFilename(dateStamp)}`}
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                savedMarkdown &&
+                  "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 savedMarkdown
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -2603,14 +2581,16 @@ export function WeeklyReviewPacketCard({
               data-testid="weekly-review-share-card-btn"
               onClick={() => void handleShareCard()}
               title="Download a 1200×630 privacy-safe Weekly Executive Review PNG scorecard (zero account balances)"
-              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                savedShareCard &&
+                  "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 savedShareCard
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -2653,7 +2633,7 @@ export function WeeklyReviewPacketCard({
                 "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 savedSnapshot
-                  ? ""
+                  ? "border-emerald-300 dark:border-emerald-800"
                   : currentWeekLogged
                     ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
                     : "al-chip-btn",
@@ -2663,8 +2643,6 @@ export function WeeklyReviewPacketCard({
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }

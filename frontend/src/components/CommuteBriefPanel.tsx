@@ -4260,7 +4260,7 @@ export function CommuteBriefPanel({
     <section
       aria-label="60-Second Commute Brief"
       data-testid="commute-brief-panel"
-      className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
+      className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
     >
       {/* Print-Only Institutional Morning Sheet Masthead (uses <section> so @media print preserves it) */}
       <section
@@ -4357,7 +4357,7 @@ export function CommuteBriefPanel({
           >
             <span
               data-testid="session-pill-hkex"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] dark:bg-[#111827]"
             >
               <span className="font-semibold text-[var(--al-on-surface)]">
                 HKEX
@@ -4368,7 +4368,7 @@ export function CommuteBriefPanel({
 
             <span
               data-testid="session-pill-us"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)] dark:bg-[#111827]"
             >
               <span className="font-semibold text-[var(--al-on-surface)]">
                 US Market
@@ -4392,7 +4392,7 @@ export function CommuteBriefPanel({
             role="group"
             aria-label="Commute brief market scope"
             data-testid="commute-scope-toggle"
-            className="inline-flex max-w-full self-start rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-0.5 lg:self-end"
+            className="inline-flex max-w-full self-start rounded-full border border-[var(--al-outline)] bg-white p-0.5 dark:bg-[#161e2e] lg:self-end"
           >
             <button
               type="button"
@@ -4402,7 +4402,7 @@ export function CommuteBriefPanel({
               className={cn(
                 "cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 marketScope === "active"
-                  ? "border-[var(--al-gold)]/55 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
               )}
             >
@@ -4416,7 +4416,7 @@ export function CommuteBriefPanel({
               className={cn(
                 "cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 marketScope === "combined"
-                  ? "border-[var(--al-gold)]/55 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
               )}
             >
@@ -4428,11 +4428,11 @@ export function CommuteBriefPanel({
 
       {/* 1-Line Morning Readiness Cockpit Strip (hidden while loading/empty & on print) */}
       {!isLoading && scopedBaseRows.length > 0 ? (
-        <div className="al-print-hide border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/25 px-4 py-2.5 print:hidden sm:px-5">
+        <div className="al-print-hide border-b border-[var(--al-outline)]/70 bg-slate-50 px-4 py-2.5 dark:bg-[#111827] print:hidden sm:px-5">
           <div
             data-testid="commute-readiness-strip"
             aria-label="Morning readiness cockpit"
-            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2 print:hidden"
+            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 dark:bg-[#161e2e] print:hidden"
           >
             <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
               <span className="text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
@@ -4440,7 +4440,7 @@ export function CommuteBriefPanel({
               </span>
               <span
                 data-testid="readiness-posture-label"
-                className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2 py-0.5 text-[10px] font-semibold tracking-tight text-[var(--al-on-surface)]"
+                className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-semibold tracking-tight text-[var(--al-on-surface)]"
               >
                 {readinessSummary.headlineStatus}
               </span>
@@ -4462,9 +4462,9 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 effectiveFilter === "action"
-                  ? "border-[var(--al-gold)]/65 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : readinessSummary.actionCount > 0
-                    ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50"
+                    ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50"
                     : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
               )}
             >
@@ -4502,15 +4502,14 @@ export function CommuteBriefPanel({
                   ? "cursor-pointer"
                   : "cursor-default",
                 effectiveFilter === "gaps"
-                  ? "border-[var(--al-gold)]/65 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
-                  : readinessSummary.gapCount === 0 &&
-                      "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)]",
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : readinessSummary.gapCount > 0
+                    ? "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]"
+                    : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)]",
               )}
               style={
                 effectiveFilter !== "gaps" && readinessSummary.gapCount > 0
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
                       backgroundColor: "var(--al-amber-bg)",
                       color: "var(--al-amber-fg)",
                     }
@@ -4542,14 +4541,12 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums",
                 readinessSummary.imminentEventCount > 0
-                  ? "font-semibold"
+                  ? "border-amber-300 bg-amber-50 font-semibold dark:border-amber-800 dark:bg-[#241d0c]"
                   : "border-[var(--al-outline)] bg-transparent font-medium text-[var(--al-on-surface-muted)]",
               )}
               style={
                 readinessSummary.imminentEventCount > 0
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
                       backgroundColor: "var(--al-amber-bg)",
                       color: "var(--al-amber-fg)",
                     }
@@ -4573,7 +4570,7 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums",
                 readinessSummary.armedAlertsCount > 0
-                  ? "bg-[var(--al-surface-elevated)]/75 font-semibold text-[var(--al-on-surface)]"
+                  ? "bg-[var(--al-surface-elevated)] font-semibold text-[var(--al-on-surface)]"
                   : "bg-transparent font-medium text-[var(--al-on-surface-muted)]",
               )}
             >
@@ -4601,20 +4598,9 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 readinessSummary.activePlansCount > 0
-                  ? "font-semibold"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                   : "border-[var(--al-outline)] bg-transparent font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
               )}
-              style={
-                readinessSummary.activePlansCount > 0
-                  ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
-                      color: "var(--al-on-surface)",
-                    }
-                  : undefined
-              }
             >
               <BookOpen
                 className="size-3 shrink-0"
@@ -4641,14 +4627,12 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums",
                 isAllReviewed
-                  ? "font-semibold"
+                  ? "border-emerald-300 bg-emerald-50 font-semibold dark:border-emerald-800 dark:bg-[#0d241b]"
                   : "border-[var(--al-outline)] bg-transparent font-medium text-[var(--al-on-surface-muted)]",
               )}
               style={
                 isAllReviewed
                   ? {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-green-bold) 36%, var(--al-outline))",
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
                     }
@@ -4668,28 +4652,17 @@ export function CommuteBriefPanel({
 
       {/* Conditional 1-Line "Changed Since Your Last Visit" Thesis Drift Banner */}
       {!isLoading && scopedChangedCount > 0 ? (
-        <div className="al-print-hide border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/20 px-4 py-2 print:hidden sm:px-5">
+        <div className="al-print-hide border-b border-[var(--al-outline)]/70 bg-slate-50 px-4 py-2 dark:bg-[#111827] print:hidden sm:px-5">
           <div
             data-testid="commute-drift-banner"
             aria-label="Thesis changes since your last visit"
-            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 rounded-xl border px-3 py-1.5 print:hidden"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-              backgroundColor:
-                "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
-            }}
+            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
           >
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-tight text-[var(--al-on-surface)]">
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-tight text-[#7c5a00] dark:text-[#f5d57a]">
                 <span
                   aria-hidden="true"
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-bold"
-                  style={{
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-card))",
-                    color: "var(--al-gold)",
-                  }}
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-gold)] bg-white font-mono text-[10px] font-bold text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]"
                 >
                   Δ
                 </span>
@@ -4702,7 +4675,7 @@ export function CommuteBriefPanel({
                     key={ticker}
                     data-testid={`commute-drift-chip-${ticker}`}
                     title={`${ticker}: ${delta.summary}`}
-                    className="inline-flex max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)]/90 px-2 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-on-surface)]"
+                    className="inline-flex max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-on-surface)] dark:bg-[#161e2e]"
                   >
                     {ticker}
                   </span>
@@ -4719,13 +4692,7 @@ export function CommuteBriefPanel({
               type="button"
               data-testid="commute-drift-catchup-btn"
               onClick={handleMarkDriftSeen}
-              className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))",
-                backgroundColor: "var(--al-surface-card)",
-                color: "var(--al-on-surface)",
-              }}
+              className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-2.5 py-1 text-[11px] font-semibold leading-none text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
             >
               <Check
                 className="size-3 shrink-0"
@@ -4739,7 +4706,7 @@ export function CommuteBriefPanel({
       ) : null}
 
       {/* 3-Bucket Action Triage Bar */}
-      <div className="flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">
+      <div className="flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-slate-50 px-4 py-3 dark:bg-[#111827] print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div
           role="group"
           aria-label="Action triage buckets"
@@ -4757,8 +4724,8 @@ export function CommuteBriefPanel({
                 className={cn(
                   "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   active
-                    ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
-                    : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]/60 hover:text-[var(--al-on-surface)]",
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
               >
                 <span>{tab.label}</span>{" "}
@@ -4766,7 +4733,7 @@ export function CommuteBriefPanel({
                   className={cn(
                     "rounded-full px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
                     active
-                      ? "bg-[var(--al-gray-bg)] text-[var(--al-on-surface)]"
+                      ? "bg-white text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]"
                       : "text-[var(--al-on-surface-muted)]",
                   )}
                 >
@@ -4788,17 +4755,9 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 effectiveFilter === "gaps"
-                  ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
-                  : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)]/60 hover:text-[var(--al-on-surface)]",
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-amber-300 bg-amber-50 text-amber-800 hover:border-[var(--al-gold)] dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200",
               )}
-              style={
-                effectiveFilter === "gaps"
-                  ? undefined
-                  : {
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
-                    }
-              }
             >
               <Zap
                 className="size-3 shrink-0"
@@ -4923,7 +4882,7 @@ export function CommuteBriefPanel({
           data-reviewed-count={visibleReviewedCount}
           data-total-count={bucketFilteredRows.length}
           aria-label={`Reviewed ${visibleReviewedCount} of ${bucketFilteredRows.length} visible setups`}
-          className="al-print-hide border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 print:hidden sm:px-5"
+          className="al-print-hide border-b border-[var(--al-outline)]/65 bg-slate-50 px-4 py-2 dark:bg-[#111827] print:hidden sm:px-5"
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 text-[11px] leading-4">
             <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium tabular-nums text-[var(--al-on-surface-muted)]">
@@ -5015,7 +4974,7 @@ export function CommuteBriefPanel({
         <div
           data-testid="commute-regime-tape"
           aria-label="Overnight cross-market macro regime"
-          className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/20 px-4 py-2 sm:px-5"
+          className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-slate-50 px-4 py-2 dark:bg-[#111827] sm:px-5"
         >
           <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
             <Activity className="size-3 shrink-0" aria-hidden="true" />
@@ -5039,7 +4998,7 @@ export function CommuteBriefPanel({
                 data-testid={`commute-regime-chip-${chip.symbol}`}
                 data-regime-tone={chip.tone}
                 title={chip.title}
-                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/80 px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums"
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums dark:bg-[#161e2e]"
               >
                 <span className="font-medium text-[var(--al-on-surface-muted)]">
                   {chip.label}
@@ -5082,7 +5041,7 @@ export function CommuteBriefPanel({
         <div
           data-testid="commute-catalyst-radar"
           aria-label="Upcoming earnings and dividend catalysts"
-          className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 sm:px-5"
+          className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-slate-50 px-4 py-2 dark:bg-[#111827] sm:px-5"
         >
           <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
             <Calendar className="size-3 shrink-0" aria-hidden="true" />
@@ -5099,26 +5058,20 @@ export function CommuteBriefPanel({
                 title={chip.title}
                 className={cn(
                   "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  chip.tone === "imminent" &&
+                    "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]",
+                  chip.tone === "dividend_soon" &&
+                    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
                   chip.tone === "neutral" &&
-                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                    "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                 )}
                 style={
                   chip.tone === "imminent"
                     ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
                         backgroundColor: "var(--al-amber-bg)",
                         color: "var(--al-amber-fg)",
                       }
-                    : chip.tone === "dividend_soon"
-                      ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))",
-                          color: "var(--al-on-surface)",
-                        }
-                      : undefined
+                    : undefined
                 }
               >
                 <span className="font-mono font-bold">{chip.ticker}</span>{" "}
@@ -5133,7 +5086,7 @@ export function CommuteBriefPanel({
       {!isLoading && rows.length > 1 ? (
         <div
           data-testid="commute-search-and-sort"
-          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/60 bg-[var(--al-surface-card)] px-4 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/60 bg-white px-4 py-2 dark:bg-[#161e2e] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5"
         >
           <div
             data-testid="commute-search-wrapper"
@@ -5278,7 +5231,7 @@ export function CommuteBriefPanel({
                     style={
                       { "--stagger-idx": staggerIdx } as CSSProperties
                     }
-                    className="al-print-block al-stagger-in grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(120px,1.1fr)_88px_84px_56px_minmax(0,1.65fr)_252px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)] lg:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.8fr)_284px]"
+                    className="al-print-block al-stagger-in grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 transition-colors dark:bg-[#111827] md:grid-cols-[minmax(120px,1.1fr)_88px_84px_56px_minmax(0,1.65fr)_252px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)] dark:md:bg-transparent lg:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.8fr)_284px]"
                   >
                     {/* Stock */}
                     <div className="min-w-0">
@@ -5338,18 +5291,18 @@ export function CommuteBriefPanel({
                               move1dView.isGap ? "font-semibold" : "font-medium",
                               move1dView.isGap &&
                                 move1dView.tone === "green" &&
-                                "border-[var(--al-green-bold)]/45",
+                                "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]",
                               move1dView.isGap &&
                                 move1dView.tone === "red" &&
-                                "border-[var(--al-red-bold)]/45",
+                                "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]",
                               !move1dView.isGap &&
                                 move1dView.tone === "green" &&
-                                "border-[var(--al-outline)]/80 bg-[var(--al-green-bg)]/55",
+                                "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]",
                               !move1dView.isGap &&
                                 move1dView.tone === "red" &&
-                                "border-[var(--al-outline)]/80 bg-[var(--al-red-bg)]/55",
+                                "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]",
                               move1dView.tone === "muted" &&
-                                "border-[var(--al-outline)]/80 bg-[var(--al-gray-bg)]/80 text-[var(--al-on-surface-muted)]",
+                                "border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[var(--al-on-surface-muted)]",
                             )}
                             style={
                               move1dView.isGap
@@ -5455,14 +5408,7 @@ export function CommuteBriefPanel({
                           <span
                             data-testid={`commute-drift-badge-${row.ticker}`}
                             title={`Changed since last visit: ${rowDrift.summary}`}
-                            className="inline-block max-w-full truncate rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-4 tabular-nums"
-                            style={{
-                              borderColor:
-                                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                              backgroundColor:
-                                "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                              color: "var(--al-on-surface)",
-                            }}
+                            className="inline-block max-w-full truncate rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold leading-4 tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           >
                             {`Δ ${rowDrift.summary}`}
                           </span>
@@ -5576,7 +5522,7 @@ export function CommuteBriefPanel({
                           }
                           aria-label={`30s Read for ${row.ticker} from commute brief`}
                           title={`Open 30-second instant brief for ${row.ticker}`}
-                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/35 px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                         >
                           <Zap
                             className="size-3 shrink-0"
@@ -5611,7 +5557,7 @@ export function CommuteBriefPanel({
                         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}&compare=${encodeURIComponent(row.comparePeer)}`}
                         aria-label={`Compare ${row.ticker} with ${row.comparePeer} from commute brief`}
                         title={`Compare ${row.ticker} vs ${row.comparePeer}`}
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-background/60 px-2 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
                       >
                         <Scale className="size-3 shrink-0" aria-hidden />
                         <span>Compare</span>
@@ -5645,7 +5591,7 @@ export function CommuteBriefPanel({
         ) : (
           <div
             data-testid="commute-empty-state"
-            className="flex min-w-0 max-w-full flex-col items-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]"
+            className="flex min-w-0 max-w-full flex-col items-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)] dark:bg-[#111827]"
           >
             <p>
               {effectiveUnreviewedOnly
@@ -5689,7 +5635,7 @@ export function CommuteBriefPanel({
       </div>
 
       {/* Office-Worker "Zero-Sleep" Actions Bar */}
-      <div className="al-print-hide border-t border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/45 px-4 py-3 print:hidden sm:px-5">
+      <div className="al-print-hide border-t border-[var(--al-outline)]/80 bg-slate-50 px-4 py-3 dark:bg-[#111827] print:hidden sm:px-5">
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {onQuickBrief && !isLoading && blitzPlan ? (
@@ -5713,19 +5659,8 @@ export function CommuteBriefPanel({
                   "inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   blitzPlan.unreviewedCount > 0
                     ? "al-gold-gradient"
-                    : "al-chip-btn",
+                    : "al-chip-btn border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200",
                 )}
-                style={
-                  blitzPlan.unreviewedCount === 0
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-green-bold) 36%, var(--al-gold) 28%)",
-                        backgroundColor:
-                          "color-mix(in srgb, var(--al-green-bg) 78%, var(--al-surface-card))",
-                        color: "var(--al-green-fg)",
-                      }
-                    : undefined
-                }
               >
                 {blitzPlan.unreviewedCount > 0 ? (
                   <>
@@ -5736,7 +5671,7 @@ export function CommuteBriefPanel({
                         {" "}
                         <span
                           data-testid="commute-blitz-scope-badge"
-                          className="rounded-full bg-black/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
+                          className="rounded-full border border-[#7c5a00]/40 bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         >
                           {marketLabel}
                         </span>
@@ -5768,7 +5703,12 @@ export function CommuteBriefPanel({
               type="button"
               onClick={() => void handleCopyBrief()}
               disabled={visibleRows.length === 0}
-              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                copied
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:bg-[#161e2e]",
+              )}
             >
               {copied ? (
                 <>
@@ -5789,12 +5729,14 @@ export function CommuteBriefPanel({
                 data-testid="commute-share-card-btn"
                 onClick={() => void handleShareBriefCard()}
                 title="Download 1200×630 Daily Market Brief PNG card"
-                className="al-chip-btn al-print-hide max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                className={cn(
+                  "al-chip-btn al-print-hide max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  shareCardSaved &&
+                    "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]",
+                )}
                 style={
                   shareCardSaved
                     ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-green-bold) 45%, var(--al-outline))",
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
                       }
@@ -5822,17 +5764,12 @@ export function CommuteBriefPanel({
               onClick={handleDownloadMorningPacket}
               disabled={rows.length === 0}
               title="Download offline Morning Desk Packet (.md)"
-              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-              style={
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 packetSaved
-                  ? {
-                      borderColor: "var(--al-gold)",
-                      backgroundColor:
-                        "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                      color: "var(--al-gold)",
-                    }
-                  : undefined
-              }
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "text-[var(--al-on-surface)]",
+              )}
             >
               {packetSaved ? (
                 <span>
@@ -5869,17 +5806,12 @@ export function CommuteBriefPanel({
                     ? `Entry, Stop & Target alerts armed for ${armedEligibleCount} Action / Review ${armedEligibleCount === 1 ? "ticker" : "tickers"}`
                     : `Arm Entry, Stop & Target alerts for ${eligibleAlertTargets.length} Action / Review ${eligibleAlertTargets.length === 1 ? "ticker" : "tickers"}`
                 }
-                className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                style={
+                className={cn(
+                  "al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   allEligibleArmed
-                    ? {
-                        borderColor: "var(--al-gold)",
-                        backgroundColor:
-                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
-                        color: "var(--al-gold)",
-                      }
-                    : undefined
-                }
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "text-[var(--al-on-surface)]",
+                )}
               >
                 {allEligibleArmed ? (
                   <>
@@ -5900,14 +5832,7 @@ export function CommuteBriefPanel({
                 href="/profile#trade-journal"
                 data-testid="commute-active-journal-link"
                 title={`View ${activeJournalCount} active trade ${activeJournalCount === 1 ? "plan" : "plans"} in your Trade Journal`}
-                className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                style={{
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
-                  color: "var(--al-on-surface)",
-                }}
+                className="al-chip-btn max-w-full whitespace-nowrap border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs text-[#7c5a00] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 <BookOpen
                   className="size-3.5 shrink-0"
@@ -5926,8 +5851,8 @@ export function CommuteBriefPanel({
               className={cn(
                 "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 routineOpen
-                  ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]"
-                  : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
               )}
             >
               <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden />
@@ -5988,7 +5913,7 @@ export function CommuteBriefPanel({
               onClick={() => void handleRefreshWatchlist()}
               disabled={refreshing || refreshTargets.length === 0}
               title={`Run 4-desk refresh on ${refreshTargets.join(", ")}`}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
             >
               <RefreshCw
                 className={cn(
@@ -6075,12 +6000,14 @@ export function CommuteBriefPanel({
                     ? `Download RFC-5545 Calendar (.ics) with ${enabledWindowCount} HKT routine ${enabledWindowCount === 1 ? "window" : "windows"} and ${calendarCatalystEvents.length} upcoming ${calendarCatalystEvents.length === 1 ? "catalyst" : "catalysts"} (≤30d)`
                     : "Enable at least one HKT check-in window or have an upcoming catalyst ≤30d to export"
                 }
-                className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className={cn(
+                  "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  icsSaved &&
+                    "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]",
+                )}
                 style={
                   icsSaved
                     ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-green-bold) 45%, var(--al-outline))",
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
                       }
