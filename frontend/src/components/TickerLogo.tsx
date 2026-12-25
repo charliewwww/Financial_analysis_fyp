@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { logoUrl } from "@/lib/api";
+import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const SAFE_TICKER_RE = /^[A-Z0-9][A-Z0-9.\-]{0,15}$/;
@@ -50,13 +50,25 @@ export function canonicalizeLogoTicker(raw: string): string {
   return normalized;
 }
 
+function resolveLogoUrl(canonical: string): string {
+  try {
+    if (typeof api.logoUrl === "function") {
+      return api.logoUrl(canonical);
+    }
+  } catch {
+    /* Fall back cleanly when a test partially mocks "@/lib/api" without logoUrl. */
+  }
+  const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+  return `${base}/api/v1/logos/${encodeURIComponent(canonical)}`;
+}
+
 /** Build the canonical backend logo URL, or null when the ticker is invalid. */
 export function buildCanonicalLogoUrl(ticker: string): string | null {
   const canonical = canonicalizeLogoTicker(ticker);
   if (!canonical) {
     return null;
   }
-  return logoUrl(canonical);
+  return resolveLogoUrl(canonical);
 }
 
 /** Derive a concise 1–2 character monogram for the solid editorial fallback tile. */
@@ -86,7 +98,7 @@ export function TickerLogo({
   className,
 }: TickerLogoProps) {
   const canonical = canonicalizeLogoTicker(ticker);
-  const src = canonical ? logoUrl(canonical) : null;
+  const src = canonical ? resolveLogoUrl(canonical) : null;
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   const sizing = SIZE_STYLES[size];

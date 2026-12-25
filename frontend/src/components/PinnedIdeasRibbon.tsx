@@ -17,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 
+import { TickerLogo } from "@/components/TickerLogo";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -1056,6 +1057,7 @@ export function PinnedIdeasRibbon({
                         onClick={() => onSelectTicker?.(ticker)}
                         className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
+                        <TickerLogo ticker={ticker} size="xs" decorative />
                         {consensusSignal ? (
                           <span
                             data-testid={`home-pinned-signal-dot-${ticker}`}

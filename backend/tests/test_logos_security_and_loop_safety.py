@@ -131,7 +131,7 @@ def test_load_logo_coalesces_hkex_aliases_into_single_cache_file(
 
 
 def test_loop_bound_primitives_work_across_loops_and_evict_idle_locks() -> None:
-    async def _acquire_primitives() -> tuple[int, int]:
+    async def _acquire_primitives() -> tuple[asyncio.Semaphore, asyncio.Lock]:
         sem = logos._get_upstream_semaphore()
         lock_a = logos._get_key_lock("NVDA")
         lock_b = logos._get_key_lock("NVDA")
@@ -139,12 +139,14 @@ def test_loop_bound_primitives_work_across_loops_and_evict_idle_locks() -> None:
         async with lock_a:
             async with sem:
                 pass
-        return id(sem), id(lock_a)
+        return sem, lock_a
 
-    sem1_id, lock1_id = asyncio.run(_acquire_primitives())
-    sem2_id, lock2_id = asyncio.run(_acquire_primitives())
-    assert sem1_id != sem2_id
-    assert lock1_id != lock2_id
+    # Keep strong references to loop-1 primitives alive while creating loop-2
+    # primitives so CPython's freelist cannot reuse their memory addresses.
+    sem1, lock1 = asyncio.run(_acquire_primitives())
+    sem2, lock2 = asyncio.run(_acquire_primitives())
+    assert sem1 is not sem2
+    assert lock1 is not lock2
 
     async def _exercise_eviction() -> tuple[int, bool, bool]:
         loop = asyncio.get_running_loop()

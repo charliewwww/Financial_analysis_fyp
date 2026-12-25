@@ -414,6 +414,31 @@ function resolveValidHitRateStat(
 }
 
 /**
+ * Pure roster summary label helper for the Agents gallery header pill.
+ * Clamps negative and non-finite inputs to `0`.
+ */
+export function formatAgentRosterSummary(
+  builtinCount: number,
+  customCount: number,
+): string {
+  const b =
+    typeof builtinCount === "number" &&
+    Number.isFinite(builtinCount) &&
+    builtinCount > 0
+      ? Math.floor(builtinCount)
+      : 0;
+  const c =
+    typeof customCount === "number" &&
+    Number.isFinite(customCount) &&
+    customCount > 0
+      ? Math.floor(customCount)
+      : 0;
+  if (b === 0 && c === 0) return "";
+  if (c > 0) return `${b} built-in · ${c} custom`;
+  return `${b} built-in ${b === 1 ? "desk" : "desks"}`;
+}
+
+/**
  * Pure, non-mutating specialist directory filter & 3-lens sort helper.
  * - Filters by source (`all`, `builtin`, `custom`).
  * - Sorts by `default` (original input order), `hit_rate` (descending finite
@@ -1686,6 +1711,8 @@ export function AgentGallery() {
     return { builtin, custom };
   }, [items]);
 
+  const rosterSummary = formatAgentRosterSummary(counts.builtin, counts.custom);
+
   const effectiveAgentFilter: AgentDirectoryFilter =
     counts.custom > 0 ? agentFilter : "all";
 
@@ -2078,9 +2105,17 @@ export function AgentGallery() {
       </section>
 
       <header className="flex min-w-0 max-w-full flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 max-w-full">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <span className="al-eyebrow">Analyst gallery</span>
+            {rosterSummary ? (
+              <span
+                data-testid="agents-roster-summary-pill"
+                className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+              >
+                {rosterSummary}
+              </span>
+            ) : null}
             {items.length > 0 ? (
               <>
                 <Pill variant="gold" className="normal-case tabular-nums">

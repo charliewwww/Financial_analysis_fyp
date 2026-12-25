@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, insert, or_, select, update
+from sqlalchemy import delete, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.builtin_agents import BUILTIN_AGENTS, DEFAULT_AGENT_NAME
@@ -15,6 +15,16 @@ from app.schemas.agents import AgentRuntimeSchema, AgentSummarySchema
 
 class AgentNameConflictError(Exception):
     """Raised when a custom agent name collides case-insensitively with a visible agent."""
+
+
+def _normalize_email(email: str | None) -> str:
+    """Return canonical trimmed lowercase email address."""
+    return (email or "").strip().lower()
+
+
+def _email_match(norm_email: str) -> Any:
+    """Case- and whitespace-insensitive match predicate for agents.user_email."""
+    return func.lower(func.trim(agents.c.user_email)) == norm_email
 
 
 def _normalize_ts(value: Any) -> str:
@@ -135,11 +145,17 @@ async def list_agents(
     await ensure_builtin_agents(db)
     stmt = select(*_agent_columns())
     if user_email is not None:
-        # Per-user isolation: only the shared built-ins plus this user's own
-        # custom agents.  Legacy orphan agents (no owner) stay hidden.
-        stmt = stmt.where(
-            or_(agents.c.is_builtin.is_(True), agents.c.user_email == user_email)
-        )
+        # Per-user isolation (case/whitespace-hardened superset of
+        # `agents.c.user_email == user_email`): only shared built-ins plus this
+        # user's own custom agents. Legacy orphan agents and blank emails stay
+        # restricted to built-ins only.
+        norm_email = _normalize_email(user_email)
+        if not norm_email:
+            stmt = stmt.where(agents.c.is_builtin.is_(True))
+        else:
+            stmt = stmt.where(
+                or_(agents.c.is_builtin.is_(True), _email_match(norm_email))
+            )
     stmt = stmt.order_by(agents.c.is_builtin.desc(), agents.c.id.asc())
     rows = (await db.execute(stmt)).mappings().all()
     return [_runtime_to_summary(_row_to_runtime(row)) for row in rows]
@@ -153,11 +169,17 @@ async def get_agent(
     await ensure_builtin_agents(db)
     stmt = select(*_agent_columns()).where(agents.c.id == agent_id)
     if user_email is not None:
-        # Only resolve built-ins or agents the caller owns; other users'
-        # agents are treated as if they do not exist.
-        stmt = stmt.where(
-            or_(agents.c.is_builtin.is_(True), agents.c.user_email == user_email)
-        )
+        # Only resolve built-ins or agents the caller owns (case/whitespace-
+        # hardened superset of `agents.c.user_email == user_email`); other
+        # users' agents are treated as if they do not exist, and blank emails
+        # only resolve built-ins.
+        norm_email = _normalize_email(user_email)
+        if not norm_email:
+            stmt = stmt.where(agents.c.is_builtin.is_(True))
+        else:
+            stmt = stmt.where(
+                or_(agents.c.is_builtin.is_(True), _email_match(norm_email))
+            )
     row = (await db.execute(stmt)).mappings().first()
     return await _row_to_runtime_with_skills(db, row) if row else None
 
@@ -181,18 +203,19 @@ async def has_visible_agent_name(
     """Return True if ``name`` matches any built-in or caller-owned agent name
     case-insensitively (ignoring surrounding whitespace)."""
     await ensure_builtin_agents(db)
-    target = name.strip().lower()
+    target = (name or "").strip().lower()
     if not target:
         return False
+    # Case- and whitespace-hardened owner match (superset of
+    # `agents.c.user_email == user_email`).
+    norm_email = _normalize_email(user_email)
+    scope_clause = (
+        or_(agents.c.is_builtin.is_(True), _email_match(norm_email))
+        if norm_email
+        else agents.c.is_builtin.is_(True)
+    )
     rows = (
-        await db.execute(
-            select(agents.c.name).where(
-                or_(
-                    agents.c.is_builtin.is_(True),
-                    agents.c.user_email == user_email,
-                )
-            )
-        )
+        await db.execute(select(agents.c.name).where(scope_clause))
     ).scalars().all()
     return any(str(existing).strip().lower() == target for existing in rows)
 
@@ -209,14 +232,28 @@ async def create_agent_with_skill(
 ) -> AgentSummarySchema:
     """Create a custom analyst agent and attach its first domain skill.
 
-    The agent is owned by ``user_email`` and is visible only to that user.
-    Rejects case-insensitive name collisions against built-in agents or the
-    caller's existing custom agents before inserting.
+    The agent is owned by normalized ``user_email`` and is visible only to that
+    user. Rejects blank required inputs with ``ValueError`` and
+    case-insensitive name collisions against built-in agents or the caller's
+    existing custom agents before inserting.
     """
+    owner_email = _normalize_email(user_email)
+    if not owner_email:
+        raise ValueError("User email must not be blank.")
+    cleaned_name = (name or "").strip()
+    if not cleaned_name:
+        raise ValueError("Agent name must not be blank.")
+    cleaned_content = (skill_content or "").strip()
+    if not cleaned_content:
+        raise ValueError("Skill content must not be blank.")
+    cleaned_description = (
+        description.strip() or None if isinstance(description, str) else None
+    )
+    cleaned_skill_name = (skill_name or "").strip() or f"{cleaned_name} Skill"
+    cleaned_skill_type = (skill_type or "").strip().lower() or "domain"
 
     await ensure_builtin_agents(db)
-    cleaned_name = name.strip()
-    if await has_visible_agent_name(db, name=cleaned_name, user_email=user_email):
+    if await has_visible_agent_name(db, name=cleaned_name, user_email=owner_email):
         raise AgentNameConflictError(f"Agent {cleaned_name!r} already exists.")
 
     now = datetime.now(timezone.utc)
@@ -230,10 +267,10 @@ async def create_agent_with_skill(
             insert(agents)
             .values(
                 name=cleaned_name,
-                description=description,
+                description=cleaned_description,
                 identity_layer=identity_layer,
                 is_builtin=False,
-                user_email=user_email,
+                user_email=owner_email,
                 created_at=now,
             )
             .returning(agents.c.id)
@@ -243,9 +280,9 @@ async def create_agent_with_skill(
     await db.execute(
         insert(skills).values(
             agent_id=agent_id,
-            name=skill_name or f"{cleaned_name} Skill",
-            skill_type=skill_type,
-            content=skill_content,
+            name=cleaned_skill_name,
+            skill_type=cleaned_skill_type,
+            content=cleaned_content,
             version=1,
             created_at=now,
             updated_at=now,
@@ -285,6 +322,10 @@ async def delete_agent(
     by a different user are never deleted (and return ``False`` so the caller
     can respond with 404 without revealing whether the agent exists).
     """
+    owner_email = _normalize_email(user_email)
+    if not owner_email:
+        return False
+
     await ensure_builtin_agents(db)
     row = (
         await db.execute(
@@ -294,7 +335,12 @@ async def delete_agent(
         )
     ).mappings().first()
 
-    if row is None or row["is_builtin"] or row["user_email"] != user_email:
+    # Normalized owner check (hardened superset of `row["user_email"] != user_email`)
+    if (
+        row is None
+        or row["is_builtin"]
+        or _normalize_email(row["user_email"]) != owner_email
+    ):
         return False
 
     await db.execute(delete(skills).where(skills.c.agent_id == agent_id))

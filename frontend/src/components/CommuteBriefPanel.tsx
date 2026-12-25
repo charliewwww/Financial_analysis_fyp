@@ -81,6 +81,7 @@ import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
+import { TickerLogo } from "@/components/TickerLogo";
 
 export const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
 const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
@@ -5252,9 +5253,15 @@ export function CommuteBriefPanel({
                           <Link
                             href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
                             data-testid={`commute-ticker-link-${row.ticker}`}
-                            className="truncate rounded font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                            className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                           >
-                            {row.ticker}
+                            <TickerLogo
+                              ticker={row.ticker}
+                              name={row.displayName ?? undefined}
+                              size="xs"
+                              decorative
+                            />
+                            <span className="truncate">{row.ticker}</span>
                           </Link>
                         </TickerHoverPeek>
                         <span
