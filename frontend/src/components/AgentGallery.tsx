@@ -2012,7 +2012,7 @@ export function AgentGallery() {
   }
 
   const inputClass = cn(
-    "h-10 w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 text-sm",
+    "h-10 w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 text-sm",
     "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
     "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
   );
@@ -2383,8 +2383,8 @@ export function AgentGallery() {
                 {...magneticCardProps}
                 className={cn(
                   "al-magnetic-card al-card-interactive group relative flex min-h-[228px] min-w-0 flex-col overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]",
-                  isUniqueTopDesk && "border-[var(--al-gold)]/45",
-                  isPartialTieTopDesk && "border-[var(--al-gold)]/28",
+                  isUniqueTopDesk && "border-[var(--al-gold)]",
+                  isPartialTieTopDesk && "border-amber-300 dark:border-amber-800",
                 )}
               >
                 <span
@@ -2415,13 +2415,7 @@ export function AgentGallery() {
                     {isUniqueTopDesk ? (
                       <span
                         data-testid="top-performing-desk-badge"
-                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide"
-                        style={{
-                          backgroundColor: "var(--al-gold-container)",
-                          color: "var(--al-gold)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 38%, transparent)",
-                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       >
                         <Crown className="size-3 shrink-0" aria-hidden />
                         Top Performing Desk
@@ -2429,14 +2423,7 @@ export function AgentGallery() {
                     ) : isPartialTieTopDesk ? (
                       <span
                         data-testid="top-performing-desk-badge"
-                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide"
-                        style={{
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))",
-                          color: "var(--al-gold)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
-                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-[#fef9eb] px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[#7c5a00] dark:border-amber-800 dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       >
                         <Crown className="size-3 shrink-0 opacity-80" aria-hidden />
                         Tied #1
@@ -2464,7 +2451,7 @@ export function AgentGallery() {
                 <div
                   data-testid="agent-track-record-strip"
                   className={cn(
-                    "mt-4 rounded-xl border border-[var(--al-outline)]/75 bg-[var(--al-surface-elevated)]/70 px-3 py-2.5",
+                    "mt-4 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5",
                     stanceProfile && stanceProfile.total > 0 ? "mb-2.5" : "mb-3.5",
                   )}
                 >
@@ -2531,7 +2518,7 @@ export function AgentGallery() {
                 {stanceProfile && stanceProfile.total > 0 ? (
                   <div
                     data-testid={stanceProfileTestId}
-                    className="mb-3.5 space-y-1.5 rounded-xl border border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/55 px-3 py-2"
+                    className="mb-3.5 space-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
@@ -2600,7 +2587,7 @@ export function AgentGallery() {
                   <div
                     id={`agent-playbook-${agent.id}`}
                     data-testid={`agent-playbook-${agent.id}`}
-                    className="mb-3.5 space-y-2.5 rounded-xl border border-[var(--al-gold)]/30 bg-[var(--al-surface-elevated)]/90 px-3 py-3"
+                    className="mb-3.5 space-y-2.5 rounded-xl border border-[var(--al-gold)] bg-[var(--al-surface-elevated)] px-3 py-3"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-[10px] font-extrabold uppercase tracking-[0.1em] text-[var(--al-gold)]">
@@ -2619,21 +2606,12 @@ export function AgentGallery() {
                         return (
                           <span
                             key={badge}
-                            className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-tight"
-                            style={
+                            className={cn(
+                              "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-tight",
                               isPrimary
-                                ? {
-                                    backgroundColor: "var(--al-gold-container)",
-                                    color: "var(--al-gold)",
-                                    borderColor:
-                                      "color-mix(in srgb, var(--al-gold) 42%, transparent)",
-                                  }
-                                : {
-                                    backgroundColor: "var(--al-surface-card)",
-                                    color: "var(--al-on-surface-muted)",
-                                    borderColor: "var(--al-outline)",
-                                  }
-                            }
+                                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                            )}
                           >
                             {badge}
                           </span>
@@ -2646,7 +2624,7 @@ export function AgentGallery() {
                   </div>
                 ) : null}
 
-                <div className="mt-auto flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-3.5">
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)] pt-3.5">
                   <span className="font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
                     Agent #{agent.id}
                   </span>
@@ -2663,11 +2641,11 @@ export function AgentGallery() {
                             : `View ${agent.name} playbook`
                         }
                         className={cn(
-                          "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                          "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors duration-150 active:scale-[0.98]",
                           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                           isPlaybookOpen
-                            ? "border-[var(--al-gold)]/50 bg-[var(--al-gold-container)]/75 text-[var(--al-gold)]"
-                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                         )}
                       >
                         <BookOpen className="size-3.5 shrink-0" aria-hidden />
@@ -2688,7 +2666,7 @@ export function AgentGallery() {
                         disabled={isDeleting}
                         className={cn(
                           "inline-flex cursor-pointer items-center gap-1 rounded-full border border-transparent px-2.5 py-1 text-xs font-semibold text-destructive",
-                          "transition-all duration-150 hover:border-destructive/30 hover:bg-destructive/10 active:scale-[0.985]",
+                          "transition-colors duration-150 hover:border-rose-300 hover:bg-rose-50 dark:hover:border-rose-800 dark:hover:bg-[#2a1219] active:scale-[0.985]",
                           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 disabled:pointer-events-none disabled:opacity-50",
                         )}
                         aria-label={`Delete ${agent.name}`}
@@ -2735,7 +2713,7 @@ export function AgentGallery() {
       {removeAgent.isError ? (
         <p
           role="alert"
-          className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-destructive"
+          className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-sm text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300"
         >
           {removeAgent.error instanceof Error ? removeAgent.error.message : "Could not delete agent."}
         </p>
@@ -2754,8 +2732,7 @@ export function AgentGallery() {
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="flex items-center gap-3">
             <span
-              className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
-              style={{ color: "var(--al-gold)" }}
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               <Sparkles className="size-4" aria-hidden />
             </span>
@@ -2864,7 +2841,7 @@ export function AgentGallery() {
                 value={skillContent}
                 onChange={(event) => setSkillContent(event.target.value)}
                 className={cn(
-                  "min-h-32 w-full resize-y rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2.5 text-sm leading-6",
+                  "min-h-32 w-full resize-y rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5 text-sm leading-6",
                   "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
                   "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
                 )}
@@ -2934,8 +2911,7 @@ export function AgentGallery() {
           <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start lg:justify-between">
             <div className="flex min-w-0 items-start gap-3">
               <span
-                className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
-                style={{ color: "var(--al-gold)" }}
+                className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 <SlidersHorizontal className="size-4" aria-hidden />
               </span>
@@ -3101,7 +3077,7 @@ export function AgentGallery() {
                       className={cn(
                         "rounded-full px-1.5 py-0.5 text-[10px] tabular-nums",
                         isSelected
-                          ? "bg-black/15 text-current"
+                          ? "bg-[#f5e7be] text-[#7c5a00] dark:bg-[#382d12] dark:text-[#f5d57a]"
                           : "bg-[var(--al-bar-track)] text-[var(--al-on-surface-muted)]",
                       )}
                     >
@@ -3128,7 +3104,7 @@ export function AgentGallery() {
           </div>
 
           {/* 3 One-Click Weight Presets + Copy / Print Export Actions */}
-          <div className="mt-4 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-y border-[var(--al-outline)]/70 py-3">
+          <div className="mt-4 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-y border-[var(--al-outline)] py-3">
             <div
               role="group"
               aria-label="Weight presets"
@@ -3182,12 +3158,14 @@ export function AgentGallery() {
                   data-testid="agents-save-weights-btn"
                   onClick={handleSaveDeskWeights}
                   title="Save current 4-desk weights to this browser for future sessions"
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className={cn(
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    savedWeightsFeedback &&
+                      "border-emerald-300 dark:border-emerald-800",
+                  )}
                   style={
                     savedWeightsFeedback
                       ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
                         }
@@ -3223,12 +3201,14 @@ export function AgentGallery() {
                   data-testid="agents-copy-sandbox-btn"
                   onClick={handleCopyDeskWeights}
                   title={`Copy ${activeTickerEntry.ticker} ${activePresetLabel} desk weighting snapshot as Markdown`}
-                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className={cn(
+                    "al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    copiedWeights &&
+                      "border-emerald-300 dark:border-emerald-800",
+                  )}
                   style={
                     copiedWeights
                       ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
                         }
@@ -3282,7 +3262,7 @@ export function AgentGallery() {
                     key={desk.key}
                     data-testid={`sandbox-desk-${desk.key}`}
                     className={cn(
-                      "flex min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 p-3.5 transition-colors",
+                      "flex min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3.5 transition-colors",
                       !card && "opacity-70",
                     )}
                   >
@@ -3386,7 +3366,7 @@ export function AgentGallery() {
             </div>
 
             {/* Right: Live Weighted Verdict Output */}
-            <div className="flex min-w-0 flex-col items-center justify-between gap-3.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4 text-center">
+            <div className="flex min-w-0 flex-col items-center justify-between gap-3.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4 text-center">
               <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
                 <span className="al-eyebrow">Weighted Verdict</span>
                 <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -3400,13 +3380,7 @@ export function AgentGallery() {
                   {sandboxVerdicts.hasVerdictShift ? (
                     <span
                       data-testid="sandbox-verdict-shift-badge"
-                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-tight"
-                      style={{
-                        backgroundColor: "var(--al-gold-container)",
-                        color: "var(--al-gold)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[10px] font-bold tracking-tight text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     >
                       <ArrowLeftRight className="size-2.5 shrink-0" aria-hidden />
                       Verdict shift
@@ -3576,14 +3550,13 @@ export function AgentGallery() {
                     className={cn(
                       "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97] print:hidden",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                      !isRegimeNoteSaved &&
-                        "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                      isRegimeNoteSaved
+                        ? "border-emerald-300 dark:border-emerald-800"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
                     )}
                     style={
                       isRegimeNoteSaved
                         ? {
-                            borderColor:
-                              "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                             backgroundColor: "var(--al-green-bg)",
                             color: "var(--al-green-fg)",
                           }

@@ -1746,7 +1746,12 @@ export function ScaledEntryTrancheCard({
                   data-active={active ? "true" : "false"}
                   title={item.description}
                   onClick={() => handleSelectPreset(item.id)}
-                  className="al-chip-btn shrink-0 px-2.5 py-1 font-mono text-[11px] tabular-nums"
+                  className={cn(
+                    "inline-flex shrink-0 max-w-full cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    active
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                  )}
                 >
                   {item.label}
                 </button>
@@ -1935,12 +1940,8 @@ export function ScaledEntryTrancheCard({
 
             {/* 4. Guaranteed Max Loss <= Cap */}
             <div
-              className="min-w-0 rounded-lg border px-2.5 py-2 sm:px-3"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
-                backgroundColor: "var(--al-surface-card)",
-              }}
+              data-testid="scaled-entry-max-loss-tile"
+              className="min-w-0 rounded-lg border border-emerald-300 bg-white px-2.5 py-2 dark:border-emerald-800 dark:bg-[#161e2e] sm:px-3"
             >
               <div
                 className="truncate text-[10px] font-semibold uppercase tracking-wider"
@@ -1982,13 +1983,7 @@ export function ScaledEntryTrancheCard({
             <div
               role="status"
               data-testid="scaled-entry-hkex-lot-note"
-              className="flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium leading-4"
-              style={{
-                backgroundColor: "var(--al-amber-bg)",
-                color: "var(--al-amber-fg)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
-              }}
+              className="flex min-w-0 items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium leading-4 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200"
             >
               <AlertTriangle
                 className="mt-0.5 size-3.5 shrink-0"
@@ -2289,13 +2284,8 @@ export function ScaledEntryTrancheCard({
                     <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-start">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span
-                          className="inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold"
-                          style={{
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                            backgroundColor: "var(--al-gold-container)",
-                            color: "var(--al-gold)",
-                          }}
+                          data-testid={`scaled-entry-tranche-badge-${leg.index}`}
+                          className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         >
                           {leg.label}
                         </span>
@@ -2450,7 +2440,7 @@ export function ScaledEntryTrancheCard({
                   className={cn(
                     "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                     isPullbackAlertArmed
-                      ? "cursor-default"
+                      ? "cursor-default border-emerald-300 dark:border-emerald-800"
                       : "al-gold-gradient cursor-pointer border-transparent text-[var(--al-gold-on)]",
                   )}
                   style={
@@ -2458,8 +2448,6 @@ export function ScaledEntryTrancheCard({
                       ? {
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                         }
                       : undefined
                   }
@@ -2530,7 +2518,7 @@ export function ScaledEntryTrancheCard({
                   "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
                   isNoteSaved
-                    ? "border-emerald-500/40 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
                 )}
                 style={
@@ -2538,8 +2526,6 @@ export function ScaledEntryTrancheCard({
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                       }
                     : undefined
                 }
@@ -2570,7 +2556,7 @@ export function ScaledEntryTrancheCard({
                   "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
                   isLadderCopied
-                    ? "border-emerald-500/40 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
                 )}
                 style={
@@ -2578,8 +2564,6 @@ export function ScaledEntryTrancheCard({
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                       }
                     : undefined
                 }
@@ -2606,14 +2590,13 @@ export function ScaledEntryTrancheCard({
                 className={cn(
                   "al-chip-btn shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
+                  isCopied && "border-emerald-300 dark:border-emerald-800",
                 )}
                 style={
                   isCopied
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                       }
                     : undefined
                 }

@@ -66,6 +66,19 @@ export type MobileAlertSortMode = "nearest" | "alpha";
 const PERSONAL_WORKSPACE_PILL_CLASS =
   "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50";
 
+function mobileAlertStatusBadgeClass(alert: EvaluatedLevelAlert): string {
+  if (alert.status === "triggered") {
+    if (alert.kind === "stop") {
+      return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
+    }
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
+  }
+  if (alert.status === "approaching") {
+    return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300";
+  }
+  return "border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)]";
+}
+
 function isHkAlertTicker(ticker: string): boolean {
   return ticker.trim().toUpperCase().endsWith(".HK");
 }
@@ -574,12 +587,7 @@ export function MobileNav() {
         {evaluatedAlerts.totalCount > 0 && (
           <span
             data-testid="mobile-nav-alerts-badge"
-            className="pointer-events-none absolute -top-1 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
-            style={{
-              backgroundColor: "var(--al-gold-container)",
-              color: "var(--al-gold)",
-              border: "1px solid color-mix(in srgb, var(--al-gold) 45%, transparent)",
-            }}
+            className="pointer-events-none absolute -top-1 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             aria-hidden="true"
           >
             {badgeCountLabel}
@@ -751,21 +759,11 @@ export function MobileNav() {
                     <span className="truncate">Desk Audio Cues</span>
                   </span>
                   <span
-                    className="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
-                    style={
+                    className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide ${
                       soundOn
-                        ? {
-                            backgroundColor: "var(--al-gold-container)",
-                            color: "var(--al-gold)",
-                            borderColor:
-                              "color-mix(in srgb, var(--al-gold) 40%, transparent)",
-                          }
-                        : {
-                            backgroundColor: "var(--al-gray-bg)",
-                            color: "var(--al-gray-fg)",
-                            borderColor: "var(--al-outline)",
-                          }
-                    }
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)]"
+                    }`}
                   >
                     {soundOn ? "On" : "Muted"}
                   </span>
@@ -792,28 +790,13 @@ export function MobileNav() {
                     </span>
                     <span
                       data-testid="mobile-nav-alerts-summary-count"
-                      className="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
-                      style={
+                      className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                         evaluatedAlerts.triggeredCount > 0
-                          ? {
-                              backgroundColor: "var(--al-amber-bg)",
-                              color: "var(--al-amber-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-amber-fg) 35%, transparent)",
-                            }
+                          ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
                           : evaluatedAlerts.totalCount > 0
-                            ? {
-                                backgroundColor: "var(--al-gold-container)",
-                                color: "var(--al-gold)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 40%, transparent)",
-                              }
-                            : {
-                                backgroundColor: "var(--al-gray-bg)",
-                                color: "var(--al-gray-fg)",
-                                borderColor: "var(--al-outline)",
-                              }
-                      }
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)]"
+                      }`}
                     >
                       {alertsSummaryText}
                     </span>
@@ -857,8 +840,8 @@ export function MobileNav() {
                       onClick={closeDrawer}
                       className={
                         active
-                          ? "flex min-w-0 items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2.5 text-foreground shadow-2xs"
-                          : "flex min-w-0 items-start gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+                          ? "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
                       }
                     >
                       <Icon
@@ -874,13 +857,7 @@ export function MobileNav() {
                           {showPortfolioCount && (
                             <span
                               data-testid="mobile-nav-portfolio-count"
-                              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
-                              style={{
-                                backgroundColor: "var(--al-gold-container)",
-                                color: "var(--al-gold)",
-                                border:
-                                  "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
-                              }}
+                              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             >
                               {portfolioBadgeLabel}
                             </span>
@@ -912,12 +889,7 @@ export function MobileNav() {
                       />
                       <span className="al-eyebrow truncate">Price Level Alerts</span>
                       <span
-                        className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
-                        style={{
-                          backgroundColor: "var(--al-gold-container)",
-                          color: "var(--al-gold)",
-                          border: "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
-                        }}
+                        className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       >
                         {badgeCountLabel}
                       </span>
@@ -939,14 +911,16 @@ export function MobileNav() {
                               : "Copy broker-ready Markdown checklist of armed alerts"
                         }
                         onClick={() => void handleCopyAlerts()}
-                        className="al-chip-btn shrink-0 whitespace-nowrap bg-slate-50 px-2 py-0.5 text-[11px] text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b]"
+                        className={`al-chip-btn shrink-0 whitespace-nowrap px-2 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                          alertsCopied
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                            : "bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#1e293b]"
+                        }`}
                         style={
                           alertsCopied
                             ? {
                                 backgroundColor: "var(--al-green-bg)",
                                 color: "var(--al-green-fg)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                               }
                             : undefined
                         }
@@ -1183,8 +1157,7 @@ export function MobileNav() {
                             <div className="flex shrink-0 items-center gap-1">
                               <span
                                 data-status={alert.status}
-                                className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
-                                style={statusMeta.style}
+                                className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap ${mobileAlertStatusBadgeClass(alert)}`}
                               >
                                 {statusMeta.label}
                               </span>
@@ -1229,8 +1202,8 @@ export function MobileNav() {
                           onClick={closeDrawer}
                           className={
                             active
-                              ? "flex items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2 text-foreground shadow-2xs"
-                              : "flex items-start gap-3 rounded-xl border border-transparent px-3 py-2 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+                              ? "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                              : "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-transparent px-3 py-2 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
                           }
                         >
                           <Icon

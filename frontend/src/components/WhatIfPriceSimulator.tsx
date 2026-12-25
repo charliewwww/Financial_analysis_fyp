@@ -299,39 +299,33 @@ function formatSignedPriceDelta(value: number, prefix: string): string {
 
 function zoneMeta(zone: WhatIfZone): {
   label: string;
-  color: string;
-  bg: string;
-  border: string;
+  pillClassName: string;
 } {
   if (zone === "profit") {
     return {
       label: "Profit Zone",
-      color: "var(--al-green-fg)",
-      bg: "var(--al-green-bg)",
-      border: "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
+      pillClassName:
+        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
     };
   }
   if (zone === "gap_danger") {
     return {
       label: "Gap Slippage",
-      color: "var(--al-red-fg)",
-      bg: "var(--al-red-bg)",
-      border: "color-mix(in srgb, var(--al-bearish) 36%, var(--al-outline))",
+      pillClassName:
+        "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
     };
   }
   if (zone === "loss") {
     return {
       label: "Risk Band",
-      color: "var(--al-red-fg)",
-      bg: "color-mix(in srgb, var(--al-red-bg) 65%, var(--al-surface-card))",
-      border: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
+      pillClassName:
+        "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
     };
   }
   return {
     label: "Breakeven",
-    color: "var(--al-on-surface-muted)",
-    bg: "var(--al-gray-bg)",
-    border: "var(--al-outline)",
+    pillClassName:
+      "border-[var(--al-outline)] bg-slate-100 text-slate-600 dark:bg-[#1e293b] dark:text-slate-300",
   };
 }
 
@@ -1315,23 +1309,13 @@ export function WhatIfPriceSimulator({
         ? "var(--al-bearish)"
         : "var(--al-gold)";
 
-  // Zone track segments oriented strictly along the ascending price axis
-  const trackGradient =
-    direction === "LONG"
-      ? `linear-gradient(90deg,
-          color-mix(in srgb, var(--al-red-bold) 24%, var(--al-bar-track)) 0%,
-          color-mix(in srgb, var(--al-red-bold) 24%, var(--al-bar-track)) ${stopPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-on-surface-muted) 22%, var(--al-bar-track)) ${stopPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-on-surface-muted) 22%, var(--al-bar-track)) ${entryPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-gold) 24%, var(--al-bar-track)) ${entryPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-green-bold) 32%, var(--al-bar-track)) 100%)`
-      : `linear-gradient(90deg,
-          color-mix(in srgb, var(--al-green-bold) 32%, var(--al-bar-track)) 0%,
-          color-mix(in srgb, var(--al-gold) 24%, var(--al-bar-track)) ${entryPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-on-surface-muted) 22%, var(--al-bar-track)) ${entryPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-on-surface-muted) 22%, var(--al-bar-track)) ${stopPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-red-bold) 24%, var(--al-bar-track)) ${stopPct.toFixed(2)}%,
-          color-mix(in srgb, var(--al-red-bold) 24%, var(--al-bar-track)) 100%)`;
+  // Solid opaque zone track segments oriented strictly along the ascending price axis
+  const dangerLeftPct = direction === "LONG" ? 0 : stopPct;
+  const dangerWidthPct = direction === "LONG" ? stopPct : 100 - stopPct;
+  const riskLeftPct = Math.min(stopPct, entryPct);
+  const riskWidthPct = Math.abs(entryPct - stopPct);
+  const profitLeftPct = direction === "LONG" ? entryPct : 0;
+  const profitWidthPct = direction === "LONG" ? 100 - entryPct : entryPct;
 
   const activePresetId =
     bounds.presets.find(
@@ -1600,12 +1584,11 @@ export function WhatIfPriceSimulator({
             <span>Interactive What-If Simulator</span>
           </span>
           <span
-            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-4"
-            style={{
-              color: activeZone.color,
-              backgroundColor: activeZone.bg,
-              borderColor: activeZone.border,
-            }}
+            data-testid="what-if-zone-pill"
+            className={cn(
+              "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-4",
+              activeZone.pillClassName,
+            )}
           >
             {activeZone.label}
           </span>
@@ -1696,7 +1679,7 @@ export function WhatIfPriceSimulator({
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               includeFees
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
             )}
           >
             <Receipt className="size-3 shrink-0" aria-hidden="true" />
@@ -1722,7 +1705,7 @@ export function WhatIfPriceSimulator({
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               hideMoney
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
             )}
           >
             {hideMoney ? (
@@ -1746,7 +1729,7 @@ export function WhatIfPriceSimulator({
                 setDirectPriceDraft("");
               }}
               title={`Reset simulator to +1R (${fmtPrice(bounds.defaultPrice, currencyPrefix)})`}
-              className="al-chip-btn print:hidden shrink-0 px-2 py-0.5 text-[10px]"
+              className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 transition-colors hover:border-[var(--al-gold)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white"
             >
               <RotateCcw className="size-2.5 shrink-0" aria-hidden="true" />
               <span>Reset</span>
@@ -1758,17 +1741,13 @@ export function WhatIfPriceSimulator({
       {/* 3-Tile Live Readout Strip */}
       <div className="grid min-w-0 max-w-full grid-cols-3 gap-2">
         <div
-          className="min-w-0 rounded-lg border px-2.5 py-2 sm:px-3"
-          style={{
-            borderColor:
-              evaluation.zone === "gap_danger"
-                ? activeZone.border
-                : "var(--al-outline)",
-            backgroundColor:
-              evaluation.zone === "gap_danger"
-                ? "color-mix(in srgb, var(--al-red-bg) 55%, var(--al-surface-card))"
-                : "var(--al-surface-card)",
-          }}
+          data-testid="what-if-pnl-tile"
+          className={cn(
+            "min-w-0 rounded-lg border px-2.5 py-2 sm:px-3",
+            evaluation.zone === "gap_danger"
+              ? "border-rose-300 bg-rose-50 dark:border-rose-800 dark:bg-[#2a1219]"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-card)]",
+          )}
         >
           <div
             className="truncate text-[10px] font-semibold uppercase tracking-wider"
@@ -1840,7 +1819,7 @@ export function WhatIfPriceSimulator({
           aria-label="Estimated broker fee impact"
           className="min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-3 py-2 font-mono text-[11px] tabular-nums"
         >
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--al-outline)]/70 pb-1.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--al-outline)] pb-1.5">
             <span className="inline-flex min-w-0 items-center gap-1 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               <Receipt
                 className="size-3 shrink-0"
@@ -1937,7 +1916,7 @@ export function WhatIfPriceSimulator({
           aria-label="Pinned Scenario A versus Current Scenario B comparison"
           className="min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2.5 font-mono text-[11px] tabular-nums"
         >
-          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/70 pb-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)] pb-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <Pin
                 className="size-3 shrink-0"
@@ -1983,7 +1962,7 @@ export function WhatIfPriceSimulator({
                 className={cn(
                   "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   isCompareCopied
-                    ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-950 dark:text-emerald-300"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                     : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
                 )}
               >
@@ -2077,7 +2056,7 @@ export function WhatIfPriceSimulator({
           scenarioDelta.netPnlDelta !== null &&
           pinnedFeeImpact &&
           feeImpact ? (
-            <div className="flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-1.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2 border-t border-[var(--al-outline)] pt-1.5">
               <span className="font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {`Net After-Fee Delta (${feeImpact.brokerLabel})`}
               </span>
@@ -2104,23 +2083,54 @@ export function WhatIfPriceSimulator({
       {/* Silky Interactive Range Slider layered over Zone Track */}
       <div className="min-w-0 max-w-full space-y-1.5 pt-0.5">
         <div className="relative flex h-8 w-full items-center select-none">
-          {/* Styled Zone Track */}
+          {/* Solid Opaque Zone Track */}
           <div
+            data-testid="what-if-zone-track"
             aria-hidden="true"
-            className="pointer-events-none relative h-2.5 w-full overflow-hidden rounded-full border border-[var(--al-outline)]"
-            style={{ background: trackGradient }}
+            className="pointer-events-none relative h-2.5 w-full overflow-hidden rounded-full border border-[var(--al-outline)] bg-slate-100 dark:bg-[#1e293b]"
           >
+            {dangerWidthPct > 0.1 ? (
+              <div
+                className="absolute top-0 bottom-0 bg-rose-200 dark:bg-[#4c1d28]"
+                style={{
+                  left: `${dangerLeftPct}%`,
+                  width: `${dangerWidthPct}%`,
+                }}
+              />
+            ) : null}
+            {riskWidthPct > 0.1 ? (
+              <div
+                className="absolute top-0 bottom-0 bg-amber-100 dark:bg-[#3a2a0e]"
+                style={{
+                  left: `${riskLeftPct}%`,
+                  width: `${riskWidthPct}%`,
+                }}
+              />
+            ) : null}
+            {profitWidthPct > 0.1 ? (
+              <div
+                className="absolute top-0 bottom-0 bg-emerald-200 dark:bg-[#143d2c]"
+                style={{
+                  left: `${profitLeftPct}%`,
+                  width: `${profitWidthPct}%`,
+                }}
+              />
+            ) : null}
             {/* Active displacement fill from Entry -> Handle */}
             {fillWidthPct > 0.1 ? (
               <div
-                className="absolute top-0 bottom-0"
+                data-testid="what-if-active-fill"
+                className={cn(
+                  "absolute top-0 bottom-0",
+                  evaluation.zone === "profit"
+                    ? "bg-emerald-500 dark:bg-emerald-500"
+                    : evaluation.zone === "loss"
+                      ? "bg-amber-500 dark:bg-amber-500"
+                      : "bg-rose-500 dark:bg-rose-500",
+                )}
                 style={{
                   left: `${fillLeftPct}%`,
                   width: `${fillWidthPct}%`,
-                  backgroundColor:
-                    evaluation.zone === "profit"
-                      ? "color-mix(in srgb, var(--al-bullish) 52%, transparent)"
-                      : "color-mix(in srgb, var(--al-bearish) 48%, transparent)",
                 }}
               />
             ) : null}
@@ -2228,7 +2238,12 @@ export function WhatIfPriceSimulator({
               data-active={isActive ? "true" : "false"}
               title={`Snap to ${preset.label} (${fmtPrice(preset.price, currencyPrefix)})`}
               onClick={() => handlePriceUpdate(preset.price)}
-              className="al-chip-btn print:hidden shrink-0 px-2.5 py-1 font-mono text-[11px] tabular-nums"
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                isActive
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
+              )}
             >
               {preset.label}
             </button>
@@ -2246,7 +2261,7 @@ export function WhatIfPriceSimulator({
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               isNetBeActive
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-200",
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
             )}
           >
             Net BE
@@ -2306,7 +2321,7 @@ export function WhatIfPriceSimulator({
               !alertSpec
                 ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-60"
                 : isAlertArmed
-                  ? "cursor-pointer border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/45 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  ? "cursor-pointer border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-emerald-950"
                   : "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf1cf] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]",
             )}
           >
@@ -2345,7 +2360,7 @@ export function WhatIfPriceSimulator({
               "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               isAtPinnedPrice
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/60 dark:bg-[#1e293b] dark:text-slate-200",
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] dark:bg-[#1e293b] dark:text-slate-200",
             )}
           >
             <Pin className="size-3.5 shrink-0" aria-hidden="true" />
@@ -2366,8 +2381,8 @@ export function WhatIfPriceSimulator({
             className={cn(
               "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               isCopied
-                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-[#0d241b] dark:text-emerald-300"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
             )}
           >
             {isCopied ? (
@@ -2392,8 +2407,8 @@ export function WhatIfPriceSimulator({
             className={cn(
               "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
               isNoteSaved
-                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-950 dark:text-emerald-300"
-                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)]",
             )}
           >
             {isNoteSaved ? (

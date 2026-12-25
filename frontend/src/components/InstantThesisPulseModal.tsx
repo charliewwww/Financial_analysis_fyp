@@ -1654,6 +1654,79 @@ export function formatInstantBriefClipboardText(input: {
 
 const PULSE_ASK_HEADLINE_MAX_LENGTH = 120;
 
+const PULSE_METADATA_FIELD_PATTERN =
+  "(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|horizon|price|date|analyst|author|source|report|sector|role|objective|rating|confidence|market|exchange|currency)";
+
+const PULSE_LEADING_FIELD_PREFIX_RE = new RegExp(
+  `^${PULSE_METADATA_FIELD_PATTERN}\\s*[:=]\\s*[^—–|;·\\n]{1,40}?(?:\\s*[—–|;·]\\s*|\\s+-\\s+|:\\s+)`,
+  "i",
+);
+
+const PULSE_LEADING_SECTION_PREFIX_RE =
+  /^(?:analysis|thesis|summary|overview|headline|one[- ]line|takeaway|conclusion|rationale)\s*(?:[:=–—]\s*|\s+-\s+)/i;
+
+const PULSE_EXTRA_METADATA_STUB_RE =
+  /^(?:action|analysis)\s*(?:[:=–—]\s*|\s+-\s+|\s*-\s+)(?:(?:[^.!?\n]|\.(?=\S)){0,40}\.?)$/i;
+
+const PULSE_BARE_EXTRA_LABEL_RE =
+  /^(?:action|analysis|overview|headline|one[- ]line|takeaway|conclusion|rationale)\s*[:=\-–—]?$/i;
+
+function sanitizePulsePreviewLine(line: string): string {
+  let current = stripInlineMarkupAndSourceTags(
+    line
+      .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/|#)[^)]+\)/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\s*(?<!\[)\[S?\d{1,2}\](?!\()/gi, ""),
+  )
+    .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*•–—]\s+)+/, "")
+    .trim();
+
+  for (let pass = 0; pass < 4 && current; pass += 1) {
+    const afterField = current.replace(PULSE_LEADING_FIELD_PREFIX_RE, "").trim();
+    if (afterField !== current) {
+      current = afterField.replace(/^(?:\s*[—–|;·:]\s*|\s*-\s+)+/, "").trim();
+      continue;
+    }
+    const afterSection = current
+      .replace(PULSE_LEADING_SECTION_PREFIX_RE, "")
+      .trim();
+    if (afterSection !== current) {
+      current = afterSection
+        .replace(/^(?:\s*[—–|;·:]\s*|\s*-\s+)+/, "")
+        .trim();
+      continue;
+    }
+    break;
+  }
+
+  if (
+    !current ||
+    PULSE_EXTRA_METADATA_STUB_RE.test(current) ||
+    PULSE_BARE_EXTRA_LABEL_RE.test(current)
+  ) {
+    return "";
+  }
+  return sanitizeThesisPreview(current);
+}
+
+function sanitizePulsePreview(
+  primary: string | null | undefined,
+  ...fallbacks: Array<string | null | undefined>
+): string {
+  for (const candidate of [primary, ...fallbacks]) {
+    if (!candidate) continue;
+    const cleanedLines = candidate
+      .split(/\r?\n/)
+      .map((line) => sanitizePulsePreviewLine(line))
+      .filter(Boolean);
+    if (cleanedLines.length > 0) {
+      const cleaned = sanitizeThesisPreview(cleanedLines.join(" "));
+      if (cleaned) return cleaned;
+    }
+  }
+  return "";
+}
+
 export function buildPulseAskChatPrompt(input: {
   ticker: string;
   consensusSignal?: string | null;
@@ -1668,7 +1741,7 @@ export function buildPulseAskChatPrompt(input: {
   const signal = normalizeSignal(input.consensusSignal);
   const basePrompt = `Challenge the ${signal} thesis on ${ticker}: what single catalyst validates entry today and what invalidation level kills the setup?`;
 
-  const cleanHeadline = stripInlineMarkupAndSourceTags(input.headline ?? "")
+  const cleanHeadline = sanitizePulsePreview(input.headline ?? "")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -2052,7 +2125,7 @@ export function InstantThesisPulseModal({
     ].sort(compareLeadPriority);
     const leadCard = rankedPool[0] ?? deskCards[0] ?? null;
 
-    const cleanThesis = sanitizeThesisPreview(
+    const cleanThesis = sanitizePulsePreview(
       leadCard?.one_line,
       ...rankedPool.map((c) => c.one_line),
       ...deskCards.map((c) => c.one_line),
@@ -2060,12 +2133,12 @@ export function InstantThesisPulseModal({
       ...rankedPool.map((c) => c.key_catalyst),
       ...deskCards.map((c) => c.key_catalyst),
     );
-    const cleanCatalyst = sanitizeThesisPreview(
+    const cleanCatalyst = sanitizePulsePreview(
       leadCard?.key_catalyst,
       ...rankedPool.map((c) => c.key_catalyst),
       ...deskCards.map((c) => c.key_catalyst),
     );
-    const cleanRisk = sanitizeThesisPreview(
+    const cleanRisk = sanitizePulsePreview(
       leadCard?.key_risk,
       ...rankedPool.map((c) => c.key_risk),
       ...deskCards.map((c) => c.key_risk),
@@ -2085,7 +2158,7 @@ export function InstantThesisPulseModal({
           signal,
           convictionLabel: conv != null ? `${Math.round(conv)}/5` : "—",
           evidenceLabel: evid != null ? `${evid}%` : "—",
-          oneLine: sanitizeThesisPreview(card.one_line, card.key_catalyst),
+          oneLine: sanitizePulsePreview(card.one_line, card.key_catalyst),
         };
       })
       .sort(
@@ -3338,11 +3411,10 @@ export function InstantThesisPulseModal({
                       ? `Unpin ${normalizedTicker} from Stalk (P)`
                       : `Pin ${normalizedTicker} to Stalk (P)`
                   }
-                  style={isPinned ? { color: "var(--al-gold)" } : undefined}
                   className={cn(
                     "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                     isPinned
-                      ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
                       : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
                   )}
                 >
@@ -3359,7 +3431,7 @@ export function InstantThesisPulseModal({
                     className={cn(
                       "hidden sm:inline-flex min-w-[1.0625rem] shrink-0 items-center justify-center rounded border px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none",
                       isPinned
-                        ? "border-[var(--al-gold)]/45 bg-white text-[var(--al-gold)] dark:bg-[#0f172a]"
+                        ? "border-[var(--al-gold)]/45 bg-white text-[#7c5a00] dark:bg-[#0f172a] dark:text-[#f5d57a]"
                         : "border-slate-300/80 bg-white text-[var(--al-on-surface-muted)] dark:border-slate-600 dark:bg-[#161e2e]",
                     )}
                   >
@@ -3380,9 +3452,9 @@ export function InstantThesisPulseModal({
                   }
                   style={savedNote ? { color: "var(--al-gold)" } : undefined}
                   className={cn(
-                    "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                     savedNote || noteEditorOpen
-                      ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2d240f]"
                       : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
                   )}
                 >
@@ -4041,14 +4113,16 @@ export function InstantThesisPulseModal({
                             ? `Disarm ${normalizedTicker} protective stop (${pulseStopDirection === "above" ? "≥" : "≤"} ${priceLevels.stopPriceLabel})`
                             : `Arm 1-click protective stop for ${normalizedTicker} (${pulseStopDirection === "above" ? "≥" : "≤"} ${priceLevels.stopPriceLabel})`
                         }
-                        className="al-chip-btn print:hidden h-7 shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        className={cn(
+                          "al-chip-btn print:hidden h-7 shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                          isStopArmed &&
+                            "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                        )}
                         style={
                           isStopArmed
                             ? {
                                 backgroundColor: "var(--al-green-bg)",
                                 color: "var(--al-green-fg)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                               }
                             : undefined
                         }
@@ -4370,7 +4444,11 @@ export function InstantThesisPulseModal({
                     ? `Disarm ${tickerAlerts.length} armed price ${tickerAlerts.length === 1 ? "alert" : "alerts"} for ${normalizedTicker}`
                     : `Arm Entry, Stop & Target price alerts for ${normalizedTicker}`
                 }
-                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className={cn(
+                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isAlertsArmed &&
+                    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                )}
                 style={
                   isAlertsArmed
                     ? {
@@ -4417,23 +4495,21 @@ export function InstantThesisPulseModal({
                       ? `Log another ${normalizedTicker} plan (${pulseTradePlanDraft.sizeLabel}, ${activeTickerJournalCount} active in journal)`
                       : `Log ${normalizedTicker} trade plan (${pulseTradePlanDraft.sizeLabel}) to journal`
                 }
-                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100"
+                className={cn(
+                  "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100",
+                  isJustLogged
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : hasActiveJournalPlan
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : undefined,
+                )}
                 style={
                   isJustLogged
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                       }
-                    : hasActiveJournalPlan
-                      ? {
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                          backgroundColor: "var(--al-gold-container)",
-                          color: "var(--al-on-surface)",
-                        }
-                      : undefined
+                    : undefined
                 }
               >
                 {isJustLogged ? (

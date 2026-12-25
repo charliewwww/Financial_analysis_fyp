@@ -669,6 +669,9 @@ describe("CommuteBriefPanel Solid Opaque Editorial Polish", () => {
       />,
     );
 
+    // Wait for async market quotes & catalysts to settle BEFORE clicking Mark Seen
+    // so loaded CI runners never receive post-click quote drift after dismissal.
+    await screen.findByTestId("commute-catalyst-chip-MSFT");
     const banner = await screen.findByTestId("commute-drift-banner");
     for (const token of GOLD_ACTIVE_TOKENS) {
       expect(banner.className).toContain(token);
@@ -687,10 +690,14 @@ describe("CommuteBriefPanel Solid Opaque Editorial Polish", () => {
     assertDomSolidAndClean(container);
 
     fireEvent.click(markSeenBtn);
-    expect(screen.queryByTestId("commute-drift-banner")).not.toBeInTheDocument();
-    expect(
-      screen.queryByTestId("commute-drift-badge-NVDA"),
-    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("commute-drift-banner"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("commute-drift-badge-NVDA"),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("8. renders Upcoming Catalyst radar chips (imminent amber, dividend_soon brushed-gold, neutral solid) with zero color-mix", async () => {

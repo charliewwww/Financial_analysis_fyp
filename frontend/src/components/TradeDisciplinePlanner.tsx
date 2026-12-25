@@ -534,13 +534,13 @@ const PLANNER_INACTIVE_PILL =
 
 function plannerRegimePillClasses(regime: api.MarketRegimeLabel): string {
   if (regime === "risk_off") {
-    return "border-rose-500/35 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-200";
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
   }
   if (regime === "cautious") {
-    return "border-amber-500/35 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-[#241d0c] dark:text-amber-200";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
   }
   if (regime === "risk_on") {
-    return "border-emerald-500/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-300";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   return "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]";
 }
@@ -831,12 +831,12 @@ function anchorDisplayLabel(anchor: TradeEntryAnchor): string {
 
 function statusSurfaceClasses(status: GuardrailStatus): string {
   if (status === "pass") {
-    return "border-emerald-500/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-300";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (status === "caution") {
-    return "border-amber-500/35 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-[#241d0c] dark:text-amber-200";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
   }
-  return "border-rose-500/35 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-200";
+  return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
 }
 
 function statusBadgeLabel(status: GuardrailStatus): string {
@@ -847,10 +847,10 @@ function statusBadgeLabel(status: GuardrailStatus): string {
 
 function flightCheckChipClasses(status: FlightCheckStatus): string {
   if (status === "pass") {
-    return "border-emerald-500/30 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-300";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (status === "caution") {
-    return "border-amber-500/35 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-[#241d0c] dark:text-amber-200";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
   }
   return "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#161e2e]";
 }
@@ -3689,14 +3689,16 @@ export function TradeDisciplinePlanner({
                       type="button"
                       data-testid="planner-save-default-btn"
                       onClick={handleSaveAsDefault}
-                      className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      className={cn(
+                        "al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        savedAsDefault &&
+                          "border-emerald-300 dark:border-emerald-800",
+                      )}
                       style={
                         savedAsDefault
                           ? {
                               backgroundColor: "var(--al-green-bg)",
                               color: "var(--al-green-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                             }
                           : undefined
                       }
@@ -4582,17 +4584,11 @@ export function TradeDisciplinePlanner({
                     data-testid="planner-copy-bracket-btn"
                     title="Copy compact 3-line Futu / IBKR broker bracket order"
                     onClick={() => void handleCopyBracket()}
-                    className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    style={
-                      copiedBracket
-                        ? {
-                            backgroundColor: "var(--al-green-bg)",
-                            color: "var(--al-green-fg)",
-                            borderColor:
-                              "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                          }
-                        : undefined
-                    }
+                    className={cn(
+                      "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      copiedBracket &&
+                        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                    )}
                   >
                     {copiedBracket ? (
                       <>
@@ -4698,16 +4694,15 @@ export function TradeDisciplinePlanner({
                           }}
                           className={cn(
                             "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                            !isRungArmed &&
-                              "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-foreground",
+                            isRungArmed
+                              ? "border-[var(--al-gold)]"
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-foreground",
                           )}
                           style={
                             isRungArmed
                               ? {
                                   backgroundColor: "var(--al-gold-container)",
                                   color: "var(--al-gold)",
-                                  borderColor:
-                                    "color-mix(in srgb, var(--al-gold) 40%, transparent)",
                                 }
                               : undefined
                           }
@@ -4877,8 +4872,8 @@ export function TradeDisciplinePlanner({
             className={cn(
               "flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2",
               flightCheck.verdict === "clear"
-                ? "border-emerald-500/30 bg-emerald-50 dark:border-emerald-500/35 dark:bg-[#0d241b]"
-                : "border-amber-500/35 bg-amber-50 dark:border-amber-500/40 dark:bg-[#241d0c]",
+                ? "border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-[#0d241b]"
+                : "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-[#241d0c]",
             )}
           >
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
@@ -4967,17 +4962,11 @@ export function TradeDisciplinePlanner({
                 type="button"
                 data-testid="planner-log-journal-btn"
                 onClick={handleLogToJournal}
-                className="al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs"
-                style={
-                  loggedToJournal
-                    ? {
-                        backgroundColor: "var(--al-green-bg)",
-                        color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                      }
-                    : undefined
-                }
+                className={cn(
+                  "al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs",
+                  loggedToJournal &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                )}
               >
                 {loggedToJournal ? (
                   <span>✓ Logged to Journal</span>
@@ -5040,14 +5029,13 @@ export function TradeDisciplinePlanner({
                 className={cn(
                   "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   plan.isEntryInvalid && "cursor-not-allowed opacity-50",
+                  savedToNote && "border-emerald-300 dark:border-emerald-800",
                 )}
                 style={
                   savedToNote
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                       }
                     : undefined
                 }
@@ -5088,14 +5076,15 @@ export function TradeDisciplinePlanner({
                 type="button"
                 data-testid="planner-copy-ticket-btn"
                 onClick={() => void handleCopyTradeTicket()}
-                className="al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs"
+                className={cn(
+                  "al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs",
+                  copiedTicket && "border-emerald-300 dark:border-emerald-800",
+                )}
                 style={
                   copiedTicket
                     ? {
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                       }
                     : undefined
                 }
@@ -5116,14 +5105,16 @@ export function TradeDisciplinePlanner({
                   data-testid="planner-share-card-btn"
                   onClick={() => void handleShareCard()}
                   title="Download 1200×630 institutional PNG share card"
-                  className="al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs"
+                  className={cn(
+                    "al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs",
+                    savedShareCard &&
+                      "border-emerald-300 dark:border-emerald-800",
+                  )}
                   style={
                     savedShareCard
                       ? {
                           backgroundColor: "var(--al-green-bg)",
                           color: "var(--al-green-fg)",
-                          borderColor:
-                            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                         }
                       : undefined
                   }
@@ -5146,17 +5137,11 @@ export function TradeDisciplinePlanner({
               <button
                 type="button"
                 onClick={handleCopyPlan}
-                className="al-chip-btn max-w-full px-3 py-1.5 text-xs"
-                style={
-                  copied
-                    ? {
-                        backgroundColor: "var(--al-green-bg)",
-                        color: "var(--al-green-fg)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                      }
-                    : undefined
-                }
+                className={cn(
+                  "al-chip-btn max-w-full px-3 py-1.5 text-xs",
+                  copied &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+                )}
               >
                 {copied ? (
                   <>
