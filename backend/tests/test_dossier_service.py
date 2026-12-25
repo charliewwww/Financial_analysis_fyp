@@ -1930,3 +1930,99 @@ async def test_dossier_standard_uptrend_regime_usd_and_hkd_currencies(
                         assert not re.search(r"(?<!HK)\$\d", sc["invalidation"])
     finally:
         app.dependency_overrides.clear()
+
+
+# ── Optional BYO LLM Preflight Resilience (Cycle 212A) ─────────────
+
+
+@pytest.mark.asyncio
+async def test_optional_byo_enrich_skips_call_llm_fast_when_preflight_offline() -> None:
+    """When check_llm_health fails, _optional_byo_enrich_executive_summary returns None immediately without calling call_llm_fast."""
+    from agents.llm_client import LLMHealthCheckError
+    from app.schemas.analysis import DossierSection
+    from app.services.dossier_service import _optional_byo_enrich_executive_summary
+
+    sections = [
+        DossierSection(
+            id="executive-summary",
+            title="Executive Summary & Investment Thesis",
+            summary="Consensus overview.",
+            markdown="Spot $196.40 sits above 50-day SMA $192.10.",
+            word_count=200,
+        )
+    ]
+    llm_creds = {
+        "api_key": "ollama",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen2.5:7b",
+    }
+
+    with (
+        patch(
+            "agents.llm_client.check_llm_health",
+            side_effect=LLMHealthCheckError("Cannot connect to local engine at http://127.0.0.1:11434/v1."),
+        ) as health_mock,
+        patch("agents.llm_client.call_llm_fast") as llm_mock,
+    ):
+        result = await _optional_byo_enrich_executive_summary(
+            ticker="NVDA",
+            base_summary="NVDA carries a BULLISH consensus across 4 specialist desks.",
+            sections=sections,
+            llm_creds=llm_creds,
+        )
+
+    assert result is None
+    health_mock.assert_called_once_with(
+        timeout=3,
+        api_key="ollama",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen2.5:7b",
+    )
+    llm_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_optional_byo_enrich_returns_polished_prose_when_preflight_succeeds() -> None:
+    """When check_llm_health succeeds, _optional_byo_enrich_executive_summary invokes call_llm_fast and returns enriched prose."""
+    from app.schemas.analysis import DossierSection
+    from app.services.dossier_service import _optional_byo_enrich_executive_summary
+
+    sections = [
+        DossierSection(
+            id="executive-summary",
+            title="Executive Summary & Investment Thesis",
+            summary="Consensus overview.",
+            markdown="Spot $196.40 sits above 50-day SMA $192.10.",
+            word_count=200,
+        )
+    ]
+    llm_creds = {
+        "api_key": "sk-byo-test-key",
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+    }
+    polished_text = (
+        "NVIDIA Corporation (NVDA) carries a BULLISH 4-desk consensus at $196.40 with 92% audited evidence [1]. "
+        "TSMC CoWoS-L allocation and 70%+ gross margins underpin upside above $207.20 [2]. "
+        "Strict invalidation discipline sits at $190.00 support."
+    )
+
+    with (
+        patch("agents.llm_client.check_llm_health", return_value=True) as health_mock,
+        patch("agents.llm_client.call_llm_fast", return_value=polished_text) as llm_mock,
+    ):
+        result = await _optional_byo_enrich_executive_summary(
+            ticker="NVDA",
+            base_summary="NVDA carries a BULLISH consensus across 4 specialist desks.",
+            sections=sections,
+            llm_creds=llm_creds,
+        )
+
+    assert result == (polished_text, "gpt-4o-mini")
+    health_mock.assert_called_once_with(
+        timeout=3,
+        api_key="sk-byo-test-key",
+        base_url="https://api.openai.com/v1",
+        model="gpt-4o-mini",
+    )
+    llm_mock.assert_called_once()

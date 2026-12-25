@@ -255,13 +255,13 @@ export function filterReportSummaries(
 
 function validationPillClass(tone: ValidationTone): string {
   if (tone === "emerald") {
-    return "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d281f] dark:text-emerald-300";
+    return "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (tone === "amber") {
     return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/80 dark:bg-[#2a1f0b] dark:text-amber-300";
   }
   if (tone === "rose") {
-    return "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1218] dark:text-rose-300";
+    return "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
   }
   return "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300";
 }
@@ -357,7 +357,10 @@ export function ReportTable({ reports }: ReportTableProps) {
 
   if (reports.length === 0) {
     return (
-      <p className="py-10 text-center text-sm text-muted-foreground">
+      <p
+        data-testid="report-table-empty"
+        className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-white px-6 py-10 text-center text-sm text-muted-foreground dark:bg-[#161e2e]"
+      >
         No reports found.
       </p>
     );
@@ -463,11 +466,11 @@ export function ReportTable({ reports }: ReportTableProps) {
       {/* Editorial controls toolbar */}
       <div
         data-testid="report-table-toolbar"
-        className="print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2 dark:bg-[#0f172a]"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-2 dark:bg-[#0f172a]"
       >
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2">
           <div
-            className="flex min-w-0 flex-wrap items-center gap-1.5"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
             role="group"
             aria-label="Sort reports"
           >
@@ -484,7 +487,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                   aria-pressed={active}
                   onClick={() => handleSelectSort(option.id)}
                   className={cn(
-                    "inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                    "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                     active
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
@@ -499,7 +502,7 @@ export function ReportTable({ reports }: ReportTableProps) {
           {showValidationFilter ? (
             <div
               data-testid="report-table-validation-filter"
-              className="flex min-w-0 flex-wrap items-center gap-1.5"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
               role="group"
               aria-label="Filter reports by validation status"
             >
@@ -516,7 +519,7 @@ export function ReportTable({ reports }: ReportTableProps) {
                     aria-pressed={active}
                     onClick={() => handleSelectValidation(option.id)}
                     className={cn(
-                      "inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                       active
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                         : "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white",
@@ -585,7 +588,7 @@ export function ReportTable({ reports }: ReportTableProps) {
             }
             title="Copy Table (.md)"
             className={cn(
-              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50",
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 disabled:cursor-not-allowed disabled:opacity-50",
               copiedTable
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                 : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white",
@@ -616,14 +619,14 @@ export function ReportTable({ reports }: ReportTableProps) {
               ? `No sector reports match "${effectiveSearchQuery.trim()}".`
               : "No sector reports match the active filter."}
           </p>
-          <p className="text-xs text-muted-foreground">
-            Clear your search or switch validation status back to all reports.
+          <p className="min-w-0 max-w-full break-words text-xs text-muted-foreground">
+            Clear search or reset status.
           </p>
           <button
             type="button"
             data-testid="report-table-reset-filter-btn"
             onClick={handleResetFilters}
-            className="inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
+            className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312711]"
           >
             Reset filters
           </button>
@@ -633,7 +636,7 @@ export function ReportTable({ reports }: ReportTableProps) {
           {/* Mobile: stacked solid opaque cards so the 5 columns never overflow a phone. */}
           <ul
             data-testid="report-table-mobile"
-            className="space-y-3 md:hidden"
+            className="min-w-0 max-w-full space-y-3 md:hidden"
           >
             {visibleReports.map((r) => {
               const confidencePct = normalizeReportConfidencePct(
@@ -710,11 +713,13 @@ export function ReportTable({ reports }: ReportTableProps) {
                               data-testid={`report-validation-mobile-${r.id}`}
                               data-validation-tone={validationTone}
                               className={cn(
-                                "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold capitalize",
+                                "inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-xs font-semibold capitalize",
                                 validationPillClass(validationTone),
                               )}
                             >
-                              {r.validation_status}
+                              <span className="min-w-0 truncate">
+                                {r.validation_status}
+                              </span>
                             </span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
@@ -739,7 +744,7 @@ export function ReportTable({ reports }: ReportTableProps) {
           {/* Desktop: solid opaque institutional table. */}
           <div
             data-testid="report-table-desktop"
-            className="hidden overflow-hidden rounded-xl border border-[var(--al-outline)] bg-white md:block dark:bg-[#161e2e]"
+            className="hidden min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-white md:block dark:bg-[#161e2e]"
           >
             <Table className="bg-white dark:bg-[#161e2e]">
               <TableHeader className="bg-slate-50 dark:bg-[#0f172a]">

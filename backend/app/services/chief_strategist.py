@@ -13,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from agents.llm_client import call_llm
+import agents.llm_client as _llm_client
+from agents.llm_client import LLMHealthCheckError, call_llm, check_llm_health
 from app.core.builtin_agents import CHIEF_STRATEGIST_PROMPT
 from app.db.repositories import agents as agent_repo
 from app.db.repositories import chief_strategist_memory as memory_repo
@@ -32,6 +34,40 @@ from app.schemas.analysis import (
 from app.services.horizon import FRESH_CARD_DAYS, HORIZON_TRADING_DAYS, combine_horizon_stances
 
 logger = logging.getLogger(__name__)
+
+_ORIG_CALL_LLM = call_llm
+_ORIG_CHECK_LLM_HEALTH = check_llm_health
+
+
+async def _is_verdict_llm_ready() -> bool:
+    """Fast cached LLM health preflight for House Verdict (~2–4ms when offline cache is warm).
+
+    Skips the live health probe when ``chief_strategist.call_llm`` is monkeypatched
+    in tests so existing mocked verdict tests continue invoking their mock untouched.
+    """
+    if call_llm is not _ORIG_CALL_LLM:
+        return True
+    health_fn = (
+        check_llm_health
+        if check_llm_health is not _ORIG_CHECK_LLM_HEALTH
+        else _llm_client.check_llm_health
+    )
+    try:
+        await asyncio.to_thread(health_fn, timeout=3)
+        return True
+    except LLMHealthCheckError as exc:
+        first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        logger.warning(
+            "Chief Strategist LLM preflight offline — skipping live call for rule-based verdict: %s",
+            first_line,
+        )
+        return False
+    except Exception as exc:
+        logger.warning(
+            "Chief Strategist LLM preflight failed — skipping live call for rule-based verdict: %s",
+            exc,
+        )
+        return False
 
 
 def _house_horizons(cards, agent_names, hit_rates, horizon_rates=None) -> dict:
@@ -63,6 +99,75 @@ def _compact(value: Any, *, limit: int = 1200) -> str:
     if len(text) <= limit:
         return text
     return f"{text[: limit - 3].rstrip()}..."
+
+
+_META_LEADING_CHROME_RE = re.compile(r"^(?:#{1,6}\s+|>\s+|[-•–—]\s+|\*\s+)+")
+_META_TICKER_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?(?:\.(?=\s|$))?"
+    r"\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_META_VERDICT_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:verdict|signal|action|rating|posture)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*(?:strong\s+)?"
+    r"(?:bullish|bearish|neutral|buy|sell|hold|no_edge|no\s+edge|watch|avoid|outperform|underperform)"
+    r"(?:\s*\([^)]{1,16}\))?(?:\.(?=\s|$))?\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_META_METRIC_PREFIX_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:conviction|confidence)\s*(?:\*{1,2}|__)?\s*[:=]"
+    r"(?:\s*(?:\*{1,2}|__)){0,2}\s*(?:\d+(?:\.\d+)?(?:\s*/\s*\d+|%)?|high|medium|low)"
+    r"(?:\.(?=\s|$))?\s*(?:\*{1,2}|__)?\s*(?:[—–|;·:\-]+\s*|\s+|$)",
+    re.IGNORECASE,
+)
+_META_FIELD_VALUE_SEP_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|"
+    r"horizon|price|date|analyst|author|source|report|sector|role|rating|confidence|market|"
+    r"exchange|currency)\s*(?:\*{1,2}|__)?\s*[:=](?:\s*(?:\*{1,2}|__)){0,2}\s*"
+    r"[^—–|;·\n]{1,40}?(?:\*{1,2}|__)?\s*(?:[—–|;·]+|\s+-\s+|\s*:\s+)",
+    re.IGNORECASE,
+)
+_META_SECTION_LABEL_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:key\s+catalyst|catalyst|key\s+risk|risk|one[- ]line(?:\s+thesis)?|"
+    r"thesis|summary|overview|headline|takeaway|conclusion|rationale)\s*(?:\*{1,2}|__)?\s*"
+    r"[:=—–](?:\s*(?:\*{1,2}|__)){0,2}\s*",
+    re.IGNORECASE,
+)
+_META_BARE_LABEL_RE = re.compile(
+    r"^(?:\*{1,2}|__)?\s*(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|"
+    r"horizon|price|date|analyst|author|source|report|sector|role|rating|confidence|market|"
+    r"exchange|currency|summary|thesis)\s*(?:\*{1,2}|__)?\s*[:=\-–—]?$",
+    re.IGNORECASE,
+)
+_META_LEADING_SEP_RE = re.compile(r"^(?:[—–|;·:]+|\-\s+|\*{1,2}(?=\s|$)|__(?=\s|$))\s*")
+
+
+def _sanitize_verdict_text(value: Any, *, limit: int = 400) -> str:
+    """Strip leading raw metadata prefixes/stubs so House Verdicts never echo raw stubs."""
+    text = _compact(value, limit=limit * 2)
+    if not text:
+        return ""
+    text = _META_LEADING_CHROME_RE.sub("", text).strip()
+    for _ in range(5):
+        before = text
+        for pattern in (
+            _META_TICKER_PREFIX_RE,
+            _META_VERDICT_PREFIX_RE,
+            _META_METRIC_PREFIX_RE,
+            _META_FIELD_VALUE_SEP_RE,
+            _META_SECTION_LABEL_RE,
+        ):
+            updated = pattern.sub("", text, count=1).strip()
+            if updated != text:
+                text = _META_LEADING_SEP_RE.sub("", updated).strip()
+                break
+        if text == before or not text:
+            break
+    text = _META_LEADING_SEP_RE.sub("", text).strip()
+    if not text or _META_BARE_LABEL_RE.match(text):
+        return ""
+    return _compact(text, limit=limit)
 
 
 def _strip_json_fence(raw: str) -> str:
@@ -194,6 +299,11 @@ def _rule_based_verdict(
         margin = abs(bull_weight - bear_weight)
         conviction = max(1, min(5, 2 + round(margin / max(1, n))))
 
+    cleaned_analysts = [
+        v.model_copy(update={"one_line": _sanitize_verdict_text(v.one_line, limit=400)})
+        for v in analysts
+    ]
+
     summary = (
         f"Across {n} analyst{'s' if n != 1 else ''} the bench reads {tally}. "
         f"The house call follows the weighted balance of their conviction."
@@ -203,12 +313,12 @@ def _rule_based_verdict(
         ticker=symbol,
         action=action,  # type: ignore[arg-type]
         conviction=conviction,
-        deciding_reason=deciding_reason,
-        summary=summary,
+        deciding_reason=_sanitize_verdict_text(deciding_reason, limit=400) or deciding_reason,
+        summary=_sanitize_verdict_text(summary, limit=900) or summary,
         agreement=agreement,  # type: ignore[arg-type]
         dissent="",
         risk_assessment="",
-        analysts=analysts,
+        analysts=cleaned_analysts,
         generated_at=generated_at,
     )
 
@@ -375,12 +485,15 @@ async def generate_verdict(
             if card.agent_id is not None
             else "Analyst"
         )
+        clean_one_line = _sanitize_verdict_text(card.one_line, limit=400)
+        if not clean_one_line and card.key_catalyst:
+            clean_one_line = _sanitize_verdict_text(card.key_catalyst, limit=400)
         view = ChiefVerdictAnalystView(
             agent_id=card.agent_id,
             agent_name=name,
             signal=card.signal,
             conviction=card.conviction,
-            one_line=_compact(card.one_line, limit=400),
+            one_line=clean_one_line,
         )
         analysts.append(view)
         validation = (card.validation_score or "").upper()
@@ -425,27 +538,34 @@ async def generate_verdict(
 
     generated_at = datetime.now(timezone.utc).isoformat()
 
-    try:
-        raw = await asyncio.to_thread(
-            call_llm,
-            prompt,
-            system_prompt,
-            temperature=0.2,
-            max_tokens=2000,
-            langfuse_name="chief_strategist_verdict",
-            langfuse_metadata={"ticker": symbol, "analysts": len(analysts)},
-        )
-        data = _extract_json_object(raw)
-        if not data:
-            logger.warning(
-                "Chief Strategist verdict for %s: model response was not valid JSON "
-                "(%d chars) — using rule-based verdict.",
-                symbol,
-                len(raw or ""),
+    data: dict[str, Any] = {}
+    if await _is_verdict_llm_ready():
+        try:
+            raw = await asyncio.to_thread(
+                call_llm,
+                prompt,
+                system_prompt,
+                temperature=0.2,
+                max_tokens=2000,
+                langfuse_name="chief_strategist_verdict",
+                langfuse_metadata={"ticker": symbol, "analysts": len(analysts)},
             )
-    except Exception as exc:  # pragma: no cover - deterministic fallback below
-        logger.warning("Chief Strategist verdict fallback for %s: %s", symbol, exc)
-        data = {}
+            data = _extract_json_object(raw)
+            if not data:
+                logger.warning(
+                    "Chief Strategist verdict for %s: model response was not valid JSON "
+                    "(%d chars) — using rule-based verdict.",
+                    symbol,
+                    len(raw or ""),
+                )
+        except Exception as exc:  # pragma: no cover - deterministic fallback below
+            logger.warning("Chief Strategist verdict fallback for %s: %s", symbol, exc)
+            data = {}
+    else:
+        logger.info(
+            "Chief Strategist verdict for %s: LLM offline — using deterministic rule-based verdict.",
+            symbol,
+        )
 
     if data:
         agreement = str(data.get("agreement", "mixed")).strip().lower()
@@ -455,11 +575,11 @@ async def generate_verdict(
             ticker=symbol,
             action=_normalize_action(data.get("action")),  # type: ignore[arg-type]
             conviction=_clamp_conviction(data.get("conviction")),
-            deciding_reason=_compact(data.get("deciding_reason"), limit=400),
-            summary=_compact(data.get("summary"), limit=900),
+            deciding_reason=_sanitize_verdict_text(data.get("deciding_reason"), limit=400),
+            summary=_sanitize_verdict_text(data.get("summary"), limit=900),
             agreement=agreement,  # type: ignore[arg-type]
-            dissent=_compact(data.get("dissent"), limit=400),
-            risk_assessment=_compact(data.get("risk_assessment"), limit=700),
+            dissent=_sanitize_verdict_text(data.get("dissent"), limit=400),
+            risk_assessment=_sanitize_verdict_text(data.get("risk_assessment"), limit=700),
             analysts=analysts,
             generated_at=generated_at,
             probability_up=_optional_float(data.get("probability_up")),

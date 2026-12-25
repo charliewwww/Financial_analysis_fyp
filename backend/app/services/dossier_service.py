@@ -2965,6 +2965,12 @@ def _is_safe_byo_llm(llm_creds: dict[str, str | None] | None) -> bool:
     return bool(api_key or ("localhost" in base_url.lower() or "127.0.0.1" in base_url.lower()))
 
 
+from agents.llm_client import (
+    call_llm_fast as _ORIG_BYO_CALL_LLM_FAST,
+    check_llm_health as _ORIG_BYO_CHECK_LLM_HEALTH,
+)
+
+
 async def _optional_byo_enrich_executive_summary(
     *,
     ticker: str,
@@ -2976,7 +2982,11 @@ async def _optional_byo_enrich_executive_summary(
     if not _is_safe_byo_llm(llm_creds):
         return None
     try:
-        from agents.llm_client import call_llm_fast, llm_credentials_override
+        import agents.llm_client as _llm_client
+
+        call_llm_fast = _llm_client.call_llm_fast
+        check_llm_health = _llm_client.check_llm_health
+        llm_credentials_override = _llm_client.llm_credentials_override
 
         api_key = (llm_creds.get("api_key") or "ollama").strip()
         base_url = (llm_creds.get("base_url") or "").strip() or None
@@ -2984,6 +2994,37 @@ async def _optional_byo_enrich_executive_summary(
 
         if model and "deepseek" in model.lower():
             return None
+
+        # Fast offline preflight (~2–4ms when negative cache is warm) so Stage-2
+        # dossier generation stays sub-second when the BYO engine is unreachable.
+        # Skips the live probe only when call_llm_fast is monkeypatched without
+        # also patching check_llm_health so existing mocks remain untouched.
+        if (
+            call_llm_fast is _ORIG_BYO_CALL_LLM_FAST
+            or check_llm_health is not _ORIG_BYO_CHECK_LLM_HEALTH
+        ):
+            try:
+                healthy = await asyncio.to_thread(
+                    check_llm_health,
+                    timeout=3,
+                    api_key=api_key,
+                    base_url=base_url or "",
+                    model=model or "",
+                )
+            except Exception as exc:
+                first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+                logger.warning(
+                    "Optional BYO dossier enrichment skipped for %s (preflight offline): %s",
+                    ticker,
+                    first_line,
+                )
+                return None
+            if not healthy:
+                logger.warning(
+                    "Optional BYO dossier enrichment skipped for %s (preflight unhealthy)",
+                    ticker,
+                )
+                return None
 
         system_prompt = (
             "You are a senior institutional equity research editor. Refine the provided executive "

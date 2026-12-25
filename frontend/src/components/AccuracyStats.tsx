@@ -264,13 +264,13 @@ export function buildAccuracyStatsMarkdown(
 function gradePillClasses(tone: AccuracyCalibrationTone): string {
   switch (tone) {
     case "strong":
-      return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700/70 dark:bg-[#0f2922] dark:text-emerald-300";
+      return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
     case "good":
       return "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
     case "mixed":
-      return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700/70 dark:bg-[#2a1f0b] dark:text-amber-300";
+      return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300";
     case "weak":
-      return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800/80 dark:bg-[#2a1218] dark:text-rose-300";
+      return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
     case "pending":
     default:
       return "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300";
@@ -328,13 +328,19 @@ function StatBlock({
     <div
       data-testid={testId}
       {...magneticProps}
-      className="al-magnetic-card min-w-0 flex flex-col gap-0.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#0f172a]"
+      className="al-magnetic-card min-w-0 max-w-full flex flex-col gap-0.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#0f172a]"
     >
-      <div className="text-2xl font-bold tabular-nums text-foreground">
+      <div className="min-w-0 truncate text-2xl font-bold tabular-nums text-foreground">
         {value}
       </div>
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
+      <span className="min-w-0 break-words text-xs font-medium text-muted-foreground">
+        {label}
+      </span>
+      {sub && (
+        <span className="min-w-0 break-words text-xs text-muted-foreground">
+          {sub}
+        </span>
+      )}
     </div>
   );
 }
@@ -361,6 +367,8 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
     stats.direction_accuracy_pct,
     stats.checked,
   );
+  const isEarlySample =
+    Number.isFinite(stats.checked) && stats.checked > 0 && stats.checked < 30;
   const byType = sortAccuracyBySignalType(
     Object.entries(stats.by_signal_type ?? {}),
     typeSort,
@@ -406,19 +414,27 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
       >
         <CardHeader>
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
               <CardTitle>Overall Accuracy</CardTitle>
               <span
                 data-testid="accuracy-stats-grade-pill"
                 data-grade={calibration.grade}
                 data-tone={calibration.tone}
                 className={cn(
-                  "inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold tracking-tight",
+                  "inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold tracking-tight",
                   gradePillClasses(calibration.tone),
                 )}
               >
                 {`Grade ${calibration.grade} · ${calibration.label}`}
               </span>
+              {isEarlySample && (
+                <span
+                  data-testid="accuracy-stats-early-sample-pill"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tracking-tight text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
+                >
+                  {`Early sample · ${stats.checked} checked`}
+                </span>
+              )}
             </div>
 
             <button
@@ -433,7 +449,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
               }
               title="Copy Stats (.md)"
               className={cn(
-                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 copiedStats
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                   : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -533,7 +549,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                   data-testid="accuracy-type-sort-bar"
                   role="group"
                   aria-label="Sort signal types"
-                  className="print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
                 >
                   {SIGNAL_TYPE_SORT_OPTIONS.map((option) => {
                     const isActive = typeSort === option.value;
@@ -561,64 +577,80 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
             </div>
           </CardHeader>
           <CardContent className="min-w-0 max-w-full">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Signal type</TableHead>
-                  <TableHead className="text-right">Total</TableHead>
-                  <TableHead className="text-right">Correct</TableHead>
-                  <TableHead className="text-right">Accuracy</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {byType.map(([type, breakdown]) => {
-                  const bar = resolveSignalBarMeta(breakdown.accuracy_pct);
-                  const hasPct =
-                    typeof breakdown.accuracy_pct === "number" &&
-                    Number.isFinite(breakdown.accuracy_pct);
+            <div
+              data-testid="accuracy-stats-by-type-table-wrap"
+              className="min-w-0 max-w-full overflow-x-auto rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e]"
+            >
+              <Table className="bg-white dark:bg-[#161e2e]">
+                <TableHeader className="bg-slate-50 dark:bg-[#0f172a]">
+                  <TableRow className="border-[var(--al-outline)] hover:bg-transparent">
+                    <TableHead className="text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                      Signal type
+                    </TableHead>
+                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                      Total
+                    </TableHead>
+                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                      Correct
+                    </TableHead>
+                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                      Accuracy
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {byType.map(([type, breakdown]) => {
+                    const bar = resolveSignalBarMeta(breakdown.accuracy_pct);
+                    const hasPct =
+                      typeof breakdown.accuracy_pct === "number" &&
+                      Number.isFinite(breakdown.accuracy_pct);
 
-                  return (
-                    <TableRow key={type}>
-                      <TableCell className="capitalize">{type}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {breakdown.total}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {breakdown.correct}
-                      </TableCell>
-                      <TableCell className="text-right font-medium">
-                        <div className="flex items-center justify-end gap-3">
-                          <div
-                            data-testid={`accuracy-type-bar-${type}`}
-                            data-tone={bar.tone}
-                            role="progressbar"
-                            aria-label={`${type} accuracy`}
-                            aria-valuenow={bar.pct}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            className="h-2 w-20 shrink-0 overflow-hidden rounded-full bg-slate-200 sm:w-24 dark:bg-slate-800"
-                          >
+                    return (
+                      <TableRow
+                        key={type}
+                        className="border-[var(--al-outline)] bg-white transition-colors hover:bg-slate-50 dark:bg-[#161e2e] dark:hover:bg-[#1d273b]"
+                      >
+                        <TableCell className="capitalize">{type}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {breakdown.total}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {breakdown.correct}
+                        </TableCell>
+                        <TableCell className="text-right font-medium">
+                          <div className="flex items-center justify-end gap-3">
                             <div
-                              data-testid={`accuracy-type-bar-fill-${type}`}
-                              className={cn(
-                                "h-full rounded-full transition-all duration-300",
-                                bar.fillClass,
-                              )}
-                              style={{ width: `${bar.pct}%` }}
-                            />
+                              data-testid={`accuracy-type-bar-${type}`}
+                              data-tone={bar.tone}
+                              role="progressbar"
+                              aria-label={`${type} accuracy`}
+                              aria-valuenow={bar.pct}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              className="h-2 w-20 shrink-0 overflow-hidden rounded-full bg-slate-200 sm:w-24 dark:bg-slate-800"
+                            >
+                              <div
+                                data-testid={`accuracy-type-bar-fill-${type}`}
+                                className={cn(
+                                  "h-full rounded-full transition-all duration-300",
+                                  bar.fillClass,
+                                )}
+                                style={{ width: `${bar.pct}%` }}
+                              />
+                            </div>
+                            <span className="w-12 shrink-0 text-right tabular-nums">
+                              {hasPct
+                                ? `${(breakdown.accuracy_pct as number).toFixed(1)}%`
+                                : "—"}
+                            </span>
                           </div>
-                          <span className="w-12 shrink-0 text-right tabular-nums">
-                            {hasPct
-                              ? `${(breakdown.accuracy_pct as number).toFixed(1)}%`
-                              : "—"}
-                          </span>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           </CardContent>
         </Card>
       )}
