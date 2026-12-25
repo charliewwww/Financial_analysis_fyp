@@ -76,11 +76,35 @@ const RAW_STACK_OR_HTTP_JARGON_RE =
   /(?:traceback\s*\(|^\s*at\s+\S+\s*\(|winerror\s*\d+|econnrefused|httpx\.|http\s*[45]\d\d\b|status\s*code\s*[45]\d\d\b|\{"detail":)/im;
 
 export function normalizeRunnerTicker(raw: string): string {
-  return raw.trim().toUpperCase();
+  const compact = raw.trim().toUpperCase().replace(/\s+/g, "");
+  if (!compact) return "";
+
+  const hkSuffixMatch = compact.match(/^(\d{1,5})\.HK$/);
+  if (hkSuffixMatch) {
+    const num = Number.parseInt(hkSuffixMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const code = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${code}.HK`;
+    }
+    return compact;
+  }
+
+  const bareHkMatch = compact.match(/^(\d{1,4}|0\d{4})$/);
+  if (bareHkMatch) {
+    const num = Number.parseInt(bareHkMatch[1], 10);
+    if (Number.isFinite(num) && num > 0) {
+      return `${String(num).padStart(4, "0")}.HK`;
+    }
+    return compact;
+  }
+
+  return compact;
 }
 
 export function isValidRunnerTicker(raw: string): boolean {
-  const clean = normalizeRunnerTicker(raw);
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  const clean = normalizeRunnerTicker(trimmed);
   return clean.length > 0 && RUNNER_TICKER_PATTERN.test(clean);
 }
 
@@ -425,9 +449,15 @@ function TriggerForm({ onRun }: TriggerFormProps) {
     }
   }
 
+  const rawTrimmedTicker = ticker.trim();
+  const rawUpperTicker = rawTrimmedTicker.toUpperCase();
   const normalizedTicker = normalizeRunnerTicker(ticker);
   const tickerInvalid =
-    normalizedTicker.length > 0 && !isValidRunnerTicker(normalizedTicker);
+    rawTrimmedTicker.length > 0 && !isValidRunnerTicker(ticker);
+  const showCanonicalChip =
+    !tickerInvalid &&
+    normalizedTicker.length > 0 &&
+    normalizedTicker !== rawUpperTicker;
   const canSubmit =
     !mutation.isPending &&
     !tickerInvalid &&
@@ -522,12 +552,23 @@ function TriggerForm({ onRun }: TriggerFormProps) {
         className="grid min-w-0 max-w-full gap-3 md:grid-cols-[minmax(120px,0.6fr)_minmax(220px,1fr)_auto] md:items-end"
       >
         <div className="flex min-w-0 flex-col gap-1">
-          <label
-            htmlFor="pipeline-runner-ticker"
-            className="text-xs font-medium text-muted-foreground"
-          >
-            Ticker
-          </label>
+          <div className="flex min-w-0 max-w-full items-center justify-between gap-2">
+            <label
+              htmlFor="pipeline-runner-ticker"
+              className="text-xs font-medium text-muted-foreground"
+            >
+              Ticker
+            </label>
+            {showCanonicalChip ? (
+              <span
+                id="pipeline-runner-canonical-ticker"
+                data-testid="runner-canonical-ticker-chip"
+                className="inline-flex max-w-full shrink-0 items-center truncate rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                → {normalizedTicker}
+              </span>
+            ) : null}
+          </div>
           <input
             id="pipeline-runner-ticker"
             value={ticker}
@@ -535,7 +576,11 @@ function TriggerForm({ onRun }: TriggerFormProps) {
             placeholder="NVDA or 0700.HK"
             aria-invalid={tickerInvalid}
             aria-describedby={
-              tickerInvalid ? "pipeline-runner-ticker-error" : undefined
+              tickerInvalid
+                ? "pipeline-runner-ticker-error"
+                : showCanonicalChip
+                  ? "pipeline-runner-canonical-ticker"
+                  : undefined
             }
             className={cn(
               "h-10 w-full min-w-0 rounded-lg border bg-white px-3 font-mono text-sm uppercase text-foreground outline-none transition-colors focus:ring-2 dark:bg-[#0f172a]",

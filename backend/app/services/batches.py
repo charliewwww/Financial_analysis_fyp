@@ -13,6 +13,7 @@ import asyncio
 import json
 import math
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
@@ -24,14 +25,52 @@ from app.db.tables import pipeline_batch_items, pipeline_batches
 
 # Kept so a caller can still bound a test. A real batch passes len(items).
 STOCKS_AT_A_TIME = 8
-# Same default as config.settings for DeepSeek. Env overrides both.
-LLM_POOL = max(1, int(os.getenv("LLM_MAX_CONCURRENCY", "24")))
+DEFAULT_LLM_POOL = 24
 SKIP_HOURS = 12
 # One long model call, used only to estimate the wait. Non-model work is not in this number.
 SECONDS_PER_MODEL_CALL = 90
 
 _STANCE_RANK = {"AVOID": 0, "HOLD": 1, "NO_EDGE": 1, "BUY": 2}
 _CHANGE_ORDER = {"downgrade": 0, "upgrade": 1, "change": 2, "new": 3}
+_HKEX_CODE_RE = re.compile(r"^(\d{1,5})\.HK$")
+
+
+def _llm_pool() -> int:
+    """Read LLM_MAX_CONCURRENCY dynamically, safely falling back to 24."""
+    raw = os.getenv("LLM_MAX_CONCURRENCY")
+    if raw is None:
+        return DEFAULT_LLM_POOL
+    text_value = raw.strip()
+    if not text_value:
+        return DEFAULT_LLM_POOL
+    try:
+        parsed = int(text_value)
+    except ValueError:
+        return DEFAULT_LLM_POOL
+    if parsed <= 0:
+        return DEFAULT_LLM_POOL
+    return max(1, parsed)
+
+
+def _canonicalize_ticker(raw: Any) -> str:
+    """Normalize ticker spacing/case and zero-pad HKEX numeric codes to 4-digit `.HK`."""
+    symbol = str(raw or "").strip().upper().replace(" ", "")
+    if not symbol:
+        return ""
+    match = _HKEX_CODE_RE.fullmatch(symbol)
+    if match:
+        digits = match.group(1)
+        num = int(digits)
+        if num > 0:
+            code = str(num) if num > 9999 else f"{num:04d}"
+            return f"{code}.HK"
+        if len(digits) <= 4:
+            return f"{digits.zfill(4)}.HK"
+    return symbol
+
+
+# Same default as config.settings for DeepSeek. Env overrides both.
+LLM_POOL = _llm_pool()
 
 
 def preflight(
@@ -45,20 +84,22 @@ def preflight(
     stocks = max(0, int(stock_count))
     analysts = max(0, int(analyst_count))
     runs = stocks * analysts
-    waves = math.ceil(runs / LLM_POOL) if runs else 0
+    pool = _llm_pool()
+    waves = math.ceil(runs / pool) if runs else 0
     return {
         "stocks": stocks,
         "analysts": analysts,
         "runs": runs,
+        "waves": waves,
         "eta_seconds": waves * seconds_per_model_call,
         "estimated_cost_usd": None if cost_per_run is None else round(cost_per_run * runs, 4),
-        "in_flight_cap": LLM_POOL,
-        "llm_pool": LLM_POOL,
+        "in_flight_cap": pool,
+        "llm_pool": pool,
         "exempt_from_daily_quota": True,
         "exempt_from_active_cap": True,
         "note": (
             "This batch does not use the daily quota of 25 or the 60 active-run cap. "
-            f"Up to {LLM_POOL} model calls run at once. "
+            f"Up to {pool} model calls run at once. "
             "Fetching news and prices does not use that pool, and other pipelines wait for a free call."
         ),
     }
@@ -75,11 +116,18 @@ def should_skip(finished_at: Any, *, now: datetime, hours: int = SKIP_HOURS) -> 
 
 def stance_changes(previous: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
     """Upgrades and downgrades first, then other stance changes."""
+    prev_by_ticker: dict[str, Any] = {}
+    for prev_ticker, prev_block in (previous or {}).items():
+        canonical_prev = _canonicalize_ticker(prev_ticker)
+        if canonical_prev and isinstance(prev_block, dict):
+            prev_by_ticker[canonical_prev] = prev_block
+
     changes: list[dict[str, Any]] = []
-    for ticker, now_block in (current or {}).items():
-        before = (previous or {}).get(ticker) or {}
-        if not isinstance(now_block, dict):
+    for raw_ticker, now_block in (current or {}).items():
+        ticker = _canonicalize_ticker(raw_ticker)
+        if not ticker or not isinstance(now_block, dict):
             continue
+        before = prev_by_ticker.get(ticker) or {}
         for horizon in ("short", "medium", "long"):
             old = str((before.get(horizon) or {}).get("stance") or "").upper()
             new = str((now_block.get(horizon) or {}).get("stance") or "").upper()
@@ -175,7 +223,33 @@ async def recent_completed(conn: AsyncConnection, user_email: str | None, *, sin
             {"since": since.isoformat(), "user": user_email or ""},
         )
     ).mappings().all()
-    return {str(row["ticker"]): str(row["finished_at"]) for row in rows if row["ticker"]}
+    latest: dict[str, str] = {}
+    latest_dt: dict[str, datetime | None] = {}
+    for row in rows:
+        raw_ticker = row["ticker"]
+        raw_finished = row["finished_at"]
+        if not raw_ticker or raw_finished is None:
+            continue
+        canonical = _canonicalize_ticker(str(raw_ticker))
+        if not canonical:
+            continue
+        finished_str = str(raw_finished)
+        parsed = _parse_time(finished_str)
+        if parsed is not None and parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        if canonical not in latest:
+            latest[canonical] = finished_str
+            latest_dt[canonical] = parsed
+            continue
+        prev_dt = latest_dt[canonical]
+        if parsed is not None and prev_dt is not None:
+            if parsed > prev_dt:
+                latest[canonical] = finished_str
+                latest_dt[canonical] = parsed
+        elif finished_str > latest[canonical]:
+            latest[canonical] = finished_str
+            latest_dt[canonical] = parsed
+    return latest
 
 
 async def create_batch(
@@ -191,7 +265,7 @@ async def create_batch(
     clean = []
     seen = set()
     for ticker in tickers:
-        symbol = str(ticker or "").strip().upper().replace(" ", "")
+        symbol = _canonicalize_ticker(ticker)
         if symbol and symbol not in seen:
             seen.add(symbol)
             clean.append(symbol)
@@ -202,11 +276,12 @@ async def create_batch(
             user_email,
             since=now - timedelta(hours=skip_hours),
         )
+    skip_reason = f"Scanned in the last {skip_hours} hour{'s' if skip_hours != 1 else ''}"
     items = []
     skipped = 0
     for symbol in clean:
         if should_skip(recent.get(symbol), now=now, hours=skip_hours):
-            items.append({"ticker": symbol, "status": "skipped", "error": "Scanned in the last 12 hours"})
+            items.append({"ticker": symbol, "status": "skipped", "error": skip_reason})
             skipped += 1
         else:
             items.append({"ticker": symbol, "status": "queued", "error": None})
@@ -364,7 +439,8 @@ def _eta_for_queued(record: dict[str, Any], queued: int) -> int:
         analysts = max(1, int(plan.get("analysts") or 1))
     except (TypeError, ValueError):
         analysts = 1
-    return math.ceil((queued * analysts) / LLM_POOL) * SECONDS_PER_MODEL_CALL
+    pool = _llm_pool()
+    return math.ceil((queued * analysts) / pool) * SECONDS_PER_MODEL_CALL
 
 
 async def refresh_counts(conn: AsyncConnection, batch_id: str, *, status: str | None = None, digest: list | None = None) -> None:
@@ -408,5 +484,7 @@ async def previous_stances(conn: AsyncConnection, user_email: str | None, batch_
     stances: dict[str, Any] = {}
     for item in record.get("items") or []:
         if item.get("horizons"):
-            stances[item["ticker"]] = item["horizons"]
+            canonical = _canonicalize_ticker(item["ticker"])
+            if canonical:
+                stances[canonical] = item["horizons"]
     return stances

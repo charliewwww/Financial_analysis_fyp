@@ -7,12 +7,14 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  Copy,
   Loader2,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
 import * as api from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import type {
   PipelineHealthResponse,
@@ -205,6 +207,161 @@ export function formatExcessAlpha(
   return "0.0% α";
 }
 
+export interface PipelineTrustMarkdownInput {
+  trust?: PipelineTrustSummary | null;
+  health?: PipelineHealthResponse | null;
+  market?: "us" | "hk" | null;
+}
+
+function formatMarketScopeLabel(market?: "us" | "hk" | null): string {
+  if (market === "us") return "US";
+  if (market === "hk") return "HKEX";
+  return "US & HKEX";
+}
+
+function sanitizeMarkdownInline(value: string | null | undefined): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Pure formatter exporting a compact, privacy-safe Markdown reliability proof
+ * snapshot (market scope, Judgement Rate, Directional Accuracy + alpha,
+ * Pipeline Reliability, Live Engine status, and Top Failure Breakdown when
+ * failures exist).
+ */
+export function buildPipelineTrustMarkdown(
+  input: PipelineTrustMarkdownInput = {},
+): string {
+  const { trust = null, health = null, market = null } = input;
+  const scopeLabel = formatMarketScopeLabel(market);
+
+  const lines: string[] = [
+    `## MarketPulse Pipeline Status (${scopeLabel})`,
+    `- **Market Scope:** ${scopeLabel}`,
+  ];
+
+  if (trust) {
+    const pct = formatTrustPct(trust.judgement_rate_pct);
+    const detail =
+      Number.isFinite(trust.completed_runs) && trust.completed_runs > 0
+        ? `${trust.judged_runs}/${trust.completed_runs} runs`
+        : "No runs yet";
+    lines.push(`- **Judgement Rate:** ${pct} (${detail})`);
+  } else {
+    lines.push("- **Judgement Rate:** —");
+  }
+
+  if (trust) {
+    const pct = formatTrustPct(trust.accuracy_pct);
+    const scored = Number.isFinite(trust.accuracy_scored)
+      ? trust.accuracy_scored
+      : 0;
+    const correct = Number.isFinite(trust.accuracy_correct)
+      ? trust.accuracy_correct
+      : 0;
+    const pending = Number.isFinite(trust.accuracy_pending)
+      ? trust.accuracy_pending
+      : 0;
+    const alpha =
+      scored > 0 ? formatExcessAlpha(trust.avg_excess_return_pct) : null;
+    const detailParts: string[] = [];
+    if (scored > 0) {
+      detailParts.push(`${correct}/${scored} 5d calls`);
+      if (alpha) detailParts.push(alpha);
+    } else if (pending > 0) {
+      detailParts.push(`${pending} pending`);
+    } else {
+      detailParts.push("No scored calls yet");
+    }
+    lines.push(
+      `- **Directional Accuracy:** ${pct} (${detailParts.join(" · ")})`,
+    );
+  } else {
+    lines.push("- **Directional Accuracy:** —");
+  }
+
+  if (trust) {
+    const pct = formatTrustPct(trust.reliability_pct);
+    const terminal = Number.isFinite(trust.terminal_runs)
+      ? trust.terminal_runs
+      : 0;
+    const completed = Number.isFinite(trust.completed_runs)
+      ? trust.completed_runs
+      : 0;
+    const failed = Number.isFinite(trust.failed_runs) ? trust.failed_runs : 0;
+    let detail: string;
+    if (failed > 0) {
+      detail =
+        terminal > 0
+          ? `${completed}/${terminal} completed · ${failed} failed`
+          : `${failed} failed`;
+    } else if (terminal > 0) {
+      detail = `${completed}/${terminal} clean`;
+    } else {
+      detail = "No runs yet";
+    }
+    lines.push(`- **Pipeline Reliability:** ${pct} (${detail})`);
+  } else {
+    lines.push("- **Pipeline Reliability:** —");
+  }
+
+  const provider = formatProviderLabel(health?.provider || trust?.provider_name);
+  const model = sanitizeMarkdownInline(health?.model || trust?.provider_model);
+  const latency =
+    health &&
+    typeof health.latency_ms === "number" &&
+    Number.isFinite(health.latency_ms) &&
+    health.latency_ms >= 0
+      ? `${Math.round(health.latency_ms)}ms`
+      : "";
+  const statusLabel = health ? (health.ok ? "Ready" : "Offline") : "Unchecked";
+  const engineParts = [statusLabel, provider, model, latency].filter(Boolean);
+  const offlineHint =
+    health && !health.ok ? sanitizeMarkdownInline(health.hint) : "";
+  const engineLine = offlineHint
+    ? `${engineParts.join(" · ")} — ${offlineHint}`
+    : engineParts.join(" · ");
+  lines.push(`- **Live Engine:** ${engineLine}`);
+
+  const failedRuns =
+    trust && Number.isFinite(trust.failed_runs) ? trust.failed_runs : 0;
+  if (trust && failedRuns > 0) {
+    const validBuckets = (trust.top_failures ?? []).filter(
+      (bucket) =>
+        bucket &&
+        sanitizeMarkdownInline(bucket.label).length > 0 &&
+        Number.isFinite(bucket.count) &&
+        bucket.count > 0,
+    );
+    const affectedTickers = Array.from(
+      new Set(
+        (trust.recent_failed_tickers ?? [])
+          .map((ticker) => sanitizeMarkdownInline(ticker))
+          .filter((ticker) => ticker.length > 0),
+      ),
+    );
+
+    if (validBuckets.length > 0 || affectedTickers.length > 0) {
+      lines.push("", "### Top Failure Breakdown");
+      for (const bucket of validBuckets) {
+        const label = sanitizeMarkdownInline(bucket.label);
+        const hint = sanitizeMarkdownInline(bucket.hint);
+        lines.push(
+          hint
+            ? `- **${label}** (${bucket.count}) — ${hint}`
+            : `- **${label}** (${bucket.count})`,
+        );
+      }
+      if (affectedTickers.length > 0) {
+        lines.push(`- **Affected Tickers:** ${affectedTickers.join(", ")}`);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
 function excessAlphaToneClass(value: number): string {
   const rounded = Math.round(value * 10) / 10;
   const normalized = Object.is(rounded, -0) ? 0 : rounded;
@@ -247,8 +404,10 @@ export function PipelineTrustBar({
   const [retriedCount, setRetriedCount] = useState<number | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [showFailureDetails, setShowFailureDetails] = useState(false);
+  const [copiedStatus, setCopiedStatus] = useState(false);
   const isMountedRef = useRef(true);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -257,6 +416,10 @@ export function PipelineTrustBar({
       if (retryTimerRef.current !== null) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -320,6 +483,37 @@ export function PipelineTrustBar({
   const showBreakdownSettingsLink = trust.top_failures.some((bucket) =>
     isSettingsActionableCategory(bucket.category),
   );
+
+  const shouldShowCopyStatus =
+    !compact && showTelemetryLink !== false && Boolean(trust || health);
+
+  const topFailureSharePct =
+    topFailure && trust.failed_runs > 0
+      ? Math.min(100, Math.round((topFailure.count / trust.failed_runs) * 100))
+      : null;
+
+  async function handleCopyStatus() {
+    if (!trust && !health) return;
+    const markdown = buildPipelineTrustMarkdown({ trust, health, market });
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(markdown);
+    } catch {
+      ok = false;
+    }
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedStatus(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedStatus(false);
+      }
+    }, 2000);
+  }
 
   const providerLabel = formatProviderLabel(health?.provider);
   const providerTitle =
@@ -519,7 +713,10 @@ export function PipelineTrustBar({
           ) : null}
         </div>
 
-        {trust.failed_runs > 0 || retriedCount !== null || shouldShowTelemetryLink ? (
+        {trust.failed_runs > 0 ||
+        retriedCount !== null ||
+        shouldShowCopyStatus ||
+        shouldShowTelemetryLink ? (
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {trust.failed_runs > 0 ? (
               <button
@@ -559,6 +756,38 @@ export function PipelineTrustBar({
                 <Check className="size-3.5 shrink-0" aria-hidden />
                 <span>{`Retried ${retriedCount}`}</span>
               </span>
+            ) : null}
+
+            {shouldShowCopyStatus ? (
+              <button
+                type="button"
+                data-testid="pipeline-trust-copy-btn"
+                aria-label={
+                  copiedStatus
+                    ? "Pipeline status copied"
+                    : "Copy pipeline status summary"
+                }
+                title="Copy pipeline status summary"
+                onClick={() => void handleCopyStatus()}
+                className={cn(
+                  "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                  copiedStatus
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                    : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                {copiedStatus ? (
+                  <>
+                    <Check className="size-3 shrink-0" aria-hidden />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3 shrink-0" aria-hidden />
+                    <span>Copy Status</span>
+                  </>
+                )}
+              </button>
             ) : null}
 
             {shouldShowTelemetryLink ? (
@@ -768,6 +997,15 @@ export function PipelineTrustBar({
               data-testid="pipeline-trust-error-breakdown-list"
               className="mt-2 min-w-0 max-w-full space-y-1.5 rounded-md border border-rose-200 bg-white p-2 text-[11px] text-slate-700 dark:border-rose-900 dark:bg-[#161e2e] dark:text-slate-200"
             >
+              <div
+                data-testid="pipeline-trust-breakdown-summary"
+                className="min-w-0 max-w-full break-words border-b border-rose-200 pb-1.5 text-[11px] font-semibold tabular-nums text-rose-900 dark:border-rose-900 dark:text-rose-200"
+              >
+                {topFailureSharePct !== null
+                  ? `Primary cause: ${topFailure.label} (${topFailure.count}/${trust.failed_runs} failed · ${topFailureSharePct}%)`
+                  : `Primary cause: ${topFailure.label} (${topFailure.count} failed)`}
+              </div>
+
               <ul className="min-w-0 max-w-full space-y-1">
                 {trust.top_failures.map((bucket, idx) => (
                   <li
@@ -814,6 +1052,34 @@ export function PipelineTrustBar({
                     Settings →
                   </Link>
                 ) : null}
+                <button
+                  type="button"
+                  data-testid="pipeline-trust-breakdown-copy-btn"
+                  aria-label={
+                    copiedStatus
+                      ? "Failure diagnostics copied"
+                      : "Copy failure diagnostics"
+                  }
+                  onClick={() => void handleCopyStatus()}
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap font-semibold underline underline-offset-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                    copiedStatus
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "text-slate-700 hover:text-[#7c5a00] dark:text-slate-300 dark:hover:text-[#f5d57a]",
+                  )}
+                >
+                  {copiedStatus ? (
+                    <>
+                      <Check className="size-3 shrink-0" aria-hidden />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-3 shrink-0" aria-hidden />
+                      <span>Copy Diagnostics</span>
+                    </>
+                  )}
+                </button>
                 <Link
                   href="/observability"
                   data-testid="pipeline-trust-breakdown-telemetry-link"

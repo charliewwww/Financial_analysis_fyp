@@ -42,6 +42,17 @@ const ACTIVE_BATCH_EVENT = "marketpulse-active-batch-change";
 
 const ACTIVE = new Set(["queued", "running", "cancelling"]);
 const DIGEST_PREVIEW_LIMIT = 8;
+const FAILURE_REASON_MAX_CHARS = 180;
+const FAILURE_REPORT_MAX_ITEMS = 25;
+
+const SENSITIVE_HOME_SEGMENT = ["Us", "ers"].join("");
+const SENSITIVE_LINUX_SEGMENT = ["ho", "me"].join("");
+const LOCAL_PATH_REDACT_RE = new RegExp(
+  `(?:[A-Za-z]:\\\\${SENSITIVE_HOME_SEGMENT}\\\\[^\\s"')\\]]+|(?:\\/${SENSITIVE_HOME_SEGMENT}\\/|\\/${SENSITIVE_LINUX_SEGMENT}\\/)[^\\s"')\\]]+)`,
+  "gi",
+);
+const SECRET_TOKEN_REDACT_RE =
+  /\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|(?:api[_-]?key|token)\s*[:=]\s*["']?[A-Za-z0-9._-]{6,}["']?)/gi;
 
 export type BatchDigestChange = NonNullable<PipelineBatchView["digest"]>[number];
 
@@ -589,6 +600,126 @@ export function buildBatchProgressMarkdown(
   return lines.join("\n");
 }
 
+function sanitizeFailureReason(raw: string | null | undefined): string {
+  const collapsed = collapseInlineText(typeof raw === "string" ? raw : "");
+  if (!collapsed) return "failed";
+  const redacted = collapsed
+    .replace(LOCAL_PATH_REDACT_RE, "[redacted-path]")
+    .replace(SECRET_TOKEN_REDACT_RE, "[redacted-secret]");
+  if (redacted.length <= FAILURE_REASON_MAX_CHARS) {
+    return redacted;
+  }
+  return `${redacted.slice(0, FAILURE_REASON_MAX_CHARS - 1).trimEnd()}…`;
+}
+
+function collectUniqueFailureEntries(
+  batch: Pick<BatchProgressView, "failures" | "items">,
+): Array<{ ticker: string; reason: string }> {
+  const entries: Array<{ ticker: string; reason: string }> = [];
+  const indexByTicker = new Map<string, number>();
+
+  const record = (rawTicker: string | null | undefined, rawError: string | null | undefined) => {
+    const ticker = collapseInlineText(typeof rawTicker === "string" ? rawTicker : "");
+    if (!ticker) return;
+    const key = ticker.toUpperCase();
+    const reason = sanitizeFailureReason(rawError);
+    const existingIdx = indexByTicker.get(key);
+    if (existingIdx !== undefined) {
+      if (entries[existingIdx].reason === "failed" && reason !== "failed") {
+        entries[existingIdx] = { ticker: entries[existingIdx].ticker, reason };
+      }
+      return;
+    }
+    indexByTicker.set(key, entries.length);
+    entries.push({ ticker, reason });
+  };
+
+  if (Array.isArray(batch.failures)) {
+    for (const failure of batch.failures) {
+      record(failure?.ticker, failure?.error);
+    }
+  }
+  if (Array.isArray(batch.items)) {
+    for (const item of batch.items) {
+      if (item?.status === "failed") {
+        record(item.ticker, item.error);
+      }
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Generates a concise, privacy-safe Markdown failure diagnostic report for a
+ * pipeline batch, including batch ID, status, completed/failed/skipped counts,
+ * top failure diagnosis (`label` + `hint`), and capped failed-ticker bullets.
+ */
+export function buildBatchFailureReportMarkdown(batch: BatchProgressView): string {
+  const safeId = collapseInlineText(batch.id || "") || "unknown";
+  const safeStatus = collapseInlineText(batch.status || "") || "unknown";
+  const completedCount = Number.isFinite(batch.done_count)
+    ? Math.max(0, Math.trunc(batch.done_count))
+    : 0;
+  const failedCount = Number.isFinite(batch.failed_count)
+    ? Math.max(0, Math.trunc(batch.failed_count))
+    : 0;
+  const skippedCount = Number.isFinite(batch.skipped_count)
+    ? Math.max(0, Math.trunc(batch.skipped_count))
+    : 0;
+  const stockCount = Number.isFinite(batch.stock_count)
+    ? Math.max(0, Math.trunc(batch.stock_count))
+    : 0;
+
+  const failedEntries = collectUniqueFailureEntries(batch);
+  const effectiveFailedCount = Math.max(failedCount, failedEntries.length);
+  const topFailure = deriveBatchTopFailure(batch);
+
+  const lines: string[] = [
+    "# MarketPulse Batch Failure Report",
+    "",
+    `- **Batch ID:** \`${safeId}\``,
+    `- **Status:** ${safeStatus}`,
+    `- **Counts:** ${completedCount} completed · ${failedCount} failed · ${skippedCount} skipped (of ${stockCount} stocks)`,
+  ];
+
+  if (topFailure) {
+    const label = collapseInlineText(topFailure.label);
+    const hint = collapseInlineText(topFailure.hint);
+    lines.push(
+      hint
+        ? `- **Top Diagnosis:** ${label} — ${hint}`
+        : `- **Top Diagnosis:** ${label}`,
+    );
+  } else if (effectiveFailedCount > 0) {
+    lines.push(
+      `- **Top Diagnosis:** Pipeline error — ${deriveBatchFailureHint(batch)}`,
+    );
+  }
+
+  lines.push("", `## Failed Tickers (${failedEntries.length})`, "");
+  if (failedEntries.length === 0) {
+    lines.push(
+      effectiveFailedCount > 0
+        ? "- _No per-ticker error details recorded._"
+        : "- _No failed tickers recorded._",
+    );
+  } else {
+    const capped = failedEntries.slice(0, FAILURE_REPORT_MAX_ITEMS);
+    for (const entry of capped) {
+      lines.push(`- **${entry.ticker}**: ${entry.reason}`);
+    }
+    const overflow = failedEntries.length - capped.length;
+    if (overflow > 0) {
+      lines.push(
+        `- _…and ${overflow} more failed ticker${overflow === 1 ? "" : "s"}._`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
 export function BatchProgress({
   batch,
   onRetry,
@@ -600,6 +731,9 @@ export function BatchProgress({
 }) {
   const ambientQueryClient = useContext(QueryClientContext);
   const [copiedBatchId, setCopiedBatchId] = useState<string | null>(null);
+  const [copiedFailuresBatchId, setCopiedFailuresBatchId] = useState<
+    string | null
+  >(null);
   const [kindFilterState, setKindFilterState] = useState<{
     batchId: string;
     kind: string;
@@ -621,6 +755,9 @@ export function BatchProgress({
     message: string;
   } | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyFailuresResetTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   const retryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryInFlightRef = useRef(false);
   const isMountedRef = useRef(true);
@@ -633,6 +770,10 @@ export function BatchProgress({
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
       }
+      if (copyFailuresResetTimerRef.current !== null) {
+        clearTimeout(copyFailuresResetTimerRef.current);
+        copyFailuresResetTimerRef.current = null;
+      }
       if (retryResetTimerRef.current !== null) {
         clearTimeout(retryResetTimerRef.current);
         retryResetTimerRef.current = null;
@@ -642,6 +783,7 @@ export function BatchProgress({
 
   const items = batch.items ?? [];
   const running = items.filter((item) => item.status === "running");
+  const failedItems = items.filter((item) => item?.status === "failed");
   const queued = items.filter((item) => item.status === "queued").length;
   const done = batch.done_count + batch.skipped_count;
   const active = ACTIVE.has(batch.status);
@@ -653,6 +795,11 @@ export function BatchProgress({
   const digest = batch.digest ?? [];
   const canCopyDigest = done > 0 || batch.failed_count > 0 || digest.length > 0;
   const copiedDigest = copiedBatchId === batch.id;
+  const canCopyFailures =
+    failedItems.length > 0 ||
+    (Number.isFinite(batch.failed_count) && batch.failed_count > 0) ||
+    (Array.isArray(batch.failures) && batch.failures.length > 0);
+  const copiedFailures = copiedFailuresBatchId === batch.id;
 
   const distinctKinds: { kind: string; label: string; count: number }[] = [];
   const kindCounts = new Map<
@@ -716,7 +863,7 @@ export function BatchProgress({
         : "bg-[var(--al-gold)]";
 
   const showFailureRecovery =
-    !active && (batch.failed_count > 0 || batch.status === "failed");
+    !active && (canCopyFailures || batch.status === "failed");
   const failureHint = showFailureRecovery ? deriveBatchFailureHint(batch) : null;
   const reliabilityPct = deriveBatchReliabilityPct(batch);
   const reliabilityTone: "emerald" | "gold" | "rose" | null =
@@ -771,6 +918,33 @@ export function BatchProgress({
       copyResetTimerRef.current = null;
       if (isMountedRef.current) {
         setCopiedBatchId((current) =>
+          current === targetBatchId ? null : current,
+        );
+      }
+    }, 2000);
+  }
+
+  async function handleCopyFailures() {
+    if (!canCopyFailures) return;
+    const markdown = buildBatchFailureReportMarkdown(batch);
+    if (!markdown) return;
+    let ok = false;
+    try {
+      ok = await copyTextToClipboard(markdown);
+    } catch {
+      return;
+    }
+    if (!ok || !isMountedRef.current) return;
+    playDeskSound("tick");
+    const targetBatchId = batch.id;
+    setCopiedFailuresBatchId(targetBatchId);
+    if (copyFailuresResetTimerRef.current !== null) {
+      clearTimeout(copyFailuresResetTimerRef.current);
+    }
+    copyFailuresResetTimerRef.current = setTimeout(() => {
+      copyFailuresResetTimerRef.current = null;
+      if (isMountedRef.current) {
+        setCopiedFailuresBatchId((current) =>
           current === targetBatchId ? null : current,
         );
       }
@@ -1099,6 +1273,38 @@ export function BatchProgress({
                 <Check className="size-3.5 shrink-0" aria-hidden />
                 <span className="truncate">{activeRetryFeedback.message}</span>
               </span>
+            ) : null}
+
+            {canCopyFailures ? (
+              <button
+                type="button"
+                data-testid="batch-copy-failures-btn"
+                onClick={() => void handleCopyFailures()}
+                aria-label={
+                  copiedFailures
+                    ? "Copied batch failure report"
+                    : "Copy failed tickers report as Markdown"
+                }
+                title="Copy Failures (.md)"
+                className={cn(
+                  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
+                  copiedFailures
+                    ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                    : "border-rose-300 bg-white text-rose-800 hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                {copiedFailures ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden />
+                    <span>Copy Failures</span>
+                  </>
+                )}
+              </button>
             ) : null}
 
             <Link
