@@ -3357,7 +3357,7 @@ export function BuyRealityCheckModal({
             <div
               role="list"
               aria-label="Anti-FOMO decision criteria"
-              className="divide-y divide-[var(--al-outline)]/75"
+              className="divide-y divide-[var(--al-outline)]"
             >
               {visibleCriteria.map((criterion) => (
                 <div

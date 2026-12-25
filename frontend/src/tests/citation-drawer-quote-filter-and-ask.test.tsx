@@ -598,7 +598,8 @@ describe("CitationDrawer — 1-Click Ask Chat on Source & craft guardrails", () 
       "whitespace-nowrap",
     );
     expect(askBtn.className).toContain("hover:border-[var(--al-gold)]");
-    expect(askBtn.className).toContain("focus-visible:ring-[var(--al-gold)]/50");
+    expect(askBtn.className).toContain("focus-visible:ring-[var(--al-gold)]");
+    expect(askBtn.className).not.toContain("/50");
     expect(askBtn.parentElement?.className).toContain("flex-wrap");
     expect(askBtn.parentElement?.className).toContain("min-w-0");
     expect(askBtn.parentElement?.className).toContain("max-w-full");

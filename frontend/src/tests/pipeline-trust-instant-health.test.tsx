@@ -389,7 +389,7 @@ describe("Cycle 199A — PipelineTrustBar instant health loading & telemetry lin
     for (const token of [
       "al-print-hide",
       "print:hidden",
-      "hover:border-[var(--al-gold)]/55",
+      "hover:border-[var(--al-gold)]",
       "hover:bg-[#fef9eb]",
       "hover:text-[#7c5a00]",
       "dark:hover:bg-[#241d0c]",

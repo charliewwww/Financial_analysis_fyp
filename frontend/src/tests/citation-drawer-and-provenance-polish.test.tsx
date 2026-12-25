@@ -824,8 +824,9 @@ describe("ProvenanceSummaryBar — counts, inspect CTA, brushed-gold & solid sur
     expect(inspectBtn.className).toContain("hover:bg-[#fdf2cc]");
     expect(inspectBtn.className).toContain("dark:hover:bg-[#2e2410]");
     expect(inspectBtn.className).toContain(
-      "focus-visible:ring-[var(--al-gold)]/50",
+      "focus-visible:ring-[var(--al-gold)]",
     );
+    expect(inspectBtn.className).not.toContain("/50");
     expect(inspectBtn.className).not.toContain("/60");
     expect(inspectBtn.className).not.toContain("/40");
 

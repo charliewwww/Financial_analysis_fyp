@@ -334,7 +334,7 @@ describe("Track 146B — SectorPulseCard UI, Breadth Bar, Personal Overlay & Com
     expect(nvdaLink).toHaveAttribute("href", "/tickers?ticker=NVDA");
     expect(nvdaLink).toHaveTextContent("NVDA");
     expect(nvdaLink).toHaveTextContent("+6.25%");
-    expect(nvdaLink.className).toContain("hover:border-[var(--al-gold)]/60");
+    expect(nvdaLink.className).toContain("hover:border-[var(--al-gold)]");
 
     const brkLink = screen.getByTestId("sector-pulse-mover-BRK.B");
     expect(brkLink).toHaveAttribute("href", "/tickers?ticker=BRK.B");

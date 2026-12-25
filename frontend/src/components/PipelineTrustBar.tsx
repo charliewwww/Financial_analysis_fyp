@@ -565,7 +565,7 @@ export function PipelineTrustBar({
               <Link
                 href="/observability"
                 data-testid="pipeline-trust-telemetry-link"
-                className="al-print-hide print:hidden inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-transparent px-2 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-300 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                className="al-print-hide print:hidden inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-transparent px-2 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:text-slate-300 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
               >
                 Telemetry →
               </Link>

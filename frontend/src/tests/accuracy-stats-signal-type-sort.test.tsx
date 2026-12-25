@@ -348,7 +348,7 @@ describe("AccuracyStatsDisplay sort pill bar rendering and styling", () => {
       "border-[var(--al-outline)]",
       "bg-slate-50",
       "text-slate-600",
-      "hover:border-[var(--al-gold)]/60",
+      "hover:border-[var(--al-gold)]",
       "hover:text-slate-900",
       "dark:bg-[#0f172a]",
       "dark:text-slate-300",

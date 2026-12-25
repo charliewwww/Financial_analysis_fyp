@@ -1517,7 +1517,7 @@ export function WatchlistRiskGuard({
                 canToggleInBookScope
                   ? "cursor-pointer hover:bg-[#fbf1d3] active:scale-[0.98] dark:hover:bg-[#312811]"
                   : "cursor-default",
-                effectiveInBookOnly && "ring-1 ring-[var(--al-gold)]/70",
+                effectiveInBookOnly && "ring-1 ring-[var(--al-gold)]",
               )}
             >
               <Briefcase className="size-3 shrink-0" aria-hidden="true" />

@@ -805,7 +805,7 @@ export function ProvenanceSummaryBar({
           "cursor-pointer transition-all duration-150 active:scale-[0.985]",
           "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
           "hover:bg-[#fdf2cc] dark:hover:bg-[#2e2410]",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
         )}
       >
         <Database className="size-3.5 shrink-0" aria-hidden />
@@ -1511,7 +1511,7 @@ export function CitationDrawer({
                     "border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] dark:bg-[#161e2e]",
                     "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00]",
                     "dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   )}
                 >
                   <MessageSquareText className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden="true" />

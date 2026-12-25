@@ -126,7 +126,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
             >
               <Link
                 href="/plans"
-                className="whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Plans &amp; Proof
               </Link>
@@ -138,7 +138,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
               </span>
               <Link
                 href="/settings"
-                className="whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-gold)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
               >
                 Settings
               </Link>
@@ -149,7 +149,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
               onClick={handleOpenShortcuts}
               aria-label="Show keyboard shortcuts"
               title="Keyboard shortcuts (?)"
-              className="hidden shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 sm:inline-flex print:hidden"
+              className="hidden shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] sm:inline-flex print:hidden"
             >
               <kbd className="inline-flex size-4 items-center justify-center rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]">
                 ?

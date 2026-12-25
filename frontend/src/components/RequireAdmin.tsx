@@ -60,7 +60,7 @@ export function RequireAdmin({ children }: { children: React.ReactNode }) {
         role="alert"
         className="mx-auto mt-12 w-full min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-6 text-center shadow-[var(--al-shadow-premium)] sm:max-w-xl sm:p-8 dark:bg-[#161e2e]"
       >
-        <div className="mx-auto inline-flex size-11 items-center justify-center rounded-full border border-[var(--al-gold)]/40 bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
+        <div className="mx-auto inline-flex size-11 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]">
           <ShieldAlert className="size-5" aria-hidden="true" />
         </div>
 
@@ -92,14 +92,14 @@ export function RequireAdmin({ children }: { children: React.ReactNode }) {
         <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
           <Link
             href="/"
-            className="inline-flex items-center gap-2 rounded-full al-gold-gradient px-4 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="inline-flex items-center gap-2 rounded-full al-gold-gradient px-4 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             ← Back to Today
           </Link>
           <Link
             href="/settings"
             data-testid="require-admin-settings-link"
-            className="inline-flex items-center gap-2 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-2 text-sm font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="inline-flex items-center gap-2 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-2 text-sm font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
           >
             Model Settings
           </Link>

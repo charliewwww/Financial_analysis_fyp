@@ -82,8 +82,8 @@ export function MarketToggle() {
             title={label}
             className={
               active
-                ? "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-semibold text-foreground shadow-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                : "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-muted-foreground transition-all duration-150 hover:bg-slate-100 hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-[#1e293b]"
+                ? "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-semibold text-foreground shadow-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
+                : "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-muted-foreground transition-all duration-150 hover:bg-slate-100 hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#1e293b]"
             }
             style={
               active

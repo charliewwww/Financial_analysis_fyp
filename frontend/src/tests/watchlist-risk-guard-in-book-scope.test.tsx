@@ -272,7 +272,7 @@ describe("WatchlistRiskGuard — Interactive 1-Click In Book Scope Toggle", () =
     expect(pill).toHaveAttribute("data-scoped", "in-book");
     expect(pill).toHaveTextContent("In Book 2/5");
     expect(pill.className).toContain("ring-1");
-    expect(pill.className).toContain("ring-[var(--al-gold)]/70");
+    expect(pill.className).toContain("ring-[var(--al-gold)]");
     expect(
       within(pill).getByTestId("risk-guard-in-book-clear"),
     ).toHaveTextContent("×");

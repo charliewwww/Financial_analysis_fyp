@@ -50,11 +50,11 @@ const SECTOR_SORT_OPTIONS: ReadonlyArray<{
 ];
 
 const TOOLBAR_PILL_BASE_CLASS =
-  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60";
+  "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]";
 const TOOLBAR_PILL_ACTIVE_CLASS =
   "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
 const TOOLBAR_PILL_INACTIVE_CLASS =
-  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
+  "border-[var(--al-outline)] bg-white text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white";
 
 function normalizeSectorTicker(raw: string | null | undefined): string {
   if (typeof raw !== "string") return "";
@@ -515,7 +515,7 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
         data-in-book={isInBook ? "true" : undefined}
         data-pinned={isPinned ? "true" : undefined}
         title={titleParts.join(" · ")}
-        className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs tabular-nums transition-colors hover:border-[var(--al-gold)]/60 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
+        className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 font-mono text-xs tabular-nums transition-colors hover:border-[var(--al-gold)] hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
         style={{ color: tone }}
       >
         {slot === "top" ? (
@@ -653,7 +653,7 @@ export function SectorPulseCard({ sector }: { sector: SectorRead }) {
           <Link
             href={`/tickers?ticker=${encodeURIComponent(comparePair.leader)}&compare=${encodeURIComponent(comparePair.laggard)}`}
             data-testid={`sector-pulse-compare-${sector.id}`}
-            className="al-print-hide print:hidden inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+            className="al-print-hide print:hidden inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 font-mono text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
           >
             <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
             <span className="truncate">
@@ -924,10 +924,10 @@ export function SectorPulse() {
                   : "Copy sector rotation brief as Markdown"
               }
               onClick={() => void handleCopyPulse()}
-              className={`al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+              className={`al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] ${
                 isCopied
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                  : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
+                  : "border-[var(--al-outline)] bg-white text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:text-white"
               }`}
             >
               {isCopied ? (

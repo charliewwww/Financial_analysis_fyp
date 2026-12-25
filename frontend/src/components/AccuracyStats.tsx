@@ -581,7 +581,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                           "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                            : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white",
+                            : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white",
                         )}
                       >
                         {option.label}

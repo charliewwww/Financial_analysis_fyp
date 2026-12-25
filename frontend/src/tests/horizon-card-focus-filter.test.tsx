@@ -74,7 +74,7 @@ const INACTIVE_PILL_CLASSES = [
   "border-[var(--al-outline)]",
   "bg-[var(--al-surface-elevated)]",
   "text-[var(--al-on-surface-muted)]",
-  "hover:border-[var(--al-gold)]/55",
+  "hover:border-[var(--al-gold)]",
   "hover:text-[var(--al-on-surface)]",
 ] as const;
 

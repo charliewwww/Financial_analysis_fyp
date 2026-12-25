@@ -18,6 +18,16 @@ from app.db.engine import get_db
 router = APIRouter(prefix="/observability", tags=["observability"])
 DB = Annotated[AsyncConnection, Depends(get_db)]
 
+_ALLOWED_CSV_TABLES: frozenset[str] = frozenset({"run_stage_metrics", "run_stats"})
+_CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(value: Any) -> Any:
+    """Prefix spreadsheet formula triggers in string cells while leaving numbers intact."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
 
 def _loads(value: Any) -> Any:
     if isinstance(value, (dict, list)):
@@ -113,6 +123,26 @@ async def observability_summary(db: DB, user: CurrentUser) -> dict[str, Any]:
             )
             top_failing_stage = failing_candidates[0]
 
+    error_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(NULLIF(TRIM(error_class), ''), 'unknown') AS error_class,
+                       COUNT(*) AS count
+                FROM run_stage_metrics
+                WHERE COALESCE(error_class, '') != '' OR outcome = 'error'
+                GROUP BY COALESCE(NULLIF(TRIM(error_class), ''), 'unknown')
+                ORDER BY count DESC, error_class ASC
+                """
+            )
+        )
+    ).mappings().all()
+    error_breakdown: list[dict[str, Any]] = [
+        {"error_class": str(row["error_class"]), "count": int(row["count"] or 0)}
+        for row in error_rows
+    ]
+    error_breakdown.sort(key=lambda item: (-item["count"], item["error_class"]))
+
     return {
         "stages": stage_dicts,
         "runs": len(stats_rows),
@@ -127,21 +157,27 @@ async def observability_summary(db: DB, user: CurrentUser) -> dict[str, Any]:
         "total_stage_failures": total_stage_failures,
         "stage_reliability_pct": stage_reliability_pct,
         "top_failing_stage": top_failing_stage,
+        "error_breakdown": error_breakdown,
     }
 
 
 async def _csv_response(db: AsyncConnection, table: str, filename: str) -> Response:
+    if table not in _ALLOWED_CSV_TABLES:
+        raise ValueError(f"Unsupported CSV export table: {table!r}")
     rows = (await db.execute(text(f"SELECT * FROM {table} ORDER BY id"))).mappings().all()
     buffer = io.StringIO()
     fields = list(rows[0].keys()) if rows else ["id"]
     writer = csv.DictWriter(buffer, fieldnames=fields)
     writer.writeheader()
     for row in rows:
-        writer.writerow({key: row[key] for key in fields})
+        writer.writerow({key: _sanitize_csv_cell(row[key]) for key in fields})
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

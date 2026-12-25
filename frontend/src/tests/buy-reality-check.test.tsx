@@ -675,7 +675,8 @@ describe("BuyRealityCheckModal", () => {
     expect(criteria.querySelector("table")).toBeNull();
     const list = within(criteria).getByRole("list");
     expect(list.className).toContain("divide-y");
-    expect(list.className).toContain("divide-[var(--al-outline)]/75");
+    expect(list.className).toContain("divide-[var(--al-outline)]");
+    expect(list.className).not.toContain("divide-[var(--al-outline)]/75");
 
     const criterionIds = ["chase", "rr", "event", "lot", "desk"] as const;
     for (const id of criterionIds) {

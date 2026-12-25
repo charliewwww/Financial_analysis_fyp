@@ -108,10 +108,10 @@ export function HubSubNav({
               className={cn(
                 "group inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold",
                 "cursor-pointer transition-all duration-150 active:scale-[0.985]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 active
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-transparent bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+                  : "border-transparent bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {active && (
