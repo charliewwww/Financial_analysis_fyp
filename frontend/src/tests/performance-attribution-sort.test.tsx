@@ -977,7 +977,9 @@ describe("Cycle 178 Track 178B: /performance 3-Lens Per-Ticker Attribution Sort 
     expect(copyBtn.textContent).not.toContain("✓");
     expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
     expect(copyBtn.className).toContain("border-emerald-500/60");
-    expect(copyBtn.className).toContain("bg-emerald-500/15");
+    expect(copyBtn.className).toContain("bg-emerald-50");
+    expect(copyBtn.className).toContain("dark:bg-[#0d241b]");
+    expect(copyBtn.className).not.toContain("bg-emerald-500/15");
     expect(copyBtn.className).toContain("text-emerald-700");
     expect(copyBtn.className).toContain("dark:text-emerald-300");
 

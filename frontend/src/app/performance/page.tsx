@@ -1156,9 +1156,9 @@ function PerTickerAttribution({
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                 copyState === "copied"
-                  ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  ? "border-emerald-500/60 bg-emerald-50 text-emerald-700 dark:bg-[#0d241b] dark:text-emerald-300"
                   : copyState === "error"
-                    ? "border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300"
+                    ? "border-rose-500/50 bg-rose-50 text-rose-700 dark:bg-[#2a1219] dark:text-rose-300"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
               )}
             >

@@ -1376,6 +1376,22 @@ async def retry_pipeline_batch(
     from app.services.batches import get_batch, retry_failed
 
     async with get_engine().begin() as conn:
+        existing = await get_batch(conn, batch_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+
+    model_override = _resolve_model_override(
+        body.model if body else None,
+        allow_custom=bool(body and body.api_key),
+    )
+    if not (body and body.dry_run):
+        await _ensure_llm_ready(
+            api_key=(body.api_key if body else None) or "",
+            base_url=(body.base_url if body else None) or "",
+            model=model_override,
+        )
+
+    async with get_engine().begin() as conn:
         await retry_failed(conn, batch_id)
         record = await get_batch(conn, batch_id)
     if not record:

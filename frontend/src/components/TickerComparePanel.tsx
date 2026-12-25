@@ -36,7 +36,11 @@ import {
   openEvidenceChat,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
-import { stripCitationTags } from "@/lib/citations";
+import {
+  sanitizeThesisPreview,
+  stripCitationTags,
+  stripInlineMarkupAndSourceTags,
+} from "@/lib/citations";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -1049,6 +1053,83 @@ function telemetryRichnessScore(card: SignalCard): number {
   return (hasPrices ? 2 : 0) + (hasTech ? 2 : 0);
 }
 
+const COMPARE_METADATA_FIELD_PATTERN =
+  "(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|horizon|price|date|analyst|author|source|report|sector|role|objective|rating|confidence|market|exchange|currency)";
+
+const COMPARE_LEADING_FIELD_PREFIX_RE = new RegExp(
+  `^${COMPARE_METADATA_FIELD_PATTERN}\\s*[:=]\\s*[^—–|;·\\n]{1,40}?(?:\\s*[—–|;·]\\s*|\\s+-\\s+|:\\s+)`,
+  "i",
+);
+
+const COMPARE_LEADING_SECTION_PREFIX_RE =
+  /^(?:analysis|thesis|summary|overview|headline|one[- ]line|takeaway|conclusion|rationale)\s*(?:[:=–—]\s*|\s+-\s+)/i;
+
+const COMPARE_EXTRA_METADATA_STUB_RE =
+  /^(?:action|analysis)\s*(?:[:=–—]\s*|\s+-\s+|\s*-\s+)(?:(?:[^.!?\n]|\.(?=\S)){0,40}\.?)$/i;
+
+const COMPARE_BARE_EXTRA_LABEL_RE =
+  /^(?:action|analysis|overview|headline|one[- ]line|takeaway|conclusion|rationale)\s*[:=\-–—]?$/i;
+
+function unwrapCompareMarkdown(raw: string): string {
+  return raw
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/|#)[^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s*(?<!\[)\[S?\d{1,2}\](?!\()/gi, "");
+}
+
+function sanitizeComparePreviewLine(line: string): string {
+  let current = stripInlineMarkupAndSourceTags(unwrapCompareMarkdown(line))
+    .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*•–—]\s+)+/, "")
+    .trim();
+
+  for (let pass = 0; pass < 4 && current; pass += 1) {
+    const afterField = current
+      .replace(COMPARE_LEADING_FIELD_PREFIX_RE, "")
+      .trim();
+    if (afterField !== current) {
+      current = afterField.replace(/^(?:\s*[—–|;·:]\s*|\s*-\s+)+/, "").trim();
+      continue;
+    }
+    const afterSection = current
+      .replace(COMPARE_LEADING_SECTION_PREFIX_RE, "")
+      .trim();
+    if (afterSection !== current) {
+      current = afterSection
+        .replace(/^(?:\s*[—–|;·:]\s*|\s*-\s+)+/, "")
+        .trim();
+      continue;
+    }
+    break;
+  }
+
+  if (
+    !current ||
+    COMPARE_EXTRA_METADATA_STUB_RE.test(current) ||
+    COMPARE_BARE_EXTRA_LABEL_RE.test(current)
+  ) {
+    return "";
+  }
+  return sanitizeThesisPreview(current);
+}
+
+/**
+ * Sanitize catalyst, invalidation-risk, and thesis text for side-by-side compare
+ * cards and exports via `sanitizeThesisPreview`, stripping raw metadata stubs
+ * (`Ticker:** NVDA`, `**Verdict:** BUY`, `Action:** HOLD`, `Signal: BULLISH`)
+ * and inline citation markers cleanly.
+ */
+export function sanitizeComparePreview(
+  raw: string | null | undefined,
+): string {
+  if (!raw) return "";
+  const cleanedLines = raw
+    .split(/\r?\n/)
+    .map((line) => sanitizeComparePreviewLine(line))
+    .filter(Boolean);
+  if (cleanedLines.length === 0) return "";
+  return sanitizeThesisPreview(cleanedLines.join(" "));
+}
+
 function mergeHydratedCard(
   cards: SignalCard[],
   hydrated: SignalCard | null,
@@ -1067,8 +1148,12 @@ function mergeHydratedCard(
         technical_snapshot: card.technical_snapshot?.length
           ? card.technical_snapshot
           : normalizedHydrated.technical_snapshot,
-        key_risk: card.key_risk || normalizedHydrated.key_risk,
-        key_catalyst: card.key_catalyst || normalizedHydrated.key_catalyst,
+        key_risk: sanitizeComparePreview(card.key_risk)
+          ? card.key_risk
+          : normalizedHydrated.key_risk,
+        key_catalyst: sanitizeComparePreview(card.key_catalyst)
+          ? card.key_catalyst
+          : normalizedHydrated.key_catalyst,
         horizons: card.horizons ?? normalizedHydrated.horizons,
       };
     }
@@ -1455,9 +1540,9 @@ function pickCoherentTextFromCards(
   for (const card of cards) {
     for (const pick of pickers) {
       const raw = pick(card);
-      if (requireMeaningful && !isMeaningfulText(raw)) continue;
-      const cleaned = stripCitationTags(raw);
+      const cleaned = sanitizeComparePreview(raw);
       if (!cleaned) continue;
+      if (requireMeaningful && !isMeaningfulText(cleaned)) continue;
       if (isTextPriceRegimeCoherent(cleaned, spot)) {
         return cleaned;
       }
@@ -1600,13 +1685,12 @@ function pickFirstText(
   cards: SignalCard[],
   pick: (card: SignalCard) => string | null | undefined,
 ): string | null {
-  const meaningful = cards.map(pick).find(isMeaningfulText);
-  if (meaningful) {
-    const cleaned = stripCitationTags(meaningful);
-    if (cleaned) return cleaned;
+  for (const card of cards) {
+    const cleaned = sanitizeComparePreview(pick(card));
+    if (cleaned && isMeaningfulText(cleaned)) return cleaned;
   }
   for (const card of cards) {
-    const cleaned = stripCitationTags(pick(card));
+    const cleaned = sanitizeComparePreview(pick(card));
     if (cleaned) return cleaned;
   }
   return null;
@@ -2218,6 +2302,17 @@ function cleanBriefTableCell(
   return collapsed.replaceAll("|", "\\|");
 }
 
+function cleanBriefThesisTableCell(
+  value: string | null | undefined,
+  fallback = "—",
+): string {
+  const sanitized = sanitizeComparePreview(value);
+  if (!sanitized) return fallback;
+  const collapsed = sanitized.replace(/\s+/g, " ").trim();
+  if (!collapsed) return fallback;
+  return collapsed.replaceAll("|", "\\|");
+}
+
 function formatBriefPosture(leg: ColumnMetrics): string {
   if (leg.cards.length === 0 || leg.posture === "NONE") return "No coverage";
   if (leg.posture === "MIXED") return "Mixed";
@@ -2297,10 +2392,10 @@ export function buildCompareBriefMarkdown(
     );
   }
   lines.push(
-    `| Key Catalyst | ${cleanBriefTableCell(primary.topCatalyst)} | ${cleanBriefTableCell(peer.topCatalyst)} |`,
+    `| Key Catalyst | ${cleanBriefThesisTableCell(primary.topCatalyst)} | ${cleanBriefThesisTableCell(peer.topCatalyst)} |`,
   );
   lines.push(
-    `| Primary Risk | ${cleanBriefTableCell(primary.invalidationRisk)} | ${cleanBriefTableCell(peer.invalidationRisk)} |`,
+    `| Primary Risk | ${cleanBriefThesisTableCell(primary.invalidationRisk)} | ${cleanBriefThesisTableCell(peer.invalidationRisk)} |`,
   );
 
   const primaryMinTicket = formatCompareMinTicket(
@@ -2967,8 +3062,8 @@ function CompareColumnCard({
             title={`Open Evidence Chat for ${metrics.ticker}`}
             className={cn(
               "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
-              "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/70 text-[var(--al-amber-fg)]",
-              "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+              "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+              "hover:bg-[#fdf3d7] dark:hover:bg-[#2d240f]",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
             )}
           >
@@ -3330,69 +3425,83 @@ function CompareColumnCard({
           </div>
 
           {/* Top Catalyst & Invalidation Risk 1-line callouts */}
-          <div className="space-y-1.5">
-            <div
-              className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-              style={{
-                borderColor: "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
-                backgroundColor: "color-mix(in srgb, var(--al-green-bg) 48%, transparent)",
-              }}
-              title={metrics.topCatalyst ?? "No primary catalyst stated."}
-            >
-              <TrendingUp
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-bullish)" }}
-                aria-hidden
-              />
-              <span
-                className="shrink-0 text-[10px] font-extrabold uppercase tracking-wider"
-                style={{ color: "var(--al-green-fg)" }}
-              >
-                Top Catalyst
-              </span>
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  metrics.topCatalyst
-                    ? "text-[var(--al-on-surface)]"
-                    : "italic text-[var(--al-on-surface-muted)]",
-                )}
-              >
-                {metrics.topCatalyst ?? "No primary catalyst stated."}
-              </span>
-            </div>
+          {(() => {
+            const safeTopCatalyst =
+              sanitizeComparePreview(metrics.topCatalyst) || null;
+            const safeInvalidationRisk =
+              sanitizeComparePreview(metrics.invalidationRisk) || null;
+            return (
+              <div className="space-y-1.5">
+                <div
+                  className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+                  style={{
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-green-bg) 48%, transparent)",
+                  }}
+                  title={safeTopCatalyst ?? "No primary catalyst stated."}
+                >
+                  <TrendingUp
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-bullish)" }}
+                    aria-hidden
+                  />
+                  <span
+                    className="shrink-0 text-[10px] font-extrabold uppercase tracking-wider"
+                    style={{ color: "var(--al-green-fg)" }}
+                  >
+                    Top Catalyst
+                  </span>
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate",
+                      safeTopCatalyst
+                        ? "text-[var(--al-on-surface)]"
+                        : "italic text-[var(--al-on-surface-muted)]",
+                    )}
+                  >
+                    {safeTopCatalyst ?? "No primary catalyst stated."}
+                  </span>
+                </div>
 
-            <div
-              className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-              style={{
-                borderColor: "color-mix(in srgb, var(--al-bearish) 28%, var(--al-outline))",
-                backgroundColor: "color-mix(in srgb, var(--al-red-bg) 48%, transparent)",
-              }}
-              title={metrics.invalidationRisk ?? "No invalidation risk stated."}
-            >
-              <ShieldAlert
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-bearish)" }}
-                aria-hidden
-              />
-              <span
-                className="shrink-0 text-[10px] font-extrabold uppercase tracking-wider"
-                style={{ color: "var(--al-red-fg)" }}
-              >
-                Invalidation Risk
-              </span>
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  metrics.invalidationRisk
-                    ? "text-[var(--al-on-surface)]"
-                    : "italic text-[var(--al-on-surface-muted)]",
-                )}
-              >
-                {metrics.invalidationRisk ?? "No invalidation risk stated."}
-              </span>
-            </div>
-          </div>
+                <div
+                  className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+                  style={{
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bearish) 28%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-red-bg) 48%, transparent)",
+                  }}
+                  title={
+                    safeInvalidationRisk ?? "No invalidation risk stated."
+                  }
+                >
+                  <ShieldAlert
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-bearish)" }}
+                    aria-hidden
+                  />
+                  <span
+                    className="shrink-0 text-[10px] font-extrabold uppercase tracking-wider"
+                    style={{ color: "var(--al-red-fg)" }}
+                  >
+                    Invalidation Risk
+                  </span>
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate",
+                      safeInvalidationRisk
+                        ? "text-[var(--al-on-surface)]"
+                        : "italic text-[var(--al-on-surface-muted)]",
+                    )}
+                  >
+                    {safeInvalidationRisk ?? "No invalidation risk stated."}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Column Footer Link + 1-Click Trade Plan Execution Bridge */}
           <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5 text-xs">
@@ -4379,7 +4488,7 @@ export function TickerComparePanel({
         bullishCount: primaryMetrics.bullishCount,
         neutralCount: primaryMetrics.neutralCount,
         bearishCount: primaryMetrics.bearishCount,
-        keyCatalyst: primaryMetrics.topCatalyst,
+        keyCatalyst: sanitizeComparePreview(primaryMetrics.topCatalyst) || null,
         spotRr: resolveLegSpotRr(primaryMetrics),
         isWinner: edgeSummary?.winnerTicker === primaryMetrics.ticker,
       },
@@ -4398,7 +4507,7 @@ export function TickerComparePanel({
         bullishCount: peerMetrics.bullishCount,
         neutralCount: peerMetrics.neutralCount,
         bearishCount: peerMetrics.bearishCount,
-        keyCatalyst: peerMetrics.topCatalyst,
+        keyCatalyst: sanitizeComparePreview(peerMetrics.topCatalyst) || null,
         spotRr: resolveLegSpotRr(peerMetrics),
         isWinner: edgeSummary?.winnerTicker === peerMetrics.ticker,
       },
@@ -4554,7 +4663,7 @@ export function TickerComparePanel({
               className={cn(
                 "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2",
                 bothReviewed
-                  ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/70 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-500/45 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:border-emerald-400/70 dark:hover:bg-emerald-950/90"
+                  ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:border-emerald-600/70 hover:bg-emerald-100 focus-visible:ring-emerald-500/55 dark:border-emerald-500/45 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:border-emerald-400/70 dark:hover:bg-[#133528]"
                   : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:ring-[var(--al-gold)]/55 dark:hover:border-[#d4af37]/60 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
               )}
             >
@@ -4623,7 +4732,11 @@ export function TickerComparePanel({
                 aria-pressed={active}
                 data-active={active}
                 onClick={() => selectPeer(chip)}
-                className="al-chip-btn font-mono"
+                className={cn(
+                  "al-chip-btn font-mono",
+                  active &&
+                    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                )}
               >
                 {chip}
               </button>
@@ -4859,8 +4972,8 @@ export function TickerComparePanel({
                 }
                 className={cn(
                   "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98]",
-                  "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/75 text-[var(--al-amber-fg)]",
-                  "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                  "hover:bg-[#fdf3d7] dark:hover:bg-[#2d240f]",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                 )}
               >

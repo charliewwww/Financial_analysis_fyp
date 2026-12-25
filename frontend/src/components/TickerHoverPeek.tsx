@@ -4,7 +4,10 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { BellRing, NotebookPen } from "lucide-react";
 
-import { stripInlineMarkupAndSourceTags } from "@/lib/citations";
+import {
+  sanitizeThesisPreview,
+  stripInlineMarkupAndSourceTags,
+} from "@/lib/citations";
 import {
   type LevelAlertRule,
   useLevelAlerts,
@@ -142,14 +145,76 @@ export function normalizeEvidencePct(
   return Math.round(Math.max(0, Math.min(100, pct)));
 }
 
-export function sanitizePeekThesis(raw: string | null | undefined): string {
-  const cleaned = stripInlineMarkupAndSourceTags(raw);
-  if (!cleaned) return "";
-  return cleaned
+const PEEK_METADATA_FIELD_PATTERN =
+  "(?:ticker|symbol|company|stock|signal|verdict|action|posture|conviction|horizon|price|date|analyst|author|source|report|sector|role|objective|rating|confidence|market|exchange|currency)";
+
+const PEEK_LEADING_FIELD_PREFIX_RE = new RegExp(
+  `^${PEEK_METADATA_FIELD_PATTERN}\\s*[:=]\\s*[^—–|;·\\n]{1,40}?(?:\\s*[—–|;·]\\s*|\\s+-\\s+|:\\s+)`,
+  "i",
+);
+
+const PEEK_LEADING_SECTION_PREFIX_RE =
+  /^(?:analysis|thesis|summary|overview|headline|one[- ]line|takeaway|conclusion|rationale)\s*(?:[:=–—]\s*|\s+-\s+)/i;
+
+const PEEK_EXTRA_METADATA_STUB_RE =
+  /^(?:action|analysis)\s*(?:[:=–—]\s*|\s+-\s+|\s*-\s+)(?:(?:[^.!?\n]|\.(?=\S)){0,40}\.?)$/i;
+
+const PEEK_BARE_EXTRA_LABEL_RE =
+  /^(?:action|analysis|overview|headline|one[- ]line|takeaway|conclusion|rationale)\s*[:=\-–—]?$/i;
+
+const PEEK_DESK_SUMMARY_STUB_RE = new RegExp(
+  `^${PEEK_METADATA_FIELD_PATTERN}\\s*[:=–—]`,
+  "i",
+);
+
+function unwrapPeekMarkdown(raw: string): string {
+  return raw
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/|#)[^)]+\)/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
-    .replace(/\s{2,}/g, " ")
+    .replace(/\s*(?<!\[)\[S?\d{1,2}\](?!\()/gi, "");
+}
+
+function sanitizePeekThesisLine(line: string): string {
+  let current = stripInlineMarkupAndSourceTags(unwrapPeekMarkdown(line))
+    .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*•–—]\s+)+/, "")
     .trim();
+
+  for (let pass = 0; pass < 4 && current; pass += 1) {
+    const afterField = current.replace(PEEK_LEADING_FIELD_PREFIX_RE, "").trim();
+    if (afterField !== current) {
+      current = afterField.replace(/^(?:\s*[—–|;·:]\s*|\s*-\s+)+/, "").trim();
+      continue;
+    }
+    const afterSection = current
+      .replace(PEEK_LEADING_SECTION_PREFIX_RE, "")
+      .trim();
+    if (afterSection !== current) {
+      current = afterSection
+        .replace(/^(?:\s*[—–|;·:]\s*|\s*-\s+)+/, "")
+        .trim();
+      continue;
+    }
+    break;
+  }
+
+  if (
+    !current ||
+    PEEK_EXTRA_METADATA_STUB_RE.test(current) ||
+    PEEK_BARE_EXTRA_LABEL_RE.test(current)
+  ) {
+    return "";
+  }
+  return sanitizeThesisPreview(current);
+}
+
+export function sanitizePeekThesis(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const cleanedLines = raw
+    .split(/\r?\n/)
+    .map((line) => sanitizePeekThesisLine(line))
+    .filter(Boolean);
+  if (cleanedLines.length === 0) return "";
+  return sanitizeThesisPreview(cleanedLines.join(" "));
 }
 
 function roundToOneDecimal(value: number): number {
@@ -290,11 +355,11 @@ const ALERT_STATUS_LABEL: Readonly<Record<HoverPeekAlertStatus, string>> = {
 
 const ALERT_STATUS_PILL_CLASS: Readonly<Record<HoverPeekAlertStatus, string>> = {
   stop_hit:
-    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-400/45 dark:bg-[#2c1218] dark:text-rose-200",
+    "border-rose-500/45 bg-rose-50 text-rose-800 dark:border-rose-400/45 dark:bg-[#2a1219] dark:text-rose-200",
   target_hit:
-    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/45 dark:bg-[#0f2922] dark:text-emerald-200",
+    "border-emerald-500/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/45 dark:bg-[#0d241b] dark:text-emerald-200",
   near_stop:
-    "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/45 dark:bg-[#291d0b] dark:text-amber-200",
+    "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/45 dark:bg-[#241d0c] dark:text-amber-200",
   near_target:
     "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
 };
@@ -706,10 +771,11 @@ export function TickerHoverPeek({
   const hasMetricsRow = Boolean(
     formattedSpot || changeMetric || hasConviction || evidencePct != null,
   );
-  const cleanDeskSummary =
-    typeof deskSummary === "string" && deskSummary.trim().length > 0
-      ? deskSummary.trim()
-      : null;
+  const cleanDeskSummary = (() => {
+    const stripped = stripInlineMarkupAndSourceTags(deskSummary);
+    if (!stripped || PEEK_DESK_SUMMARY_STUB_RE.test(stripped)) return null;
+    return stripped;
+  })();
 
   const cardPortal =
     isVisible && typeof document !== "undefined"

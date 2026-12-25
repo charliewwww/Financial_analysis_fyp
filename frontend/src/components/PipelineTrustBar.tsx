@@ -27,6 +27,97 @@ export interface PipelineTrustBarProps {
   showTelemetryLink?: boolean;
 }
 
+export interface TrustRetryErrorDiagnosis {
+  category: "offline" | "auth" | "rate_limit" | "timeout" | "generic";
+  message: string;
+  showSettingsLink: boolean;
+}
+
+const RAW_RETRY_JARGON_RE =
+  /(?:\b[45]\d{2}\b|\beconnrefused\b|\bwinerror\b|\bconnecterror\b|\bapitimeouterror\b|\bhttpx\b|\bhttp\b|error\s*code|traceback|127\.0\.0\.1|localhost:\d+)/i;
+
+/**
+ * Classifies a raw failed-run retry error into a crisp human message and
+ * decides whether a 1-click `/settings` recovery link should be offered.
+ */
+export function classifyTrustRetryError(
+  raw: string | null | undefined,
+): TrustRetryErrorDiagnosis {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) {
+    return {
+      category: "generic",
+      message: "Could not retry failed runs.",
+      showSettingsLink: false,
+    };
+  }
+
+  // Upstream rate limits / 429 (keeps MarketPulse "Daily quota reached" intact as generic)
+  if (
+    /(?:\b429\b|rate[\s-]*limit|too\s+many\s+requests|overloaded|key\s+limit\s+exceeded|insufficient\s+credit|provider\s+quota)/i.test(
+      trimmed,
+    )
+  ) {
+    return {
+      category: "rate_limit",
+      message: "Rate limit reached — wait 30s or switch to a free/local model.",
+      showSettingsLink: false,
+    };
+  }
+
+  // Authentication / API key failures
+  if (
+    /(?:\b401\b|\b403\b|invalid[\s_-]*api[\s_-]*key|api[\s_-]*key|unauthorized|unauthenticated|authentication|invalid[\s_-]*key|forbidden)/i.test(
+      trimmed,
+    )
+  ) {
+    return {
+      category: "auth",
+      message: "Invalid API key — verify your provider key in Settings.",
+      showSettingsLink: true,
+    };
+  }
+
+  // Timeout / 504 (unless an explicit offline/connection-refused marker is present)
+  if (
+    /(?:\b504\b|timed?\s*out|timeout|deadline\s*exceeded)/i.test(trimmed) &&
+    !/(?:econnrefused|winerror\s*10061|connection\s*refused|engine\s*offline|provider\s*offline)/i.test(
+      trimmed,
+    )
+  ) {
+    return {
+      category: "timeout",
+      message: "Engine timed out — retry or choose a faster model.",
+      showSettingsLink: true,
+    };
+  }
+
+  // Engine / provider offline (503, Ollama, ECONNREFUSED, WinError 10061, unreachable)
+  if (
+    /(?:\b503\b|engine\s*offline|provider\s*offline|\bollama\b|econnrefused|winerror\s*10061|connection\s*(?:refused|reset|aborted|closed|error)|connecterror|not\s+reachable|unreachable|service\s+unavailable|\boffline\b)/i.test(
+      trimmed,
+    )
+  ) {
+    const alreadyHumanHint =
+      trimmed.includes("—") &&
+      trimmed.length <= 96 &&
+      !RAW_RETRY_JARGON_RE.test(trimmed);
+    return {
+      category: "offline",
+      message: alreadyHumanHint
+        ? trimmed
+        : "Engine offline — start Ollama or switch provider.",
+      showSettingsLink: true,
+    };
+  }
+
+  return {
+    category: "generic",
+    message: trimmed,
+    showSettingsLink: false,
+  };
+}
+
 /**
  * Formats a trust percentage cleanly: returns "—" for null/NaN/non-finite,
  * whole numbers without trailing ".0" ("95%"), and 1-decimal strings ("95.5%")
@@ -205,6 +296,8 @@ export function PipelineTrustBar({
         ? `${trust.completed_runs}/${trust.terminal_runs} clean`
         : "No runs yet";
 
+  const retryDiagnosis = retryError ? classifyTrustRetryError(retryError) : null;
+
   return (
     <section
       data-testid="pipeline-trust-bar"
@@ -227,7 +320,7 @@ export function PipelineTrustBar({
               <span
                 data-testid="pipeline-engine-status"
                 data-engine-ok="true"
-                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/60 dark:text-emerald-300"
+                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-emerald-500"
@@ -239,7 +332,7 @@ export function PipelineTrustBar({
               <span
                 data-testid="pipeline-engine-status"
                 data-engine-ok="false"
-                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-rose-500/35 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-300"
+                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-rose-500/35 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-300"
               >
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-rose-500"
@@ -303,7 +396,7 @@ export function PipelineTrustBar({
                 className={cn(
                   "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   retriedCount !== null
-                    ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
                     : "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf2cc] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]",
                 )}
               >
@@ -327,7 +420,7 @@ export function PipelineTrustBar({
             ) : retriedCount !== null ? (
               <span
                 data-testid="pipeline-trust-retry-feedback"
-                className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                className="al-print-hide print:hidden inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-emerald-700 dark:border-emerald-500/40 dark:bg-[#0d241b] dark:text-emerald-300"
               >
                 <Check className="size-3.5 shrink-0" aria-hidden />
                 <span>{`Retried ${retriedCount}`}</span>
@@ -347,14 +440,25 @@ export function PipelineTrustBar({
         ) : null}
       </div>
 
-      {retryError ? (
+      {retryDiagnosis ? (
         <div
           data-testid="pipeline-trust-retry-error"
           role="alert"
-          className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full items-start gap-1.5 rounded-lg border border-rose-300/80 bg-rose-50 px-2.5 py-1.5 text-[11px] leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/50 dark:text-rose-200"
+          className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full flex-wrap items-start gap-x-2 gap-y-1 rounded-lg border border-rose-300/80 bg-rose-50 px-2.5 py-1.5 text-[11px] leading-4 text-rose-800 dark:border-rose-500/35 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 break-words">{retryError}</span>
+          <span className="min-w-0 flex-1 break-words">
+            {retryDiagnosis.message}
+          </span>
+          {retryDiagnosis.showSettingsLink ? (
+            <Link
+              href="/settings"
+              data-testid="pipeline-trust-retry-settings-link"
+              className="shrink-0 whitespace-nowrap font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              Settings →
+            </Link>
+          ) : null}
         </div>
       ) : null}
 
@@ -453,7 +557,7 @@ export function PipelineTrustBar({
       {topFailure ? (
         <div
           data-testid="pipeline-trust-failure-hint"
-          className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-rose-200/80 bg-rose-50 px-2.5 py-1.5 text-[11px] leading-4 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/50 dark:text-rose-200"
+          className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-rose-200/80 bg-rose-50 px-2.5 py-1.5 text-[11px] leading-4 text-rose-800 dark:border-rose-500/30 dark:bg-[#2a1219] dark:text-rose-200"
         >
           <AlertCircle
             className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
