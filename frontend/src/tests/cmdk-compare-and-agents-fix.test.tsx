@@ -1445,6 +1445,7 @@ describe("AgentGallery Cycle 10 P1 & P2 defect fixes", () => {
     const cardsGrid = await screen.findByTestId("agent-cards-grid");
     expect(cardsGrid).toHaveClass("grid-cols-1", "items-start", "md:grid-cols-2");
 
+    fireEvent.click(screen.getByTestId("agents-tab-sandbox"));
     const sandbox = await screen.findByTestId("desk-weighting-sandbox");
 
     // Equal Weight baseline: BULLISH, Conv 3.3/5, needle pointing bullish (> 0)

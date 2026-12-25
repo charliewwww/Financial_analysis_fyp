@@ -62,6 +62,15 @@ vi.mock("@/lib/api", async (importOriginal) => {
       deepseek_disabled: false,
       models: [],
     }),
+    fetchPipelineHealth: vi.fn().mockResolvedValue({
+      ok: true,
+      provider: "openrouter",
+      model: "google/gemma-4-31b-it",
+      latency_ms: 42,
+      category: null,
+      label: "Engine Ready",
+      hint: "",
+    }),
     fetchMarketSectorCatalog: vi.fn().mockResolvedValue({
       market: { id: "us", name: "US", currency: "USD" },
       sectors: [],
@@ -139,32 +148,50 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
     expect(ollamaBtn).toHaveTextContent("$0.00 · Local");
     expect(defaultBtn).toHaveTextContent("Managed");
 
-    const previewSection = screen.getByRole("region", {
+    // Inspect Workspace & Costs tab for Routing Readiness & Cost Preview
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    let previewSection = screen.getByRole("region", {
       name: /routing readiness & cost preview/i,
     });
     expect(previewSection).toHaveTextContent("Est. 4-desk board (~29k tok)");
 
-    const liveCost = within(previewSection).getByTestId("live-board-cost-estimate");
+    let liveCost = within(previewSection).getByTestId("live-board-cost-estimate");
     expect(liveCost).toHaveTextContent("Managed");
 
     // Select Google Gemini -> live estimate updates to priced USD estimate
-    fireEvent.click(geminiBtn);
+    fireEvent.click(screen.getByTestId("settings-tab-engine"));
+    fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    previewSection = screen.getByRole("region", {
+      name: /routing readiness & cost preview/i,
+    });
+    liveCost = within(previewSection).getByTestId("live-board-cost-estimate");
     expect(liveCost).toHaveTextContent("~$0.0065 / board");
     expect(previewSection).toHaveTextContent("gemini-2.5-flash");
 
     // Select Local Ollama -> live estimate switches to $0.00 · Local
-    fireEvent.click(ollamaBtn);
+    fireEvent.click(screen.getByTestId("settings-tab-engine"));
+    fireEvent.click(screen.getByTestId("settings-preset-ollama"));
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    previewSection = screen.getByRole("region", {
+      name: /routing readiness & cost preview/i,
+    });
+    liveCost = within(previewSection).getByTestId("live-board-cost-estimate");
     expect(liveCost).toHaveTextContent("$0.00 · Local");
     expect(previewSection).toHaveTextContent("qwen2.5:14b");
 
     // Custom unpriced model on a cloud host -> Custom / unpriced
+    fireEvent.click(screen.getByTestId("settings-tab-engine"));
     fireEvent.change(screen.getByPlaceholderText("https://openrouter.ai/api/v1"), {
       target: { value: "https://api.custom-inference.example/v1" },
     });
     fireEvent.change(screen.getByPlaceholderText("e.g. google/gemini-2.5-flash"), {
       target: { value: "acme-private-alpha-70b" },
     });
-    expect(liveCost).toHaveTextContent("Custom / unpriced");
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    expect(screen.getByTestId("live-board-cost-estimate")).toHaveTextContent(
+      "Custom / unpriced",
+    );
   });
 
   it("runs Verify Configuration with deterministic cloud missing-key warning vs keyless pass on localhost:11434 and zero outbound requests", async () => {
@@ -173,14 +200,10 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
 
     renderWithProviders(<SettingsPage />);
 
-    const presetGroup = screen.getByRole("group", { name: /provider quick presets/i });
-    const geminiBtn = within(presetGroup).getByRole("button", { name: /google gemini/i });
-    const ollamaBtn = within(presetGroup).getByRole("button", { name: /local ollama/i });
-    const verifyBtn = screen.getByRole("button", { name: /verify configuration/i });
-
     // 1. Cloud host (Gemini) without API key -> Action needed + missing API key warning
-    fireEvent.click(geminiBtn);
-    fireEvent.click(verifyBtn);
+    fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    fireEvent.click(screen.getByRole("button", { name: /verify configuration/i }));
 
     let results = screen.getByRole("region", { name: /configuration verification results/i });
     expect(results).toHaveTextContent("Action needed");
@@ -190,21 +213,25 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
     expect(results).toHaveTextContent(/browser-local storage verified/i);
 
     // 2. Supply API key on cloud host -> Ready to run
+    fireEvent.click(screen.getByTestId("settings-tab-engine"));
     fireEvent.change(screen.getByPlaceholderText("sk-..."), {
       target: { value: "sk-demo-test-key-12345" },
     });
-    fireEvent.click(verifyBtn);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    fireEvent.click(screen.getByRole("button", { name: /verify configuration/i }));
 
     results = screen.getByRole("region", { name: /configuration verification results/i });
     expect(results).toHaveTextContent("Ready to run");
     expect(results).toHaveTextContent(/api key present for cloud host/i);
 
     // 3. Clear key and select Local Ollama (http://localhost:11434/v1) -> Keyless OK pass
+    fireEvent.click(screen.getByTestId("settings-tab-engine"));
     fireEvent.change(screen.getByPlaceholderText("sk-..."), {
       target: { value: "" },
     });
-    fireEvent.click(ollamaBtn);
-    fireEvent.click(verifyBtn);
+    fireEvent.click(screen.getByTestId("settings-preset-ollama"));
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    fireEvent.click(screen.getByRole("button", { name: /verify configuration/i }));
 
     results = screen.getByRole("region", { name: /configuration verification results/i });
     expect(results).toHaveTextContent("Ready to run");
@@ -212,10 +239,12 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
     expect(results).toHaveTextContent(/keyless ok/i);
 
     // 4. Non-local plain http:// endpoint triggers transport warning
+    fireEvent.click(screen.getByTestId("settings-tab-engine"));
     fireEvent.change(screen.getByPlaceholderText("https://openrouter.ai/api/v1"), {
       target: { value: "http://remote-gateway.example/v1" },
     });
-    fireEvent.click(verifyBtn);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    fireEvent.click(screen.getByRole("button", { name: /verify configuration/i }));
     results = screen.getByRole("region", { name: /configuration verification results/i });
     expect(results).toHaveTextContent("Action needed");
     expect(results).toHaveTextContent(/use https:\/\/ for remote host/i);
@@ -265,9 +294,6 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
     expect(modelInput.value).toBe("qwen3.5:9b");
     expect(qwenChip).toHaveAttribute("data-active", "true");
 
-    const liveCost = screen.getByTestId("live-board-cost-estimate");
-    expect(liveCost).toHaveTextContent("$0.00");
-
     // Queue Latency & Concurrency Note links back to /observability and /spend
     const obsLink = within(probeCard).getByRole("link", { name: /inspect queue latency/i });
     const spendLink = within(probeCard).getByRole("link", { name: /inspect spend/i });
@@ -280,6 +306,11 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
     expect(vi.mocked(api.fetchLocalLlmRuntime).mock.calls.length).toBeGreaterThan(
       callsBeforeRefresh,
     );
+
+    // Switching to Workspace & Costs confirms estimator flipped to $0.00
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+    const liveCost = screen.getByTestId("live-board-cost-estimate");
+    expect(liveCost).toHaveTextContent("$0.00");
   });
 
   it("renders a calm offline state when local Ollama is unreachable and preserves qwen2.5:14b preset fallback", async () => {
@@ -669,6 +700,13 @@ describe("Cycle 78B: /settings & SpendBoard zero-glass craft, magnetic specular 
         expect(presetBtn.className).not.toContain("al-glass");
       }
 
+      // Preset click fires opt-in playDeskSound("tick")
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Inspect Cost Estimator on Workspace & Costs tab
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
       const estimatorCard = screen.getByTestId("settings-cost-estimator-card");
       expect(estimatorCard).toHaveClass("al-magnetic-card");
       expect(estimatorCard.className).toContain("bg-[var(--al-surface-card)]");
@@ -697,31 +735,27 @@ describe("Cycle 78B: /settings & SpendBoard zero-glass craft, magnetic specular 
       expect(estimatorCard.style.getPropertyValue("--my")).toBe("70px");
       reduceMotion = false;
 
-      // Preset clicks fire opt-in playDeskSound("tick") and roll AnimatedNumber cost odometer
-      const geminiPreset = screen.getByTestId("settings-preset-gemini");
-      const ollamaPreset = screen.getByTestId("settings-preset-ollama");
-      const liveCost = screen.getByTestId("live-board-cost-estimate");
+      expect(screen.getByTestId("live-board-cost-odometer")).toHaveTextContent("$0.0065");
+      expect(screen.getByTestId("live-board-cost-estimate")).toHaveTextContent(
+        "~$0.0065 / board",
+      );
 
+      // Switching from Gemini ($0.0065) to Ollama ($0.00) fires tick and updates estimator to $0.00
+      fireEvent.click(screen.getByTestId("settings-tab-engine"));
       soundSpy.mockClear();
-      fireEvent.click(geminiPreset);
+      fireEvent.click(screen.getByTestId("settings-preset-ollama"));
       expect(soundSpy).toHaveBeenCalledWith("tick");
-      const odometerAfterGemini = screen.getByTestId("live-board-cost-odometer");
-      expect(odometerAfterGemini).toHaveTextContent("$0.0065");
-      expect(liveCost).toHaveTextContent("~$0.0065 / board");
-
-      // Switching from Gemini ($0.0065) to Ollama ($0.00) keeps the same odometer node and rolls cleanly
-      soundSpy.mockClear();
-      fireEvent.click(ollamaPreset);
-      expect(soundSpy).toHaveBeenCalledWith("tick");
-      const odometerAfterOllama = screen.getByTestId("live-board-cost-odometer");
-      expect(odometerAfterOllama).toBe(odometerAfterGemini);
-      expect(odometerAfterOllama).toHaveTextContent("$0.00");
-      expect(liveCost).toHaveTextContent("$0.00 · Local");
 
       // Save fires opt-in playDeskSound("complete")
       soundSpy.mockClear();
       fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
       expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+      expect(screen.getByTestId("live-board-cost-odometer")).toHaveTextContent("$0.00");
+      expect(screen.getByTestId("live-board-cost-estimate")).toHaveTextContent(
+        "$0.00 · Local",
+      );
     } finally {
       soundSpy.mockRestore();
       rafSpy.mockRestore();
@@ -895,6 +929,7 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
     const { default: SettingsPage } = await import("@/app/settings/page");
 
     renderWithProviders(<SettingsPage />);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
     const card = screen.getByTestId("settings-desk-experience-card");
     const defaultsStrip = within(card).getByTestId("settings-workspace-defaults");
@@ -942,6 +977,7 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
 
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
     const defaultsStrip = screen.getByTestId("settings-workspace-defaults");
     expect(within(defaultsStrip).getByTestId("settings-default-market-tile")).toHaveTextContent(
@@ -979,6 +1015,7 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
     const { default: SettingsPage } = await import("@/app/settings/page");
 
     const { unmount } = renderWithProviders(<SettingsPage />);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
     const toggleBtn = screen.getByTestId("settings-audio-toggle-btn");
     expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
@@ -995,6 +1032,7 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
     // Remounting reads persisted ON state immediately
     unmount();
     renderWithProviders(<SettingsPage />);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
     const remountedToggle = screen.getByTestId("settings-audio-toggle-btn");
     expect(remountedToggle).toHaveAttribute("aria-pressed", "true");
     expect(remountedToggle).toHaveTextContent("Desk Audio: ON");
@@ -1014,6 +1052,8 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
 
     try {
       renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+      soundSpy.mockClear();
 
       const palette = screen.getByTestId("settings-audio-palette");
       const tickBtn = within(palette).getByTestId("settings-sound-test-tick");
@@ -1051,6 +1091,8 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
     try {
       vi.useFakeTimers();
       const { unmount } = renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+      soundSpy.mockClear();
 
       const palette = screen.getByTestId("settings-audio-palette");
       fireEvent.click(within(palette).getByTestId("settings-audio-toggle-btn"));
@@ -1117,6 +1159,7 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
 
     try {
       renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
       const card = screen.getByTestId("settings-desk-experience-card");
       expect(card.className).toContain("bg-white");
@@ -1187,6 +1230,7 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
 
     const SettingsPage = settingsModule.default;
     const { container } = renderWithProviders(<SettingsPage />);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
     expect(container.querySelector(".al-glass")).toBeNull();
 
     const card = screen.getByTestId("settings-desk-experience-card");
@@ -1352,6 +1396,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
 
       vi.useFakeTimers();
 
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
       const card = screen.getByTestId("settings-desk-experience-card");
       const copyBtn = within(card).getByTestId("settings-copy-diagnostics-btn");
       expect(copyBtn).toHaveTextContent("Copy Desk Diagnostics (.md)");
@@ -1443,6 +1488,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
       fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
       expect(readLlmCreds().apiKey).toBe(secretKey);
 
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
       const copyBtn = screen.getByTestId("settings-copy-diagnostics-btn");
       await act(async () => {
         fireEvent.click(copyBtn);
@@ -1459,11 +1505,13 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
 
       // Unsaved draft secret key is also strictly redacted
       const draftSecret = "sk-unsaved-draft-secret-777";
+      fireEvent.click(screen.getByTestId("settings-tab-engine"));
       fireEvent.change(screen.getByPlaceholderText("sk-..."), {
         target: { value: draftSecret },
       });
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
       await act(async () => {
-        fireEvent.click(copyBtn);
+        fireEvent.click(screen.getByTestId("settings-copy-diagnostics-btn"));
       });
 
       const draftMarkdown = String(writeTextMock.mock.calls[1]?.[0] ?? "");
@@ -1495,6 +1543,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
       );
       const { default: SettingsPage } = await import("@/app/settings/page");
       const first = renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
       await act(async () => {
         fireEvent.click(screen.getByTestId("settings-copy-diagnostics-btn"));
@@ -1522,6 +1571,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
       renderWithProviders(<SettingsPage />);
       await screen.findByText(/Ollama offline/i);
 
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
       await act(async () => {
         fireEvent.click(screen.getByTestId("settings-copy-diagnostics-btn"));
       });
@@ -1564,6 +1614,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
       vi.useFakeTimers();
       const { default: SettingsPage } = await import("@/app/settings/page");
       renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
       const copyBtn = screen.getByTestId("settings-copy-diagnostics-btn");
       await act(async () => {
@@ -1606,6 +1657,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
       vi.useFakeTimers();
       const { default: SettingsPage } = await import("@/app/settings/page");
       const { unmount } = renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
       expect(getThemeSnapshot()).toBe("dark");
       expect(screen.getByTestId("settings-audio-toggle-btn")).toHaveTextContent(
@@ -1687,6 +1739,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
 
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
+    fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
     fireEvent.click(screen.getByTestId("settings-reset-ui-btn"));
 
@@ -1735,6 +1788,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
     try {
       const { default: SettingsPage } = await import("@/app/settings/page");
       renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
       const copyBtn = screen.getByTestId("settings-copy-diagnostics-btn");
       await act(async () => {
@@ -1783,6 +1837,7 @@ describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Def
     try {
       const SettingsPage = settingsModule.default;
       const { container } = renderWithProviders(<SettingsPage />);
+      fireEvent.click(screen.getByTestId("settings-tab-workspace"));
 
       expect(container.querySelector(".al-glass")).toBeNull();
 

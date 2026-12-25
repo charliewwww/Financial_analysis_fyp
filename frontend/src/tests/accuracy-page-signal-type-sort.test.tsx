@@ -113,13 +113,16 @@ function renderAccuracyPage() {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const utils = render(
     <QueryClientProvider client={qc}>
       <MarketProvider>
         <AccuracyPage />
       </MarketProvider>
     </QueryClientProvider>,
   );
+  // Cycle 198 Track 198B tucks SignalTypeBreakdownSection inside the collapsible Deep Audit drawer
+  fireEvent.click(screen.getByTestId("accuracy-deep-audit-toggle"));
+  return utils;
 }
 
 function getRenderedSignalTypeRowKeys(): string[] {
@@ -393,6 +396,7 @@ describe("Cycle 175 Track 175A: /accuracy SignalTypeBreakdownSection 3-Lens Sort
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderAccuracyPage();
+    soundSpy.mockClear();
 
     const volBtn = await screen.findByTestId("accuracy-page-type-sort-total");
     const alphaBtn = screen.getByTestId("accuracy-page-type-sort-alpha");
@@ -577,6 +581,7 @@ describe("Cycle 175 Track 175A: /accuracy SignalTypeBreakdownSection 3-Lens Sort
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     renderAccuracyPage();
+    soundSpy.mockClear();
 
     const copyBtn = await screen.findByTestId(
       "accuracy-page-copy-breakdown-btn",
@@ -704,6 +709,7 @@ describe("Cycle 175 Track 175A: /accuracy SignalTypeBreakdownSection 3-Lens Sort
     const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
 
     const { unmount } = renderAccuracyPage();
+    soundSpy.mockClear();
 
     const copyBtn = await screen.findByTestId(
       "accuracy-page-copy-breakdown-btn",

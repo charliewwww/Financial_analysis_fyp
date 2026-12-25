@@ -61,6 +61,11 @@ function renderWithProviders(ui: React.ReactElement) {
   );
 }
 
+async function openSandboxTab() {
+  fireEvent.click(await screen.findByTestId("agents-tab-sandbox"));
+  return screen.findByTestId("desk-weighting-sandbox");
+}
+
 const BUILTIN_AGENTS: AgentSummary[] = [
   {
     id: 1,
@@ -557,7 +562,7 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
     mockUsSandboxApi();
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     expect(
       within(sandbox).queryByTestId("agent-sandbox-inbook-filter"),
     ).not.toBeInTheDocument();
@@ -579,7 +584,7 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     expect(
       within(sandbox).queryByTestId("agent-sandbox-inbook-filter"),
     ).not.toBeInTheDocument();
@@ -597,7 +602,7 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
     });
@@ -648,7 +653,7 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
     upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 400 });
 
     const usView = renderWithProviders(<AgentGallery />);
-    const usSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const usSandbox = await openSandboxTab();
 
     expect(
       within(usSandbox).getByRole("link", { name: /Open on Decision Desk/i }),
@@ -670,7 +675,7 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
     mockHkSandboxApi();
 
     renderWithProviders(<AgentGallery />);
-    const hkSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const hkSandbox = await openSandboxTab();
     const hkTickerGroup = within(hkSandbox).getByRole("group", {
       name: /Covered tickers/i,
     });
@@ -703,7 +708,7 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
     });
@@ -742,13 +747,9 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
     upsertPortfolioHolding({ ticker: "NVDA", shares: 25, avgCost: 135 });
 
     const { container } = renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
-    const templatesStrip = screen.getByTestId("agent-maker-templates");
-    const inBookPill = within(sandbox).getByTestId(
-      "agent-sandbox-inbook-filter",
-    );
+    const templatesStrip = await screen.findByTestId("agent-maker-templates");
 
-    // Print hiding & mobile-safe flex-wrap on templates strip and filter pill
+    // Print hiding & mobile-safe flex-wrap on templates strip
     expect(templatesStrip).toHaveClass(
       "al-print-hide",
       "print:hidden",
@@ -759,6 +760,28 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
       "items-center",
       "gap-1.5",
     );
+
+    // Zero .al-chip-btn, zero .al-glass, zero backdrop-blur on template pills (inactive & active states)
+    const templatePills = AGENT_MAKER_STARTER_TEMPLATES.map((tpl) =>
+      screen.getByTestId(`agent-template-${tpl.id}`),
+    );
+    for (const pill of templatePills) {
+      expect(pill.className).not.toContain("al-chip-btn");
+      expect(pill.className).not.toContain("al-glass");
+      expect(pill.className).not.toContain("backdrop-blur");
+    }
+
+    fireEvent.click(templatePills[0]);
+    expect(templatePills[0].className).not.toContain("al-chip-btn");
+    expect(templatePills[0].className).not.toContain("al-glass");
+    expect(templatePills[0].className).not.toContain("backdrop-blur");
+
+    // Switch to Conviction Sandbox tab to verify In Book filter pill classes & surface guardrails
+    const sandbox = await openSandboxTab();
+    const inBookPill = within(sandbox).getByTestId(
+      "agent-sandbox-inbook-filter",
+    );
+
     expect(inBookPill).toHaveClass(
       "al-print-hide",
       "print:hidden",
@@ -770,23 +793,14 @@ describe("AgentGallery 1-click starter templates & sandbox In Book filter (compo
     expect(inBookPill.parentElement?.className).toContain("max-w-full");
     expect(inBookPill.parentElement?.className).toContain("flex-wrap");
 
-    // Zero .al-chip-btn, zero .al-glass, zero backdrop-blur on all new pills (inactive & active states)
-    const templatePills = AGENT_MAKER_STARTER_TEMPLATES.map((tpl) =>
-      screen.getByTestId(`agent-template-${tpl.id}`),
-    );
-    for (const pill of [...templatePills, inBookPill]) {
-      expect(pill.className).not.toContain("al-chip-btn");
-      expect(pill.className).not.toContain("al-glass");
-      expect(pill.className).not.toContain("backdrop-blur");
-    }
+    expect(inBookPill.className).not.toContain("al-chip-btn");
+    expect(inBookPill.className).not.toContain("al-glass");
+    expect(inBookPill.className).not.toContain("backdrop-blur");
 
-    fireEvent.click(templatePills[0]);
     fireEvent.click(inBookPill);
-    for (const pill of [templatePills[0], inBookPill]) {
-      expect(pill.className).not.toContain("al-chip-btn");
-      expect(pill.className).not.toContain("al-glass");
-      expect(pill.className).not.toContain("backdrop-blur");
-    }
+    expect(inBookPill.className).not.toContain("al-chip-btn");
+    expect(inBookPill.className).not.toContain("al-glass");
+    expect(inBookPill.className).not.toContain("backdrop-blur");
 
     expect(container.querySelector(".al-glass")).toBeNull();
 

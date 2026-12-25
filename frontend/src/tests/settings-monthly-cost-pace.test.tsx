@@ -34,8 +34,25 @@ vi.mock("@/lib/api", async (importOriginal) => {
       deepseek_disabled: false,
       models: [],
     }),
+    fetchPipelineHealth: vi.fn().mockResolvedValue({
+      ok: true,
+      provider: "openrouter",
+      model: "google/gemma-4-31b-it",
+      latency_ms: 42,
+      category: null,
+      label: "Engine Ready",
+      hint: "",
+    }),
   };
 });
+
+function openWorkspaceTab() {
+  fireEvent.click(screen.getByTestId("settings-tab-workspace"));
+}
+
+function openEngineTab() {
+  fireEvent.click(screen.getByTestId("settings-tab-engine"));
+}
 
 function renderWithProviders(ui: React.ReactElement) {
   const qc = new QueryClient({
@@ -83,6 +100,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
   it("renders settings-monthly-pace-strip inside settings-cost-estimator-card below per-board estimate with 10/mo, 30/mo (default active), 60/mo, and 150/mo pills", async () => {
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
+    openWorkspaceTab();
 
     const estimatorCard = screen.getByTestId("settings-cost-estimator-card");
     const perBoardBadge = within(estimatorCard).getByTestId("live-board-cost-estimate");
@@ -117,6 +135,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
   it("applies high-contrast brushed-gold Light/Dark active classes and solid slate/dark inactive classes on pace pills", async () => {
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
+    openWorkspaceTab();
 
     const pace10 = screen.getByTestId("settings-pace-10");
     const pace30 = screen.getByTestId("settings-pace-30");
@@ -157,6 +176,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
   it("renders Platform Default managed fallback as Server quota and updates board count across all 4 paces", async () => {
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     const pill = readout.querySelector(".al-pill");
@@ -177,6 +197,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
 
     // gemini-2.5-flash: 24k * $0.15/M + 4.8k * $0.60/M = $0.00648 / board
     fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     const pill = readout.querySelector(".al-pill");
@@ -207,6 +228,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     renderWithProviders(<SettingsPage />);
 
     fireEvent.click(screen.getByTestId("settings-preset-openrouter"));
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     expect(readout.querySelector(".al-pill")).toHaveAttribute("data-variant", "gold");
@@ -238,6 +260,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     // gpt-4o: 24k * $2.50/M + 4.8k * $10/M = $0.108 / board
     fireEvent.change(baseUrlInput, { target: { value: "https://api.openai.com/v1" } });
     fireEvent.change(modelInput, { target: { value: "gpt-4o" } });
+    openWorkspaceTab();
 
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$3.24");
     fireEvent.click(screen.getByTestId("settings-pace-10"));
@@ -248,13 +271,21 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$16.20");
 
     // claude-3.5-sonnet: 24k * $3/M + 4.8k * $15/M = $0.144 / board
-    fireEvent.change(modelInput, { target: { value: "claude-3.5-sonnet" } });
+    openEngineTab();
+    fireEvent.change(screen.getByPlaceholderText("e.g. google/gemini-2.5-flash"), {
+      target: { value: "claude-3.5-sonnet" },
+    });
+    openWorkspaceTab();
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$21.60");
     fireEvent.click(screen.getByTestId("settings-pace-30"));
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$4.32");
 
     // gemini-2.5-pro: 24k * $1.25/M + 4.8k * $10/M = $0.078 / board
-    fireEvent.change(modelInput, { target: { value: "gemini-2.5-pro" } });
+    openEngineTab();
+    fireEvent.change(screen.getByPlaceholderText("e.g. google/gemini-2.5-flash"), {
+      target: { value: "gemini-2.5-pro" },
+    });
+    openWorkspaceTab();
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$2.34");
     fireEvent.click(screen.getByTestId("settings-pace-150"));
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$11.70");
@@ -265,6 +296,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     renderWithProviders(<SettingsPage />);
 
     fireEvent.click(screen.getByTestId("settings-preset-ollama"));
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     expect(readout.querySelector(".al-pill")).toHaveAttribute("data-variant", "green");
@@ -294,12 +326,15 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
 
     // Start on Gemini priced cloud preset
     fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+    openWorkspaceTab();
     fireEvent.click(screen.getByTestId("settings-pace-60"));
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$0.39");
 
     // 1-click live detected Ollama model chip flips monthly readout to $0.00 Local while keeping 60/mo
+    openEngineTab();
     const qwenChip = await screen.findByTestId("settings-ollama-model-qwen3.5:9b");
     fireEvent.click(qwenChip);
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     expect(readout.querySelector(".al-pill")).toHaveAttribute("data-variant", "green");
@@ -317,6 +352,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     fireEvent.change(screen.getByPlaceholderText("e.g. google/gemini-2.5-flash"), {
       target: { value: "acme-private-alpha-70b" },
     });
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     expect(readout.querySelector(".al-pill")).toHaveAttribute("data-variant", "amber");
@@ -337,6 +373,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     fireEvent.change(screen.getByPlaceholderText("https://openrouter.ai/api/v1"), {
       target: { value: "https://api.custom-gateway.example/v1" },
     });
+    openWorkspaceTab();
 
     const readout = screen.getByTestId("settings-monthly-cost-readout");
     expect(readout.querySelector(".al-pill")).toHaveAttribute("data-variant", "amber");
@@ -350,35 +387,54 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
 
-    const pace150 = screen.getByTestId("settings-pace-150");
-    fireEvent.click(pace150);
-    expect(pace150).toHaveAttribute("aria-pressed", "true");
+    openWorkspaceTab();
+    fireEvent.click(screen.getByTestId("settings-pace-150"));
+    expect(screen.getByTestId("settings-pace-150")).toHaveAttribute("aria-pressed", "true");
 
-    const readout = screen.getByTestId("settings-monthly-cost-readout");
-    expect(readout).toHaveTextContent("Server quota · 150 boards/mo");
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
+      "Server quota · 150 boards/mo",
+    );
 
+    openEngineTab();
     fireEvent.click(screen.getByTestId("settings-preset-gemini"));
-    expect(pace150).toHaveAttribute("aria-pressed", "true");
-    expect(readout).toHaveTextContent("~$0.97 / mo");
-    expect(readout).toHaveTextContent("150 boards/mo · est. cloud API spend");
+    openWorkspaceTab();
+    expect(screen.getByTestId("settings-pace-150")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent("~$0.97 / mo");
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
+      "150 boards/mo · est. cloud API spend",
+    );
 
+    openEngineTab();
     fireEvent.click(screen.getByTestId("settings-preset-ollama"));
-    expect(pace150).toHaveAttribute("aria-pressed", "true");
-    expect(readout).toHaveTextContent("$0.00 / mo · Local");
-    expect(readout).toHaveTextContent("150 boards/mo · zero cloud API spend");
+    openWorkspaceTab();
+    expect(screen.getByTestId("settings-pace-150")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
+      "$0.00 / mo · Local",
+    );
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
+      "150 boards/mo · zero cloud API spend",
+    );
 
+    openEngineTab();
     fireEvent.change(screen.getByPlaceholderText("https://openrouter.ai/api/v1"), {
       target: { value: "https://api.custom-vendor.example/v1" },
     });
     fireEvent.change(screen.getByPlaceholderText("e.g. google/gemini-2.5-flash"), {
       target: { value: "unlisted-model-v1" },
     });
-    expect(pace150).toHaveAttribute("aria-pressed", "true");
-    expect(readout).toHaveTextContent("Custom pricing · 150 boards/mo");
+    openWorkspaceTab();
+    expect(screen.getByTestId("settings-pace-150")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
+      "Custom pricing · 150 boards/mo",
+    );
 
+    openEngineTab();
     fireEvent.click(screen.getByTestId("settings-preset-default"));
-    expect(pace150).toHaveAttribute("aria-pressed", "true");
-    expect(readout).toHaveTextContent("Server quota · 150 boards/mo");
+    openWorkspaceTab();
+    expect(screen.getByTestId("settings-pace-150")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
+      "Server quota · 150 boards/mo",
+    );
   });
 
   it("fires playDeskSound('tick') on every pace pill click and maintains strict aria-pressed exclusivity", async () => {
@@ -387,6 +443,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
 
     try {
       renderWithProviders(<SettingsPage />);
+      openWorkspaceTab();
       soundSpy.mockClear();
 
       const paces = [10, 60, 150, 30] as const;
@@ -441,6 +498,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
       renderWithProviders(<SettingsPage />);
 
       fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+      openWorkspaceTab();
       const odometerAt30 = screen.getByTestId("settings-monthly-cost-odometer");
       expect(odometerAt30).toHaveTextContent("$0.19");
 
@@ -489,6 +547,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
       renderWithProviders(<SettingsPage />);
 
       fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+      openWorkspaceTab();
       expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$0.19");
 
       fireEvent.click(screen.getByTestId("settings-pace-60"));
@@ -517,6 +576,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
 
     const { default: SettingsPage } = await import("@/app/settings/page");
     renderWithProviders(<SettingsPage />);
+    openWorkspaceTab();
 
     // gpt-4o @ 30 boards/mo = $3.24
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$3.24");
@@ -525,7 +585,9 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     );
 
     // Clear returns routing to Platform Default -> Server quota · 30 boards/mo
+    openEngineTab();
     fireEvent.click(screen.getByRole("button", { name: /^clear$/i }));
+    openWorkspaceTab();
     expect(screen.queryByTestId("settings-monthly-cost-odometer")).toBeNull();
     expect(screen.getByTestId("settings-monthly-cost-readout")).toHaveTextContent(
       "Server quota · 30 boards/mo",
@@ -537,6 +599,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     renderWithProviders(<SettingsPage />);
 
     fireEvent.click(screen.getByTestId("settings-preset-gemini"));
+    openWorkspaceTab();
     fireEvent.click(screen.getByTestId("settings-pace-60"));
 
     // Per-board estimate stays intact alongside scaled monthly estimate
@@ -547,8 +610,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     expect(screen.getByTestId("settings-monthly-cost-odometer")).toHaveTextContent("$0.39");
 
     // Verify Configuration still produces deterministic readiness report with zero outbound fetch
-    const verifyBtn = screen.getByRole("button", { name: /verify configuration/i });
-    fireEvent.click(verifyBtn);
+    fireEvent.click(screen.getByRole("button", { name: /verify configuration/i }));
 
     let results = screen.getByRole("region", { name: /configuration verification results/i });
     expect(results).toHaveTextContent("Action needed");
@@ -556,8 +618,10 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
     expect(screen.getByTestId("settings-pace-60")).toHaveAttribute("aria-pressed", "true");
 
     // Switch to Ollama + Verify Configuration -> Ready to run + $0.00 / mo · Local
+    openEngineTab();
     fireEvent.click(screen.getByTestId("settings-preset-ollama"));
-    fireEvent.click(verifyBtn);
+    openWorkspaceTab();
+    fireEvent.click(screen.getByRole("button", { name: /verify configuration/i }));
 
     results = screen.getByRole("region", { name: /configuration verification results/i });
     expect(results).toHaveTextContent("Ready to run");
@@ -586,6 +650,7 @@ describe("SettingsPage Monthly Runs Pace Selector & Live Monthly Est. API Spend"
 
     const { default: SettingsPage } = await import("@/app/settings/page");
     const { container } = renderWithProviders(<SettingsPage />);
+    openWorkspaceTab();
 
     expect(container.querySelector(".al-glass")).toBeNull();
 

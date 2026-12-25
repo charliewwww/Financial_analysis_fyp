@@ -115,6 +115,11 @@ function renderWithProviders(
   );
 }
 
+async function openSandboxTab() {
+  fireEvent.click(await screen.findByTestId("agents-tab-sandbox"));
+  return screen.findByTestId("desk-weighting-sandbox");
+}
+
 const BUILTIN_AGENTS: AgentSummary[] = [
   {
     id: 1,
@@ -864,7 +869,7 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
     });
 
     const threeView = renderWithProviders(<AgentGallery />);
-    const threeSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const threeSandbox = await openSandboxTab();
     expect(
       within(threeSandbox).queryByTestId("agent-sandbox-search-input"),
     ).not.toBeInTheDocument();
@@ -878,7 +883,7 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
     });
 
     renderWithProviders(<AgentGallery />);
-    const fourSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const fourSandbox = await openSandboxTab();
     expect(
       within(fourSandbox).getByTestId("agent-sandbox-search-input"),
     ).toBeInTheDocument();
@@ -906,7 +911,7 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
 
     renderWithProviders(<AgentGallery />, { withMarketSwitch: true });
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const searchInput = within(sandbox).getByTestId("agent-sandbox-search-input");
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
@@ -974,7 +979,7 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const searchInput = within(sandbox).getByTestId("agent-sandbox-search-input");
 
     // Initially clear button hidden; Escape on empty does not trigger sound
@@ -1021,7 +1026,7 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const searchInput = within(sandbox).getByTestId("agent-sandbox-search-input");
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
@@ -1066,7 +1071,7 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
     });
@@ -1124,10 +1129,6 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
     const { container } = renderWithProviders(<AgentGallery />);
 
     const directoryControls = await screen.findByTestId("agent-directory-controls");
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
-    const tickerControls = within(sandbox).getByTestId("agent-sandbox-ticker-controls");
-    const searchWrapper = within(sandbox).getByTestId("agent-sandbox-search-wrapper");
-    const searchInput = within(sandbox).getByTestId("agent-sandbox-search-input");
 
     // Directory controls print-hidden & mobile wrap
     expect(directoryControls).toHaveClass(
@@ -1141,6 +1142,25 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
       "justify-between",
       "gap-2",
     );
+
+    // No .al-chip-btn on new filter/sort pills
+    const newPills = [
+      screen.getByTestId("agent-filter-all"),
+      screen.getByTestId("agent-filter-builtin"),
+      screen.getByTestId("agent-filter-custom"),
+      screen.getByTestId("agent-sort-default"),
+      screen.getByTestId("agent-sort-hit_rate"),
+      screen.getByTestId("agent-sort-calls"),
+    ];
+    for (const pill of newPills) {
+      expect(pill.className).not.toContain("al-chip-btn");
+    }
+
+    // Switch to Conviction Sandbox tab to verify sandbox ticker controls & search wrapper
+    const sandbox = await openSandboxTab();
+    const tickerControls = within(sandbox).getByTestId("agent-sandbox-ticker-controls");
+    const searchWrapper = within(sandbox).getByTestId("agent-sandbox-search-wrapper");
+    const searchInput = within(sandbox).getByTestId("agent-sandbox-search-input");
 
     // Critical 390x844 mobile stacking rule on sandbox ticker controls & search wrapper
     expect(tickerControls).toHaveClass(
@@ -1160,19 +1180,6 @@ describe("AgentGallery consensus sandbox ticker search & guardrails", () => {
       "sm:w-44",
     );
     expect(searchInput).toHaveClass("w-full", "min-w-0", "max-w-full");
-
-    // No .al-chip-btn on new filter/sort pills
-    const newPills = [
-      screen.getByTestId("agent-filter-all"),
-      screen.getByTestId("agent-filter-builtin"),
-      screen.getByTestId("agent-filter-custom"),
-      screen.getByTestId("agent-sort-default"),
-      screen.getByTestId("agent-sort-hit_rate"),
-      screen.getByTestId("agent-sort-calls"),
-    ];
-    for (const pill of newPills) {
-      expect(pill.className).not.toContain("al-chip-btn");
-    }
 
     // Zero forbidden glass/blur classes anywhere in rendered DOM
     const allNodes = [container, ...Array.from(container.querySelectorAll("*"))];

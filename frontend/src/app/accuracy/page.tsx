@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, BarChart3, Briefcase, Check, CheckCircle2, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Star, Target, XCircle } from "lucide-react";
+import { ArrowRight, BarChart3, Briefcase, Check, CheckCircle2, ChevronDown, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Star, Target, XCircle } from "lucide-react";
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
 import type { AccuracyStats, ChiefVerdictAccuracy, ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
@@ -41,6 +41,7 @@ const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
 // Below this many matured checks, accuracy figures are too small a sample to be
 // statistically meaningful — we surface a persistent caveat to say so.
 const ACCURACY_SIGNIFICANCE_MIN = 30;
+const DEFAULT_VISIBLE_AUDIT_ROWS = 10;
 
 interface AblationResultPayload {
   total_reports_analyzed?: number;
@@ -566,7 +567,10 @@ function AccuracyTimeline({ reports }: { reports: ReportDetail[] }) {
   const rows = reports.map((report) => ({ report, ...reportAccuracy(report) })).filter((row) => row.report.predictions.length > 0);
 
   return (
-    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+    <section
+      data-testid="accuracy-timeline-section"
+      className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+    >
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Accuracy over time</div>
@@ -609,8 +613,8 @@ function AccuracyTimeline({ reports }: { reports: ReportDetail[] }) {
           })}
         </div>
       ) : (
-        <div className="rounded-xl border p-5 text-sm leading-6" style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}>
-          Accuracy tracking activates after predictions mature. Run analyses now; one week later, the system can score the actual price path against the AI call.
+        <div className="rounded-xl border p-4 text-sm leading-6" style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}>
+          Scores activate once 7-day checks mature.
         </div>
       )}
     </section>
@@ -626,13 +630,16 @@ function ReportSelector({
   selectedId: number | null;
   setSelectedId: (id: number) => void;
 }) {
-  if (!reports.length) return null;
+  if (reports.length <= 1) return null;
 
   return (
-    <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+    <section
+      data-testid="accuracy-report-selector"
+      className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+    >
       <div>
         <div className="al-eyebrow">Report ledger</div>
-        <h2 className="mt-1 text-lg">Predictions by report</h2>
+        <h2 className="mt-1 text-lg">Select report</h2>
       </div>
       <div className="flex max-w-full gap-2 overflow-x-auto pb-1">
         {reports.map((report) => {
@@ -693,7 +700,10 @@ function AblationStudy({
   const result = data;
 
   return (
-    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+    <section
+      data-testid="accuracy-ablation-section"
+      className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+    >
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Validation impact</div>
@@ -995,21 +1005,21 @@ function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalT
 
 function ScoringMethodology() {
   return (
-    <details className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+    <details
+      data-testid="accuracy-methodology-details"
+      className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+    >
       <summary className="cursor-pointer text-sm font-semibold">
         How outcomes are scored
       </summary>
       <div className="mt-3 space-y-2 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
         <p>
-          Every directional call is stored with the price at the time of the report. A background job
-          runs daily and, once a prediction is at least <span className="font-semibold">7 days</span> old,
-          records the current price as the realised ~1-week move.
+          Calls are timestamped at report price and scored automatically once{" "}
+          <span className="font-semibold">7 days</span> elapse.
         </p>
         <p>
-          A call counts as <span className="font-semibold text-green-600 dark:text-green-400">correct</span> when a
-          BULLISH call rose, a BEARISH call fell, or a NEUTRAL call moved less than 2% either way. The figures
-          here are a directional hit-rate, not a tradeable backtest — they ignore position sizing, fees, and
-          slippage, and a one-week horizon is short. Read them as evidence of calibration, not a return claim.
+          <span className="font-semibold text-green-600 dark:text-green-400">Correct</span>{" "}
+          means BULLISH rose, BEARISH fell, or NEUTRAL stayed within ±2% (directional calibration, not a fee-adjusted backtest).
         </p>
       </div>
     </details>
@@ -1271,6 +1281,7 @@ function OutcomeFilterBar({
 }
 
 function HouseCallSection({
+  market,
   data,
   isLoading,
   isError,
@@ -1288,6 +1299,7 @@ function HouseCallSection({
   onTogglePinnedOnly,
   onResetFilters,
 }: {
+  market: MarketId;
   data: ChiefVerdictAccuracy | undefined;
   isLoading: boolean;
   isError: boolean;
@@ -1309,6 +1321,8 @@ function HouseCallSection({
   onTogglePinnedOnly: () => void;
   onResetFilters: () => void;
 }) {
+  const [expandedHouseForFilter, setExpandedHouseForFilter] = useState<string | null>(null);
+
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
   if (isError || !data) return null;
 
@@ -1345,9 +1359,17 @@ function HouseCallSection({
   const visibleRecent = personalScopedRecent.filter((rec) =>
     matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
   );
+  const houseFilterSignature = `${market}|${outcomeFilter}|${myBookOnly ? "book" : "all"}|${pinnedOnly ? "pin" : "all"}`;
+  const showAllHouse = expandedHouseForFilter === houseFilterSignature;
+  const hasMoreHouse = visibleRecent.length > DEFAULT_VISIBLE_AUDIT_ROWS;
+  const displayedRecent =
+    hasMoreHouse && !showAllHouse
+      ? visibleRecent.slice(0, DEFAULT_VISIBLE_AUDIT_ROWS)
+      : visibleRecent;
 
   return (
     <section
+      data-testid="accuracy-house-calls-section"
       className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
       style={{ borderColor: "var(--al-gold)" }}
     >
@@ -1355,8 +1377,12 @@ function HouseCallSection({
         <div className="min-w-0">
           <div className="al-eyebrow">Chief Strategist</div>
           <h2 className="mt-1 text-lg">House Call track record</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            The desk&apos;s own auto-generated BUY / SELL / HOLD verdicts, scored against the actual one-week move.
+          <p
+            data-testid="accuracy-house-subtitle"
+            className="mt-1 text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Chief Strategist verdicts scored at 1W.
           </p>
         </div>
         <Gavel className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
@@ -1366,7 +1392,7 @@ function HouseCallSection({
         <MetricChip label="House calls" value={data.total.toLocaleString("en-US")} sub={`${data.buy_calls} buy · ${data.sell_calls} sell · ${data.hold_calls} hold`} />
         <MetricChip label="Matured" value={`${data.checked}/${data.total}`} sub={`${data.total - data.checked} pending`} />
         <MetricChip label="Verdict hit rate" value={hitRate} sub={`${data.correct} correct`} />
-        <MetricChip label="Pending checks" value={(data.total - data.checked).toLocaleString("en-US")} sub="awaiting the 5-day close" />
+        <MetricChip label="Pending checks" value={(data.total - data.checked).toLocaleString("en-US")} sub="awaiting 1W close" />
       </div>
 
       {hitRatePct != null ? (
@@ -1411,21 +1437,67 @@ function HouseCallSection({
             />
           ) : null}
 
-          {visibleRecent.length > 0 ? (
-            <div className="space-y-2">
-              {visibleRecent.map((record) => {
-                const canonical = normalizeCanonicalTicker(record.ticker);
-                return (
-                  <HouseCallRow
-                    key={record.id}
-                    record={record}
-                    onInspect={onInspectHouse}
-                    isInBook={ownedTickerSet.has(canonical)}
-                    isPinned={pinnedTickerSet.has(canonical)}
-                  />
-                );
-              })}
-            </div>
+          {displayedRecent.length > 0 ? (
+            <>
+              <div className="space-y-2">
+                {displayedRecent.map((record) => {
+                  const canonical = normalizeCanonicalTicker(record.ticker);
+                  return (
+                    <HouseCallRow
+                      key={record.id}
+                      record={record}
+                      onInspect={onInspectHouse}
+                      isInBook={ownedTickerSet.has(canonical)}
+                      isPinned={pinnedTickerSet.has(canonical)}
+                    />
+                  );
+                })}
+              </div>
+
+              {hasMoreHouse ? (
+                <div
+                  data-testid={
+                    showOutcomeFilter
+                      ? "accuracy-ledger-pagination-bar"
+                      : "accuracy-house-pagination-bar"
+                  }
+                  className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+                >
+                  <span className="font-mono font-semibold tabular-nums">
+                    Showing {displayedRecent.length} of {visibleRecent.length}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={
+                      showOutcomeFilter
+                        ? "accuracy-ledger-toggle-all"
+                        : "accuracy-house-toggle-all"
+                    }
+                    aria-expanded={showAllHouse}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      setExpandedHouseForFilter((prev) =>
+                        prev === houseFilterSignature ? null : houseFilterSignature,
+                      );
+                    }}
+                    className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
+                  >
+                    <span>
+                      {showAllHouse
+                        ? `Show top ${DEFAULT_VISIBLE_AUDIT_ROWS}`
+                        : `Show all ${visibleRecent.length}`}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        "size-3.5 shrink-0 transition-transform duration-150",
+                        showAllHouse && "rotate-180",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              ) : null}
+            </>
           ) : (
             <div
               data-testid={
@@ -1452,7 +1524,7 @@ function HouseCallSection({
                         : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls in this view`}
                 </p>
                 <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                  Switch filters or reset to view all {data.recent.length.toLocaleString("en-US")} recent{" "}
+                  Reset filters to view all {data.recent.length.toLocaleString("en-US")}{" "}
                   {data.recent.length === 1 ? "verdict" : "verdicts"}.
                 </p>
               </div>
@@ -1473,7 +1545,7 @@ function HouseCallSection({
         </div>
       ) : (
         <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          No house calls yet. Run an analyst board for a ticker and the Chief Strategist will issue and record its verdict automatically.
+          No house calls recorded yet.
         </p>
       )}
     </section>
@@ -1488,6 +1560,8 @@ export default function AccuracyPage() {
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
   const [myBookFilterMarket, setMyBookFilterMarket] = useState<MarketId | null>(null);
   const [pinnedFilterMarket, setPinnedFilterMarket] = useState<MarketId | null>(null);
+  const [expandedLedgerForFilter, setExpandedLedgerForFilter] = useState<string | null>(null);
+  const [showDeepAudit, setShowDeepAudit] = useState(false);
   const [copiedAudit, setCopiedAudit] = useState(false);
   const isMountedRef = useRef(true);
   const copyAuditTimerRef = useRef<number | null>(null);
@@ -1640,6 +1714,14 @@ export default function AccuracyPage() {
       ),
     [personalScopedPredictions, outcomeFilter],
   );
+
+  const ledgerFilterSignature = `${market}|${selectedReport?.id ?? "none"}|${outcomeFilter}|${effectiveMyBookOnly ? "book" : "all"}|${effectivePinnedOnly ? "pin" : "all"}`;
+  const showAllPredictions = expandedLedgerForFilter === ledgerFilterSignature;
+  const hasMorePredictions = filteredPredictions.length > DEFAULT_VISIBLE_AUDIT_ROWS;
+  const displayedPredictions =
+    hasMorePredictions && !showAllPredictions
+      ? filteredPredictions.slice(0, DEFAULT_VISIBLE_AUDIT_ROWS)
+      : filteredPredictions;
 
   const visibleHouseCalls = useMemo(() => {
     let scoped = chiefVerdict.data?.recent ?? [];
@@ -1848,12 +1930,12 @@ export default function AccuracyPage() {
         <div className="min-w-0">
           <div className="al-eyebrow">Prediction Tracker</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Trust Ledger</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Every directional call should become a trackable prediction with a price, a horizon, and a later outcome. This page is an audit trail, not a proof claim, until checks mature.{" "}
-            <Link href="/performance" className="underline" style={{ color: "var(--al-gold)" }}>
-              Open the performance view
-            </Link>{" "}
-            for hit rate against baselines, calibration, and a paper portfolio.
+          <p
+            data-testid="accuracy-header-subtitle"
+            className="mt-2 max-w-2xl text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Verified signal outcomes and validation audit.
           </p>
         </div>
         <div
@@ -1928,71 +2010,48 @@ export default function AccuracyPage() {
       ) : null}
 
       {stats.data && stats.data.checked === 0 && stats.data.total > 0 ? (
-        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
-          Predictions exist, but none have matured into verified outcomes yet. Treat this page as a tracking ledger, not proof of model accuracy, until the weekly verification job checks real price movement.
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
+          Outcomes score once 7-day checks mature.
         </section>
       ) : null}
 
       <section className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
-        <MagneticAccuracyKpiCard label="Total predictions" value={(stats.data?.total ?? 0).toLocaleString("en-US")} sub="all tracked rows" />
+        <MagneticAccuracyKpiCard label="Total predictions" value={(stats.data?.total ?? 0).toLocaleString("en-US")} sub="tracked calls" />
         <MagneticAccuracyKpiCard label="Matured checks" value={stats.data ? `${stats.data.checked}/${stats.data.total}` : "-"} sub={`${stats.data?.unchecked ?? 0} pending`} />
-        <MagneticAccuracyKpiCard label="Verified direction accuracy" value={fmtPct(stats.data?.direction_accuracy_pct)} sub={`${stats.data?.direction_correct ?? 0} correct calls`} />
-        <MagneticAccuracyKpiCard label="Avg abs error" value={fmtPct(stats.data?.avg_absolute_error_pct, 2)} sub="actual weekly move" />
+        <MagneticAccuracyKpiCard label="Direction accuracy" value={fmtPct(stats.data?.direction_accuracy_pct)} sub={`${stats.data?.direction_correct ?? 0} correct`} />
+        <MagneticAccuracyKpiCard label="Avg abs error" value={fmtPct(stats.data?.avg_absolute_error_pct, 2)} sub="1W realized move" />
       </section>
 
       {stats.data && stats.data.checked > 0 && stats.data.checked < ACCURACY_SIGNIFICANCE_MIN ? (
-        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
-          Only <span className="font-semibold tabular-nums">{stats.data.checked}</span> prediction
-          {stats.data.checked === 1 ? " has" : "s have"} matured so far — too few to be statistically
-          meaningful. With a sample this small, the accuracy figure above can swing a lot from a single call
-          and should be read as an early signal, not a track record. Significance grows as the count climbs
-          past ~{ACCURACY_SIGNIFICANCE_MIN}.
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
+          Early sample (
+          <span className="font-semibold tabular-nums">
+            {stats.data.checked}/{ACCURACY_SIGNIFICANCE_MIN}
+          </span>{" "}
+          matured checks) — track record still forming.
         </section>
       ) : null}
-
-      <ScoringMethodology />
-
-      {stats.data && Object.keys(stats.data.by_signal_type).length > 0 ? (
-        <SignalTypeBreakdownSection byType={stats.data.by_signal_type} />
-      ) : null}
-
-      <HouseCallSection
-        data={chiefVerdict.data}
-        isLoading={chiefVerdict.isLoading}
-        isError={chiefVerdict.isError}
-        onInspectHouse={(ticker, verdictId, outcomeContext) => {
-          setInspectedSignal(null);
-          setInspectedHouseVerdict({ ticker, verdictId, outcomeContext });
-        }}
-        showOutcomeFilter={!loading && !selectedReport}
-        outcomeFilter={outcomeFilter}
-        onSelectOutcomeFilter={handleSelectOutcomeFilter}
-        ownedTickerSet={ownedTickerSet}
-        ownedMatchCount={ownedMatchCount}
-        myBookOnly={effectiveMyBookOnly}
-        onToggleMyBookOnly={handleToggleMyBookOnly}
-        pinnedTickerSet={pinnedTickerSet}
-        pinnedMatchCount={pinnedMatchCount}
-        pinnedOnly={effectivePinnedOnly}
-        onTogglePinnedOnly={handleTogglePinnedOnly}
-        onResetFilters={handleResetFilters}
-      />
 
       {loading ? (
         <div className="space-y-4">
           <Skeleton className="h-52 w-full rounded-2xl" />
-          <Skeleton className="h-72 w-full rounded-2xl" />
         </div>
       ) : (
         <>
-          <AccuracyTimeline reports={reportsWithPredictions} />
-          <ReportSelector reports={reportsWithPredictions} selectedId={selectedReport?.id ?? null} setSelectedId={setSelectedReportId} />
+          <ReportSelector
+            reports={reportsWithPredictions}
+            selectedId={selectedReport?.id ?? null}
+            setSelectedId={setSelectedReportId}
+          />
 
           {selectedReport ? (
-            <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
+            <section
+              data-testid="accuracy-predictions-section"
+              className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="al-eyebrow">Selected report</div>
+                  <div className="al-eyebrow">Outcome ledger</div>
                   <h2 className="mt-1 text-xl">{selectedReport.sector_name}</h2>
                   <p className="mt-1 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>{fmtDate(selectedReport.created_at)}</p>
                 </div>
@@ -2015,24 +2074,62 @@ export default function AccuracyPage() {
                 onTogglePinnedOnly={handleTogglePinnedOnly}
               />
 
-              {filteredPredictions.length > 0 ? (
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {filteredPredictions.map((prediction) => {
-                    const canonical = normalizeCanonicalTicker(prediction.ticker);
-                    return (
-                      <PredictionCard
-                        key={prediction.id}
-                        prediction={prediction}
-                        isInBook={ownedTickerSet.has(canonical)}
-                        isPinned={pinnedTickerSet.has(canonical)}
-                        onInspect={(cardId, outcomeContext) => {
-                          setInspectedHouseVerdict(null);
-                          setInspectedSignal({ cardId, outcomeContext });
+              {displayedPredictions.length > 0 ? (
+                <>
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    {displayedPredictions.map((prediction) => {
+                      const canonical = normalizeCanonicalTicker(prediction.ticker);
+                      return (
+                        <PredictionCard
+                          key={prediction.id}
+                          prediction={prediction}
+                          isInBook={ownedTickerSet.has(canonical)}
+                          isPinned={pinnedTickerSet.has(canonical)}
+                          onInspect={(cardId, outcomeContext) => {
+                            setInspectedHouseVerdict(null);
+                            setInspectedSignal({ cardId, outcomeContext });
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  {hasMorePredictions ? (
+                    <div
+                      data-testid="accuracy-ledger-pagination-bar"
+                      className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] print:hidden"
+                    >
+                      <span className="font-mono font-semibold tabular-nums">
+                        Showing {displayedPredictions.length} of {filteredPredictions.length}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="accuracy-ledger-toggle-all"
+                        aria-expanded={showAllPredictions}
+                        onClick={() => {
+                          playDeskSound("tick");
+                          setExpandedLedgerForFilter((prev) =>
+                            prev === ledgerFilterSignature ? null : ledgerFilterSignature,
+                          );
                         }}
-                      />
-                    );
-                  })}
-                </div>
+                        className="inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-white px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#faf0cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#171207] dark:text-[#f5d57a] dark:hover:bg-[#312610]"
+                      >
+                        <span>
+                          {showAllPredictions
+                            ? `Show top ${DEFAULT_VISIBLE_AUDIT_ROWS}`
+                            : `Show all ${filteredPredictions.length}`}
+                        </span>
+                        <ChevronDown
+                          className={cn(
+                            "size-3.5 shrink-0 transition-transform duration-150",
+                            showAllPredictions && "rotate-180",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                  ) : null}
+                </>
               ) : (
                 <div
                   data-testid="accuracy-outcome-empty"
@@ -2055,8 +2152,8 @@ export default function AccuracyPage() {
                             : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions in this report`}
                     </p>
                     <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                      Switch filters or reset to view all {selectedReport.predictions.length.toLocaleString("en-US")} tracked{" "}
-                      {selectedReport.predictions.length === 1 ? "call" : "calls"} in {selectedReport.sector_name}.
+                      Reset filters to view all {selectedReport.predictions.length.toLocaleString("en-US")}{" "}
+                      {selectedReport.predictions.length === 1 ? "call" : "calls"}.
                     </p>
                   </div>
                   <button
@@ -2071,143 +2168,236 @@ export default function AccuracyPage() {
               )}
             </section>
           ) : (
-            <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 text-sm leading-6 shadow-[var(--al-shadow-premium)]" style={{ color: "var(--al-on-surface-muted)" }}>
-              No report-level predictions yet. New signal-card runs will now persist prediction rows, so this page should begin filling after the next successful analysis.
+            <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 text-sm leading-6 shadow-[var(--al-shadow-premium)]" style={{ color: "var(--al-on-surface-muted)" }}>
+              No report predictions recorded yet.
             </section>
           )}
         </>
       )}
 
-      <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="al-eyebrow">Active signal cards</div>
-            <h2 className="mt-1 text-lg">Awaiting verification · {MARKET_LABELS[market].short}</h2>
+      <HouseCallSection
+        market={market}
+        data={chiefVerdict.data}
+        isLoading={chiefVerdict.isLoading}
+        isError={chiefVerdict.isError}
+        onInspectHouse={(ticker, verdictId, outcomeContext) => {
+          setInspectedSignal(null);
+          setInspectedHouseVerdict({ ticker, verdictId, outcomeContext });
+        }}
+        showOutcomeFilter={!loading && !selectedReport}
+        outcomeFilter={outcomeFilter}
+        onSelectOutcomeFilter={handleSelectOutcomeFilter}
+        ownedTickerSet={ownedTickerSet}
+        ownedMatchCount={ownedMatchCount}
+        myBookOnly={effectiveMyBookOnly}
+        onToggleMyBookOnly={handleToggleMyBookOnly}
+        pinnedTickerSet={pinnedTickerSet}
+        pinnedMatchCount={pinnedMatchCount}
+        pinnedOnly={effectivePinnedOnly}
+        onTogglePinnedOnly={handleTogglePinnedOnly}
+        onResetFilters={handleResetFilters}
+      />
+
+      {/* Expandable Deep Audit & Ablation Drawer */}
+      <section
+        data-testid="accuracy-deep-audit-section"
+        aria-label="Deep Audit & Validation Breakdowns"
+        className="min-w-0 max-w-full space-y-4"
+      >
+        <button
+          type="button"
+          data-testid="accuracy-deep-audit-toggle"
+          aria-expanded={showDeepAudit}
+          data-active={showDeepAudit ? "true" : "false"}
+          onClick={() => {
+            playDeskSound("tick");
+            setShowDeepAudit((prev) => !prev);
+          }}
+          className={cn(
+            "al-print-hide flex w-full min-w-0 max-w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:px-5 print:hidden",
+            showDeepAudit
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] hover:border-[var(--al-gold)]/60",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <ShieldCheck
+              className="size-4 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 truncate text-sm font-semibold">
+              Deep Audit &amp; Ablation · Signal Types, Timeline &amp; Validation
+            </span>
           </div>
-          <Target className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
-        </div>
-        {activeSignals.length ? (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {activeSignals.slice(0, 9).map((signal) => {
-              const cleanOneLine = stripCitationTags(signal.one_line);
-              const benchmarkTicker =
-                marketForTicker(signal.ticker) === "hk" ? "^HSI" : "SPY";
-              return (
-                <article
-                  key={signal.id}
-                  className="al-card-interactive group flex min-w-0 flex-col gap-3 rounded-xl border bg-[var(--al-surface-elevated)]/70 p-4"
-                  style={{ borderColor: "var(--al-outline)" }}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link
-                          href={`/signals/${signal.id}`}
-                          className="font-mono text-base font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)] hover:underline"
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold",
+              showDeepAudit
+                ? "border-[var(--al-gold)] bg-white text-[#7c5a00] dark:bg-[#171207] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+            )}
+          >
+            <span>{showDeepAudit ? "Hide" : "Expand"}</span>
+            <ChevronDown
+              className={cn(
+                "size-3.5 shrink-0 transition-transform duration-150",
+                showDeepAudit && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        {showDeepAudit ? (
+          <div
+            data-testid="accuracy-deep-audit-content"
+            className="min-w-0 max-w-full space-y-5"
+          >
+            {stats.data && Object.keys(stats.data.by_signal_type).length > 0 ? (
+              <SignalTypeBreakdownSection byType={stats.data.by_signal_type} />
+            ) : null}
+
+            <AblationStudy
+              data={ablation.data as AblationResultPayload | undefined}
+              isLoading={ablation.isLoading}
+              isError={ablation.isError}
+              error={ablation.error}
+              onRetry={() => {
+                void ablation.refetch();
+              }}
+            />
+
+            {!loading ? <AccuracyTimeline reports={reportsWithPredictions} /> : null}
+
+            <section
+              data-testid="accuracy-active-signals-section"
+              className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="al-eyebrow">Active signal cards</div>
+                  <h2 className="mt-1 text-lg">Awaiting verification · {MARKET_LABELS[market].short}</h2>
+                </div>
+                <Target className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+              </div>
+              {activeSignals.length ? (
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {activeSignals.slice(0, 9).map((signal) => {
+                    const cleanOneLine = stripCitationTags(signal.one_line);
+                    const benchmarkTicker =
+                      marketForTicker(signal.ticker) === "hk" ? "^HSI" : "SPY";
+                    return (
+                      <article
+                        key={signal.id}
+                        className="al-card-interactive group flex min-w-0 flex-col gap-3 rounded-xl border bg-[var(--al-surface-elevated)]/70 p-4"
+                        style={{ borderColor: "var(--al-outline)" }}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                href={`/signals/${signal.id}`}
+                                className="font-mono text-base font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)] hover:underline"
+                              >
+                                {signal.ticker}
+                              </Link>
+                              {signal.signal_type ? (
+                                <span
+                                  className="truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold capitalize"
+                                  style={{
+                                    borderColor: "var(--al-outline)",
+                                    color: "var(--al-on-surface-muted)",
+                                    backgroundColor: "var(--al-surface-card)",
+                                  }}
+                                >
+                                  {signal.signal_type.replace(/_/g, " ").toLowerCase()}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                              {fmtDate(signal.created_at)}
+                            </div>
+                          </div>
+                          <Pill variant={SIGNAL_VARIANT[signal.signal]} className="shrink-0">
+                            {signal.signal.toLowerCase()}
+                          </Pill>
+                        </div>
+
+                        {/* Intuition Signal Strip: ConvictionPips + HorizonBadges */}
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 border-y py-2"
+                          style={{ borderColor: "var(--al-outline)" }}
                         >
-                          {signal.ticker}
-                        </Link>
-                        {signal.signal_type ? (
-                          <span
-                            className="truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold capitalize"
+                          <ConvictionPips
+                            conviction={signal.conviction}
+                            stated={signal.conviction_stated}
+                            signal={signal.signal}
+                            size="sm"
+                          />
+                          <HorizonBadges horizons={signal.horizons} />
+                        </div>
+
+                        {cleanOneLine ? (
+                          <p className="line-clamp-3 text-sm leading-6 text-[var(--al-on-surface)]">
+                            {cleanOneLine}
+                          </p>
+                        ) : (
+                          <p className="text-xs italic" style={{ color: "var(--al-on-surface-muted)" }}>
+                            Open memo to inspect full thesis.
+                          </p>
+                        )}
+
+                        <div
+                          className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1 text-xs"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          <Link
+                            href={`/signals/${signal.id}`}
+                            className="inline-flex items-center gap-1 font-medium transition-colors hover:text-[var(--al-gold)]"
+                          >
+                            <span>Full Memo</span>
+                            <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectedHouseVerdict(null);
+                              setInspectedSignal({
+                                cardId: signal.id,
+                                outcomeContext: {
+                                  label: "PENDING",
+                                  variant: "gray",
+                                  benchmarkTicker,
+                                },
+                              });
+                            }}
+                            aria-label={`Inspect ${signal.ticker} signal`}
+                            title={`Quick inspect ${signal.ticker} thesis & citations`}
+                            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                             style={{
                               borderColor: "var(--al-outline)",
-                              color: "var(--al-on-surface-muted)",
                               backgroundColor: "var(--al-surface-card)",
+                              color: "var(--al-on-surface)",
                             }}
                           >
-                            {signal.signal_type.replace(/_/g, " ").toLowerCase()}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                        {fmtDate(signal.created_at)}
-                      </div>
-                    </div>
-                    <Pill variant={SIGNAL_VARIANT[signal.signal]} className="shrink-0">
-                      {signal.signal.toLowerCase()}
-                    </Pill>
-                  </div>
+                            <Eye className="size-3 shrink-0" aria-hidden="true" />
+                            <span>Inspect</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>No active signal cards yet.</p>
+              )}
+            </section>
 
-                  {/* Intuition Signal Strip: ConvictionPips + HorizonBadges */}
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-2 border-y py-2"
-                    style={{ borderColor: "var(--al-outline)" }}
-                  >
-                    <ConvictionPips
-                      conviction={signal.conviction}
-                      stated={signal.conviction_stated}
-                      signal={signal.signal}
-                      size="sm"
-                    />
-                    <HorizonBadges horizons={signal.horizons} />
-                  </div>
-
-                  {cleanOneLine ? (
-                    <p className="line-clamp-3 text-sm leading-6 text-[var(--al-on-surface)]">
-                      {cleanOneLine}
-                    </p>
-                  ) : (
-                    <p className="text-xs italic" style={{ color: "var(--al-on-surface-muted)" }}>
-                      Open signal card to inspect full thesis and evidence.
-                    </p>
-                  )}
-
-                  <div
-                    className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1 text-xs"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    <Link
-                      href={`/signals/${signal.id}`}
-                      className="inline-flex items-center gap-1 font-medium transition-colors hover:text-[var(--al-gold)]"
-                    >
-                      <span>Full Memo</span>
-                      <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden />
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInspectedHouseVerdict(null);
-                        setInspectedSignal({
-                          cardId: signal.id,
-                          outcomeContext: {
-                            label: "PENDING",
-                            variant: "gray",
-                            benchmarkTicker,
-                          },
-                        });
-                      }}
-                      aria-label={`Inspect ${signal.ticker} signal`}
-                      title={`Quick inspect ${signal.ticker} thesis & citations`}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                      style={{
-                        borderColor: "var(--al-outline)",
-                        backgroundColor: "var(--al-surface-card)",
-                        color: "var(--al-on-surface)",
-                      }}
-                    >
-                      <Eye className="size-3 shrink-0" aria-hidden="true" />
-                      <span>Inspect</span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
+            <ScoringMethodology />
           </div>
-        ) : (
-          <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>No active signal cards yet.</p>
-        )}
+        ) : null}
       </section>
-
-      <AblationStudy
-        data={ablation.data as AblationResultPayload | undefined}
-        isLoading={ablation.isLoading}
-        isError={ablation.isError}
-        error={ablation.error}
-        onRetry={() => {
-          void ablation.refetch();
-        }}
-      />
 
       <SignalQuickInspectDrawer
         cardId={inspectedSignal?.cardId ?? null}

@@ -89,6 +89,11 @@ function renderWithProviders(ui: React.ReactElement) {
   );
 }
 
+async function openSandboxTab() {
+  fireEvent.click(await screen.findByTestId("agents-tab-sandbox"));
+  return screen.findByTestId("desk-weighting-sandbox");
+}
+
 const BUILTIN_AGENTS: AgentSummary[] = [
   {
     id: 1,
@@ -319,7 +324,7 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     expect(api.fetchSignals).toHaveBeenCalledWith({
       market: "us",
       page: 1,
@@ -460,7 +465,7 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
 
     renderWithProviders(<AgentGallery />);
 
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
     });
@@ -775,7 +780,7 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
     try {
       const { unmount } = renderWithProviders(<AgentGallery />);
 
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
       const copyBtn = within(sandbox).getByTestId("agents-copy-sandbox-btn");
       const printBtn = within(sandbox).getByTestId("agents-print-btn");
 
@@ -1013,10 +1018,9 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
     try {
       const { container } = renderWithProviders(<AgentGallery />);
 
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
-      const firstCard = screen.getByTestId("agent-card-1");
+      const firstCard = await screen.findByTestId("agent-card-1");
 
-      // Zero legacy .al-glass anywhere in AgentGallery; specular .al-magnetic-card on specialist cards & sandbox
+      // Zero legacy .al-glass anywhere in AgentGallery; specular .al-magnetic-card on specialist cards
       expect(container.querySelector(".al-glass")).toBeNull();
       for (const id of [1, 2, 3, 4]) {
         const card = screen.getByTestId(`agent-card-${id}`);
@@ -1024,9 +1028,6 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
         expect(card.className).toContain("bg-[var(--al-surface-card)]");
         expect(card.className).not.toContain("al-glass");
       }
-      expect(sandbox).toHaveClass("al-magnetic-card");
-      expect(sandbox.className).toContain("bg-[var(--al-surface-card)]");
-      expect(sandbox.className).not.toContain("al-glass");
 
       // Specular pointer tracking writes --mx/--my and honors prefers-reduced-motion
       vi.spyOn(firstCard, "getBoundingClientRect").mockReturnValue({
@@ -1049,6 +1050,12 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
       expect(firstCard.style.getPropertyValue("--mx")).toBe("90px");
       expect(firstCard.style.getPropertyValue("--my")).toBe("65px");
       reduceMotion = false;
+
+      // Switch to Conviction Sandbox tab for specular card check, animated weights & desk audio cues
+      const sandbox = await openSandboxTab();
+      expect(sandbox).toHaveClass("al-magnetic-card");
+      expect(sandbox.className).toContain("bg-[var(--al-surface-card)]");
+      expect(sandbox.className).not.toContain("al-glass");
 
       // AnimatedNumber normalized desk weight % and composite score readouts
       expect(
@@ -1623,7 +1630,7 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
 
     try {
       const firstView = renderWithProviders(<AgentGallery />);
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
 
       // Nothing saved initially -> Reset Saved is hidden, Save Weights is visible & print:hidden
       const saveBtn = within(sandbox).getByTestId("agents-save-weights-btn");
@@ -1703,7 +1710,7 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
 
       // Remount fresh AgentGallery -> lazy useState hydrates exact saved weights immediately
       renderWithProviders(<AgentGallery />);
-      const remountedSandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const remountedSandbox = await openSandboxTab();
 
       expect(
         within(remountedSandbox).getByTestId("sandbox-weight-supply_chain"),
@@ -1753,7 +1760,7 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
     // Corrupted JSON in storage must fall back silently to balanced defaults
     localStorage.setItem("marketpulse-desk-weights-v1", "{bad-json");
     const corruptView = renderWithProviders(<AgentGallery />);
-    const corruptSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const corruptSandbox = await openSandboxTab();
     expect(
       within(corruptSandbox).getByTestId("sandbox-weighted-score"),
     ).toHaveTextContent("+21");
@@ -1772,7 +1779,7 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
 
     // Remount -> Risk-First is active with -6 MIXED and Reset Saved visible
     renderWithProviders(<AgentGallery />);
-    const remounted = await screen.findByTestId("desk-weighting-sandbox");
+    const remounted = await openSandboxTab();
     expect(
       within(remounted).getByRole("button", { name: "Risk-First" }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -1795,7 +1802,7 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
 
     // 1. Empty portfolio -> zero In Book badges
     const usView = renderWithProviders(<AgentGallery />);
-    const usSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const usSandbox = await openSandboxTab();
     expect(
       within(usSandbox).queryByTestId("agents-ticker-in-book-NVDA"),
     ).not.toBeInTheDocument();
@@ -1861,7 +1868,7 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
     });
 
     renderWithProviders(<AgentGallery />);
-    const hkSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const hkSandbox = await openSandboxTab();
 
     const tencentBadge = await within(hkSandbox).findByTestId(
       "agents-ticker-in-book-0700.HK",
@@ -2072,7 +2079,7 @@ describe("Cycle 107A: 4-Philosophy Regime Sensitivity Matrix", () => {
     mockSensitivitySandboxApi();
 
     const { container } = renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const matrix = within(sandbox).getByTestId("agents-preset-comparison");
 
     // Solid opaque surface — zero .al-glass, zero backdrop-blur
@@ -2118,7 +2125,7 @@ describe("Cycle 107A: 4-Philosophy Regime Sensitivity Matrix", () => {
 
     try {
       renderWithProviders(<AgentGallery />);
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
       const matrix = within(sandbox).getByTestId("agents-preset-comparison");
 
       const equalRow = within(matrix).getByTestId("agents-regime-row-equal");
@@ -2182,7 +2189,7 @@ describe("Cycle 107A: 4-Philosophy Regime Sensitivity Matrix", () => {
     mockSensitivitySandboxApi();
 
     renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const matrix = within(sandbox).getByTestId("agents-preset-comparison");
 
     // Drag Supply Chain down to 0.5x and Risk up to 2.0x -> Active Mix becomes BEARISH (-19)
@@ -2215,7 +2222,7 @@ describe("Cycle 107A: 4-Philosophy Regime Sensitivity Matrix", () => {
     mockSensitivitySandboxApi();
 
     renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const tickerGroup = within(sandbox).getByRole("group", { name: /Covered tickers/i });
 
     // Switch to MSFT (unanimous BEARISH across all regimes)
@@ -2464,7 +2471,7 @@ describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime 
 
     try {
       const view = renderWithProviders(<AgentGallery />);
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
       const matrix = within(sandbox).getByTestId("agents-preset-comparison");
 
       const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
@@ -2531,7 +2538,7 @@ describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime 
 
     try {
       renderWithProviders(<AgentGallery />);
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
       const matrix = within(sandbox).getByTestId("agents-preset-comparison");
       const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
 
@@ -2583,7 +2590,7 @@ describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime 
 
     try {
       renderWithProviders(<AgentGallery />);
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
       const matrix = within(sandbox).getByTestId("agents-preset-comparison");
 
       const pinBtn = within(matrix).getByTestId("agents-pin-ticker-btn");
@@ -2634,7 +2641,7 @@ describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime 
     mockUsRegimeActionApi();
 
     renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const matrix = within(sandbox).getByTestId("agents-preset-comparison");
     const tickerGroup = within(sandbox).getByRole("group", {
       name: /Covered tickers/i,
@@ -2676,7 +2683,7 @@ describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime 
       togglePinnedTicker("700.HK");
 
       renderWithProviders(<AgentGallery />);
-      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const sandbox = await openSandboxTab();
       const matrix = within(sandbox).getByTestId("agents-preset-comparison");
       const pinBtn = within(matrix).getByTestId("agents-pin-ticker-btn");
       const saveNoteBtn = within(matrix).getByTestId("agents-save-regime-note-btn");
@@ -2724,7 +2731,7 @@ describe("Cycle 124C: Regime Note Summary, 1-Click Save to Note & Pin in Regime 
     mockUsRegimeActionApi();
 
     const { container } = renderWithProviders(<AgentGallery />);
-    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const sandbox = await openSandboxTab();
     const matrix = within(sandbox).getByTestId("agents-preset-comparison");
 
     const badge = within(matrix).getByTestId("agents-sensitivity-badge");

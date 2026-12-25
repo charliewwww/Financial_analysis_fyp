@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { FormEvent } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -55,7 +55,7 @@ import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { SignalCompassGauge } from "@/components/IntuitionSignals";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { cn } from "@/lib/utils";
@@ -74,11 +74,25 @@ export type RegimePhilosophyId =
   | "active";
 export type AgentDirectoryFilter = "all" | "builtin" | "custom";
 export type AgentDirectorySort = "default" | "hit_rate" | "calls";
+export type AgentWorkspaceTab = "analysts" | "sandbox";
 export type AgentDirectoryStat = {
   hitRate: number | null;
   scoredCalls: number;
   liveCalls: number;
 };
+
+const AGENT_WORKSPACE_TABS: ReadonlyArray<{
+  id: AgentWorkspaceTab;
+  label: string;
+  testId: string;
+}> = [
+  { id: "analysts", label: "Analysts", testId: "agents-tab-analysts" },
+  {
+    id: "sandbox",
+    label: "Conviction Sandbox",
+    testId: "agents-tab-sandbox",
+  },
+];
 
 const AGENT_DIRECTORY_SORT_OPTIONS: ReadonlyArray<{
   id: AgentDirectorySort;
@@ -222,8 +236,8 @@ const PLAYBOOKS_BY_DESK: Record<DeskKey, DeskPlaybook> = {
       "Zero-Lookahead Memory",
     ],
     decisionFocus:
-      "Maps upstream wafer/packaging bottlenecks, customer concentration, capex guidance, and cross-company bill-of-materials ripple effects.",
-    horizonLens: "5d catalyst & 3m channel inventory inflections",
+      "Maps upstream bottlenecks, capex guidance, and BOM ripple effects.",
+    horizonLens: "5d catalysts & 3m inventory",
   },
   value: {
     primaryBadge: "PageIndex Filings",
@@ -233,8 +247,8 @@ const PLAYBOOKS_BY_DESK: Record<DeskKey, DeskPlaybook> = {
       "Zero-Lookahead Memory",
     ],
     decisionFocus:
-      "Audits free cash flow yield, margin durability, valuation multiples versus peers, and balance-sheet resilience from primary filings.",
-    horizonLens: "3m–1y fundamental mispricing & earnings revisions",
+      "Audits cash flow yield, margins, and peer valuation multiples.",
+    horizonLens: "3m–1y valuation & revisions",
   },
   momentum: {
     primaryBadge: "Hybrid RRF",
@@ -244,8 +258,8 @@ const PLAYBOOKS_BY_DESK: Record<DeskKey, DeskPlaybook> = {
       "PageIndex Filings",
     ],
     decisionFocus:
-      "Tracks trend regime, SMA20/SMA50 structure, relative volume breakouts, and near-term catalyst velocity across news and tape.",
-    horizonLens: "5d directional follow-through & breakout confirmation",
+      "Tracks trend structure, SMA20/50 regimes, and breakout velocity.",
+    horizonLens: "5d breakout follow-through",
   },
   risk: {
     primaryBadge: "Zero-Lookahead Memory",
@@ -255,8 +269,8 @@ const PLAYBOOKS_BY_DESK: Record<DeskKey, DeskPlaybook> = {
       "Hybrid RRF",
     ],
     decisionFocus:
-      "Stress-tests downside asymmetry, regulatory or export exposure, positioning crowding, and thesis invalidation triggers without hindsight bias.",
-    horizonLens: "Cross-horizon capital preservation & invalidation guardrails",
+      "Stress-tests downside asymmetry, regulatory risk, and invalidation triggers.",
+    horizonLens: "Capital preservation & invalidation",
   },
 };
 
@@ -268,8 +282,8 @@ const FALLBACK_BUILTIN_PLAYBOOK: DeskPlaybook = {
     "Zero-Lookahead Memory",
   ],
   decisionFocus:
-    "Synthesizes primary filings, hybrid retrieval evidence, and zero-lookahead historical memory into a grounded directional view.",
-  horizonLens: "Multi-horizon evidence synthesis",
+    "Synthesizes filings, retrieval evidence, and zero-lookahead memory.",
+  horizonLens: "Multi-horizon evidence",
 };
 
 function getFetchPerformanceFn(): typeof api.fetchPerformance | null {
@@ -1206,6 +1220,13 @@ export function AgentGallery() {
   const portfolio = usePortfolioState();
   const pinnedTickers = usePinnedTickers();
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<AgentWorkspaceTab>("analysts");
+  const tabButtonRefs = useRef<
+    Record<AgentWorkspaceTab, HTMLButtonElement | null>
+  >({
+    analysts: null,
+    sandbox: null,
+  });
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [skillContent, setSkillContent] = useState("");
@@ -1694,6 +1715,38 @@ export function AgentGallery() {
     [items, effectiveAgentFilter, agentSort, agentDirectoryStatsById],
   );
 
+  function handleSelectWorkspaceTab(next: AgentWorkspaceTab) {
+    if (next === activeTab) return;
+    playDeskSound("tick");
+    setActiveTab(next);
+  }
+
+  function handleWorkspaceTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const currentIdx = AGENT_WORKSPACE_TABS.findIndex(
+      (tab) => tab.id === activeTab,
+    );
+    if (currentIdx === -1) return;
+
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % AGENT_WORKSPACE_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx =
+        (currentIdx - 1 + AGENT_WORKSPACE_TABS.length) %
+        AGENT_WORKSPACE_TABS.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = AGENT_WORKSPACE_TABS.length - 1;
+    }
+
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const nextTab = AGENT_WORKSPACE_TABS[nextIdx];
+    handleSelectWorkspaceTab(nextTab.id);
+    tabButtonRefs.current[nextTab.id]?.focus();
+  }
+
   function handleSelectAgentFilter(next: AgentDirectoryFilter) {
     if (next === effectiveAgentFilter) return;
     playDeskSound("tick");
@@ -2042,22 +2095,83 @@ export function AgentGallery() {
             ) : null}
           </div>
           <h1 className="mt-1 text-3xl md:text-4xl">Agents</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Built-in specialist desks are seeded by the backend registry and reused across Decision Desk runs.
-            Add custom skill-backed analysts below to expand your coverage.
+          <p
+            data-testid="agents-header-subtitle"
+            className="mt-1.5 max-w-xl text-sm leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            4 AI specialist desks and custom analyst prompts.
           </p>
         </div>
-        <Link href="/tickers">
-          <Button
-            size="lg"
-            className="al-gold-gradient rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)] active:scale-[0.985]"
-          >
-            <PlayCircle data-icon="inline-start" className="size-4" aria-hidden />
-            Test on ticker
-          </Button>
+        <Link
+          href="/tickers"
+          className={cn(
+            buttonVariants({ size: "lg" }),
+            "al-gold-gradient self-start rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)] active:scale-[0.985] md:self-auto",
+          )}
+        >
+          <PlayCircle data-icon="inline-start" className="size-4" aria-hidden />
+          Test on ticker
         </Link>
       </header>
 
+      {/* 2-Tab Analyst Workspace Navigation */}
+      <div
+        data-testid="agents-workspace-tabs"
+        role="tablist"
+        aria-label="Analyst workspace sections"
+        onKeyDown={handleWorkspaceTabKeyDown}
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1.5 shadow-[var(--al-shadow-premium)]"
+      >
+        {AGENT_WORKSPACE_TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(node) => {
+                tabButtonRefs.current[tab.id] = node;
+              }}
+              id={`agents-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-controls={`agents-tabpanel-${tab.id}`}
+              tabIndex={isActive ? 0 : -1}
+              data-testid={tab.testId}
+              data-active={isActive ? "true" : "false"}
+              onClick={() => handleSelectWorkspaceTab(tab.id)}
+              className={cn(
+                "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:text-sm",
+                isActive
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-transparent bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              {tab.id === "analysts" ? (
+                <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <SlidersHorizontal
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Workspace Tab Panel */}
+      <div
+        role="tabpanel"
+        id={`agents-tabpanel-${activeTab}`}
+        aria-labelledby={`agents-tab-${activeTab}`}
+        data-testid={`agents-tabpanel-${activeTab}`}
+        data-active-tab={activeTab}
+        className="min-w-0 max-w-full space-y-6"
+      >
+        {activeTab === "analysts" ? (
+          <>
       {agents.isLoading ? (
         <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
           {Array.from({ length: 4 }).map((_, index) => (
@@ -2068,7 +2182,7 @@ export function AgentGallery() {
         <div className="flex flex-col items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]">
           <p className="text-sm font-semibold">Couldn&apos;t load analysts.</p>
           <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            The backend didn&apos;t respond. No data is shown to avoid displaying anything inaccurate.
+            Backend offline. Retry when ready.
           </p>
           <Button
             variant="outline"
@@ -2083,7 +2197,7 @@ export function AgentGallery() {
           <Sparkles className="size-6" style={{ color: "var(--al-gold)" }} aria-hidden />
           <p className="text-sm font-semibold">No analysts yet.</p>
           <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            Create your first custom analyst below to get started.
+            Create a custom analyst below.
           </p>
         </div>
       ) : (
@@ -2618,8 +2732,189 @@ export function AgentGallery() {
         </div>
       )}
 
-      {/* Live Specialist Desk Weighting & Consensus Sandbox */}
-      {activeTickerEntry && sandboxVerdicts ? (
+      {removeAgent.isError ? (
+        <p
+          role="alert"
+          className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-destructive"
+        >
+          {removeAgent.error instanceof Error ? removeAgent.error.message : "Could not delete agent."}
+        </p>
+      ) : null}
+
+      <section
+        {...magneticCardProps}
+        className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 pb-16 shadow-[var(--al-shadow-premium)] sm:p-6 sm:pb-6"
+      >
+        <span
+          aria-hidden
+          className="absolute inset-x-0 top-0 h-[2px]"
+          style={{ background: "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)" }}
+        />
+
+        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+          <div className="flex items-center gap-3">
+            <span
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
+              style={{ color: "var(--al-gold)" }}
+            >
+              <Sparkles className="size-4" aria-hidden />
+            </span>
+            <div>
+              <div className="al-section-title text-base">Agent maker</div>
+              <p
+                data-testid="agents-maker-subtitle"
+                className="text-sm"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Build a custom Decision Desk analyst.
+              </p>
+            </div>
+          </div>
+          <Pill variant="green" className="normal-case">Custom agent</Pill>
+        </div>
+
+        <div
+          data-testid="agent-maker-templates"
+          role="group"
+          aria-label="Starter specialist templates"
+          className="al-print-hide mt-4 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+        >
+          <span
+            className="text-[11px] font-semibold tracking-wide"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Quick Templates:
+          </span>
+          {AGENT_MAKER_STARTER_TEMPLATES.map((tpl) => {
+            const isActive =
+              name === tpl.name && skillContent === tpl.skillContent;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                data-testid={`agent-template-${tpl.id}`}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                title={`Pre-fill ${tpl.name}`}
+                onClick={() => handleApplyStarterTemplate(tpl)}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{tpl.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <form onSubmit={submitSkill} className="mt-5 grid gap-4 lg:grid-cols-[0.85fr_1.15fr]">
+          <div className="space-y-3.5">
+            <div className="space-y-1.5">
+              <label className="block text-sm font-semibold" htmlFor="agent-name">
+                Agent name
+              </label>
+              <input
+                id="agent-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                className={inputClass}
+                placeholder="Options Flow Analyst"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-sm font-semibold" htmlFor="agent-description">
+                Description
+              </label>
+              <input
+                id="agent-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                className={inputClass}
+                placeholder="Tracks volatility, flow, and positioning."
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-sm font-semibold" htmlFor="skill-content">
+                  Agent instructions
+                </label>
+                <span
+                  className="font-mono text-[11px] tabular-nums"
+                  style={{
+                    color:
+                      trimmedSkillLen >= MIN_INSTRUCTIONS_CHARS
+                        ? "var(--al-bullish)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {trimmedSkillLen}/{MIN_INSTRUCTIONS_CHARS} min
+                </span>
+              </div>
+              <textarea
+                id="skill-content"
+                value={skillContent}
+                onChange={(event) => setSkillContent(event.target.value)}
+                className={cn(
+                  "min-h-32 w-full resize-y rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2.5 text-sm leading-6",
+                  "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
+                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                )}
+                placeholder="Describe focus signals, catalysts, and invalidation rules."
+              />
+            </div>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p
+                className="text-xs font-medium"
+                style={{
+                  color: createSkill.isSuccess ? "var(--al-bullish)" : "var(--al-on-surface-muted)",
+                }}
+              >
+                {createSkill.isSuccess
+                  ? "Agent created. It will join the next board run."
+                  : "Minimum 40 characters."}
+              </p>
+              <Button
+                type="submit"
+                size="lg"
+                className="al-gold-gradient self-start rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)] active:scale-[0.985] sm:self-auto"
+                disabled={!canCreate}
+              >
+                <FilePenLine data-icon="inline-start" className="size-4" aria-hidden />
+                {createSkill.isPending ? "Creating…" : "Create agent"}
+              </Button>
+            </div>
+            {createSkill.isError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {createSkill.error instanceof Error ? createSkill.error.message : "Could not create skill."}
+              </p>
+            ) : null}
+          </div>
+        </form>
+      </section>
+          </>
+        ) : signals.isLoading ? (
+          <div
+            data-testid="agents-sandbox-loading"
+            className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
+          >
+            <Skeleton className="h-6 w-56 rounded-lg" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Skeleton className="h-28 rounded-xl" />
+              <Skeleton className="h-28 rounded-xl" />
+              <Skeleton className="h-28 rounded-xl" />
+              <Skeleton className="h-28 rounded-xl" />
+            </div>
+          </div>
+        ) : activeTickerEntry && sandboxVerdicts ? (
         <section
           aria-label="Specialist desk weighting sandbox"
           data-testid="desk-weighting-sandbox"
@@ -2650,10 +2945,11 @@ export function AgentGallery() {
                   Desk Weighting &amp; Consensus Sandbox
                 </h2>
                 <p
+                  data-testid="agents-sandbox-subtitle"
                   className="mt-0.5 text-xs leading-5 sm:text-sm"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  Re-weight live specialist stances to stress-test consensus shifts before acting on the Decision Desk.
+                  Re-weight specialist desks to stress-test consensus.
                 </p>
               </div>
             </div>
@@ -3223,7 +3519,7 @@ export function AgentGallery() {
                     className="font-mono text-[10px] tabular-nums"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {activeTickerEntry.ticker} · Click a philosophy to apply
+                    {activeTickerEntry.ticker} · Click to apply
                   </span>
                 </div>
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
@@ -3413,172 +3709,36 @@ export function AgentGallery() {
             </div>
           ) : null}
         </section>
-      ) : null}
-
-      {removeAgent.isError ? (
-        <p
-          role="alert"
-          className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-destructive"
-        >
-          {removeAgent.error instanceof Error ? removeAgent.error.message : "Could not delete agent."}
-        </p>
-      ) : null}
-
-      <section
-        {...magneticCardProps}
-        className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 pb-16 shadow-[var(--al-shadow-premium)] sm:p-6 sm:pb-6"
-      >
-        <span
-          aria-hidden
-          className="absolute inset-x-0 top-0 h-[2px]"
-          style={{ background: "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)" }}
-        />
-
-        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div className="flex items-center gap-3">
-            <span
-              className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
-              style={{ color: "var(--al-gold)" }}
-            >
-              <Sparkles className="size-4" aria-hidden />
-            </span>
-            <div>
-              <div className="al-section-title text-base">Agent maker</div>
-              <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-                Create a custom skill-backed analyst lane for the Decision Desk.
-              </p>
-            </div>
-          </div>
-          <Pill variant="green" className="normal-case">Custom agent</Pill>
-        </div>
-
-        <div
-          data-testid="agent-maker-templates"
-          role="group"
-          aria-label="Starter specialist templates"
-          className="al-print-hide mt-4 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
-        >
-          <span
-            className="text-[11px] font-semibold tracking-wide"
-            style={{ color: "var(--al-on-surface-muted)" }}
+        ) : (
+          <section
+            data-testid="agents-sandbox-empty"
+            aria-label="Conviction sandbox empty state"
+            className="flex min-w-0 max-w-full flex-col items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]"
           >
-            Quick Templates:
-          </span>
-          {AGENT_MAKER_STARTER_TEMPLATES.map((tpl) => {
-            const isActive =
-              name === tpl.name && skillContent === tpl.skillContent;
-            return (
-              <button
-                key={tpl.id}
-                type="button"
-                data-testid={`agent-template-${tpl.id}`}
-                data-active={isActive ? "true" : "false"}
-                aria-pressed={isActive}
-                title={`Pre-fill ${tpl.name}`}
-                onClick={() => handleApplyStarterTemplate(tpl)}
-                className={cn(
-                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.98]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-                  isActive
-                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
-                )}
-              >
-                <Sparkles className="size-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{tpl.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <form onSubmit={submitSkill} className="mt-5 grid gap-4 lg:grid-cols-[0.85fr_1.15fr]">
-          <div className="space-y-3.5">
-            <div className="space-y-1.5">
-              <label className="block text-sm font-semibold" htmlFor="agent-name">
-                Agent name
-              </label>
-              <input
-                id="agent-name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                className={inputClass}
-                placeholder="Options Flow Analyst"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-sm font-semibold" htmlFor="agent-description">
-                Description
-              </label>
-              <input
-                id="agent-description"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                className={inputClass}
-                placeholder="Tracks volatility, flow, and positioning."
-              />
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-sm font-semibold" htmlFor="skill-content">
-                  Agent instructions
-                </label>
-                <span
-                  className="font-mono text-[11px] tabular-nums"
-                  style={{
-                    color:
-                      trimmedSkillLen >= MIN_INSTRUCTIONS_CHARS
-                        ? "var(--al-bullish)"
-                        : "var(--al-on-surface-muted)",
-                  }}
-                >
-                  {trimmedSkillLen}/{MIN_INSTRUCTIONS_CHARS} min
-                </span>
-              </div>
-              <textarea
-                id="skill-content"
-                value={skillContent}
-                onChange={(event) => setSkillContent(event.target.value)}
-                className={cn(
-                  "min-h-32 w-full resize-y rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2.5 text-sm leading-6",
-                  "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
-                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
-                )}
-                placeholder="Focus on options volume, implied volatility, dealer gamma, and how positioning changes the next market move."
-              />
-            </div>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <p
-                className="text-xs font-medium"
-                style={{
-                  color: createSkill.isSuccess ? "var(--al-bullish)" : "var(--al-on-surface-muted)",
-                }}
-              >
-                {createSkill.isSuccess
-                  ? "Agent created. It will join the next board run."
-                  : "Minimum 40 characters."}
-              </p>
-              <Button
-                type="submit"
-                size="lg"
-                className="al-gold-gradient self-start rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)] active:scale-[0.985] sm:self-auto"
-                disabled={!canCreate}
-              >
-                <FilePenLine data-icon="inline-start" className="size-4" aria-hidden />
-                {createSkill.isPending ? "Creating…" : "Create agent"}
-              </Button>
-            </div>
-            {createSkill.isError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {createSkill.error instanceof Error ? createSkill.error.message : "Could not create skill."}
-              </p>
-            ) : null}
-          </div>
-        </form>
-      </section>
+            <SlidersHorizontal
+              className="size-6"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <p className="text-sm font-semibold">No live signals to weight.</p>
+            <p
+              className="text-sm"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Run the board to test weights.
+            </p>
+            <Link
+              href="/tickers"
+              className={cn(
+                buttonVariants({ size: "sm" }),
+                "al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)]",
+              )}
+            >
+              Open Decision Desk
+            </Link>
+          </section>
+        )}
+      </div>
     </div>
   );
 }

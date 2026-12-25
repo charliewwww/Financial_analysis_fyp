@@ -9,8 +9,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
   Briefcase,
   Calculator,
@@ -23,6 +24,8 @@ import {
   Globe,
   Headphones,
   KeyRound,
+  Loader2,
+  Moon,
   Play,
   Radio,
   RefreshCw,
@@ -32,6 +35,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Trash2,
   Volume2,
   VolumeX,
@@ -42,6 +46,7 @@ import { HubSubNav } from "@/components/HubSubNav";
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { LocalLlmRuntimeSnapshot, LocalOllamaModel } from "@/lib/api";
+import type { PipelineHealthResponse } from "@/types/api";
 import {
   playDeskSound,
   setDeskSoundEnabled,
@@ -213,7 +218,7 @@ function estimateBoardCost(creds: LlmCreds): BoardCostEstimate {
       kind: "managed",
       costUsd: null,
       badgeLabel: "Managed",
-      detail: "Platform curated routing — no personal API spend billed.",
+      detail: "Built-in routing · $0 personal spend.",
     };
   }
 
@@ -225,7 +230,7 @@ function estimateBoardCost(creds: LlmCreds): BoardCostEstimate {
       kind: "local",
       costUsd: 0,
       badgeLabel: "$0.00 · Local",
-      detail: `${model || "Local model"} — zero marginal API spend across 4 specialists.`,
+      detail: `${model || "Local model"} · $0.00 local spend.`,
     };
   }
 
@@ -238,7 +243,7 @@ function estimateBoardCost(creds: LlmCreds): BoardCostEstimate {
       kind: "priced",
       costUsd: cost,
       badgeLabel: `~${formatted} / board`,
-      detail: `$${price.inputPerM}/M in · $${price.outputPerM}/M out for ${model}.`,
+      detail: `$${price.inputPerM}/M in · $${price.outputPerM}/M out · ${model}`,
     };
   }
 
@@ -247,7 +252,7 @@ function estimateBoardCost(creds: LlmCreds): BoardCostEstimate {
       kind: "unpriced",
       costUsd: null,
       badgeLabel: "Custom / unpriced",
-      detail: "Enter a model ID below to preview per-board token cost.",
+      detail: "Enter a model ID to estimate cost.",
     };
   }
 
@@ -255,7 +260,7 @@ function estimateBoardCost(creds: LlmCreds): BoardCostEstimate {
     kind: "unpriced",
     costUsd: null,
     badgeLabel: "Custom / unpriced",
-    detail: `${model} is not in the public price table — billed at your provider's rate.`,
+    detail: `${model} · billed at provider rate.`,
   };
 }
 
@@ -454,6 +459,38 @@ function resolveLocalLlmProbe(): (() => Promise<LocalLlmRuntimeSnapshot>) | null
   }
 }
 
+function resolvePipelineHealthProbe():
+  | ((force?: boolean) => Promise<PipelineHealthResponse>)
+  | null {
+  try {
+    const fn = api.fetchPipelineHealth;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+type SettingsTabId = "engine" | "workspace";
+
+interface SettingsTabSpec {
+  id: SettingsTabId;
+  label: string;
+  testId: string;
+}
+
+const SETTINGS_TABS: readonly SettingsTabSpec[] = [
+  {
+    id: "engine",
+    label: "Model & Engine",
+    testId: "settings-tab-engine",
+  },
+  {
+    id: "workspace",
+    label: "Workspace & Costs",
+    testId: "settings-tab-workspace",
+  },
+] as const;
+
 const DEFAULT_LOCAL_OLLAMA_MODEL = "qwen3.5:9b";
 
 function buildLocalOllamaEnvSnippet(modelName: string): string {
@@ -636,6 +673,7 @@ const INPUT_CLASS =
   "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-background/50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25";
 
 export default function SettingsPage() {
+  const queryClient = useQueryClient();
   const { market } = useMarket();
   const riskProfile = usePersonalRiskProfile();
   const audioEnabled = useDeskSoundEnabled();
@@ -656,6 +694,8 @@ export default function SettingsPage() {
     return readLlmCreds();
   }, [savedRaw]);
 
+  const [activeTab, setActiveTab] = useState<SettingsTabId>("engine");
+  const [testingEngine, setTestingEngine] = useState(false);
   const [draft, setDraft] = useState<LlmCreds | null>(null);
   const [monthlyBoardsPace, setMonthlyBoardsPace] = useState<MonthlyBoardsPace>(30);
   const [showKey, setShowKey] = useState(false);
@@ -671,6 +711,10 @@ export default function SettingsPage() {
   const copyDiagnosticsTimerRef = useRef<number | null>(null);
   const resetUiTimerRef = useRef<number | null>(null);
   const auditionCueTimerRef = useRef<number | null>(null);
+  const tabButtonRefs = useRef<Record<SettingsTabId, HTMLButtonElement | null>>({
+    engine: null,
+    workspace: null,
+  });
   const mountedRef = useRef(true);
   const presetMagneticProps = useMagneticPointerProps<HTMLButtonElement>();
   const estimatorMagneticProps = useMagneticPointerProps<HTMLElement>();
@@ -717,6 +761,26 @@ export default function SettingsPage() {
     retry: false,
   });
   const localRuntime = localRuntimeQuery.data ?? null;
+
+  const pipelineHealthProbeFn = resolvePipelineHealthProbe();
+  const canProbePipelineHealth = pipelineHealthProbeFn !== null;
+  const pipelineHealthQuery = useQuery<PipelineHealthResponse | null>({
+    queryKey: ["pipeline-health"],
+    queryFn: async () => {
+      const probe = resolvePipelineHealthProbe();
+      if (!probe) return null;
+      try {
+        const snapshot = await probe(false);
+        return snapshot ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: canProbePipelineHealth,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const engineHealth = pipelineHealthQuery.data ?? null;
 
   const detectedLocalModel = useMemo<string | null>(() => {
     if (!localRuntime?.reachable || localRuntime.models.length === 0) return null;
@@ -866,6 +930,92 @@ export default function SettingsPage() {
     setMonthlyBoardsPace(pace);
   }
 
+  function handleSelectSettingsTab(nextTab: SettingsTabId) {
+    if (nextTab === activeTab) return;
+    setActiveTab(nextTab);
+    playDeskSound("tick");
+  }
+
+  function handleSettingsTabKeyDown(
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ) {
+    const currentIdx = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
+    if (currentIdx === -1) return;
+
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % SETTINGS_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx =
+        (currentIdx - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = SETTINGS_TABS.length - 1;
+    }
+
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const target = SETTINGS_TABS[nextIdx];
+    handleSelectSettingsTab(target.id);
+    tabButtonRefs.current[target.id]?.focus();
+  }
+
+  async function handleTestEngineConnection() {
+    if (testingEngine) return;
+    const probe = resolvePipelineHealthProbe();
+    if (!probe) return;
+    playDeskSound("tick");
+    setTestingEngine(true);
+    void queryClient.cancelQueries({ queryKey: ["pipeline-health"] });
+    try {
+      const fresh = await probe(true);
+      if (mountedRef.current) {
+        queryClient.setQueryData<PipelineHealthResponse | null>(
+          ["pipeline-health"],
+          fresh ?? {
+            ok: false,
+            provider: engineHealth?.provider ?? "unknown",
+            model: engineHealth?.model ?? "",
+            latency_ms: 0,
+            category: "unreachable",
+            label: "Engine Offline",
+            hint: "No health response returned.",
+          },
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        const hint =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : "Backend unreachable — check Ollama or API key.";
+        queryClient.setQueryData<PipelineHealthResponse | null>(
+          ["pipeline-health"],
+          {
+            ok: false,
+            provider: engineHealth?.provider ?? "unknown",
+            model: engineHealth?.model ?? "",
+            latency_ms: 0,
+            category: "unreachable",
+            label: "Engine Offline",
+            hint,
+          },
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setTestingEngine(false);
+      }
+    }
+  }
+
+  function handleSelectTheme(nextTheme: Theme) {
+    if (nextTheme === activeTheme) return;
+    playDeskSound("tick");
+    applyTheme(nextTheme);
+  }
+
   function handleSave() {
     writeLlmCreds(creds);
     notifyCredsChange();
@@ -1005,11 +1155,19 @@ export default function SettingsPage() {
       ? `HK$${riskProfile.hkAccountHkd.toLocaleString("en-US")} base`
       : `$${riskProfile.usAccountUsd.toLocaleString("en-US")} base`;
 
+  const engineModelSummary = engineHealth
+    ? engineHealth.model?.trim() || engineHealth.provider?.trim() || ""
+    : "";
+  const engineLatencyLabel =
+    engineHealth && Number.isFinite(engineHealth.latency_ms)
+      ? `${Math.round(engineHealth.latency_ms)} ms`
+      : null;
+
   return (
-    <div className="mx-auto w-full max-w-2xl min-w-0 space-y-6 overflow-x-clip">
+    <div className="mx-auto w-full max-w-2xl min-w-0 space-y-5 overflow-x-clip">
       <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
 
-      <header className="flex items-start gap-3">
+      <header className="flex min-w-0 items-start gap-3">
         <div
           className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl border"
           style={{
@@ -1023,1021 +1181,1252 @@ export default function SettingsPage() {
           <div className="al-eyebrow">Provider &amp; Model Command</div>
           <h1 className="mt-0.5 text-2xl sm:text-3xl">Your API Keys &amp; Model</h1>
           <p className="mt-1 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            Bring your own OpenAI-compatible LLM provider for analysis runs, or stay on
-            the platform&apos;s managed default.
+            Configure your AI engine and API keys.
           </p>
         </div>
       </header>
 
-      {/* Active Routing Status Banner */}
+      {/* Live Engine Health Banner + 1-Click Test Connection */}
       <section
-        aria-label="Active routing status"
-        className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-        style={{
-          borderColor: customActive
-            ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
-            : "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))",
-        }}
+        data-testid="settings-engine-health-bar"
+        aria-label="Live engine health"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-3.5 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] sm:px-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="al-eyebrow">Active routing</span>
-            {customActive ? (
-              <Pill variant="gold" className="normal-case">
-                <Server className="size-3 shrink-0" aria-hidden />
-                Custom Browser-Local Provider
-              </Pill>
-            ) : (
-              <Pill variant="green" className="normal-case">
-                <Sparkles className="size-3 shrink-0" aria-hidden />
-                Platform Default
-              </Pill>
-            )}
-          </div>
-
-          {customActive ? (
-            <Pill variant="green" className="normal-case">
-              <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
-              Key stored locally only
-            </Pill>
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="settings-engine-health-status"
+          data-engine-ok={
+            testingEngine
+              ? "checking"
+              : engineHealth
+                ? engineHealth.ok
+                  ? "true"
+                  : "false"
+                : !canProbePipelineHealth
+                  ? "unavailable"
+                  : pipelineHealthQuery.isPending
+                    ? "pending"
+                    : "false"
+          }
+          className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+        >
+          {testingEngine ? (
+            <>
+              <span
+                data-testid="settings-engine-status-dot"
+                className="size-2 shrink-0 rounded-full bg-amber-500"
+                aria-hidden
+              />
+              <span className="font-semibold text-[#7c5a00] dark:text-[#f5d57a]">
+                Testing connection…
+              </span>
+            </>
+          ) : engineHealth?.ok === true ? (
+            <>
+              <span
+                data-testid="settings-engine-status-dot"
+                className="size-2 shrink-0 rounded-full bg-emerald-500"
+                aria-hidden
+              />
+              <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                Engine Ready
+              </span>
+              {engineModelSummary ? (
+                <span className="min-w-0 break-all font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                  {`· ${engineModelSummary}`}
+                </span>
+              ) : null}
+              {engineLatencyLabel ? (
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  {`· ${engineLatencyLabel}`}
+                </span>
+              ) : null}
+            </>
+          ) : engineHealth?.ok === false ? (
+            <>
+              <span
+                data-testid="settings-engine-status-dot"
+                className="size-2 shrink-0 rounded-full bg-rose-500"
+                aria-hidden
+              />
+              <span className="font-semibold text-rose-700 dark:text-rose-300">
+                Engine Offline
+              </span>
+              {engineHealth.hint?.trim() ? (
+                <span className="min-w-0 break-words text-rose-700/90 dark:text-rose-200/90">
+                  {`· ${engineHealth.hint.trim()}`}
+                </span>
+              ) : null}
+            </>
+          ) : !canProbePipelineHealth ? (
+            <>
+              <span
+                data-testid="settings-engine-status-dot"
+                className="size-2 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500"
+                aria-hidden
+              />
+              <span className="font-medium text-slate-600 dark:text-slate-300">
+                Engine probe unavailable
+              </span>
+            </>
+          ) : pipelineHealthQuery.isPending ? (
+            <>
+              <span
+                data-testid="settings-engine-status-dot"
+                className="size-2 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500"
+                aria-hidden
+              />
+              <span className="font-medium text-slate-600 dark:text-slate-300">
+                Checking engine…
+              </span>
+            </>
           ) : (
-            <Pill variant="gold" className="normal-case">
-              Managed routing
-            </Pill>
+            <>
+              <span
+                data-testid="settings-engine-status-dot"
+                className="size-2 shrink-0 rounded-full bg-rose-500"
+                aria-hidden
+              />
+              <span className="font-semibold text-rose-700 dark:text-rose-300">
+                Engine Offline
+              </span>
+              <span className="min-w-0 break-words text-rose-700/90 dark:text-rose-200/90">
+                · Backend unreachable.
+              </span>
+            </>
           )}
         </div>
 
-        {customActive ? (
-          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-            <div className="flex max-w-full min-w-0 items-center gap-1.5">
-              <Server
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              <span className="shrink-0" style={{ color: "var(--al-on-surface-muted)" }}>
-                Host:
-              </span>
-              <span className="truncate font-mono font-semibold text-foreground">
-                {formatHost(savedCreds.baseUrl)}
-              </span>
-            </div>
-            <div className="flex max-w-full min-w-0 items-center gap-1.5">
-              <Cpu
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              <span className="shrink-0" style={{ color: "var(--al-on-surface-muted)" }}>
-                Model:
-              </span>
-              <span className="truncate font-mono font-semibold text-foreground">
-                {savedCreds.model || "Provider default"}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <p className="mt-2.5 text-xs leading-relaxed" style={{ color: "var(--al-on-surface-muted)" }}>
-            New runs automatically use MarketPulse&apos;s built-in provider and curated model
-            routing. Pick a quick preset below or enter custom credentials to override.
-          </p>
-        )}
+        <button
+          type="button"
+          data-testid="settings-test-engine-btn"
+          aria-busy={testingEngine}
+          disabled={!canProbePipelineHealth || testingEngine}
+          onClick={() => void handleTestEngineConnection()}
+          className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2cc] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810]"
+        >
+          {testingEngine ? (
+            <>
+              <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+              <span>Testing…</span>
+            </>
+          ) : (
+            <>
+              <Activity className="size-3.5 shrink-0" aria-hidden />
+              <span>Test Connection</span>
+            </>
+          )}
+        </button>
       </section>
 
-      {/* Active Server Runtime & Local Ollama Probe */}
-      <section
-        data-testid="settings-local-ollama-probe"
-        aria-label="Active Server Runtime & Local Ollama Probe"
-        className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
-        style={{
-          borderColor: localRuntime?.reachable
-            ? "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))"
-            : "var(--al-outline)",
-        }}
+      {/* Clean 2-Tab Workspace Bar */}
+      <div
+        data-testid="settings-workspace-tabs"
+        role="tablist"
+        aria-label="Settings sections"
+        onKeyDown={handleSettingsTabKeyDown}
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white p-1.5 shadow-xs dark:bg-[#161e2e]"
       >
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Radio
-              className="size-3.5 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden
-            />
-            <span className="al-eyebrow">Active Server Runtime &amp; Local Ollama Probe</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              playDeskSound("tick");
-              void localRuntimeQuery.refetch();
-            }}
-            disabled={!canProbeLocalLlm || localRuntimeQuery.isFetching}
-            className="al-chip-btn shrink-0 rounded-xl px-2.5 py-1 text-xs"
-          >
-            <RefreshCw
-              className={`size-3 shrink-0 ${localRuntimeQuery.isFetching ? "animate-spin" : ""}`}
-              aria-hidden
-            />
-            Refresh probe
-          </button>
-        </div>
-
-        {localRuntime ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Pill variant="gold" className="max-w-full min-w-0 normal-case">
-              <span className="truncate">
-                Server: {localRuntime.server_provider} · {localRuntime.server_model}
-              </span>
-            </Pill>
-            <Pill variant="gray" className="normal-case tabular-nums">
-              Concurrency: {localRuntime.llm_max_concurrency}{" "}
-              {localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"}
-            </Pill>
-            {localRuntime.reachable ? (
-              <Pill variant="green" className="normal-case tabular-nums">
-                <span
-                  className="inline-block size-2 shrink-0 rounded-full bg-emerald-500"
-                  aria-hidden
-                />
-                Ollama live · {localRuntime.models.length}{" "}
-                {localRuntime.models.length === 1 ? "local model" : "local models"}
-              </Pill>
-            ) : (
-              <Pill variant="gray" className="normal-case">
-                Ollama offline
-              </Pill>
-            )}
-            {localRuntime.deepseek_disabled ? (
-              <Pill variant="gray" className="normal-case">
-                DeepSeek disabled
-              </Pill>
-            ) : null}
-          </div>
-        ) : null}
-
-        {localRuntime?.reachable && localRuntime.models.length > 0 ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-foreground">
-                Detected local models
-              </span>
-              <span
-                className="text-[11px]"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                Click a model to populate Base URL &amp; Model
-              </span>
-            </div>
-            <div
-              className="flex min-w-0 flex-wrap gap-2"
-              role="group"
-              aria-label="Detected local Ollama models"
-            >
-              {localRuntime.models.map((model) => {
-                const targetBaseUrl =
-                  localRuntime.base_url.trim() || "http://127.0.0.1:11434/v1";
-                const isSelected =
-                  creds.model.trim() === model.name &&
-                  creds.baseUrl.trim() === targetBaseUrl;
-                return (
-                  <button
-                    key={model.name}
-                    type="button"
-                    data-testid={`settings-ollama-model-${model.name}`}
-                    data-active={isSelected ? "true" : undefined}
-                    aria-pressed={isSelected}
-                    onClick={() => applyLocalOllamaModel(model)}
-                    className="al-chip-btn max-w-full min-w-0 flex-wrap whitespace-normal rounded-xl px-3 py-1.5 text-left"
-                  >
-                    <span className="break-all font-mono font-semibold">{model.name}</span>
-                    <span className="tabular-nums opacity-85">
-                      {" "}
-                      {model.size_gb != null
-                        ? `· ${model.size_gb.toFixed(1)} GB · $0.00`
-                        : "· $0.00"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : localRuntime?.reachable ? (
-          <p
-            className="break-words text-xs leading-relaxed"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Ollama is live at <span className="font-mono">{localRuntime.base_url}</span>,
-            but no local models are pulled yet — run{" "}
-            <span className="font-mono">ollama pull</span> or choose a cloud preset below.
-          </p>
-        ) : localRuntime ? (
-          <p
-            className="break-words text-xs leading-relaxed"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Local Ollama not detected on this host — start Ollama or choose a cloud preset
-            below.
-          </p>
-        ) : canProbeLocalLlm && localRuntimeQuery.isPending ? (
-          <p
-            className="text-xs leading-relaxed"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Probing active server runtime and local Ollama models…
-          </p>
-        ) : (
-          <p
-            className="break-words text-xs leading-relaxed"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Local Ollama not detected on this host — start Ollama or choose a cloud preset
-            below.
-          </p>
-        )}
-
-        {/* Zero-Key $0.00 Local Proof & Quick-Copy Strip */}
-        <div
-          data-testid="settings-ollama-proof-strip"
-          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5"
-          style={{
-            borderColor:
-              "color-mix(in srgb, var(--al-green-bold) 32%, var(--al-outline))",
-            background:
-              "color-mix(in srgb, var(--al-green-bold) 6%, var(--al-surface-card))",
-          }}
-        >
-          <p
-            className="min-w-[min(100%,14rem)] max-w-full flex-1 break-words text-xs leading-relaxed"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            <strong className="font-semibold text-foreground">
-              Zero-key $0.00 proof:
-            </strong>{" "}
-            91% evidence on 0700.HK (6/6 HK$ claims) · 89% on NVDA (7/7 claims, live SEC
-            filings + 6 macro indicators)
-          </p>
-          <button
-            type="button"
-            data-testid="settings-copy-ollama-env-btn"
-            onClick={() => void handleCopyLocalOllamaEnv()}
-            title={`Copy zero-key .env snippet (${activeOllamaModel})`}
-            className="al-chip-btn max-w-full shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={
-              copiedOllamaEnv
-                ? {
-                    backgroundColor: "var(--al-green-bg)",
-                    color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-green-bold) 40%, transparent)",
-                  }
-                : undefined
-            }
-          >
-            {copiedOllamaEnv ? (
-              <span>✓ Copied .env</span>
-            ) : (
-              <>
-                <Copy className="size-3.5 shrink-0" aria-hidden />
-                <span>Copy Local .env</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* Queue Latency & Concurrency Note */}
-        <div
-          className="flex min-w-0 flex-col gap-2.5 border-t pt-3 sm:flex-row sm:items-center sm:justify-between"
-          style={{ borderColor: "var(--al-outline)" }}
-        >
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <SlidersHorizontal
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              Queue Latency &amp; Concurrency
-            </div>
-            <p
-              className="break-words text-xs leading-relaxed"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              {localRuntime
-                ? `4-analyst boards share ${localRuntime.llm_max_concurrency} concurrent LLM ${localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"}. If queue wait rises during sweeps, tune LLM_MAX_CONCURRENCY or pick a faster model.`
-                : "4-analyst boards share the server's LLM concurrency slots. If queue wait rises during sweeps, tune LLM_MAX_CONCURRENCY or pick a faster model."}
-            </p>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0">
-            <Link
-              href="/observability"
-              className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
-            >
-              Inspect Queue Latency →
-            </Link>
-            <Link
-              href="/spend"
-              className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
-            >
-              Inspect Spend →
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* Provider & Model Command Form */}
-      <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-6">
-        <div
-          className="mb-5 rounded-xl border px-3.5 py-3 text-xs leading-relaxed"
-          style={{
-            borderColor: "var(--al-outline)",
-            color: "var(--al-on-surface-muted)",
-          }}
-        >
-          These credentials are stored{" "}
-          <strong>only in this browser</strong>{" "}
-          and attached to each run you start. They are never saved on the server and never
-          written to logs. Leave them blank to use the platform&apos;s default provider.
-          The tokens you spend are billed to your own account.
-        </div>
-
-        {/* One-Click Provider Quick Presets */}
-        <div className="mb-5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="al-eyebrow">Quick presets</div>
-            <span
-              className="text-[11px] tabular-nums"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              Est. 4-desk board (~29k tok)
-            </span>
-          </div>
-          <div
-            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-            role="group"
-            aria-label="Provider quick presets"
-          >
-            {providerPresets.map((preset) => {
-              const isActive = preset.clearsAll
-                ? !hasCustomConfig(creds)
-                : creds.baseUrl.trim() === preset.baseUrl &&
-                  creds.model.trim() === preset.model;
-              const presetCost = estimatePresetCost(preset);
-              const isActiveGoldBadge = isActive && presetCost.kind !== "local";
-              const badgeStyle =
-                presetCost.kind === "local"
-                  ? isActive
-                    ? { background: "#064e3b", color: "#d1fae5" }
-                    : { background: "var(--al-green-bg)", color: "var(--al-green-fg)" }
-                  : isActive
-                    ? undefined
-                    : presetCost.kind === "managed"
-                      ? { background: "var(--al-gold-container)", color: "var(--al-gold)" }
-                      : { background: "var(--al-gray-bg)", color: "var(--al-on-surface)" };
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  data-testid={`settings-preset-${preset.id}`}
-                  {...presetMagneticProps}
-                  onClick={() => applyPreset(preset)}
-                  data-active={isActive ? "true" : undefined}
-                  aria-pressed={isActive}
-                  className="al-chip-btn al-magnetic-card flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl px-3 py-2 text-left"
-                >
-                  <span className="min-w-0 break-words font-semibold">{preset.label}</span>
-                  <span
-                    className={
-                      isActiveGoldBadge
-                        ? "shrink-0 rounded-full border border-black/15 bg-black/20 px-2 py-0.5 text-[11px] font-bold text-[var(--al-gold-on)] tabular-nums dark:bg-black/15"
-                        : "shrink-0 rounded-full border border-transparent px-2 py-0.5 text-[11px] font-bold tabular-nums"
-                    }
-                    style={badgeStyle}
-                  >
-                    {presetCost.badgeLabel}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {showPresetActivationHint && pendingKeyPreset ? (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"
-              style={{
-                borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-                background: "color-mix(in srgb, var(--al-gold) 10%, transparent)",
-                color: "var(--al-on-surface)",
-              }}
-            >
-              <KeyRound
-                className="mt-0.5 size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              <span>
-                Preset selected — add your API key below and click Save to activate{" "}
-                <strong className="font-semibold">{pendingKeyPreset.label}</strong>.
-              </span>
-            </div>
-          ) : null}
-        </div>
-
-        {/* Routing Readiness & Cost Preview */}
-        <section
-          data-testid="settings-cost-estimator-card"
-          aria-label="Routing Readiness & Cost Preview"
-          {...estimatorMagneticProps}
-          className="al-magnetic-card mb-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] sm:p-4"
-          style={{
-            borderColor:
-              liveCostEstimate.kind === "local"
-                ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
-                : "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
-          }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Calculator
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              <span className="al-eyebrow">Routing Readiness &amp; Cost Preview</span>
-            </div>
+        {SETTINGS_TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
             <button
+              key={tab.id}
+              ref={(node) => {
+                tabButtonRefs.current[tab.id] = node;
+              }}
+              id={`settings-tab-${tab.id}`}
               type="button"
-              onClick={handleVerifyConfiguration}
-              className="al-chip-btn shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold text-foreground"
+              role="tab"
+              aria-selected={isActive}
+              aria-controls={`settings-tabpanel-${tab.id}`}
+              tabIndex={isActive ? 0 : -1}
+              data-testid={tab.testId}
+              data-active={isActive ? "true" : "false"}
+              onClick={() => handleSelectSettingsTab(tab.id)}
+              className={
+                isActive
+                  ? "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] sm:text-sm"
+                  : "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-transparent bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-600 transition-colors duration-150 hover:border-[var(--al-gold)]/55 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white sm:text-sm"
+              }
             >
-              <ShieldCheck
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              Verify Configuration
+              {tab.id === "engine" ? (
+                <Cpu className="size-3.5 shrink-0" aria-hidden />
+              ) : (
+                <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden />
+              )}
+              <span>{tab.label}</span>
             </button>
-          </div>
+          );
+        })}
+      </div>
 
-          <div
-            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
+      {activeTab === "engine" ? (
+        <div
+          id="settings-tabpanel-engine"
+          data-testid="settings-tabpanel-engine"
+          data-active-tab="engine"
+          role="tabpanel"
+          aria-labelledby="settings-tab-engine"
+          className="min-w-0 space-y-5"
+        >
+          {/* Active Routing Status Banner */}
+          <section
+            aria-label="Active routing status"
+            className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
             style={{
-              borderColor: "var(--al-outline)",
-              background: "var(--al-surface-card)",
+              borderColor: customActive
+                ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
+                : "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))",
             }}
           >
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="text-xs font-semibold text-foreground">
-                  Est. 4-desk board (~29k tok)
-                </span>
-                <span
-                  className="font-mono text-[11px] tabular-nums"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  24k in + 4.8k out
-                </span>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="al-eyebrow">Active routing</span>
+                {customActive ? (
+                  <Pill variant="gold" className="normal-case">
+                    <Server className="size-3 shrink-0" aria-hidden />
+                    Custom Browser-Local Provider
+                  </Pill>
+                ) : (
+                  <Pill variant="green" className="normal-case">
+                    <Sparkles className="size-3 shrink-0" aria-hidden />
+                    Platform Default
+                  </Pill>
+                )}
               </div>
-              <p
-                className="mt-0.5 break-words text-[11px] leading-relaxed"
-                style={{ color: "var(--al-on-surface-muted)" }}
-              >
-                {liveCostEstimate.detail}
-              </p>
-            </div>
-            <div className="shrink-0" data-testid="live-board-cost-estimate">
-              {liveCostEstimate.costUsd !== null ? (
-                <Pill
-                  variant={liveCostEstimate.kind === "local" ? "green" : "gold"}
-                  className="normal-case tabular-nums font-bold"
-                >
-                  {liveCostEstimate.kind === "priced" ? "~" : ""}
-                  <AnimatedNumber
-                    value={liveCostEstimate.costUsd}
-                    format={formatBoardEstimateUsd}
-                    testId="live-board-cost-odometer"
-                  />
-                  {liveCostEstimate.kind === "local" ? " · Local" : " / board"}
+
+              {customActive ? (
+                <Pill variant="green" className="normal-case">
+                  <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+                  Key stored locally only
                 </Pill>
               ) : (
-                <Pill
-                  variant={liveCostEstimate.kind === "managed" ? "green" : "amber"}
-                  className="normal-case font-bold"
-                >
-                  {liveCostEstimate.badgeLabel}
+                <Pill variant="gold" className="normal-case">
+                  Managed routing
                 </Pill>
               )}
             </div>
-          </div>
 
-          <div
-            data-testid="settings-monthly-pace-strip"
-            className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2.5 dark:bg-[#161e2e]"
+            {customActive ? (
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                <div className="flex max-w-full min-w-0 items-center gap-1.5">
+                  <Server
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span className="shrink-0" style={{ color: "var(--al-on-surface-muted)" }}>
+                    Host:
+                  </span>
+                  <span className="truncate font-mono font-semibold text-foreground">
+                    {formatHost(savedCreds.baseUrl)}
+                  </span>
+                </div>
+                <div className="flex max-w-full min-w-0 items-center gap-1.5">
+                  <Cpu
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span className="shrink-0" style={{ color: "var(--al-on-surface-muted)" }}>
+                    Model:
+                  </span>
+                  <span className="truncate font-mono font-semibold text-foreground">
+                    {savedCreds.model || "Provider default"}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                Built-in routing active. Select a preset below.
+              </p>
+            )}
+          </section>
+
+          {/* Active Server Runtime & Local Ollama Probe */}
+          <section
+            data-testid="settings-local-ollama-probe"
+            aria-label="Active Server Runtime & Local Ollama Probe"
+            className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+            style={{
+              borderColor: localRuntime?.reachable
+                ? "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))"
+                : "var(--al-outline)",
+            }}
           >
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                Est. monthly pace
-              </span>
-              <div
-                role="group"
-                aria-label="Monthly board run pace"
-                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Radio
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span className="al-eyebrow">Local Ollama Runtime</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  playDeskSound("tick");
+                  void localRuntimeQuery.refetch();
+                }}
+                disabled={!canProbeLocalLlm || localRuntimeQuery.isFetching}
+                className="al-chip-btn shrink-0 rounded-xl px-2.5 py-1 text-xs"
               >
-                {MONTHLY_BOARDS_PACES.map((pace) => {
-                  const isSelected = monthlyBoardsPace === pace;
+                <RefreshCw
+                  className={`size-3 shrink-0 ${localRuntimeQuery.isFetching ? "animate-spin" : ""}`}
+                  aria-hidden
+                />
+                Refresh probe
+              </button>
+            </div>
+
+            {localRuntime ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Pill variant="gold" className="max-w-full min-w-0 normal-case">
+                  <span className="truncate">
+                    Server: {localRuntime.server_provider} · {localRuntime.server_model}
+                  </span>
+                </Pill>
+                <Pill variant="gray" className="normal-case tabular-nums">
+                  Concurrency: {localRuntime.llm_max_concurrency}{" "}
+                  {localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"}
+                </Pill>
+                {localRuntime.reachable ? (
+                  <Pill variant="green" className="normal-case tabular-nums">
+                    <span
+                      className="inline-block size-2 shrink-0 rounded-full bg-emerald-500"
+                      aria-hidden
+                    />
+                    Ollama live · {localRuntime.models.length}{" "}
+                    {localRuntime.models.length === 1 ? "local model" : "local models"}
+                  </Pill>
+                ) : (
+                  <Pill variant="gray" className="normal-case">
+                    Ollama offline
+                  </Pill>
+                )}
+                {localRuntime.deepseek_disabled ? (
+                  <Pill variant="gray" className="normal-case">
+                    DeepSeek disabled
+                  </Pill>
+                ) : null}
+              </div>
+            ) : null}
+
+            {localRuntime?.reachable && localRuntime.models.length > 0 ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">
+                    Detected local models
+                  </span>
+                  <span
+                    className="text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Click to apply model.
+                  </span>
+                </div>
+                <div
+                  className="flex min-w-0 flex-wrap gap-2"
+                  role="group"
+                  aria-label="Detected local Ollama models"
+                >
+                  {localRuntime.models.map((model) => {
+                    const targetBaseUrl =
+                      localRuntime.base_url.trim() || "http://127.0.0.1:11434/v1";
+                    const isSelected =
+                      creds.model.trim() === model.name &&
+                      creds.baseUrl.trim() === targetBaseUrl;
+                    return (
+                      <button
+                        key={model.name}
+                        type="button"
+                        data-testid={`settings-ollama-model-${model.name}`}
+                        data-active={isSelected ? "true" : undefined}
+                        aria-pressed={isSelected}
+                        onClick={() => applyLocalOllamaModel(model)}
+                        className="al-chip-btn max-w-full min-w-0 flex-wrap whitespace-normal rounded-xl px-3 py-1.5 text-left"
+                      >
+                        <span className="break-all font-mono font-semibold">{model.name}</span>
+                        <span className="tabular-nums opacity-85">
+                          {" "}
+                          {model.size_gb != null
+                            ? `· ${model.size_gb.toFixed(1)} GB · $0.00`
+                            : "· $0.00"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : localRuntime?.reachable ? (
+              <p
+                className="break-words text-xs leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Ollama live at <span className="font-mono">{localRuntime.base_url}</span>.
+                Run <span className="font-mono">ollama pull</span>.
+              </p>
+            ) : localRuntime ? (
+              <p
+                className="break-words text-xs leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Local Ollama not detected on this host — start Ollama or choose a cloud preset
+                below.
+              </p>
+            ) : canProbeLocalLlm && localRuntimeQuery.isPending ? (
+              <p
+                className="text-xs leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Probing local Ollama runtime…
+              </p>
+            ) : (
+              <p
+                className="break-words text-xs leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Local Ollama not detected on this host — start Ollama or choose a cloud preset
+                below.
+              </p>
+            )}
+
+            {/* Zero-Key $0.00 Local Proof & Quick-Copy Strip */}
+            <div
+              data-testid="settings-ollama-proof-strip"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--al-green-bold) 32%, var(--al-outline))",
+                background:
+                  "color-mix(in srgb, var(--al-green-bold) 6%, var(--al-surface-card))",
+              }}
+            >
+              <p
+                className="min-w-[min(100%,14rem)] max-w-full flex-1 break-words text-xs leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                <strong className="font-semibold text-foreground">
+                  Zero-key $0.00 proof:
+                </strong>{" "}
+                91% evidence on 0700.HK (6/6 HK$ claims) · 89% on NVDA (7/7 claims, live SEC
+                filings + 6 macro indicators)
+              </p>
+              <button
+                type="button"
+                data-testid="settings-copy-ollama-env-btn"
+                onClick={() => void handleCopyLocalOllamaEnv()}
+                title={`Copy zero-key .env snippet (${activeOllamaModel})`}
+                className="al-chip-btn max-w-full shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                style={
+                  copiedOllamaEnv
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-green-bold) 40%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {copiedOllamaEnv ? (
+                  <span>✓ Copied .env</span>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden />
+                    <span>Copy Local .env</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Queue Latency & Concurrency Note */}
+            <div
+              className="flex min-w-0 flex-col gap-2.5 border-t pt-3 sm:flex-row sm:items-center sm:justify-between"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <SlidersHorizontal
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  Queue Latency &amp; Concurrency
+                </div>
+                <p
+                  className="break-words text-xs"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {localRuntime
+                    ? `${localRuntime.llm_max_concurrency} concurrent LLM ${localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"} active.`
+                    : "Shared server LLM concurrency slots active."}
+                </p>
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0">
+                <Link
+                  href="/observability"
+                  className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
+                >
+                  Inspect Queue Latency →
+                </Link>
+                <Link
+                  href="/spend"
+                  className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
+                >
+                  Inspect Spend →
+                </Link>
+              </div>
+            </div>
+          </section>
+
+          {/* Provider & Model Command Form */}
+          <section className="min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-6">
+            <div
+              className="mb-4 rounded-xl border px-3.5 py-2.5 text-xs"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              Keys stay <strong>local in this browser</strong> only.
+            </div>
+
+            {/* One-Click Provider Quick Presets */}
+            <div className="mb-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="al-eyebrow">Quick presets</div>
+                <span
+                  className="text-[11px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Est. 4-desk board (~29k tok)
+                </span>
+              </div>
+              <div
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                role="group"
+                aria-label="Provider quick presets"
+              >
+                {providerPresets.map((preset) => {
+                  const isActive = preset.clearsAll
+                    ? !hasCustomConfig(creds)
+                    : creds.baseUrl.trim() === preset.baseUrl &&
+                      creds.model.trim() === preset.model;
+                  const presetCost = estimatePresetCost(preset);
+                  const isActiveGoldBadge = isActive && presetCost.kind !== "local";
+                  const badgeStyle =
+                    presetCost.kind === "local"
+                      ? isActive
+                        ? { background: "#064e3b", color: "#d1fae5" }
+                        : { background: "var(--al-green-bg)", color: "var(--al-green-fg)" }
+                      : isActive
+                        ? undefined
+                        : presetCost.kind === "managed"
+                          ? { background: "var(--al-gold-container)", color: "var(--al-gold)" }
+                          : { background: "var(--al-gray-bg)", color: "var(--al-on-surface)" };
                   return (
                     <button
-                      key={pace}
+                      key={preset.id}
                       type="button"
-                      data-testid={`settings-pace-${pace}`}
-                      data-active={isSelected ? "true" : "false"}
-                      aria-pressed={isSelected}
-                      onClick={() => handleSelectMonthlyPace(pace)}
-                      className={
-                        isSelected
-                          ? "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 tabular-nums transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
-                      }
+                      data-testid={`settings-preset-${preset.id}`}
+                      {...presetMagneticProps}
+                      onClick={() => applyPreset(preset)}
+                      data-active={isActive ? "true" : undefined}
+                      aria-pressed={isActive}
+                      className="al-chip-btn al-magnetic-card flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl px-3 py-2 text-left"
                     >
-                      {pace}/mo
+                      <span className="min-w-0 break-words font-semibold">{preset.label}</span>
+                      <span
+                        className={
+                          isActiveGoldBadge
+                            ? "shrink-0 rounded-full border border-black/15 bg-black/20 px-2 py-0.5 text-[11px] font-bold text-[var(--al-gold-on)] tabular-nums dark:bg-black/15"
+                            : "shrink-0 rounded-full border border-transparent px-2 py-0.5 text-[11px] font-bold tabular-nums"
+                        }
+                        style={badgeStyle}
+                      >
+                        {presetCost.badgeLabel}
+                      </span>
                     </button>
                   );
                 })}
               </div>
-            </div>
-
-            <div
-              data-testid="settings-monthly-cost-readout"
-              className="flex min-w-0 max-w-full flex-col items-start gap-1 sm:items-end"
-            >
-              {liveCostEstimate.kind === "local" ? (
-                <>
-                  <Pill variant="green" className="normal-case tabular-nums font-bold">
-                    $0.00 / mo · Local
-                  </Pill>
-                  <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
-                    {monthlyBoardsPace} boards/mo · zero cloud API spend
-                  </span>
-                </>
-              ) : liveCostEstimate.kind === "priced" && liveCostEstimate.costUsd !== null ? (
-                <>
-                  <Pill variant="gold" className="normal-case tabular-nums font-bold">
-                    ~
-                    <AnimatedNumber
-                      value={liveCostEstimate.costUsd * monthlyBoardsPace}
-                      format={formatMonthlyEstimateUsd}
-                      testId="settings-monthly-cost-odometer"
-                    />
-                    {" / mo"}
-                  </Pill>
-                  <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
-                    {monthlyBoardsPace} boards/mo · est. cloud API spend
-                  </span>
-                </>
-              ) : liveCostEstimate.kind === "managed" ? (
-                <>
-                  <Pill variant="green" className="normal-case tabular-nums font-bold">
-                    Server quota · {monthlyBoardsPace} boards/mo
-                  </Pill>
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Managed platform routing
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Pill variant="amber" className="normal-case tabular-nums font-bold">
-                    Custom pricing · {monthlyBoardsPace} boards/mo
-                  </Pill>
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Billed at your provider&apos;s rate
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-
-          {readiness ? (
-            <div
-              role="region"
-              aria-label="Configuration verification results"
-              aria-live="polite"
-              className="mt-3 rounded-xl border px-3 py-2.5"
-              style={{
-                borderColor: readiness.allPassed
-                  ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
-                  : "color-mix(in srgb, var(--al-amber-bold) 45%, var(--al-outline))",
-                background: readiness.allPassed
-                  ? "color-mix(in srgb, var(--al-green-bold) 7%, transparent)"
-                  : "color-mix(in srgb, var(--al-amber-bold) 8%, transparent)",
-              }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Pill
-                  variant={readiness.allPassed ? "green" : "amber"}
-                  className="normal-case font-bold"
+              {showPresetActivationHint && pendingKeyPreset ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-start gap-2 rounded-xl border px-3.5 py-2 text-xs"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
+                    background: "color-mix(in srgb, var(--al-gold) 10%, transparent)",
+                    color: "var(--al-on-surface)",
+                  }}
                 >
-                  {readiness.allPassed ? (
-                    <CheckCircle2 className="size-3 shrink-0" aria-hidden />
-                  ) : (
-                    <AlertTriangle className="size-3 shrink-0" aria-hidden />
-                  )}
-                  {readiness.allPassed ? "Ready to run" : "Action needed"}
-                </Pill>
-                <span
-                  className="text-[11px]"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  Local check only · zero secrets transmitted
-                </span>
-              </div>
-
-              <ul className="mt-2.5 space-y-1.5 text-xs">
-                {readiness.checks.map((check) => (
-                  <li key={check.id} className="flex items-start gap-2 min-w-0">
-                    {check.ok ? (
-                      <CheckCircle2
-                        className="mt-0.5 size-3.5 shrink-0"
-                        style={{ color: "var(--al-green-bold)" }}
-                        aria-hidden
-                      />
-                    ) : (
-                      <AlertTriangle
-                        className="mt-0.5 size-3.5 shrink-0"
-                        style={{ color: "var(--al-amber-bold)" }}
-                        aria-hidden
-                      />
-                    )}
-                    <div className="min-w-0 leading-relaxed">
-                      <span className="font-semibold text-foreground">{check.label}:</span>{" "}
-                      <span
-                        className="break-words"
-                        style={{
-                          color: check.ok
-                            ? "var(--al-on-surface-muted)"
-                            : "var(--al-on-surface)",
-                        }}
-                      >
-                        {check.message}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </section>
-
-        <label className="mb-4 block">
-          <span className="mb-1.5 block text-sm font-medium">API key</span>
-          <div className="flex items-center gap-2">
-            <input
-              type={showKey ? "text" : "password"}
-              value={creds.apiKey}
-              onChange={(e) => update("apiKey", e.target.value)}
-              placeholder="sk-..."
-              autoComplete="off"
-              spellCheck={false}
-              className={INPUT_CLASS}
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((s) => !s)}
-              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-background/50 text-muted-foreground outline-none transition-colors hover:border-[var(--al-gold)]/60 hover:text-foreground focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25"
-              aria-label={showKey ? "Hide API key" : "Show API key"}
-            >
-              {showKey ? (
-                <EyeOff className="size-4" aria-hidden />
-              ) : (
-                <Eye className="size-4" aria-hidden />
-              )}
-            </button>
-          </div>
-        </label>
-
-        <label className="mb-4 block">
-          <span className="mb-1.5 block text-sm font-medium">
-            Base URL{" "}
-            <span style={{ color: "var(--al-on-surface-muted)" }}>(optional)</span>
-          </span>
-          <input
-            type="text"
-            value={creds.baseUrl}
-            onChange={(e) => update("baseUrl", e.target.value)}
-            placeholder="https://openrouter.ai/api/v1"
-            autoComplete="off"
-            spellCheck={false}
-            className={INPUT_CLASS}
-          />
-          <span
-            className="mt-1.5 block text-xs"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            Any OpenAI-compatible endpoint. Defaults to the platform provider.
-          </span>
-        </label>
-
-        <label className="mb-6 block">
-          <span className="mb-1.5 block text-sm font-medium">
-            Model{" "}
-            <span style={{ color: "var(--al-on-surface-muted)" }}>(optional)</span>
-          </span>
-          <input
-            type="text"
-            value={creds.model}
-            onChange={(e) => update("model", e.target.value)}
-            placeholder="e.g. google/gemini-2.5-flash"
-            autoComplete="off"
-            spellCheck={false}
-            className={INPUT_CLASS}
-          />
-          <span
-            className="mt-1.5 block text-xs"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            When you supply your own key, you can name any model your provider offers —
-            the curated allow-list no longer applies.
-          </span>
-        </label>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleSave}
-            className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-          >
-            <Save className="size-4" aria-hidden />
-            Save
-          </button>
-          <button
-            type="button"
-            onClick={handleClear}
-            className="al-chip-btn rounded-xl px-4 py-2.5 text-sm"
-          >
-            <Trash2 className="size-4" aria-hidden />
-            Clear
-          </button>
-
-          {savedNotice ? (
-            <span
-              className="inline-flex items-center gap-1.5 text-xs font-semibold"
-              style={{ color: "var(--al-green-bold)" }}
-            >
-              <Check className="size-3.5" aria-hidden />
-              Saved to this browser.
-            </span>
-          ) : hasUnsavedChanges ? (
-            <span
-              className="text-xs font-medium"
-              style={{ color: "var(--al-amber-bold)" }}
-            >
-              Unsaved changes — click Save to apply.
-            </span>
-          ) : null}
-        </div>
-      </section>
-
-      {/* Desk Experience, Audio Sound-Check Palette & Active Workspace Preferences */}
-      <section
-        data-testid="settings-desk-experience-card"
-        aria-label="Desk Experience and Active Workspace Preferences"
-        className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
-      >
-        <div className="flex min-w-0 items-start gap-3">
-          <div
-            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-            aria-hidden
-          >
-            <Headphones className="size-4 shrink-0" />
-          </div>
-          <div className="min-w-0 space-y-0.5">
-            <div className="al-eyebrow">Desk Experience &amp; Preferences</div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">
-              Desk Audio Sound-Check &amp; Active Workspace Defaults
-            </h2>
-            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Toggle opt-in Web Audio API cues, audition tactile desk feedback on demand,
-              and confirm your active market, broker fee engine, and risk guardrails.
-            </p>
-          </div>
-        </div>
-
-        {/* Desk Audio Control & 3-Cue Sound-Check Palette */}
-        <div
-          data-testid="settings-audio-palette"
-          className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b] sm:p-4"
-        >
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5">
-            <div className="min-w-0 space-y-0.5">
-              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 sm:text-sm">
-                Opt-In Desk Audio Cues
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                Synthesized locally via Web Audio API · muted by default · zero audio downloads
-              </p>
+                  <KeyRound
+                    className="mt-0.5 size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span>
+                    Add API key and Save for{" "}
+                    <strong className="font-semibold">{pendingKeyPreset.label}</strong>.
+                  </span>
+                </div>
+              ) : null}
             </div>
 
-            <button
-              type="button"
-              data-testid="settings-audio-toggle-btn"
-              aria-pressed={audioEnabled}
-              onClick={handleToggleDeskAudio}
-              className={
-                audioEnabled
-                  ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-slate-500"
-              }
-            >
-              {audioEnabled ? (
-                <Volume2 className="size-3.5 shrink-0" aria-hidden />
-              ) : (
-                <VolumeX className="size-3.5 shrink-0" aria-hidden />
-              )}
-              <span>{audioEnabled ? "Desk Audio: ON" : "Desk Audio: Muted"}</span>
-            </button>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Desk audio cue sound check"
-            className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3"
-          >
-            {DESK_AUDIO_CUES.map((cue) => {
-              const isPlaying = activeCueMeta?.id === cue.id;
-              return (
+            <label className="mb-4 block">
+              <span className="mb-1.5 block text-sm font-medium">API key</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type={showKey ? "text" : "password"}
+                  value={creds.apiKey}
+                  onChange={(e) => update("apiKey", e.target.value)}
+                  placeholder="sk-..."
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={INPUT_CLASS}
+                />
                 <button
-                  key={cue.id}
                   type="button"
-                  data-testid={cue.testId}
-                  data-active={isPlaying ? "true" : "false"}
-                  aria-pressed={isPlaying}
-                  title={
-                    audioEnabled
-                      ? cue.label
-                      : "Enable Desk Audio above to audition tactile cues"
-                  }
-                  onClick={() => handleAuditionCue(cue.id)}
-                  className={
-                    isPlaying
-                      ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                      : audioEnabled
-                        ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)]"
-                        : "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-500 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-400 dark:hover:border-slate-500"
-                  }
+                  onClick={() => setShowKey((s) => !s)}
+                  className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-background/50 text-muted-foreground outline-none transition-colors hover:border-[var(--al-gold)]/60 hover:text-foreground focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                  aria-label={showKey ? "Hide API key" : "Show API key"}
                 >
-                  <Play className="size-3 shrink-0" aria-hidden />
-                  <span className="min-w-0 break-words leading-snug">{cue.label}</span>
+                  {showKey ? (
+                    <EyeOff className="size-4" aria-hidden />
+                  ) : (
+                    <Eye className="size-4" aria-hidden />
+                  )}
                 </button>
-              );
-            })}
-          </div>
+              </div>
+            </label>
 
-          {activeCueMeta ? (
-            <div role="status" aria-live="polite" className="flex min-w-0 items-center">
-              <span
-                data-testid="settings-audio-playing-badge"
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-              >
-                <Volume2 className="size-3 shrink-0" aria-hidden />
-                <span>{activeCueMeta.playingLabel}</span>
+            <label className="mb-4 block">
+              <span className="mb-1.5 block text-sm font-medium">
+                Base URL{" "}
+                <span style={{ color: "var(--al-on-surface-muted)" }}>(optional)</span>
               </span>
+              <input
+                type="text"
+                value={creds.baseUrl}
+                onChange={(e) => update("baseUrl", e.target.value)}
+                placeholder="https://openrouter.ai/api/v1"
+                autoComplete="off"
+                spellCheck={false}
+                className={INPUT_CLASS}
+              />
+              <span
+                className="mt-1.5 block text-xs"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                OpenAI-compatible endpoint URL.
+              </span>
+            </label>
+
+            <label className="mb-6 block">
+              <span className="mb-1.5 block text-sm font-medium">
+                Model{" "}
+                <span style={{ color: "var(--al-on-surface-muted)" }}>(optional)</span>
+              </span>
+              <input
+                type="text"
+                value={creds.model}
+                onChange={(e) => update("model", e.target.value)}
+                placeholder="e.g. google/gemini-2.5-flash"
+                autoComplete="off"
+                spellCheck={false}
+                className={INPUT_CLASS}
+              />
+              <span
+                className="mt-1.5 block text-xs"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Any model ID your provider supports.
+              </span>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleSave}
+                className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <Save className="size-4" aria-hidden />
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={handleClear}
+                className="al-chip-btn rounded-xl px-4 py-2.5 text-sm"
+              >
+                <Trash2 className="size-4" aria-hidden />
+                Clear
+              </button>
+
+              {savedNotice ? (
+                <span
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold"
+                  style={{ color: "var(--al-green-bold)" }}
+                >
+                  <Check className="size-3.5" aria-hidden />
+                  Saved locally.
+                </span>
+              ) : hasUnsavedChanges ? (
+                <span
+                  className="text-xs font-medium"
+                  style={{ color: "var(--al-amber-bold)" }}
+                >
+                  Unsaved changes — click Save.
+                </span>
+              ) : null}
             </div>
-          ) : visibleMutedAuditionHint ? (
-            <p
-              role="status"
-              aria-live="polite"
-              data-testid="settings-audio-muted-hint"
-              className="rounded-lg border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs text-slate-700 dark:bg-[#161e2e] dark:text-slate-200"
-            >
-              Enable Desk Audio above to audition tactile cues
-            </p>
-          ) : null}
+          </section>
         </div>
-
-        {/* Live Active Desk Defaults Strip */}
-        <div data-testid="settings-workspace-defaults" className="min-w-0 space-y-3">
-          <div className="al-eyebrow">Active Desk Defaults</div>
-
-          <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div
-              data-testid="settings-default-market-tile"
-              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
-            >
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                <Globe className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
-                <span className="truncate">Active Desk Market</span>
-              </div>
-              <div className="mt-1 break-words text-sm font-bold text-slate-900 dark:text-slate-100">
-                {activeMarketLabel}
-              </div>
-              <div className="mt-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                {market === "hk" ? "HKD · HKEX" : "USD · US Cash"}
-              </div>
-            </div>
-
-            <div
-              data-testid="settings-default-broker-tile"
-              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
-            >
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                <Briefcase className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
-                <span className="truncate">Preferred Broker &amp; Fee Engine</span>
-              </div>
-              <div className="mt-1 break-words text-sm font-bold text-slate-900 dark:text-slate-100">
-                {riskProfile.preferredBroker}
-              </div>
-              <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                {riskProfile.customized ? "Personal rule synced" : "Default fee schedule"}
-              </div>
-            </div>
-
-            <div
-              data-testid="settings-default-risk-tile"
-              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
-            >
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                <SlidersHorizontal
-                  className="size-3.5 shrink-0 text-[var(--al-gold)]"
+      ) : (
+        <div
+          id="settings-tabpanel-workspace"
+          data-testid="settings-tabpanel-workspace"
+          data-active-tab="workspace"
+          role="tabpanel"
+          aria-labelledby="settings-tab-workspace"
+          className="min-w-0 space-y-5"
+        >
+          {/* Routing Readiness & Cost Preview */}
+          <section
+            data-testid="settings-cost-estimator-card"
+            aria-label="Routing Readiness & Cost Preview"
+            {...estimatorMagneticProps}
+            className="al-magnetic-card min-w-0 max-w-full rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
+            style={{
+              borderColor:
+                liveCostEstimate.kind === "local"
+                  ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
+                  : "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Calculator
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
                   aria-hidden
                 />
-                <span className="truncate">Risk Budget &amp; Single-Name Cap</span>
+                <span className="al-eyebrow">Routing Readiness &amp; Cost Preview</span>
               </div>
-              <div className="mt-1 break-words text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {riskProfile.defaultRiskPct}% risk · {riskProfile.maxSingleNameCapPct}% cap
+              <button
+                type="button"
+                onClick={handleVerifyConfiguration}
+                className="al-chip-btn shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold text-foreground"
+              >
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                Verify Configuration
+              </button>
+            </div>
+
+            <div
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-card)",
+              }}
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    Est. 4-desk board (~29k tok)
+                  </span>
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    24k in + 4.8k out
+                  </span>
+                </div>
+                <p
+                  className="mt-0.5 break-words text-[11px] leading-relaxed"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {liveCostEstimate.detail}
+                </p>
               </div>
-              <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
-                {activeAccountBaseLabel}
+              <div className="shrink-0" data-testid="live-board-cost-estimate">
+                {liveCostEstimate.costUsd !== null ? (
+                  <Pill
+                    variant={liveCostEstimate.kind === "local" ? "green" : "gold"}
+                    className="normal-case tabular-nums font-bold"
+                  >
+                    {liveCostEstimate.kind === "priced" ? "~" : ""}
+                    <AnimatedNumber
+                      value={liveCostEstimate.costUsd}
+                      format={formatBoardEstimateUsd}
+                      testId="live-board-cost-odometer"
+                    />
+                    {liveCostEstimate.kind === "local" ? " · Local" : " / board"}
+                  </Pill>
+                ) : (
+                  <Pill
+                    variant={liveCostEstimate.kind === "managed" ? "green" : "amber"}
+                    className="normal-case font-bold"
+                  >
+                    {liveCostEstimate.badgeLabel}
+                  </Pill>
+                )}
               </div>
             </div>
-          </div>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5 pt-0.5">
-            <Link
-              href="/profile#risk-defaults"
-              data-testid="settings-link-risk-defaults"
-              className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+            <div
+              data-testid="settings-monthly-pace-strip"
+              className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2.5 dark:bg-[#161e2e]"
             >
-              Tune Risk &amp; Broker Rules →
-            </Link>
-            <Link
-              href="/profile#workspace-backup"
-              data-testid="settings-link-workspace-backup"
-              className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
-            >
-              9-Store Workspace Backup →
-            </Link>
-          </div>
-        </div>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  Est. monthly pace
+                </span>
+                <div
+                  role="group"
+                  aria-label="Monthly board run pace"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {MONTHLY_BOARDS_PACES.map((pace) => {
+                    const isSelected = monthlyBoardsPace === pace;
+                    return (
+                      <button
+                        key={pace}
+                        type="button"
+                        data-testid={`settings-pace-${pace}`}
+                        data-active={isSelected ? "true" : "false"}
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectMonthlyPace(pace)}
+                        className={
+                          isSelected
+                            ? "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "inline-flex cursor-pointer items-center rounded-lg border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 tabular-nums transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white"
+                        }
+                      >
+                        {pace}/mo
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-        {/* Footer Utility Strip: Desk Diagnostics Copy & Safe UI/Audio Reset */}
-        <div
-          data-testid="settings-desk-utilities-strip"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 border-t border-[var(--al-outline)] pt-3.5"
-        >
-          <button
-            type="button"
-            data-testid="settings-copy-diagnostics-btn"
-            onClick={() => void handleCopyDiagnostics()}
-            className={
-              copiedDiagnostics
-                ? "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
-                : "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
-            }
+              <div
+                data-testid="settings-monthly-cost-readout"
+                className="flex min-w-0 max-w-full flex-col items-start gap-1 sm:items-end"
+              >
+                {liveCostEstimate.kind === "local" ? (
+                  <>
+                    <Pill variant="green" className="normal-case tabular-nums font-bold">
+                      $0.00 / mo · Local
+                    </Pill>
+                    <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                      {monthlyBoardsPace} boards/mo · zero cloud API spend
+                    </span>
+                  </>
+                ) : liveCostEstimate.kind === "priced" && liveCostEstimate.costUsd !== null ? (
+                  <>
+                    <Pill variant="gold" className="normal-case tabular-nums font-bold">
+                      ~
+                      <AnimatedNumber
+                        value={liveCostEstimate.costUsd * monthlyBoardsPace}
+                        format={formatMonthlyEstimateUsd}
+                        testId="settings-monthly-cost-odometer"
+                      />
+                      {" / mo"}
+                    </Pill>
+                    <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                      {monthlyBoardsPace} boards/mo · est. cloud API spend
+                    </span>
+                  </>
+                ) : liveCostEstimate.kind === "managed" ? (
+                  <>
+                    <Pill variant="green" className="normal-case tabular-nums font-bold">
+                      Server quota · {monthlyBoardsPace} boards/mo
+                    </Pill>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Managed platform routing
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Pill variant="amber" className="normal-case tabular-nums font-bold">
+                      Custom pricing · {monthlyBoardsPace} boards/mo
+                    </Pill>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Billed at your provider&apos;s rate
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {readiness ? (
+              <div
+                role="region"
+                aria-label="Configuration verification results"
+                aria-live="polite"
+                className="mt-3 rounded-xl border px-3 py-2.5"
+                style={{
+                  borderColor: readiness.allPassed
+                    ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
+                    : "color-mix(in srgb, var(--al-amber-bold) 45%, var(--al-outline))",
+                  background: readiness.allPassed
+                    ? "color-mix(in srgb, var(--al-green-bold) 7%, transparent)"
+                    : "color-mix(in srgb, var(--al-amber-bold) 8%, transparent)",
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Pill
+                    variant={readiness.allPassed ? "green" : "amber"}
+                    className="normal-case font-bold"
+                  >
+                    {readiness.allPassed ? (
+                      <CheckCircle2 className="size-3 shrink-0" aria-hidden />
+                    ) : (
+                      <AlertTriangle className="size-3 shrink-0" aria-hidden />
+                    )}
+                    {readiness.allPassed ? "Ready to run" : "Action needed"}
+                  </Pill>
+                  <span
+                    className="text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Local check · zero secrets sent.
+                  </span>
+                </div>
+
+                <ul className="mt-2.5 space-y-1.5 text-xs">
+                  {readiness.checks.map((check) => (
+                    <li key={check.id} className="flex items-start gap-2 min-w-0">
+                      {check.ok ? (
+                        <CheckCircle2
+                          className="mt-0.5 size-3.5 shrink-0"
+                          style={{ color: "var(--al-green-bold)" }}
+                          aria-hidden
+                        />
+                      ) : (
+                        <AlertTriangle
+                          className="mt-0.5 size-3.5 shrink-0"
+                          style={{ color: "var(--al-amber-bold)" }}
+                          aria-hidden
+                        />
+                      )}
+                      <div className="min-w-0 leading-relaxed">
+                        <span className="font-semibold text-foreground">{check.label}:</span>{" "}
+                        <span
+                          className="break-words"
+                          style={{
+                            color: check.ok
+                              ? "var(--al-on-surface-muted)"
+                              : "var(--al-on-surface)",
+                          }}
+                        >
+                          {check.message}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </section>
+
+          {/* Desk Experience, Theme, Audio Sound-Check & Active Workspace Preferences */}
+          <section
+            data-testid="settings-desk-experience-card"
+            aria-label="Desk Experience and Active Workspace Preferences"
+            className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
           >
-            {copiedDiagnostics ? (
-              <>
-                <Check className="size-3.5 shrink-0" aria-hidden />
-                <span>Copied diagnostics</span>
-              </>
-            ) : (
-              <>
-                <Copy className="size-3.5 shrink-0" aria-hidden />
-                <span>Copy Desk Diagnostics (.md)</span>
-              </>
-            )}
-          </button>
+            <div className="flex min-w-0 items-start gap-3">
+              <div
+                className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                aria-hidden
+              >
+                <Headphones className="size-4 shrink-0" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="al-eyebrow">Desk Experience &amp; Preferences</div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">
+                  Theme, Audio &amp; Workspace Defaults
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Audio cues, workspace defaults, diagnostics, and reset.
+                </p>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            data-testid="settings-reset-ui-btn"
-            onClick={handleResetUiAndAudioDefaults}
-            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
-          >
-            <RotateCcw className="size-3.5 shrink-0" aria-hidden />
-            <span>Reset UI &amp; Audio Defaults</span>
-          </button>
-
-          {resetUiNotice ? (
-            <span
-              data-testid="settings-reset-ui-notice"
-              role="status"
-              aria-live="polite"
-              className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            {/* Compact Surface Theme Row */}
+            <div
+              data-testid="settings-theme-strip"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2.5 dark:bg-[#1e293b]"
             >
-              <Check className="size-3.5 shrink-0" aria-hidden />
-              <span>UI &amp; audio reset · data untouched</span>
-            </span>
-          ) : null}
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Surface Theme
+              </span>
+              <div
+                role="group"
+                aria-label="Surface theme"
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  data-testid="settings-theme-light-btn"
+                  aria-pressed={activeTheme === "light"}
+                  onClick={() => handleSelectTheme("light")}
+                  className={
+                    activeTheme === "light"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white"
+                  }
+                >
+                  <Sun className="size-3.5 shrink-0" aria-hidden />
+                  <span>Light</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-theme-dark-btn"
+                  aria-pressed={activeTheme === "dark"}
+                  onClick={() => handleSelectTheme("dark")}
+                  className={
+                    activeTheme === "dark"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition-colors hover:border-[var(--al-gold)]/60 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-300 dark:hover:text-white"
+                  }
+                >
+                  <Moon className="size-3.5 shrink-0" aria-hidden />
+                  <span>Dark</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Desk Audio Control & 3-Cue Sound-Check Palette */}
+            <div
+              data-testid="settings-audio-palette"
+              className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b] sm:p-4"
+            >
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 sm:text-sm">
+                    Opt-In Desk Audio Cues
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Local Web Audio · muted by default.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="settings-audio-toggle-btn"
+                  aria-pressed={audioEnabled}
+                  onClick={handleToggleDeskAudio}
+                  className={
+                    audioEnabled
+                      ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-slate-500"
+                  }
+                >
+                  {audioEnabled ? (
+                    <Volume2 className="size-3.5 shrink-0" aria-hidden />
+                  ) : (
+                    <VolumeX className="size-3.5 shrink-0" aria-hidden />
+                  )}
+                  <span>{audioEnabled ? "Desk Audio: ON" : "Desk Audio: Muted"}</span>
+                </button>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Desk audio cue sound check"
+                className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3"
+              >
+                {DESK_AUDIO_CUES.map((cue) => {
+                  const isPlaying = activeCueMeta?.id === cue.id;
+                  return (
+                    <button
+                      key={cue.id}
+                      type="button"
+                      data-testid={cue.testId}
+                      data-active={isPlaying ? "true" : "false"}
+                      aria-pressed={isPlaying}
+                      title={
+                        audioEnabled
+                          ? cue.label
+                          : "Enable Desk Audio above to audition tactile cues"
+                      }
+                      onClick={() => handleAuditionCue(cue.id)}
+                      className={
+                        isPlaying
+                          ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : audioEnabled
+                            ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)]"
+                            : "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-500 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-400 dark:hover:border-slate-500"
+                      }
+                    >
+                      <Play className="size-3 shrink-0" aria-hidden />
+                      <span className="min-w-0 break-words leading-snug">{cue.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeCueMeta ? (
+                <div role="status" aria-live="polite" className="flex min-w-0 items-center">
+                  <span
+                    data-testid="settings-audio-playing-badge"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  >
+                    <Volume2 className="size-3 shrink-0" aria-hidden />
+                    <span>{activeCueMeta.playingLabel}</span>
+                  </span>
+                </div>
+              ) : visibleMutedAuditionHint ? (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  data-testid="settings-audio-muted-hint"
+                  className="rounded-lg border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs text-slate-700 dark:bg-[#161e2e] dark:text-slate-200"
+                >
+                  Enable Desk Audio above to audition tactile cues
+                </p>
+              ) : null}
+            </div>
+
+            {/* Live Active Desk Defaults Strip */}
+            <div data-testid="settings-workspace-defaults" className="min-w-0 space-y-3">
+              <div className="al-eyebrow">Active Desk Defaults</div>
+
+              <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div
+                  data-testid="settings-default-market-tile"
+                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <Globe className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+                    <span className="truncate">Active Desk Market</span>
+                  </div>
+                  <div className="mt-1 break-words text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {activeMarketLabel}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                    {market === "hk" ? "HKD · HKEX" : "USD · US Cash"}
+                  </div>
+                </div>
+
+                <div
+                  data-testid="settings-default-broker-tile"
+                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <Briefcase className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+                    <span className="truncate">Preferred Broker &amp; Fee Engine</span>
+                  </div>
+                  <div className="mt-1 break-words text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {riskProfile.preferredBroker}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    {riskProfile.customized ? "Personal rule synced" : "Default fee schedule"}
+                  </div>
+                </div>
+
+                <div
+                  data-testid="settings-default-risk-tile"
+                  className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <SlidersHorizontal
+                      className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                      aria-hidden
+                    />
+                    <span className="truncate">Risk Budget &amp; Single-Name Cap</span>
+                  </div>
+                  <div className="mt-1 break-words text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {riskProfile.defaultRiskPct}% risk · {riskProfile.maxSingleNameCapPct}% cap
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    {activeAccountBaseLabel}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5 pt-0.5">
+                <Link
+                  href="/profile#risk-defaults"
+                  data-testid="settings-link-risk-defaults"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                >
+                  Tune Risk &amp; Broker Rules →
+                </Link>
+                <Link
+                  href="/profile#workspace-backup"
+                  data-testid="settings-link-workspace-backup"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                >
+                  9-Store Workspace Backup →
+                </Link>
+              </div>
+            </div>
+
+            {/* Footer Utility Strip: Desk Diagnostics Copy & Safe UI/Audio Reset */}
+            <div
+              data-testid="settings-desk-utilities-strip"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 border-t border-[var(--al-outline)] pt-3.5"
+            >
+              <button
+                type="button"
+                data-testid="settings-copy-diagnostics-btn"
+                onClick={() => void handleCopyDiagnostics()}
+                className={
+                  copiedDiagnostics
+                    ? "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                    : "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+                }
+              >
+                {copiedDiagnostics ? (
+                  <>
+                    <Check className="size-3.5 shrink-0" aria-hidden />
+                    <span>Copied diagnostics</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden />
+                    <span>Copy Desk Diagnostics (.md)</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-reset-ui-btn"
+                onClick={handleResetUiAndAudioDefaults}
+                className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+              >
+                <RotateCcw className="size-3.5 shrink-0" aria-hidden />
+                <span>Reset UI &amp; Audio Defaults</span>
+              </button>
+
+              {resetUiNotice ? (
+                <span
+                  data-testid="settings-reset-ui-notice"
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                >
+                  <Check className="size-3.5 shrink-0" aria-hidden />
+                  <span>UI &amp; audio reset · data untouched</span>
+                </span>
+              ) : null}
+            </div>
+          </section>
         </div>
-      </section>
+      )}
     </div>
   );
 }

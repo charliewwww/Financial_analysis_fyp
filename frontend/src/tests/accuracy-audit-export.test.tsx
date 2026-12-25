@@ -415,7 +415,9 @@ describe("Cycle 101 Track 101B: /accuracy Institutional Audit Export & Outcome F
     renderAccuracyPage();
 
     await screen.findByTestId("accuracy-prediction-card-101");
+    fireEvent.click(screen.getByTestId("accuracy-deep-audit-toggle"));
     await screen.findByText("91.4%");
+    soundSpy.mockClear();
 
     const headerActions = screen.getByTestId("accuracy-header-actions");
     expect(headerActions.className).toContain("print:hidden");
