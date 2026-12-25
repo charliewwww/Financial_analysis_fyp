@@ -1125,31 +1125,26 @@ function loadLatestSignalSnapshots(): Promise<Map<string, SignalSnapshot> | null
 }
 
 function signalBadgeStyle(signal: Signal): {
-  bg: string;
-  fg: string;
-  border: string;
+  pillClass: string;
   icon: LucideIcon;
 } {
   if (signal === "BULLISH") {
     return {
-      bg: "var(--al-green-bg)",
-      fg: "var(--al-green-fg)",
-      border: "color-mix(in srgb, var(--al-bullish) 32%, transparent)",
+      pillClass:
+        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
       icon: TrendingUp,
     };
   }
   if (signal === "BEARISH") {
     return {
-      bg: "var(--al-red-bg)",
-      fg: "var(--al-red-fg)",
-      border: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
+      pillClass:
+        "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
       icon: TrendingDown,
     };
   }
   return {
-    bg: "var(--al-amber-bg)",
-    fg: "var(--al-amber-fg)",
-    border: "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+    pillClass:
+      "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
     icon: Minus,
   };
 }
@@ -1489,7 +1484,7 @@ function alertKindBadgeMeta(kind: LevelAlertKind): {
   label: "STOP" | "ENTRY" | "TARGET";
   bg: string;
   fg: string;
-  border: string;
+  borderClass: string;
   iconColor: string;
 } {
   if (kind === "stop") {
@@ -1497,7 +1492,7 @@ function alertKindBadgeMeta(kind: LevelAlertKind): {
       label: "STOP",
       bg: "var(--al-red-bg)",
       fg: "var(--al-red-fg)",
-      border: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
+      borderClass: "border-rose-300 dark:border-rose-800",
       iconColor: "var(--al-red-fg)",
     };
   }
@@ -1506,7 +1501,7 @@ function alertKindBadgeMeta(kind: LevelAlertKind): {
       label: "TARGET",
       bg: "var(--al-green-bg)",
       fg: "var(--al-green-fg)",
-      border: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
+      borderClass: "border-emerald-300 dark:border-emerald-800",
       iconColor: "var(--al-green-fg)",
     };
   }
@@ -1514,7 +1509,7 @@ function alertKindBadgeMeta(kind: LevelAlertKind): {
     label: "ENTRY",
     bg: "var(--al-gold-container)",
     fg: "var(--al-amber-fg)",
-    border: "color-mix(in srgb, var(--al-gold) 42%, transparent)",
+    borderClass: "border-[var(--al-gold)]",
     iconColor: "var(--al-gold)",
   };
 }
@@ -3172,7 +3167,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               selected
                                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-sm dark:bg-[#241d0c] dark:text-[#f5d57a]"
                                 : item.highlight
-                                  ? "border-[var(--al-gold)]/45 bg-[#fef9eb]/60 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:bg-[#241d0c]/60 dark:hover:bg-[#241d0c]"
+                                  ? "border-amber-300 bg-amber-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] dark:border-amber-800 dark:bg-[#241d0c] dark:hover:border-[var(--al-gold)]"
                                   : "border-transparent bg-transparent text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-hover)]",
                             );
 
@@ -3182,8 +3177,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   <span
                                     className={cn(
                                       "flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
-                                      isAlertItem
-                                        ? ""
+                                      isAlertItem && alertMeta
+                                        ? alertMeta.borderClass
                                         : selected ||
                                             item.highlight ||
                                             isBookItem ||
@@ -3197,7 +3192,6 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         ? {
                                             backgroundColor: alertMeta.bg,
                                             color: alertMeta.iconColor,
-                                            borderColor: alertMeta.border,
                                           }
                                         : undefined
                                     }
@@ -3229,11 +3223,13 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                       </span>
                                       {isAlertItem && alertMeta ? (
                                         <span
-                                          className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wider"
+                                          className={cn(
+                                            "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wider",
+                                            alertMeta.borderClass,
+                                          )}
                                           style={{
                                             backgroundColor: alertMeta.bg,
                                             color: alertMeta.fg,
-                                            borderColor: alertMeta.border,
                                           }}
                                         >
                                           {alertMeta.label}
@@ -3269,12 +3265,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                               ? `Latest signal: ${liveSnapshot.signal}${liveSnapshot.conviction != null ? ` · Conviction ${Math.round(liveSnapshot.conviction)}/5` : ""} · ${Math.round(liveSnapshot.confidence <= 1 ? liveSnapshot.confidence * 100 : liveSnapshot.confidence)}% evidence`
                                               : `Latest signal: ${liveSnapshot.signal}`
                                           }
-                                          className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
-                                          style={{
-                                            backgroundColor: liveBadgeMeta.bg,
-                                            color: liveBadgeMeta.fg,
-                                            borderColor: liveBadgeMeta.border,
-                                          }}
+                                          className={cn(
+                                            "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider",
+                                            liveBadgeMeta.pillClass,
+                                          )}
                                         >
                                           <LiveSignalIcon className="size-2.5 shrink-0" aria-hidden />
                                           <span>{liveSnapshot.signal}</span>
@@ -3297,12 +3291,10 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                                 ? `${symbol} latest signal: ${snapshot.signal}${snapshot.conviction != null ? ` · Conviction ${Math.round(snapshot.conviction)}/5` : ""} · ${Math.round(snapshot.confidence <= 1 ? snapshot.confidence * 100 : snapshot.confidence)}% evidence`
                                                 : `${symbol} latest signal: ${snapshot.signal}`
                                             }
-                                            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
-                                            style={{
-                                              backgroundColor: pairMeta.bg,
-                                              color: pairMeta.fg,
-                                              borderColor: pairMeta.border,
-                                            }}
+                                            className={cn(
+                                              "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider",
+                                              pairMeta.pillClass,
+                                            )}
                                           >
                                             <PairIcon className="size-2.5 shrink-0" aria-hidden />
                                             <span>

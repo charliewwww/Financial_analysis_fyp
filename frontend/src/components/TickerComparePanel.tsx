@@ -2446,43 +2446,42 @@ function PostureIcon({
 
 function voteSlotVisuals(signal: Signal | null): {
   dot: string;
-  bg: string;
-  fg: string;
-  border: string;
+  surfaceClass: string;
+  borderClass: string;
   shortTag: string;
 } {
   if (signal === "BULLISH") {
     return {
       dot: "var(--al-bullish)",
-      bg: "color-mix(in srgb, var(--al-green-bg) 68%, transparent)",
-      fg: "var(--al-green-fg)",
-      border: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+      surfaceClass:
+        "bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+      borderClass: "border-emerald-300 dark:border-emerald-800",
       shortTag: "Bull",
     };
   }
   if (signal === "BEARISH") {
     return {
       dot: "var(--al-bearish)",
-      bg: "color-mix(in srgb, var(--al-red-bg) 68%, transparent)",
-      fg: "var(--al-red-fg)",
-      border: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+      surfaceClass:
+        "bg-rose-50 text-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
+      borderClass: "border-rose-300 dark:border-rose-800",
       shortTag: "Bear",
     };
   }
   if (signal === "NEUTRAL") {
     return {
       dot: "var(--al-amber-bold)",
-      bg: "color-mix(in srgb, var(--al-amber-bg) 68%, transparent)",
-      fg: "var(--al-amber-fg)",
-      border: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+      surfaceClass:
+        "bg-amber-50 text-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
+      borderClass: "border-amber-300 dark:border-amber-800",
       shortTag: "Neut",
     };
   }
   return {
     dot: "var(--al-outline)",
-    bg: "color-mix(in srgb, var(--al-gray-bg) 75%, transparent)",
-    fg: "var(--al-on-surface-muted)",
-    border: "var(--al-outline)",
+    surfaceClass:
+      "bg-slate-100 text-[var(--al-on-surface-muted)] dark:bg-[#1e293b]",
+    borderClass: "border-[var(--al-outline)]",
     shortTag: "—",
   };
 }
@@ -3006,19 +3005,22 @@ function CompareColumnCard({
                     ? `Log another ${metrics.ticker} plan (${tradePlanDraft.sizeLabel}, ${activeJournalCount} active in journal)`
                     : `Log ${metrics.ticker} trade plan (${tradePlanDraft.sizeLabel}) to journal`
               }
-              className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100 print:hidden"
+              className={cn(
+                "al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100 print:hidden",
+                isJustLogged
+                  ? "border-emerald-300 dark:border-emerald-800"
+                  : hasActiveJournalPlan
+                    ? "border-[var(--al-gold)]"
+                    : undefined,
+              )}
               style={
                 isJustLogged
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                     }
                   : hasActiveJournalPlan
                     ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
                         backgroundColor: "var(--al-gold-container)",
                         color: "var(--al-on-surface)",
                       }
@@ -3385,13 +3387,11 @@ function CompareColumnCard({
                     }
                     className={cn(
                       "flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-[11px]",
-                      isDivergent && "ring-1 ring-[var(--al-gold)]/45",
+                      vis.surfaceClass,
+                      isDivergent
+                        ? "border-[var(--al-gold)] ring-1 ring-[var(--al-gold)]/45"
+                        : vis.borderClass,
                     )}
-                    style={{
-                      backgroundColor: vis.bg,
-                      borderColor: isDivergent ? "var(--al-gold)" : vis.border,
-                      color: vis.fg,
-                    }}
                   >
                     <span className="flex min-w-0 items-center gap-1.5 font-semibold">
                       <span
@@ -3433,13 +3433,7 @@ function CompareColumnCard({
             return (
               <div className="space-y-1.5">
                 <div
-                  className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-                  style={{
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-green-bg) 48%, transparent)",
-                  }}
+                  className="flex min-w-0 items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs dark:border-emerald-800 dark:bg-[#0d241b]"
                   title={safeTopCatalyst ?? "No primary catalyst stated."}
                 >
                   <TrendingUp
@@ -3466,13 +3460,7 @@ function CompareColumnCard({
                 </div>
 
                 <div
-                  className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-                  style={{
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bearish) 28%, var(--al-outline))",
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-red-bg) 48%, transparent)",
-                  }}
+                  className="flex min-w-0 items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs dark:border-rose-800 dark:bg-[#2a1219]"
                   title={
                     safeInvalidationRisk ?? "No invalidation risk stated."
                   }
@@ -4532,10 +4520,7 @@ export function TickerComparePanel({
     <section
       aria-label={`Head-to-head comparison: ${normalizedPrimary} vs ${peerTicker}`}
       data-testid="ticker-compare-panel"
-      className="relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border bg-[var(--al-surface)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4"
-      style={{
-        borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-      }}
+      className="relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-gold)] bg-[var(--al-surface)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4"
     >
       {/* Signature 2px warm-gold top hairline */}
       <div
@@ -4583,17 +4568,11 @@ export function TickerComparePanel({
               (primaryMetrics.cards.length === 0 && peerMetrics.cards.length === 0)
             }
             title={`Copy ${normalizedPrimary} vs ${peerTicker} comparison brief as Markdown`}
-            className="al-chip-btn max-w-full disabled:cursor-not-allowed disabled:opacity-50"
-            style={
-              briefCopied
-                ? {
-                    backgroundColor: "var(--al-green-bg)",
-                    color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                  }
-                : undefined
-            }
+            className={cn(
+              "al-chip-btn max-w-full disabled:cursor-not-allowed disabled:opacity-50",
+              briefCopied &&
+                "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+            )}
           >
             {briefCopied ? (
               <>
@@ -4613,14 +4592,16 @@ export function TickerComparePanel({
               data-testid="compare-share-card-btn"
               onClick={() => void handleShareCompareCard()}
               title={`Download 1200×630 ${normalizedPrimary} vs ${peerTicker} comparison PNG card`}
-              className="al-chip-btn al-print-hide max-w-full print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className={cn(
+                "al-chip-btn al-print-hide max-w-full print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                compareCardSaved &&
+                  "border-emerald-300 dark:border-emerald-800",
+              )}
               style={
                 compareCardSaved
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
                     }
                   : undefined
               }
@@ -4836,11 +4817,7 @@ export function TickerComparePanel({
           data-testid="compare-edge-summary"
           data-winner={edgeSummary.winnerTicker ?? "NONE"}
           aria-label="Head-to-head edge summary"
-          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)] py-2.5 pl-4 pr-3.5 lg:flex-row lg:items-center lg:gap-3"
-          style={{
-            borderColor:
-              "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-          }}
+          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border border-[var(--al-gold)] bg-[var(--al-surface-elevated)] py-2.5 pl-4 pr-3.5 lg:flex-row lg:items-center lg:gap-3"
         >
           <span
             aria-hidden

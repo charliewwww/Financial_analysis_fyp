@@ -2783,7 +2783,7 @@ export function ListBoard() {
           filter: "mixed" as const,
           label: "Mixed",
           count: metrics.mixedSignals,
-          barColor: "color-mix(in srgb, var(--al-gold) 68%, var(--al-neutral))",
+          barColor: "var(--al-gold)",
           activeBg: "var(--al-gray-bg)",
           activeFg: "var(--al-on-surface)",
         },
@@ -3196,8 +3196,7 @@ export function ListBoard() {
 
       {confirmScanAll && !batchRunning ? (
         <section
-          className="relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
-          style={{ borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))" }}
+          className="relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-gold)] bg-white p-5 shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e]"
         >
           <span
             aria-hidden
@@ -3353,16 +3352,9 @@ export function ListBoard() {
                   href={`/tickers?ticker=${encodeURIComponent(divergentComparePair[0])}&compare=${encodeURIComponent(divergentComparePair[1])}`}
                   data-testid="watchlist-compare-pair-cta"
                   className={cn(
-                    "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150",
-                    "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-semibold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                    "hover:bg-[#fdf2d4] dark:hover:bg-[#332910] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   )}
-                  style={{
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
-                    color: "var(--al-on-surface)",
-                  }}
                 >
                   <Scale
                     className="size-3 shrink-0"
@@ -3646,11 +3638,12 @@ export function ListBoard() {
                 className={cn(
                   "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   "disabled:cursor-not-allowed disabled:opacity-50",
+                  exportedPacket &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                 )}
                 style={
                   exportedPacket
                     ? {
-                        borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
                       }
@@ -3680,17 +3673,9 @@ export function ListBoard() {
                 className={cn(
                   "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
                   "disabled:cursor-not-allowed disabled:opacity-50",
+                  copiedShortlist &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                 )}
-                style={
-                  copiedShortlist
-                    ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                        backgroundColor: "var(--al-green-bg)",
-                        color: "var(--al-green-fg)",
-                      }
-                    : undefined
-                }
               >
                 {copiedShortlist ? (
                   <>
@@ -3717,12 +3702,12 @@ export function ListBoard() {
                 className={cn(
                   "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
                   "disabled:cursor-not-allowed disabled:opacity-50",
+                  copiedTvCount != null &&
+                    "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
                 )}
                 style={
                   copiedTvCount != null
                     ? {
-                        borderColor:
-                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
                         backgroundColor: "var(--al-green-bg)",
                         color: "var(--al-green-fg)",
                       }
@@ -3806,13 +3791,7 @@ export function ListBoard() {
           {activeLensMeta ? (
             <div
               data-testid="investor-lens-caption"
-              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
-              style={{
-                borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
-                backgroundColor:
-                  "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
-                color: "var(--al-on-surface)",
-              }}
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 {activeLensMeta.icon ? (
@@ -4177,8 +4156,10 @@ export function ListBoard() {
                   <tr key={item.kind}>
                     <td className="py-1.5 pr-3 align-middle">
                       <span
-                        className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
-                        style={setupCueToneStyle(item.kind)}
+                        className={cn(
+                          "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap",
+                          setupCueToneClass(item.kind),
+                        )}
                       >
                         {item.label}
                       </span>
@@ -5018,6 +4999,8 @@ function FilterChip({
       title={title}
       className={cn(
         "al-chip-btn max-w-full shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        active &&
+          "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
         className,
       )}
     >
@@ -5047,7 +5030,11 @@ function SortChip({
       data-active={active ? "true" : "false"}
       aria-pressed={active}
       title={title}
-      className="al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      className={cn(
+        "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        active &&
+          "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]",
+      )}
     >
       {children}
     </button>
@@ -5177,41 +5164,17 @@ function ConsensusMark({ desk }: { desk?: TickerDeskSummary }) {
   return <Pill variant={CONSENSUS_VARIANT[desk.consensus]}>{desk.consensus}</Pill>;
 }
 
-function setupCueToneStyle(kind: WeeklySetupCueKind): CSSProperties {
-  if (kind === "pullback-entry") {
-    return {
-      backgroundColor: "var(--al-green-bg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
-      color: "var(--al-green-fg)",
-    };
-  }
-  if (kind === "high-evid-trend") {
-    return {
-      backgroundColor:
-        "color-mix(in srgb, var(--al-green-bg) 55%, var(--al-surface-elevated))",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 20%, var(--al-outline))",
-      color: "var(--al-green-fg)",
-    };
+function setupCueToneClass(kind: WeeklySetupCueKind): string {
+  if (kind === "pullback-entry" || kind === "high-evid-trend") {
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300";
   }
   if (kind === "extended-1w") {
-    return {
-      backgroundColor: "var(--al-amber-bg)",
-      borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
-      color: "var(--al-amber-fg)",
-    };
+    return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300";
   }
   if (kind === "bounce-into-risk") {
-    return {
-      backgroundColor: "var(--al-red-bg)",
-      borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
-      color: "var(--al-red-fg)",
-    };
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300";
   }
-  return {
-    backgroundColor: "var(--al-surface-elevated)",
-    borderColor: "var(--al-outline)",
-    color: "var(--al-on-surface-muted)",
-  };
+  return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]";
 }
 
 function SetupMicroCue({ cue }: { cue: WeeklySetupCue | null }) {
@@ -5222,8 +5185,10 @@ function SetupMicroCue({ cue }: { cue: WeeklySetupCue | null }) {
       data-testid="list-setup-cue"
       data-cue-kind={cue.kind}
       title={cue.title}
-      className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
-      style={setupCueToneStyle(cue.kind)}
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap",
+        setupCueToneClass(cue.kind),
+      )}
     >
       {cue.label}
     </span>
@@ -5541,29 +5506,26 @@ function RowActions({
   );
 }
 
-function listCatalystPillStyle(tone: ListCatalystPillTone): CSSProperties {
+function listCatalystPillClass(tone: ListCatalystPillTone): string {
+  if (tone === "amber") {
+    return "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300";
+  }
+  if (tone === "gold") {
+    return "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+  }
+  return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]";
+}
+
+function listCatalystPillStyle(
+  tone: ListCatalystPillTone,
+): CSSProperties | undefined {
   if (tone === "amber") {
     return {
-      borderColor:
-        "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
       backgroundColor: "var(--al-amber-bg)",
       color: "var(--al-amber-fg)",
     };
   }
-  if (tone === "gold") {
-    return {
-      borderColor:
-        "color-mix(in srgb, var(--al-gold) 52%, var(--al-outline))",
-      backgroundColor:
-        "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
-      color: "var(--al-on-surface)",
-    };
-  }
-  return {
-    borderColor: "var(--al-outline)",
-    backgroundColor: "var(--al-surface-elevated)",
-    color: "var(--al-on-surface-muted)",
-  };
+  return undefined;
 }
 
 function formatDeskSummary(desk?: TickerDeskSummary): string | null {
@@ -5642,7 +5604,7 @@ function QuoteLine({
       className={cn(
         "al-row-interactive al-print-block al-stagger-in flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
         keyboardFocused &&
-          "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[var(--al-gold-container)]/15",
+          "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[#fef9eb] dark:bg-[#241d0c]",
       )}
     >
       <TickerHoverPeek
@@ -5697,7 +5659,10 @@ function QuoteLine({
                   data-testid={`list-catalyst-pill-${tickerKey}`}
                   data-tone={catalystPill.tone}
                   title={catalystPill.title}
-                  className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none tabular-nums"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none tabular-nums",
+                    listCatalystPillClass(catalystPill.tone),
+                  )}
                   style={listCatalystPillStyle(catalystPill.tone)}
                 >
                   {catalystPill.label}
@@ -5716,14 +5681,7 @@ function QuoteLine({
               <span
                 data-testid={`list-row-in-book-${tickerKey}`}
                 title="Held in Personal Portfolio Co-Pilot"
-                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums"
-                style={{
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                  backgroundColor:
-                    "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                  color: "var(--al-amber-fg)",
-                }}
+                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 {`In Book · ${holding.shares.toLocaleString("en-US")} sh`}
               </span>
@@ -5733,13 +5691,7 @@ function QuoteLine({
                 data-testid={`list-row-note-${tickerKey}`}
                 title={savedNote.note}
                 aria-label={`Private note: ${savedNote.note}`}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none"
-                style={{
-                  borderColor:
-                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                  backgroundColor: "var(--al-gold-container)",
-                  color: "var(--al-gold)",
-                }}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 <NotebookPen className="size-2.5 shrink-0" aria-hidden />
                 <span>Note</span>

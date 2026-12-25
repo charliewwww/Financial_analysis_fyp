@@ -144,12 +144,14 @@ function signalPalette(signal: IntuitionSignal): {
   accent: string;
   fg: string;
   glowClass: string;
+  borderClass: string;
 } {
   if (signal === "BULLISH") {
     return {
       accent: "var(--al-bullish)",
       fg: "var(--al-green-fg)",
       glowClass: "al-signal-glow-bull",
+      borderClass: "border-emerald-300 dark:border-emerald-800",
     };
   }
   if (signal === "BEARISH") {
@@ -157,12 +159,14 @@ function signalPalette(signal: IntuitionSignal): {
       accent: "var(--al-bearish)",
       fg: "var(--al-red-fg)",
       glowClass: "al-signal-glow-bear",
+      borderClass: "border-rose-300 dark:border-rose-800",
     };
   }
   return {
     accent: "var(--al-neutral)",
     fg: "var(--al-on-surface-muted)",
     glowClass: "al-signal-glow-gold",
+    borderClass: "border-[var(--al-outline)]",
   };
 }
 
@@ -172,6 +176,18 @@ function pipAccentColor(signal: IntuitionSignal | string | undefined): string {
   if (normalized === "BULLISH") return "var(--al-bullish)";
   if (normalized === "BEARISH") return "var(--al-bearish)";
   return "var(--al-amber-bold)";
+}
+
+function pipRingClass(signal: IntuitionSignal | string | undefined): string {
+  if (!signal || !signal.trim()) return "ring-1 ring-[var(--al-gold)]";
+  const normalized = normalizeIntuitionSignal(signal);
+  if (normalized === "BULLISH") {
+    return "ring-1 ring-emerald-300 dark:ring-emerald-800";
+  }
+  if (normalized === "BEARISH") {
+    return "ring-1 ring-rose-300 dark:ring-rose-800";
+  }
+  return "ring-1 ring-amber-300 dark:ring-amber-800";
 }
 
 // ── 1. SignalCompassGauge ─────────────────────────────────────────────────────
@@ -221,7 +237,8 @@ export function SignalCompassGauge({
   return (
     <div
       className={cn(
-        "inline-flex flex-col items-center rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] text-center",
+        "inline-flex max-w-full flex-col items-center rounded-2xl border bg-[var(--al-surface-card)] text-center",
+        palette.borderClass,
         palette.glowClass,
         compact ? "px-2.5 py-2" : "px-3.5 py-2.5",
         className,
@@ -406,9 +423,10 @@ export function ConvictionPips({
   const hasValue = typeof conviction === "number" && Number.isFinite(conviction);
   const clamped = hasValue ? Math.max(0, Math.min(5, Math.round(conviction))) : 0;
   const fillColor = pipAccentColor(signal);
+  const activeRingClass = pipRingClass(signal);
 
   return (
-    <div className={cn("inline-flex items-center gap-2", className)}>
+    <div className={cn("inline-flex max-w-full flex-wrap items-center gap-2", className)}>
       <div
         role="meter"
         aria-label={hasValue ? `Conviction ${clamped} of 5` : "Conviction not stated"}
@@ -428,12 +446,12 @@ export function ConvictionPips({
               className={cn(
                 "rounded-full transition-colors duration-200",
                 size === "md" ? "h-2 w-5" : "h-1.5 w-3.5",
+                active
+                  ? activeRingClass
+                  : "ring-1 ring-inset ring-[var(--al-outline)]",
               )}
               style={{
                 backgroundColor: active ? fillColor : "var(--al-bar-track)",
-                boxShadow: active
-                  ? `0 0 0 1px color-mix(in srgb, ${fillColor} 24%, transparent)`
-                  : "inset 0 0 0 1px color-mix(in srgb, var(--al-outline) 65%, transparent)",
               }}
             />
           );
@@ -478,7 +496,7 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
   return (
     <div
       className={cn(
-        "space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3",
+        "min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3",
         className,
       )}
     >
@@ -510,18 +528,18 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
         </div>
       </div>
 
-      {/* Deterministic trust gate chips — calm neutral slate for passed, soft warm-amber for unmet/blocking */}
-      <div className="flex flex-wrap gap-1.5">
+      {/* Deterministic trust gate chips — calm neutral slate for passed, solid warm-amber for unmet/blocking */}
+      <div className="flex min-w-0 max-w-full flex-wrap gap-1.5">
         {items.map((item) => (
           <span
             key={item.id}
             title={item.detail}
             data-gate-passed={item.passed ? "true" : "false"}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors",
+              "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors",
               item.passed
                 ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]"
-                : undefined,
+                : "border-amber-300 dark:border-amber-800",
               item.detail ? "cursor-help" : undefined,
             )}
             style={
@@ -530,7 +548,6 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
                 : {
                     backgroundColor: "var(--al-amber-bg)",
                     color: "var(--al-amber-fg)",
-                    borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, transparent)",
                   }
             }
           >
@@ -575,11 +592,11 @@ export function CatalystRiskBalance({
   const hasRisk = cleanRisk.length > 0;
 
   return (
-    <div className={cn("grid grid-cols-1 gap-2.5 sm:grid-cols-2", className)}>
+    <div className={cn("grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-2", className)}>
       {/* Key Catalyst */}
       <article
         className={cn(
-          "relative overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
+          "relative min-w-0 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
           compact ? "px-3 py-2.5" : "p-3.5",
         )}
       >
@@ -592,10 +609,8 @@ export function CatalystRiskBalance({
         />
         <div className="flex items-center gap-1.5">
           <span
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-emerald-300 bg-[var(--al-surface-card)] dark:border-emerald-800"
             style={{
-              backgroundColor: "var(--al-surface-card)",
-              borderColor: "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))",
               color: "var(--al-green-fg)",
             }}
           >
@@ -624,7 +639,7 @@ export function CatalystRiskBalance({
       {/* Invalidation Risk */}
       <article
         className={cn(
-          "relative overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
+          "relative min-w-0 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
           compact ? "px-3 py-2.5" : "p-3.5",
         )}
       >
@@ -637,10 +652,8 @@ export function CatalystRiskBalance({
         />
         <div className="flex items-center gap-1.5">
           <span
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-rose-300 bg-[var(--al-surface-card)] dark:border-rose-800"
             style={{
-              backgroundColor: "var(--al-surface-card)",
-              borderColor: "color-mix(in srgb, var(--al-bearish) 22%, var(--al-outline))",
               color: "var(--al-red-fg)",
             }}
           >
@@ -777,21 +790,28 @@ function rrPillStyle(rrRatio: number): React.CSSProperties {
     return {
       backgroundColor: "var(--al-green-bg)",
       color: "var(--al-green-fg)",
-      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
     };
   }
   if (rrRatio >= 1.2) {
     return {
       backgroundColor: "var(--al-gold-container)",
       color: "var(--al-amber-fg)",
-      borderColor: "color-mix(in srgb, var(--al-gold) 44%, transparent)",
     };
   }
   return {
     backgroundColor: "var(--al-red-bg)",
     color: "var(--al-red-fg)",
-    borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
   };
+}
+
+function rrPillBorderClass(rrRatio: number): string {
+  if (rrRatio >= 2.0) {
+    return "border-emerald-300 dark:border-emerald-800";
+  }
+  if (rrRatio >= 1.2) {
+    return "border-[var(--al-gold)]";
+  }
+  return "border-rose-300 dark:border-rose-800";
 }
 
 function rrTier(rrRatio: number): "asymmetric" | "balanced" | "unfavorable" {
@@ -1072,6 +1092,14 @@ export function PriceLevelRuler({
         : activeRR?.rrRatio != null && activeRR.rrRatio >= 2.0
           ? "var(--al-bullish)"
           : "var(--al-sector-ai)";
+  const simulatedEntryRingClass =
+    activeRR?.status === "below_stop"
+      ? "ring-2 ring-rose-300 dark:ring-rose-800"
+      : activeRR?.status === "above_resistance"
+        ? "ring-2 ring-amber-300 dark:ring-amber-800"
+        : activeRR?.rrRatio != null && activeRR.rrRatio >= 2.0
+          ? "ring-2 ring-emerald-300 dark:ring-emerald-800"
+          : "ring-2 ring-[var(--al-gold)]";
 
   const vsSma50Pct = sma50Entry
     ? ((spotPrice - sma50Entry.value) / sma50Entry.value) * 100
@@ -1166,7 +1194,10 @@ export function PriceLevelRuler({
               data-testid="price-ruler-rr-pill"
               data-rr-tier={rrTier(activeRR.rrRatio)}
               title={`Reward-to-risk ratio: +${activeRR.upsidePct.toFixed(1)}% upside to Resistance ÷ ${activeRR.downsidePct.toFixed(1)}% downside to ${stopAnchorLabel} (${formatCurrencyPrice(activeRR.stopPrice, currencyPrefix)})`}
-              className="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              className={cn(
+                "inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold",
+                rrPillBorderClass(activeRR.rrRatio),
+              )}
               style={rrPillStyle(activeRR.rrRatio)}
             >
               <Scale className="size-3 shrink-0" aria-hidden="true" />
@@ -1177,20 +1208,21 @@ export function PriceLevelRuler({
           {vsSma50Pct != null ? (
             <span
               data-testid="price-ruler-sma50-pill"
-              className="al-ruler-neutral-pill inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              className={cn(
+                "al-ruler-neutral-pill inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold",
+                aboveSma50
+                  ? "border-emerald-300 dark:border-emerald-800"
+                  : "border-rose-300 dark:border-rose-800",
+              )}
               style={
                 aboveSma50
                   ? {
                       backgroundColor: "var(--al-green-bg)",
                       color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
                     }
                   : {
                       backgroundColor: "var(--al-red-bg)",
                       color: "var(--al-red-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
                     }
               }
             >
@@ -1208,20 +1240,21 @@ export function PriceLevelRuler({
           {toInvalidationPct != null ? (
             <span
               data-testid="price-ruler-invalidation-pill"
-              className="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              className={cn(
+                "inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold",
+                tightRiskCushion
+                  ? "border-rose-300 dark:border-rose-800"
+                  : "border-amber-300 dark:border-amber-800",
+              )}
               style={
                 tightRiskCushion
                   ? {
                       backgroundColor: "var(--al-red-bg)",
                       color: "var(--al-red-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
                     }
                   : {
                       backgroundColor: "var(--al-amber-bg)",
                       color: "var(--al-amber-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
                     }
               }
             >
@@ -1233,12 +1266,10 @@ export function PriceLevelRuler({
           {toResistancePct != null ? (
             <span
               data-testid="price-ruler-resistance-pill"
-              className="inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              className="inline-flex max-w-full items-center rounded-full border border-emerald-300 px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold dark:border-emerald-800"
               style={{
                 backgroundColor: "var(--al-green-bg)",
                 color: "var(--al-green-fg)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
               }}
             >
               {`${formatSignedPct(toResistancePct)} to Resistance`}
@@ -1375,11 +1406,9 @@ export function PriceLevelRuler({
               >
                 <span
                   aria-hidden="true"
-                  className="block size-3.5 rotate-45 rounded-[3px] border-2 border-[var(--al-surface-elevated)]"
+                  className="block size-3.5 rotate-45 rounded-[3px] border-2 border-[var(--al-surface-elevated)] ring-2 ring-[var(--al-gold)]"
                   style={{
                     backgroundColor: "var(--al-gold)",
-                    boxShadow:
-                      "0 0 0 2px color-mix(in srgb, var(--al-gold) 34%, transparent)",
                   }}
                 />
               </div>
@@ -1408,10 +1437,12 @@ export function PriceLevelRuler({
                   </span>
                   <span
                     aria-hidden="true"
-                    className="block size-3.5 rounded-full border-2 border-[var(--al-surface-elevated)]"
+                    className={cn(
+                      "block size-3.5 rounded-full border-2 border-[var(--al-surface-elevated)]",
+                      simulatedEntryRingClass,
+                    )}
                     style={{
                       backgroundColor: simulatedEntryColor,
-                      boxShadow: `0 0 0 2px color-mix(in srgb, ${simulatedEntryColor} 36%, transparent)`,
                     }}
                   />
                 </div>
@@ -1430,14 +1461,12 @@ export function PriceLevelRuler({
                   className={cn(
                     "flex min-w-0 flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 sm:flex-row sm:items-center sm:gap-2",
                     isSpot
+                      ? "border-[var(--al-gold)]"
+                      : "border-[var(--al-outline)]",
+                    isSpot
                       ? "bg-[#fef9eb] dark:bg-[#241d0c]"
                       : "bg-[var(--al-surface-elevated)]",
                   )}
-                  style={{
-                    borderColor: isSpot
-                      ? "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))"
-                      : "var(--al-outline)",
-                  }}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span
@@ -1600,7 +1629,10 @@ export function PriceLevelRuler({
                           </span>
                           <span
                             data-testid="price-ruler-scenario-badge"
-                            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                            className={cn(
+                              "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold",
+                              rrPillBorderClass(activeRR.rrRatio),
+                            )}
                             style={rrPillStyle(activeRR.rrRatio)}
                           >
                             {activeRR.rrRatio >= 2.0
@@ -1620,12 +1652,10 @@ export function PriceLevelRuler({
                           </span>
                           <span
                             data-testid="price-ruler-scenario-badge"
-                            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-300 px-2 py-0.5 text-[10px] font-bold dark:border-rose-800"
                             style={{
                               backgroundColor: "var(--al-red-bg)",
                               color: "var(--al-red-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
                             }}
                           >
                             <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />
@@ -1642,12 +1672,10 @@ export function PriceLevelRuler({
                           </span>
                           <span
                             data-testid="price-ruler-scenario-badge"
-                            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-300 px-2 py-0.5 text-[10px] font-bold dark:border-amber-800"
                             style={{
                               backgroundColor: "var(--al-amber-bg)",
                               color: "var(--al-amber-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
                             }}
                           >
                             Above target

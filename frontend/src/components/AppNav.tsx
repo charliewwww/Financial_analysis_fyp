@@ -620,45 +620,38 @@ export function filterAndSortNavAlerts(
 
 export function alertStatusMeta(alert: EvaluatedLevelAlert): {
   label: string;
+  className: string;
   style: React.CSSProperties;
 } {
   if (alert.status === "triggered") {
     if (alert.kind === "stop") {
       return {
         label: "Triggered",
-        style: {
-          backgroundColor: "var(--al-red-bg)",
-          color: "var(--al-red-fg)",
-          borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
-        },
+        className:
+          "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-300",
+        style: {},
       };
     }
     return {
       label: "Triggered",
-      style: {
-        backgroundColor: "var(--al-green-bg)",
-        color: "var(--al-green-fg)",
-        borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-      },
+      className:
+        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+      style: {},
     };
   }
   if (alert.status === "approaching") {
     return {
       label: "≤2% Near",
-      style: {
-        backgroundColor: "var(--al-amber-bg)",
-        color: "var(--al-amber-fg)",
-        borderColor: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
-      },
+      className:
+        "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300",
+      style: {},
     };
   }
   return {
     label: "Watching",
-    style: {
-      backgroundColor: "var(--al-gray-bg)",
-      color: "var(--al-gray-fg)",
-      borderColor: "var(--al-outline)",
-    },
+    className:
+      "border-[var(--al-outline)] bg-slate-100 text-slate-600 dark:bg-[#1e293b] dark:text-slate-300",
+    style: {},
   };
 }
 
@@ -1627,13 +1620,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
             {showPortfolioCount && (
               <span
                 data-testid="nav-portfolio-count"
-                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
-                style={{
-                  backgroundColor: "var(--al-gold-container)",
-                  color: "var(--al-gold)",
-                  border:
-                    "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
-                }}
+                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               >
                 {portfolioBadgeLabel}
               </span>
@@ -1692,8 +1679,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     engineHealth === null
                       ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300"
                       : engineHealth.ok
-                        ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0d241b] dark:text-emerald-200"
-                        : "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 dark:border-rose-500/40 dark:bg-[#2a1219] dark:text-rose-200"
+                        ? "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
+                        : "flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
                   }
                 >
                   {engineHealth === null ? (
@@ -1973,12 +1960,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           {evaluatedAlerts.totalCount > 0 && (
             <span
               data-testid="nav-alerts-badge"
-              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
-              style={{
-                backgroundColor: "var(--al-gold-container)",
-                color: "var(--al-gold)",
-                border: "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
-              }}
+              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               {badgeCountLabel}
             </span>
@@ -2041,16 +2023,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     aria-expanded={quickAddOpen}
                     aria-controls="nav-alerts-quick-add-form"
                     onClick={handleToggleQuickAdd}
-                    className={`shrink-0 cursor-pointer whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                    className={`shrink-0 cursor-pointer whitespace-nowrap rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910] ${
                       quickAddOpen ? "ring-1 ring-[var(--al-gold)]/40" : ""
                     }`}
-                    style={{
-                      backgroundColor: "var(--al-gold-container)",
-                      color: "var(--al-gold)",
-                      borderColor: quickAddOpen
-                        ? "color-mix(in srgb, var(--al-gold) 55%, transparent)"
-                        : "color-mix(in srgb, var(--al-gold) 32%, transparent)",
-                    }}
                   >
                     + Quick Alert
                   </button>
@@ -2071,14 +2046,16 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                               ? "Copy US armed alerts Markdown checklist"
                               : "Copy broker-ready Markdown checklist of armed alerts"
                       }
-                      className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap bg-slate-50 px-2.5 py-1 text-[11px] text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b]"
+                      className={`al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
+                        alertsCopied
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
+                          : "bg-slate-50 text-[var(--al-on-surface)] dark:bg-[#1e293b]"
+                      }`}
                       style={
                         alertsCopied
                           ? {
                               backgroundColor: "var(--al-green-bg)",
                               color: "var(--al-green-fg)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
                             }
                           : undefined
                       }
@@ -2269,19 +2246,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                       onClick={() => handleSelectAlertFilter("all")}
                       className={`min-w-0 max-w-full shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
                         effectiveAlertFilter === "all"
-                          ? "font-bold"
+                          ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                       }`}
-                      style={
-                        effectiveAlertFilter === "all"
-                          ? {
-                              backgroundColor: "var(--al-gold-container)",
-                              color: "var(--al-gold)",
-                              borderColor:
-                                "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                            }
-                          : undefined
-                      }
                     >
                       {`All (${kindScopedAlerts.totalCount})`}
                     </button>
@@ -2294,19 +2261,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                         onClick={() => handleSelectAlertFilter("triggered")}
                         className={`min-w-0 max-w-full shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
                           effectiveAlertFilter === "triggered"
-                            ? "font-bold"
+                            ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                         }`}
-                        style={
-                          effectiveAlertFilter === "triggered"
-                            ? {
-                                backgroundColor: "var(--al-gold-container)",
-                                color: "var(--al-gold)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                              }
-                            : undefined
-                        }
                       >
                         {`Triggered (${kindScopedAlerts.triggeredCount})`}
                       </button>
@@ -2320,19 +2277,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                         onClick={() => handleSelectAlertFilter("approaching")}
                         className={`min-w-0 max-w-full shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 ${
                           effectiveAlertFilter === "approaching"
-                            ? "font-bold"
+                            ? "font-bold border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             : "border-slate-200 bg-slate-50 font-semibold text-[var(--al-on-surface-muted)] hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                         }`}
-                        style={
-                          effectiveAlertFilter === "approaching"
-                            ? {
-                                backgroundColor: "var(--al-gold-container)",
-                                color: "var(--al-gold)",
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                              }
-                            : undefined
-                        }
                       >
                         {`Approaching (${kindScopedAlerts.approachingCount})`}
                       </button>
@@ -2554,13 +2501,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     <button
                       type="submit"
                       data-testid="nav-alerts-quick-submit"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-1 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                      style={{
-                        backgroundColor: "var(--al-gold-container)",
-                        color: "var(--al-gold)",
-                        borderColor:
-                          "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-bold text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                     >
                       Arm Alert
                     </button>
@@ -2676,13 +2617,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                                   title={`Re-arm ${alert.ticker} ${kindLabel} at ${formatAlertTriggerPrice(rearmPrice, alert.currencyPrefix, hideAlertPrices)} (${rearmStepLabel} from spot)`}
                                   aria-label={`Re-arm ${alert.ticker} ${kindLabel} ${rearmStepLabel} to ${formatAlertTriggerPrice(rearmPrice, alert.currencyPrefix, hideAlertPrices)}`}
                                   onClick={() => handleRearmAlert(alert)}
-                                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-3 tabular-nums transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                                  style={{
-                                    backgroundColor: "var(--al-gold-container)",
-                                    color: "var(--al-gold)",
-                                    borderColor:
-                                      "color-mix(in srgb, var(--al-gold) 42%, transparent)",
-                                  }}
+                                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-3 tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                                 >
                                   <RotateCw
                                     className="size-2.5 shrink-0"
@@ -2697,8 +2632,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                           <div className="flex shrink-0 items-center gap-1">
                             <span
                               data-status={alert.status}
-                              className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
-                              style={statusMeta.style}
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap ${statusMeta.className}`}
                             >
                               {statusMeta.label}
                             </span>
@@ -2818,13 +2752,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                                 data-testid={`nav-alert-edit-save-${alert.id}`}
                                 aria-label={`Save price for ${alert.ticker} ${kindLabel}`}
                                 title="Save price"
-                                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-bold transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                                style={{
-                                  backgroundColor: "var(--al-gold-container)",
-                                  color: "var(--al-gold)",
-                                  borderColor:
-                                    "color-mix(in srgb, var(--al-gold) 45%, transparent)",
-                                }}
+                                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--al-gold)] bg-[#fef9eb] px-2 text-[11px] font-bold text-[#7c5a00] transition-colors hover:bg-[#fdf2d4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#332910]"
                               >
                                 <Check className="size-3 shrink-0" aria-hidden />
                                 <span>Save</span>

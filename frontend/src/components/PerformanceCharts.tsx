@@ -392,7 +392,7 @@ export function EquityCurveChart({
         role="status"
         aria-label="House paper portfolio equity curve placeholder"
         className={cn(
-          "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)]/60 px-4 py-7 text-center",
+          "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)] px-4 py-7 text-center",
           className,
         )}
       >
@@ -581,19 +581,11 @@ export function EquityCurveChart({
               data-active={startingCapital === null}
               onClick={handleSelectMultiplier}
               className={cn(
-                "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "cursor-pointer rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 startingCapital === null
-                  ? "bg-[#fef9eb] text-[var(--al-on-surface)] dark:bg-[#241d0c]"
-                  : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
               )}
-              style={
-                startingCapital === null
-                  ? {
-                      boxShadow:
-                        "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                    }
-                  : undefined
-              }
             >
               <span>1.00</span>
               <span>×</span>
@@ -609,19 +601,11 @@ export function EquityCurveChart({
                   data-active={isActive}
                   onClick={() => handleSelectCapitalPreset(preset.amount)}
                   className={cn(
-                    "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "cursor-pointer rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
-                      ? "bg-[#fef9eb] text-[var(--al-on-surface)] dark:bg-[#241d0c]"
-                      : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
                   )}
-                  style={
-                    isActive
-                      ? {
-                          boxShadow:
-                            "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                        }
-                      : undefined
-                  }
                 >
                   {preset.label}
                 </button>
@@ -642,10 +626,10 @@ export function EquityCurveChart({
                   : "Mask simulated paper currency balances with •••• on screen and in copied Markdown"
               }
               className={cn(
-                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 hideMoney
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
               )}
             >
               {hideMoney ? (
@@ -674,7 +658,7 @@ export function EquityCurveChart({
             }
             title="Copy Curve (.md)"
             className={cn(
-              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedCurve
                 ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                 : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)]",
@@ -746,7 +730,12 @@ export function EquityCurveChart({
             </span>
           ) : null}
           <span
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums font-mono text-[11px] font-bold",
+              isPositive
+                ? "border-emerald-300 dark:border-emerald-800"
+                : "border-rose-300 dark:border-rose-800",
+            )}
             style={{
               backgroundColor: isPositive
                 ? "var(--al-green-bg)"
@@ -765,17 +754,14 @@ export function EquityCurveChart({
       </div>
 
       {/* Responsive SVG canvas with floating hover readout */}
-      <div className="relative overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)]/55 px-2 py-2">
+      <div className="relative overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-2 py-2">
         {hoveredIndex != null ? (
           <div
             data-testid="equity-floating-readout"
             aria-hidden="true"
-            className="pointer-events-none absolute top-2 z-10 max-w-[calc(100%-1rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-lg border px-2.5 py-1 tabular-nums font-mono text-[11px] font-semibold shadow-sm"
+            className="pointer-events-none absolute top-2 z-10 max-w-[calc(100%-1rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[var(--al-surface-elevated)] px-2.5 py-1 tabular-nums font-mono text-[11px] font-semibold text-[var(--al-on-surface)] shadow-sm"
             style={{
               left: `${floatingLeftPct}%`,
-              backgroundColor: "var(--al-surface-elevated)",
-              borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-              color: "var(--al-on-surface)",
             }}
           >
             {activePaper != null ? (
@@ -1166,6 +1152,7 @@ export function BaselineComparisonChart({
         bg: "var(--al-green-bg)",
         fg: "var(--al-green-fg)",
         dot: "var(--al-bullish)",
+        borderClass: "border-emerald-300 dark:border-emerald-800",
       }
     : meaningful
       ? {
@@ -1173,26 +1160,35 @@ export function BaselineComparisonChart({
           bg: "var(--al-amber-bg)",
           fg: "var(--al-amber-fg)",
           dot: "var(--al-amber-bold)",
+          borderClass: "border-amber-300 dark:border-amber-800",
         }
       : {
           label: "Building sample",
           bg: "var(--al-gold-container)",
           fg: "var(--al-gold)",
           dot: "var(--al-gold)",
+          borderClass: "border-[var(--al-gold)]",
         };
 
   return (
     <div
-      className={cn("space-y-4", className)}
+      className={cn("min-w-0 max-w-full space-y-4", className)}
       data-testid="baseline-comparison-chart"
     >
       {/* Executive delta badge + honest statistical status pill */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {deltaPp != null ? (
             <span
               data-testid="baseline-delta-badge"
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 tabular-nums font-mono text-xs font-bold"
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 tabular-nums font-mono text-xs font-bold",
+                deltaPp > 0
+                  ? "border-emerald-300 dark:border-emerald-800"
+                  : deltaPp < 0
+                    ? "border-rose-300 dark:border-rose-800"
+                    : "border-[var(--al-outline)]",
+              )}
               style={{
                 backgroundColor:
                   deltaPp > 0
@@ -1214,7 +1210,7 @@ export function BaselineComparisonChart({
           ) : (
             <span
               data-testid="baseline-delta-badge"
-              className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold"
+              className="inline-flex items-center rounded-full border border-[var(--al-outline)] px-2.5 py-1 text-xs font-semibold"
               style={{
                 backgroundColor: "var(--al-gray-bg)",
                 color: "var(--al-gray-fg)",
@@ -1227,7 +1223,10 @@ export function BaselineComparisonChart({
 
         <span
           data-testid="baseline-significance-pill"
-          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold"
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold",
+            statusPill.borderClass,
+          )}
           style={{
             backgroundColor: statusPill.bg,
             color: statusPill.fg,
@@ -1316,11 +1315,9 @@ export function BaselineComparisonChart({
                     row.isPrimary ? "coin-flip-guide" : undefined
                   }
                   aria-hidden="true"
-                  className="pointer-events-none absolute -top-1 -bottom-1 border-l border-dashed"
+                  className="pointer-events-none absolute -top-1 -bottom-1 border-l border-dashed border-slate-400 dark:border-slate-500"
                   style={{
                     left: `${coinFlipPct}%`,
-                    borderColor:
-                      "color-mix(in srgb, var(--al-on-surface) 42%, transparent)",
                   }}
                 />
 
@@ -1470,7 +1467,7 @@ export function CalibrationPlot({
         role="status"
         aria-label="Calibration plot placeholder"
         className={cn(
-          "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)]/60 px-4 py-7 text-center",
+          "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)] px-4 py-7 text-center",
           className,
         )}
       >
@@ -1522,7 +1519,7 @@ export function CalibrationPlot({
 
   return (
     <div
-      className={cn("space-y-3", className)}
+      className={cn("min-w-0 max-w-full space-y-3", className)}
       data-testid="calibration-plot"
     >
       {/* Top interactive readout + Brier score */}
@@ -1549,7 +1546,7 @@ export function CalibrationPlot({
       </div>
 
       {/* SVG Reliability Diagram */}
-      <div className="overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)]/55 p-2">
+      <div className="overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] p-2">
         <svg
           viewBox={`0 0 ${CAL_VIEW_W} ${CAL_VIEW_H}`}
           role="img"
@@ -1722,15 +1719,12 @@ export function CalibrationPlot({
               key={node.bucket.bucket}
               onMouseEnter={() => setHoveredIndex(node.index)}
               onMouseLeave={() => setHoveredIndex(null)}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition-colors"
-              style={{
-                borderColor: isHovered
-                  ? "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))"
-                  : "var(--al-outline)",
-                backgroundColor: isHovered
-                  ? "var(--al-hover)"
-                  : "transparent",
-              }}
+              className={cn(
+                "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 transition-colors",
+                isHovered
+                  ? "border-[var(--al-gold)] bg-[var(--al-hover)]"
+                  : "border-[var(--al-outline)] bg-transparent",
+              )}
             >
               <div className="flex items-center gap-2">
                 <span
@@ -2015,7 +2009,7 @@ export function OutcomeStreakRibbon({
         role="status"
         aria-label="Recent outcome streak placeholder"
         className={cn(
-          "rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)]/60 px-4 py-5 text-center text-xs text-[var(--al-on-surface-muted)]",
+          "rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)] px-4 py-5 text-center text-xs text-[var(--al-on-surface-muted)]",
           className,
         )}
       >
@@ -2163,7 +2157,14 @@ export function OutcomeStreakRibbon({
           <span className="al-eyebrow">Current streak</span>
           <span
             data-testid="current-streak-badge"
-            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-xs font-bold"
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-xs font-bold",
+              streak.kind === "hit"
+                ? "border-emerald-300 dark:border-emerald-800"
+                : streak.kind === "miss"
+                  ? "border-rose-300 dark:border-rose-800"
+                  : "border-[var(--al-outline)]",
+            )}
             style={
               streak.kind === "hit"
                 ? {
@@ -2189,12 +2190,7 @@ export function OutcomeStreakRibbon({
           {activeFilterLabel ? (
             <span
               data-testid="streak-filter-badge"
-              className="inline-flex items-center rounded-full border bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold dark:bg-[#241d0c]"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
-                color: "var(--al-on-surface)",
-              }}
+              className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               {activeFilterLabel}
             </span>
@@ -2242,10 +2238,10 @@ export function OutcomeStreakRibbon({
               }
               title="Copy outcome streak receipt as Markdown"
               className={cn(
-                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedStreak
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
-                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)]",
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-surface-elevated)]",
               )}
             >
               {copiedStreak ? (
@@ -2298,7 +2294,7 @@ export function OutcomeStreakRibbon({
                       "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--al-gold)] disabled:cursor-not-allowed disabled:opacity-45",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                     )}
                   >
                     {`${opt.label} (${opt.count})`}
@@ -2331,7 +2327,7 @@ export function OutcomeStreakRibbon({
                 placeholder="Search ticker (NVDA, 700…)"
                 aria-label="Search recent call outcomes by ticker"
                 className={cn(
-                  "w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1 pl-7 font-mono text-[11px] font-medium text-[var(--al-on-surface)] placeholder:font-sans placeholder:text-[var(--al-on-surface-muted)] transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/40",
+                  "w-full min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-1 pl-7 font-mono text-[11px] font-medium text-[var(--al-on-surface)] placeholder:font-sans placeholder:text-[var(--al-on-surface-muted)] transition-colors focus-visible:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                   searchQuery ? "pr-7" : "pr-2.5",
                 )}
               />
@@ -2341,7 +2337,7 @@ export function OutcomeStreakRibbon({
                   data-testid="streak-ticker-search-clear"
                   aria-label="Clear ticker search"
                   onClick={handleClearTickerSearch}
-                  className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   <X className="size-3" aria-hidden="true" />
                 </button>
@@ -2356,7 +2352,7 @@ export function OutcomeStreakRibbon({
         <div
           data-testid="streak-search-empty"
           role="status"
-          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)]/60 px-3.5 py-3 text-xs text-[var(--al-on-surface-muted)]"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface)] px-3.5 py-3 text-xs text-[var(--al-on-surface-muted)]"
         >
           <p className="min-w-0 leading-relaxed">
             No recent calls match{" "}
@@ -2378,7 +2374,7 @@ export function OutcomeStreakRibbon({
             type="button"
             data-testid="streak-search-reset-btn"
             onClick={handleResetStreakFilters}
-            className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+            className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:border-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
           >
             Reset Filters
           </button>
@@ -2403,21 +2399,23 @@ export function OutcomeStreakRibbon({
                 ? {
                     backgroundColor: "var(--al-green-bg)",
                     color: "var(--al-green-fg)",
-                    borderColor:
-                      "color-mix(in srgb, var(--al-bullish) 36%, transparent)",
                   }
                 : status === "MISS"
                   ? {
                       backgroundColor: "var(--al-red-bg)",
                       color: "var(--al-red-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bearish) 36%, transparent)",
                     }
                   : {
                       backgroundColor: "var(--al-gray-bg)",
                       color: "var(--al-gray-fg)",
-                      borderColor: "var(--al-outline)",
                     };
+
+            const tileBorderClass =
+              status === "HIT"
+                ? "border-emerald-300 dark:border-emerald-800"
+                : status === "MISS"
+                  ? "border-rose-300 dark:border-rose-800"
+                  : "border-[var(--al-outline)]";
 
             const dotColor =
               status === "HIT"
@@ -2450,7 +2448,7 @@ export function OutcomeStreakRibbon({
                     title={tooltip}
                     aria-label={tooltip}
                     data-outcome={status.toLowerCase()}
-                    className={cn(sharedClass, "cursor-pointer")}
+                    className={cn(sharedClass, tileBorderClass, "cursor-pointer")}
                     style={tileStyle}
                     onMouseEnter={() => setHoveredKey(key)}
                     onMouseLeave={() => setHoveredKey(null)}
@@ -2465,7 +2463,7 @@ export function OutcomeStreakRibbon({
                     aria-label={tooltip}
                     data-outcome={status.toLowerCase()}
                     tabIndex={0}
-                    className={cn(sharedClass, "cursor-default")}
+                    className={cn(sharedClass, tileBorderClass, "cursor-default")}
                     style={tileStyle}
                     onMouseEnter={() => setHoveredKey(key)}
                     onMouseLeave={() => setHoveredKey(null)}
