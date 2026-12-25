@@ -2583,7 +2583,7 @@ function SourcePackGrid({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => e.stopPropagation()}
-                      className="al-print-hide shrink-0 rounded-md p-1 hover:bg-muted/60 print:hidden"
+                      className="al-print-hide shrink-0 rounded-md p-1 hover:bg-slate-100 dark:hover:bg-[#1e293b] print:hidden"
                       style={{ color: "var(--al-on-surface-muted)" }}
                       aria-label={`Open ${source.title}`}
                     >

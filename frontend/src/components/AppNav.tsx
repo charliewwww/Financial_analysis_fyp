@@ -332,8 +332,8 @@ function linkClass(active: boolean, mobile = false): string {
     ? "inline-flex items-center gap-1.5 text-xs whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition-all duration-150 cursor-pointer"
     : "inline-flex items-center gap-1 text-[13px] whitespace-nowrap rounded-full px-2.5 py-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]";
   return active
-    ? `${base} bg-muted/90 text-foreground font-semibold shadow-2xs ring-1 ring-border`
-    : `${base} text-muted-foreground hover:bg-muted/55 hover:text-foreground`;
+    ? `${base} bg-slate-100 dark:bg-[#1e293b] text-foreground font-semibold shadow-2xs ring-1 ring-border`
+    : `${base} text-muted-foreground hover:bg-slate-100 dark:hover:bg-[#1e293b] hover:text-foreground`;
 }
 
 export function formatAlertPrice(price: number, prefix: string): string {
@@ -1660,7 +1660,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
             id="workspace-tools-menu"
             role="menu"
             aria-label="Workspace tools"
-            className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+            className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] print:hidden"
             style={{ opacity: 1, isolation: "isolate" }}
           >
             {showToolsEngineStatus ? (
@@ -1928,8 +1928,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           onClick={handleToggleAlerts}
           className={
             alertsOpen
-              ? "inline-flex items-center gap-1 rounded-full bg-muted/90 px-2 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
-              : "inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+              ? "inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-[#1e293b] px-2 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+              : "inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1e293b] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
           }
         >
           {hasActiveAttention ? (
@@ -1976,7 +1976,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               role="dialog"
               aria-label="Price level alerts"
               data-testid="nav-alerts-popover"
-              className="fixed z-[70] w-[min(22rem,calc(100vw-1.5rem))] max-w-full overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+              className="fixed z-[70] w-[min(22rem,calc(100vw-1.5rem))] max-w-full overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] print:hidden"
               style={{
                 position: "fixed",
                 top: popoverPos.top,
@@ -2782,7 +2782,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
 
                         {proximityPct != null ? (
                           <div
-                            className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted/60"
+                            className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#0f172a]"
                             aria-hidden="true"
                           >
                             <div
@@ -2822,8 +2822,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
         onClick={handleToggleDeskSound}
         className={
           soundOn
-            ? "inline-flex items-center justify-center rounded-full bg-muted/90 px-1.5 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
-            : "inline-flex items-center justify-center rounded-full px-1.5 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+            ? "inline-flex items-center justify-center rounded-full bg-slate-100 dark:bg-[#1e293b] px-1.5 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+            : "inline-flex items-center justify-center rounded-full px-1.5 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1e293b] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
         }
       >
         {soundOn ? (

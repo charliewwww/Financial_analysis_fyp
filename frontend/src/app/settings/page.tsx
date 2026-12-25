@@ -682,7 +682,7 @@ const DESK_AUDIO_CUES: readonly DeskAudioCueSpec[] = [
 ] as const;
 
 const INPUT_CLASS =
-  "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-background/50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25";
+  "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a]";
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
@@ -1939,7 +1939,7 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setShowKey((s) => !s)}
-                  className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-background/50 text-muted-foreground outline-none transition-colors hover:border-[var(--al-gold)]/60 hover:text-foreground focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                  className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-slate-50 text-muted-foreground outline-none transition-colors hover:border-[var(--al-gold)]/60 hover:bg-slate-100 hover:text-foreground focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 dark:bg-[#0f172a] dark:hover:bg-[#1e293b]"
                   aria-label={showKey ? "Hide API key" : "Show API key"}
                 >
                   {showKey ? (

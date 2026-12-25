@@ -746,10 +746,10 @@ export function PinnedIdeasRibbon({
             data-active={isActive ? "true" : "false"}
             onClick={() => handleSelectSortBy(option.id)}
             className={cn(
-              "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               isActive
                 ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
             )}
           >
             {option.label}
@@ -776,7 +776,7 @@ export function PinnedIdeasRibbon({
             style={{ color: "var(--al-gold)" }}
             aria-hidden="true"
           />
-          <span className="al-eyebrow truncate">
+          <span className="al-eyebrow truncate tabular-nums">
             STALKING · PINNED IDEAS ({pinnedTickers.length})
           </span>
         </div>
@@ -786,7 +786,7 @@ export function PinnedIdeasRibbon({
             <Link
               href={`/tickers?ticker=${encodeURIComponent(topTwoTickers[0])}&compare=${encodeURIComponent(topTwoTickers[1])}`}
               data-testid="pinned-ribbon-compare-top2"
-              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
             >
               <ArrowLeftRight
                 className="size-3 shrink-0"
@@ -806,7 +806,7 @@ export function PinnedIdeasRibbon({
               onClick={handleBlitzAll}
               aria-label={`Blitz all ${coveredPinnedTickers.length} covered pinned ideas`}
               title={`Open 30s quick-brief blitz across ${coveredPinnedTickers.length} covered pinned ideas`}
-              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+              className="al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
             >
               <Zap
                 className="size-3 shrink-0"
@@ -828,7 +828,7 @@ export function PinnedIdeasRibbon({
             }
             title="Copy pinned stalking ideas as Markdown"
             className={cn(
-              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               copiedList
                 ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200"
                 : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
@@ -862,7 +862,7 @@ export function PinnedIdeasRibbon({
             data-testid="home-pinned-clear-btn"
             onClick={handleClearAll}
             aria-label="Clear all pinned ideas"
-            className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:bg-slate-50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-[#0f172a]"
+            className="inline-flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:bg-slate-50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#0f172a]"
           >
             Clear
           </button>
@@ -912,10 +912,10 @@ export function PinnedIdeasRibbon({
                     data-active={isActive ? "true" : "false"}
                     onClick={() => handleSelectMarketFilter(pill.id)}
                     className={cn(
-                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                       isActive
                         ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                        : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
                     )}
                   >
                     {pill.label}
@@ -939,10 +939,10 @@ export function PinnedIdeasRibbon({
               data-active={effectiveNotedOnly ? "true" : "false"}
               onClick={handleToggleNotedOnly}
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveNotedOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
               )}
             >
               <NotebookPen className="size-3 shrink-0" aria-hidden="true" />
@@ -958,10 +958,10 @@ export function PinnedIdeasRibbon({
               data-active={effectiveInBookOnly ? "true" : "false"}
               onClick={handleToggleInBookOnly}
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveInBookOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
               )}
             >
               <Briefcase className="size-3 shrink-0" aria-hidden="true" />
@@ -977,10 +977,10 @@ export function PinnedIdeasRibbon({
               data-active={effectiveUnreviewedOnly ? "true" : "false"}
               onClick={handleToggleUnreviewedOnly}
               className={cn(
-                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 effectiveUnreviewedOnly
                   ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
               )}
             >
               <Clock className="size-3 shrink-0" aria-hidden="true" />
@@ -1015,7 +1015,7 @@ export function PinnedIdeasRibbon({
             type="button"
             data-testid="pinned-ribbon-reset-filters-btn"
             onClick={handleResetFilters}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
           >
             <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
             <span>Reset filters</span>
@@ -1041,7 +1041,7 @@ export function PinnedIdeasRibbon({
                   key={ticker}
                   data-testid={`home-pinned-chip-${ticker}`}
                   className={cn(
-                    "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]",
+                    "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
                     noteEntry
                       ? "flex-col items-start gap-1 rounded-xl px-2.5 py-1.5 sm:max-w-[22rem]"
                       : hasMetaBadges
@@ -1054,7 +1054,7 @@ export function PinnedIdeasRibbon({
                       <Link
                         href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
                         onClick={() => onSelectTicker?.(ticker)}
-                        className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                       >
                         {consensusSignal ? (
                           <span
@@ -1111,7 +1111,7 @@ export function PinnedIdeasRibbon({
                           }
                           aria-label={`Open 30s brief for ${ticker}`}
                           title={`Open 30-second instant brief for ${ticker}`}
-                          className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 font-mono text-[10px] font-bold leading-none text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
+                          className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 font-mono text-[10px] font-bold leading-none text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312710]"
                         >
                           <Zap
                             className="size-2.5 shrink-0"
@@ -1129,7 +1129,7 @@ export function PinnedIdeasRibbon({
                           onClick={() => handleAskChat(ticker)}
                           aria-label={`Ask Evidence Chat about ${ticker}`}
                           title={`Ask Evidence Chat about ${ticker}`}
-                          className="al-print-hide print:hidden inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                          className="al-print-hide print:hidden inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#161e2e]"
                         >
                           <MessageSquareText
                             className="size-2.5 shrink-0"
@@ -1146,7 +1146,7 @@ export function PinnedIdeasRibbon({
                         aria-label={`Unpin ${ticker}`}
                         title={`Unpin ${ticker}`}
                         onClick={() => handleUnpin(ticker)}
-                        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700"
+                        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-slate-700"
                       >
                         <X className="size-3 shrink-0" aria-hidden="true" />
                       </button>

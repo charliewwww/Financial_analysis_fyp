@@ -133,10 +133,31 @@ interface GuardRegimeCacheEntry {
 }
 
 let guardRegimeCache: GuardRegimeCacheEntry | null = null;
+let guardRegimeGeneration = 0;
+const guardRegimeListeners = new Set<() => void>();
+
+function notifyGuardRegimeListeners(): void {
+  for (const listener of guardRegimeListeners) {
+    listener();
+  }
+}
+
+function subscribeGuardRegime(onStoreChange: () => void): () => void {
+  guardRegimeListeners.add(onStoreChange);
+  return () => {
+    guardRegimeListeners.delete(onStoreChange);
+  };
+}
+
+function getServerGuardRegimeSnapshot(): api.MarketRegimeResponse | null {
+  return null;
+}
 
 /** Clear the in-memory 5-minute macro regime cache (primarily for isolated tests). */
 export function clearGuardRegimeCache(): void {
+  guardRegimeGeneration += 1;
   guardRegimeCache = null;
+  notifyGuardRegimeListeners();
 }
 
 function readFreshGuardRegimeCache(): api.MarketRegimeResponse | null {
@@ -146,6 +167,48 @@ function readFreshGuardRegimeCache(): api.MarketRegimeResponse | null {
     return null;
   }
   return guardRegimeCache.data;
+}
+
+function loadGuardRegimeIfNeeded(isCancelled: () => boolean): void {
+  if (readFreshGuardRegimeCache()) return;
+  if (
+    !("fetchMarketRegime" in api) ||
+    typeof api.fetchMarketRegime !== "function"
+  ) {
+    return;
+  }
+
+  let pending: unknown;
+  try {
+    pending = api.fetchMarketRegime();
+  } catch {
+    return;
+  }
+  if (
+    !pending ||
+    typeof (pending as PromiseLike<api.MarketRegimeResponse>).then !==
+      "function"
+  ) {
+    return;
+  }
+
+  const generation = guardRegimeGeneration;
+  void Promise.resolve(pending as PromiseLike<api.MarketRegimeResponse>)
+    .then((res) => {
+      if (
+        isCancelled() ||
+        generation !== guardRegimeGeneration ||
+        !res ||
+        typeof res.regime !== "string"
+      ) {
+        return;
+      }
+      guardRegimeCache = { data: res, fetchedAt: Date.now() };
+      notifyGuardRegimeListeners();
+    })
+    .catch(() => {
+      /* non-blocking enhancement: omit macro regime pill if unavailable */
+    });
 }
 
 const REGIME_FALLBACK_LABELS: Record<api.MarketRegimeLabel, string> = {
@@ -1213,8 +1276,10 @@ export function WatchlistRiskGuard({
     );
   }, [saveNoteTicker, summary, activeRows, rows]);
   const [healthDrawerOpen, setHealthDrawerOpen] = useState(false);
-  const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
-    () => readFreshGuardRegimeCache(),
+  const regimeData = useSyncExternalStore(
+    subscribeGuardRegime,
+    readFreshGuardRegimeCache,
+    getServerGuardRegimeSnapshot,
   );
   const regimeLabel = regimeData
     ? regimeData.regime_label?.trim() ||
@@ -1336,53 +1401,12 @@ export function WatchlistRiskGuard({
 
   useEffect(() => {
     if (!shouldFetchRegime) return;
-    const cached = readFreshGuardRegimeCache();
-    if (cached) {
-      if (regimeData === cached) return;
-      let cancelled = false;
-      void Promise.resolve(cached).then((data) => {
-        if (!cancelled) setRegimeData(data);
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
-    if (
-      !("fetchMarketRegime" in api) ||
-      typeof api.fetchMarketRegime !== "function"
-    ) {
-      return;
-    }
-
     let cancelled = false;
-    let pending: unknown;
-    try {
-      pending = api.fetchMarketRegime();
-    } catch {
-      return;
-    }
-    if (
-      !pending ||
-      typeof (pending as PromiseLike<api.MarketRegimeResponse>).then !==
-        "function"
-    ) {
-      return;
-    }
-
-    void Promise.resolve(pending as PromiseLike<api.MarketRegimeResponse>)
-      .then((res) => {
-        if (cancelled || !res || typeof res.regime !== "string") return;
-        guardRegimeCache = { data: res, fetchedAt: Date.now() };
-        setRegimeData(res);
-      })
-      .catch(() => {
-        /* non-blocking enhancement: omit macro regime pill if unavailable */
-      });
-
+    loadGuardRegimeIfNeeded(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [shouldFetchRegime, regimeData]);
+  }, [shouldFetchRegime]);
 
   if (!fullSummary || !summary || !healthScore) return null;
 
@@ -1457,9 +1481,9 @@ export function WatchlistRiskGuard({
             onClick={handleToggleHealthDrawer}
             title={`Watchlist Health: ${healthScore.score}/100 · Grade ${healthScore.grade} (${healthScore.label}) — click to ${healthDrawerOpen ? "hide" : "inspect"} 4-pillar breakdown`}
             className={cn(
-              "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               HEALTH_GRADE_PILL_CLASSES[healthScore.grade],
-              healthDrawerOpen && "ring-1 ring-[var(--al-gold)]/70",
+              healthDrawerOpen && "ring-1 ring-[var(--al-gold)]",
             )}
           >
             <span>
@@ -1489,7 +1513,7 @@ export function WatchlistRiskGuard({
                   : `Already held in Personal Portfolio: ${inBookOverlapTickers.join(", ")}`
               }
               className={cn(
-                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a]",
                 canToggleInBookScope
                   ? "cursor-pointer hover:bg-[#fbf1d3] active:scale-[0.98] dark:hover:bg-[#312811]"
                   : "cursor-default",
@@ -1558,7 +1582,7 @@ export function WatchlistRiskGuard({
               type="button"
               data-testid="risk-guard-health-drawer-close"
               onClick={handleToggleHealthDrawer}
-              className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a]"
+              className="al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a]"
             >
               Hide
             </button>
@@ -1665,7 +1689,7 @@ export function WatchlistRiskGuard({
                   }
                   className={cn(
                     "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
-                    "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     isActive
                       ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
                       : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
@@ -1792,7 +1816,7 @@ export function WatchlistRiskGuard({
                         playDeskSound("tick");
                       }}
                       title={`Cut overnight risk per trade to 0.5% to fit under the ${heatBudget.ceilingPct}% Sleep-Well ceiling`}
-                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                      className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                     >
                       Cut to 0.5%/trade
                     </button>
@@ -1837,7 +1861,7 @@ export function WatchlistRiskGuard({
                       }}
                       title={`Assume ${preset}% portfolio risk per stop-loss`}
                       className={cn(
-                        "al-chip-btn shrink-0 whitespace-nowrap px-2 py-0.5 text-[11px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "al-chip-btn shrink-0 whitespace-nowrap px-2 py-0.5 text-[11px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         selected &&
                           "border-[var(--al-gold)] bg-[#fef9eb] bg-none text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
                       )}
@@ -1874,7 +1898,7 @@ export function WatchlistRiskGuard({
                       }}
                       title={`Set Sleep-Well overnight heat ceiling to ${preset}%`}
                       className={cn(
-                        "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                         selected
                           ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                           : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
@@ -1934,7 +1958,7 @@ export function WatchlistRiskGuard({
                   href="/sectors"
                   data-testid="risk-guard-regime-sectors-link"
                   title="Open Sector Rotation Leaderboard"
-                  className="shrink-0 font-semibold underline decoration-current/40 underline-offset-2 transition-opacity hover:opacity-80 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="shrink-0 font-semibold underline decoration-current underline-offset-2 transition-opacity hover:opacity-80 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]"
                 >
                   Sectors →
                 </Link>
@@ -1948,7 +1972,7 @@ export function WatchlistRiskGuard({
                     playDeskSound("tick");
                   }}
                   title="Switch overnight risk budget to 0.5% per trade for elevated volatility"
-                  className="inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
+                  className="inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-colors duration-150 hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]"
                 >
                   Set 0.5%
                 </button>
@@ -2085,7 +2109,7 @@ export function WatchlistRiskGuard({
           data-testid="risk-guard-supply-chain-link"
           className={cn(
             "inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-slate-50 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 dark:bg-[#0f172a]",
-            "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
           )}
         >
           <Network
@@ -2103,7 +2127,7 @@ export function WatchlistRiskGuard({
             data-compare-kind={summary.comparePair.kind}
             className={cn(
               "inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150 dark:bg-[#241d0c] dark:text-[#f5d57a]",
-              "hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-[#312811]",
+              "hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:hover:bg-[#312811]",
             )}
           >
             <Scale
@@ -2128,7 +2152,7 @@ export function WatchlistRiskGuard({
           title="Copy Portfolio Guard risk brief as Markdown (.md)"
           className={cn(
             "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
-            "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             copiedBrief
               ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
               : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
@@ -2161,7 +2185,7 @@ export function WatchlistRiskGuard({
             title={`Save privacy-safe Portfolio Guard audit note to ${saveNoteTicker} notebook`}
             className={cn(
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
-              "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
               savedGuardNote
                 ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                 : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] dark:bg-[#0f172a]",
@@ -2194,7 +2218,7 @@ export function WatchlistRiskGuard({
             title={`Ask Evidence Chat to audit portfolio risk (anchored on ${askChatTicker})`}
             className={cn(
               "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-xs font-semibold text-[#7c5a00] transition-all duration-150",
-              "hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]",
+              "hover:bg-[#fbf1d3] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312811]",
             )}
           >
             <MessageSquareText

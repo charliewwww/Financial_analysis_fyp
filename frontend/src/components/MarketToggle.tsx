@@ -58,7 +58,7 @@ export function MarketToggle() {
     <div
       role="group"
       aria-label="Market"
-      className="inline-flex items-center rounded-full border border-border bg-white p-0.5 text-xs dark:bg-[#161e2e]"
+      className="inline-flex items-center rounded-full border border-border bg-white p-0.5 text-xs dark:bg-[#161e2e] print:hidden"
     >
       {MARKETS.map((m) => {
         const active = market === m;
@@ -83,7 +83,7 @@ export function MarketToggle() {
             className={
               active
                 ? "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-semibold text-foreground shadow-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                : "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-muted-foreground transition-all duration-150 hover:bg-muted/60 hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                : "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-muted-foreground transition-all duration-150 hover:bg-slate-100 hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-[#1e293b]"
             }
             style={
               active
@@ -100,7 +100,7 @@ export function MarketToggle() {
                   aria-hidden="true"
                   className={
                     active
-                      ? "inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-[#1a1206]/15 px-1 text-[10px] font-bold leading-4 tabular-nums text-[#1a1206]"
+                      ? "inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-[#fef9eb] px-1 text-[10px] font-bold leading-4 tabular-nums text-[#1a1206]"
                       : "inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-slate-100 px-1 text-[10px] font-semibold leading-4 tabular-nums text-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   }
                 >

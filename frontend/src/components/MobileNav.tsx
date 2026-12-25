@@ -564,7 +564,7 @@ export function MobileNav() {
   }, [open, alerts.length, alertMarketsKey]);
 
   return (
-    <div className="md:hidden">
+    <div className="md:hidden print:hidden">
       <button
         type="button"
         aria-label="Open navigation menu"
@@ -581,7 +581,7 @@ export function MobileNav() {
           setAlertSort("nearest");
           setOpenedPath(pathname);
         }}
-        className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/70 transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:bg-muted/50 active:scale-95"
+        className="relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-white transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:bg-slate-100 active:scale-95 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
       >
         <Menu className="size-5" aria-hidden />
         {evaluatedAlerts.totalCount > 0 && (
@@ -598,7 +598,7 @@ export function MobileNav() {
       {open &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[80] md:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
+          <div className="fixed inset-0 z-[80] md:hidden print:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
             <button
               type="button"
               aria-label="Close navigation menu"
@@ -618,7 +618,7 @@ export function MobileNav() {
                   type="button"
                   aria-label="Close navigation menu"
                   onClick={closeDrawer}
-                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border transition-all hover:border-[var(--al-gold)]/50 hover:bg-muted/50 active:scale-95"
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-white transition-all hover:border-[var(--al-gold)]/50 hover:bg-slate-100 active:scale-95 dark:bg-[#161e2e] dark:hover:bg-[#1e293b]"
                 >
                   <X className="size-5" aria-hidden />
                 </button>
@@ -841,7 +841,7 @@ export function MobileNav() {
                       className={
                         active
                           ? "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                          : "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+                          : "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground transition-all hover:border-slate-200 hover:bg-slate-100 hover:text-foreground dark:hover:border-slate-700 dark:hover:bg-[#1e293b]"
                       }
                     >
                       <Icon
@@ -1166,7 +1166,7 @@ export function MobileNav() {
                                 data-testid={`mobile-nav-alert-dismiss-${alert.id}`}
                                 aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
                                 onClick={() => handleDismissAlert(alert.id)}
-                                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
                               >
                                 <X className="size-3.5" aria-hidden />
                               </button>
@@ -1203,7 +1203,7 @@ export function MobileNav() {
                           className={
                             active
                               ? "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
-                              : "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-transparent px-3 py-2 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+                              : "flex min-w-0 max-w-full items-start gap-3 rounded-xl border border-transparent px-3 py-2 text-muted-foreground transition-all hover:border-slate-200 hover:bg-slate-100 hover:text-foreground dark:hover:border-slate-700 dark:hover:bg-[#1e293b]"
                           }
                         >
                           <Icon

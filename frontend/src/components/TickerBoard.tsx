@@ -3289,7 +3289,7 @@ function ProgressPanel({
           const issue = classifyPipelineError(run?.error);
           const pct = run ? runProgressPct(run) : 0;
           return (
-            <article key={meta.runId} className="rounded-xl border border-border bg-background/45 p-3">
+            <article key={meta.runId} className="rounded-xl border border-border bg-slate-50 p-3 dark:bg-[#0f172a]">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="truncate text-sm font-semibold">{meta.agentName}</div>
@@ -3437,7 +3437,7 @@ function BoardControlPanel({
   const showLiveVectorStats = isAdmin && newsCount != null;
 
   return (
-    <div className="grid gap-4 rounded-xl border border-border bg-background/70 p-3 md:grid-cols-3">
+    <div className="grid gap-4 rounded-xl border border-border bg-slate-50 p-3 dark:bg-[#0f172a] md:grid-cols-3">
       <div className="space-y-2 rounded-xl border-2 border-[var(--al-gold)] bg-[#fef9eb] p-2 dark:bg-[#241d0c]">
         <div className="flex items-center gap-1.5 al-eyebrow" style={{ color: "var(--al-gold)" }}>
           <Cpu className="size-3.5" aria-hidden /> Model (next run)
@@ -4989,7 +4989,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           </p>
         </div>
 
-        <div className="flex w-full max-w-4xl flex-col gap-3 rounded-2xl border border-border bg-background/60 p-3">
+        <div className="flex w-full max-w-4xl flex-col gap-3 rounded-2xl border border-border bg-white p-3 dark:bg-[#161e2e]">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-full border-2 p-1" style={{ borderColor: "var(--al-gold)" }}>
               <button type="button" className={cn("rounded-full px-4 py-1.5 text-sm font-semibold", scope === "ticker" ? "al-gold-gradient" : "text-muted-foreground hover:text-foreground")} onClick={() => setScope("ticker")}>Ticker</button>

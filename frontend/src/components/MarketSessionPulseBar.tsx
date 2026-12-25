@@ -1341,7 +1341,7 @@ export function MarketSessionPulseBar({
             data-testid="session-clock-popover"
             role="dialog"
             aria-label="HKEX and US market desk clock"
-            className="fixed z-[90] w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--al-outline)] bg-white p-4 text-[var(--al-on-surface)] shadow-xl dark:bg-[#161e2e]"
+            className="fixed z-[90] w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--al-outline)] bg-white p-4 text-[var(--al-on-surface)] shadow-xl dark:bg-[#161e2e] print:hidden"
             style={{
               top: popoverPos.top,
               ...(popoverPos.left != null
@@ -1591,10 +1591,10 @@ export function MarketSessionPulseBar({
           aria-controls={popoverId}
           onClick={handleTogglePopover}
           className={cn(
-            "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+            "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
             pulse.isLive
               ? "border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
-              : "border-border/80 bg-muted/45 text-muted-foreground",
+              : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300",
             open && "border-[var(--al-gold)]/70",
             className,
           )}
@@ -1622,7 +1622,7 @@ export function MarketSessionPulseBar({
         aria-controls={popoverId}
         onClick={handleTogglePopover}
         className={cn(
-          "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+          "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
           pulse.isLive
             ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#10261f] dark:text-emerald-300"
             : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300",
