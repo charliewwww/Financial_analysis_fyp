@@ -4,7 +4,9 @@ configuration so the frontend can surface "is everything wired up?" info.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -58,9 +60,33 @@ def _chromadb_collections() -> list[dict]:
     summary="Detailed runtime health snapshot",
 )
 async def system_health() -> dict:
+    started = time.monotonic()
+    try:
+        from agents import llm_client
+
+        await asyncio.to_thread(llm_client.check_llm_health, timeout=3)
+        llm_ready = True
+        llm_hint = ""
+    except Exception as exc:
+        llm_ready = False
+        try:
+            from agents import llm_client
+
+            info = llm_client.classify_llm_error(exc)
+            llm_hint = (
+                str((info or {}).get("hint") or "").strip()
+                or "Check LLM provider settings."
+            )
+        except Exception:
+            llm_hint = "Check LLM provider settings."
+    llm_latency_ms = int(round((time.monotonic() - started) * 1000))
+
     return {
         "llm_provider": settings.llm_provider,
         "llm_model": settings.reasoning_model,
+        "llm_ready": llm_ready,
+        "llm_latency_ms": llm_latency_ms,
+        "llm_hint": llm_hint,
         "langgraph_ok": True,  # legacy graph imports at startup; absence would crash
         "chromadb_docs": _chromadb_doc_count(),
         "fred_key_set": bool(settings.fred_api_key or os.environ.get("FRED_API_KEY")),

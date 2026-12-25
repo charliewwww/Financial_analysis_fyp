@@ -741,6 +741,9 @@ export function fetchSupplyChain(sectorId: string): Promise<SupplyChainData> {
 export interface SystemHealth {
   llm_provider: string;
   llm_model: string;
+  llm_ready?: boolean;
+  llm_latency_ms?: number;
+  llm_hint?: string;
   langgraph_ok: boolean;
   chromadb_docs: number;
   fred_key_set: boolean;

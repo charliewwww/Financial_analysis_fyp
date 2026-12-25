@@ -55,7 +55,7 @@ export default function NotFound() {
   };
 
   return (
-    <div className="flex min-h-[65vh] w-full min-w-0 max-w-full items-center justify-center px-4 py-10">
+    <div className="flex min-h-[65vh] w-full min-w-0 max-w-full items-center justify-center overflow-x-clip px-4 py-10">
       <div
         data-testid="not-found-card"
         {...magneticProps}
@@ -70,10 +70,10 @@ export default function NotFound() {
           </div>
           <div className="min-w-0 max-w-full space-y-1.5">
             <div className="al-eyebrow">404 — Desk Route Not Found</div>
-            <h1 className="text-2xl font-heading font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            <h1 className="break-words text-2xl font-heading font-extrabold tracking-tight text-[var(--al-on-surface)]">
               This page isn&apos;t on the desk
             </h1>
-            <p className="mx-auto max-w-md text-sm leading-relaxed text-[var(--al-on-surface-muted)]">
+            <p className="mx-auto max-w-md break-words text-sm leading-relaxed text-[var(--al-on-surface-muted)]">
               The ticker, report, or route you opened may have moved or
               doesn&apos;t exist. Jump straight back to an active desk below.
             </p>
@@ -89,7 +89,7 @@ export default function NotFound() {
             <Link
               key={item.href}
               href={item.href}
-              className="group flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#0f172a] dark:hover:bg-[#241d0c]"
+              className="group flex min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3.5 py-3 transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#0f172a] dark:hover:bg-[#241d0c]"
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-semibold text-[var(--al-on-surface)]">
@@ -113,7 +113,7 @@ export default function NotFound() {
             data-testid="not-found-home-link"
             className={cn(
               buttonVariants({ variant: "default" }),
-              "al-gold-gradient max-w-full rounded-full px-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "al-gold-gradient max-w-full rounded-full px-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
             )}
           >
             <Home
@@ -128,7 +128,7 @@ export default function NotFound() {
             type="button"
             variant="outline"
             data-testid="not-found-search-btn"
-            className="max-w-full cursor-pointer rounded-full border-[var(--al-gold)] bg-[#fef9eb] px-5 text-[#7c5a00] transition-colors hover:bg-[#fcf1cf] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] dark:hover:text-[#f5d57a]"
+            className="al-print-hide print:hidden max-w-full cursor-pointer rounded-full border-[var(--al-gold)] bg-[#fef9eb] px-5 text-[#7c5a00] transition-colors hover:bg-[#fcf1cf] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] dark:hover:text-[#f5d57a]"
             onClick={handleOpenSearch}
           >
             <Search
@@ -137,7 +137,7 @@ export default function NotFound() {
               aria-hidden="true"
             />
             Search Desk
-            <kbd className="ml-0.5 inline-flex items-center rounded-md border border-[var(--al-gold)]/45 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]">
+            <kbd className="ml-0.5 inline-flex items-center rounded-md border border-[var(--al-gold)] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#161e2e] dark:text-[#f5d57a]">
               ⌘K
             </kbd>
           </Button>

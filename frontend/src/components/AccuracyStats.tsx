@@ -337,7 +337,7 @@ function StatBlock({
         {label}
       </span>
       {sub && (
-        <span className="min-w-0 break-words text-xs text-muted-foreground">
+        <span className="min-w-0 break-words text-xs tabular-nums text-muted-foreground">
           {sub}
         </span>
       )}
@@ -410,9 +410,9 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
       {/* Top-level numbers */}
       <Card
         data-testid="accuracy-stats-overall-card"
-        className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 dark:bg-[#161e2e]"
+        className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 ring-transparent dark:bg-[#161e2e]"
       >
-        <CardHeader>
+        <CardHeader className="min-w-0 max-w-full">
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
               <CardTitle>Overall Accuracy</CardTitle>
@@ -430,7 +430,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
               {isEarlySample && (
                 <span
                   data-testid="accuracy-stats-early-sample-pill"
-                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tracking-tight text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
+                  className="inline-flex min-w-0 max-w-full shrink-0 items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold tracking-tight tabular-nums text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-300"
                 >
                   {`Early sample · ${stats.checked} checked`}
                 </span>
@@ -449,7 +449,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
               }
               title="Copy Stats (.md)"
               className={cn(
-                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                 copiedStats
                   ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
                   : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)] hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-200 dark:hover:text-white",
@@ -469,8 +469,8 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
             </button>
           </div>
         </CardHeader>
-        <CardContent>
-          <div className="grid min-w-0 grid-cols-2 gap-3.5 sm:grid-cols-4">
+        <CardContent className="min-w-0 max-w-full">
+          <div className="grid min-w-0 max-w-full grid-cols-2 gap-3.5 sm:grid-cols-4">
             <StatBlock
               testId="accuracy-kpi-tile-total"
               label="Total predictions"
@@ -539,9 +539,9 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
       {byType.length > 0 && (
         <Card
           data-testid="accuracy-stats-by-type-card"
-          className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 dark:bg-[#161e2e]"
+          className="min-w-0 max-w-full border border-[var(--al-outline)] bg-white shadow-xs ring-0 ring-transparent dark:bg-[#161e2e]"
         >
-          <CardHeader>
+          <CardHeader className="min-w-0 max-w-full">
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
               <CardTitle>By Signal Type</CardTitle>
               {byType.length > 1 && (
@@ -562,7 +562,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                         data-active={isActive ? "true" : "false"}
                         onClick={() => handleSelectTypeSort(option.value)}
                         className={cn(
-                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                           isActive
                             ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                             : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/60 hover:text-slate-900 dark:bg-[#0f172a] dark:text-slate-300 dark:hover:text-white",
@@ -583,17 +583,17 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
             >
               <Table className="bg-white dark:bg-[#161e2e]">
                 <TableHeader className="bg-slate-50 dark:bg-[#0f172a]">
-                  <TableRow className="border-[var(--al-outline)] hover:bg-transparent">
-                    <TableHead className="text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                  <TableRow className="border-[var(--al-outline)] hover:bg-transparent has-aria-expanded:bg-transparent">
+                    <TableHead className="text-xs font-semibold uppercase tracking-[0.06em] text-slate-600 dark:text-slate-300">
                       Signal type
                     </TableHead>
-                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-slate-600 dark:text-slate-300">
                       Total
                     </TableHead>
-                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-slate-600 dark:text-slate-300">
                       Correct
                     </TableHead>
-                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    <TableHead className="text-right text-xs font-semibold uppercase tracking-[0.06em] text-slate-600 dark:text-slate-300">
                       Accuracy
                     </TableHead>
                   </TableRow>
@@ -608,13 +608,15 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                     return (
                       <TableRow
                         key={type}
-                        className="border-[var(--al-outline)] bg-white transition-colors hover:bg-slate-50 dark:bg-[#161e2e] dark:hover:bg-[#1d273b]"
+                        className="border-[var(--al-outline)] bg-white transition-colors hover:bg-slate-50 has-aria-expanded:bg-slate-50 dark:bg-[#161e2e] dark:hover:bg-[#1d273b] dark:has-aria-expanded:bg-[#1d273b]"
                       >
-                        <TableCell className="capitalize">{type}</TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell className="min-w-0 break-words font-medium capitalize text-foreground">
+                          {type}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-foreground">
                           {breakdown.total}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell className="text-right tabular-nums text-foreground">
                           {breakdown.correct}
                         </TableCell>
                         <TableCell className="text-right font-medium">
@@ -638,7 +640,7 @@ export function AccuracyStatsDisplay({ stats }: AccuracyStatsDisplayProps) {
                                 style={{ width: `${bar.pct}%` }}
                               />
                             </div>
-                            <span className="w-12 shrink-0 text-right tabular-nums">
+                            <span className="w-12 shrink-0 text-right tabular-nums text-foreground">
                               {hasPct
                                 ? `${(breakdown.accuracy_pct as number).toFixed(1)}%`
                                 : "—"}

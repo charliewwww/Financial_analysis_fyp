@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, RotateCw, X } from "lucide-react";
 
@@ -40,21 +41,55 @@ const HEADER_BTN_IDLE_CLASS =
 const COPY_BTN_SUCCESS_CLASS =
   "border-emerald-600/50 bg-emerald-50 text-emerald-700 hover:border-emerald-600/50 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-600/50 dark:bg-[#0d241b] dark:text-emerald-300 dark:hover:bg-[#0d241b] dark:hover:text-emerald-300";
 
+function isSystemAllReady(data: SystemHealth): boolean {
+  return data.langgraph_ok && data.llm_ready !== false;
+}
+
+function formatLlmLatencyMs(latencyMs: number | undefined): string | null {
+  if (
+    typeof latencyMs !== "number" ||
+    !Number.isFinite(latencyMs) ||
+    latencyMs < 0
+  ) {
+    return null;
+  }
+  return `${Math.round(latencyMs)}ms`;
+}
+
 function buildSystemHealthMarkdown(
   data: SystemHealth,
   dataUpdatedAt?: number,
 ): string {
+  const allReady = isSystemAllReady(data);
   const lines = [
     "# MarketPulse System Health Snapshot",
     "",
-    `- **Overall Status:** ${data.langgraph_ok ? "All Systems Ready" : "Attention Needed"}`,
+    `- **Overall Status:** ${allReady ? "All Systems Ready" : "Attention Needed"}`,
     `- **Provider:** ${data.llm_provider}`,
     `- **Model:** ${data.llm_model}`,
+  ];
+
+  if (typeof data.llm_ready === "boolean") {
+    const latencyLabel = data.llm_ready
+      ? formatLlmLatencyMs(data.llm_latency_ms)
+      : null;
+    const hintText = !data.llm_ready ? (data.llm_hint ?? "").trim() : "";
+    const engineSummary = data.llm_ready
+      ? latencyLabel
+        ? `Ready (${latencyLabel})`
+        : "Ready"
+      : hintText
+        ? `Offline — ${hintText}`
+        : "Offline";
+    lines.push(`- **LLM Engine:** ${engineSummary}`);
+  }
+
+  lines.push(
     `- **LangGraph:** ${data.langgraph_ok ? "Ready" : "Down"}`,
     `- **ChromaDB Docs:** ${data.chromadb_docs.toLocaleString("en-US")}`,
     `- **FRED API Key:** ${data.fred_key_set ? "Set" : "Unset"}`,
     `- **SEC EDGAR:** ${data.sec_edgar_configured ? "Configured" : "Unset"}`,
-  ];
+  );
 
   if (dataUpdatedAt) {
     lines.push(`- **Updated:** ${formatClock(dataUpdatedAt)}`);
@@ -77,7 +112,7 @@ function StatusBadge({
       variant="outline"
       data-testid={testId}
       className={cn(
-        "gap-1 font-medium",
+        "gap-1 font-medium tabular-nums",
         ok ? STATUS_OK_CLASS : STATUS_FAIL_CLASS,
       )}
     >
@@ -154,6 +189,13 @@ export default function SystemHealthPage() {
     }, 2000);
   };
 
+  const allReady = data ? isSystemAllReady(data) : false;
+  const llmLatencyLabel = data ? formatLlmLatencyMs(data.llm_latency_ms) : null;
+  const llmOfflineHint =
+    data && data.llm_ready === false
+      ? (data.llm_hint ?? "").trim() || "Check LLM provider settings."
+      : "";
+
   return (
     <div className="min-w-0 max-w-full space-y-6">
       <header className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
@@ -163,10 +205,8 @@ export default function SystemHealthPage() {
             <h1 className="text-2xl font-bold tracking-tight">System Health</h1>
             {data ? (
               <StatusBadge
-                ok={data.langgraph_ok}
-                label={
-                  data.langgraph_ok ? "All Systems Ready" : "Attention Needed"
-                }
+                ok={allReady}
+                label={allReady ? "All Systems Ready" : "Attention Needed"}
                 testId="system-health-overall-badge"
               />
             ) : null}
@@ -295,6 +335,44 @@ export default function SystemHealthPage() {
                   {data.llm_model}
                 </span>
               </div>
+              {typeof data.llm_ready === "boolean" ? (
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-1">
+                  <span style={{ color: "var(--al-on-surface-muted)" }}>
+                    Engine
+                  </span>
+                  <StatusBadge
+                    ok={data.llm_ready}
+                    label={
+                      data.llm_ready
+                        ? llmLatencyLabel
+                          ? `Ready · ${llmLatencyLabel}`
+                          : "Ready"
+                        : "Offline"
+                    }
+                    testId="admin-system-llm-status"
+                  />
+                </div>
+              ) : null}
+              {data.llm_ready === false ? (
+                <div
+                  data-testid="admin-system-llm-offline-callout"
+                  className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200"
+                >
+                  <span
+                    data-testid="admin-system-llm-hint"
+                    className="min-w-0 break-words"
+                  >
+                    {llmOfflineHint}
+                  </span>
+                  <Link
+                    href="/settings"
+                    data-testid="admin-system-llm-settings-link"
+                    className="al-print-hide inline-flex shrink-0 items-center rounded-full border border-rose-300 bg-white px-2.5 py-0.5 text-xs font-medium text-rose-700 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:border-rose-800 dark:bg-[#161e2e] dark:text-rose-200 dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a] print:hidden"
+                  >
+                    Settings →
+                  </Link>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
 

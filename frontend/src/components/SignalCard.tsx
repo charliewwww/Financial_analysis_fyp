@@ -417,15 +417,15 @@ function consensusDotStyle(kind: ConsensusDotKind): CSSProperties {
 
 function consensusPillClass(tone: ConsensusTone): string {
   if (tone === "split") {
-    return "border-amber-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] dark:border-amber-800";
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200";
   }
   if (tone === "bullish") {
-    return "border-emerald-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] dark:border-emerald-800";
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-200";
   }
   if (tone === "bearish") {
-    return "border-rose-300 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] dark:border-rose-800";
+    return "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200";
   }
-  return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]";
+  return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]";
 }
 
 export function DeskConsensusStrip({
@@ -462,7 +462,7 @@ export function DeskConsensusStrip({
           />
         ))}
         {overflowCount > 0 ? (
-          <span className="font-mono text-[9px] opacity-80">+{overflowCount}</span>
+          <span className="font-mono text-[9px] text-current">+{overflowCount}</span>
         ) : null}
       </span>
       <span className="font-mono tracking-tight">
@@ -472,11 +472,38 @@ export function DeskConsensusStrip({
   );
 }
 
+export type SignalCardOutcome = "correct" | "missed" | "pending";
+
+const OUTCOME_PILL_META: Record<
+  SignalCardOutcome,
+  { label: string; badgeClass: string; dotClass: string }
+> = {
+  correct: {
+    label: "Correct",
+    badgeClass:
+      "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300",
+    dotClass: "bg-emerald-600 dark:bg-emerald-400",
+  },
+  missed: {
+    label: "Missed",
+    badgeClass:
+      "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-[#2a1219] dark:text-rose-200",
+    dotClass: "bg-rose-600 dark:bg-rose-400",
+  },
+  pending: {
+    label: "Pending",
+    badgeClass:
+      "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-[#241d0c] dark:text-amber-200",
+    dotClass: "bg-amber-600 dark:bg-amber-400",
+  },
+};
+
 export interface SignalCardItemProps {
   card: SignalCard;
   deskSplit?: DeskSplit;
   deskLabel?: string | null;
   reviewedToday?: boolean;
+  verifiedOutcome?: SignalCardOutcome | null;
   onQuickInspect?: (card: SignalCard) => void;
   onQuickBrief?: (ticker: string) => void;
 }
@@ -486,6 +513,7 @@ export function SignalCardItem({
   deskSplit,
   deskLabel,
   reviewedToday = false,
+  verifiedOutcome = null,
   onQuickInspect,
   onQuickBrief,
 }: SignalCardItemProps) {
@@ -644,6 +672,7 @@ export function SignalCardItem({
   );
   const showHorizons = hasHorizonCall(card.horizons);
   const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
+  const outcomeMeta = verifiedOutcome ? OUTCOME_PILL_META[verifiedOutcome] : null;
   const hasCatalystOrRisk = Boolean(displayCatalyst || displayRisk);
   const showDeskSplit =
     deskSplit != null &&
@@ -655,7 +684,7 @@ export function SignalCardItem({
   return (
     <Card
       {...magneticCardProps}
-      className="al-card-interactive al-magnetic-card group relative flex h-full min-w-0 max-w-full flex-col gap-0 overflow-hidden border border-[var(--al-outline)] bg-card py-0 has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]"
+      className="al-card-interactive al-magnetic-card group relative flex h-full min-w-0 max-w-full flex-col gap-0 overflow-hidden border border-[var(--al-outline)] bg-white py-0 shadow-xs ring-0 ring-transparent dark:bg-[#161e2e] has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]"
     >
       <Link
         href={`/signals/${card.id}`}
@@ -665,10 +694,10 @@ export function SignalCardItem({
           className={`h-[2px] w-full ${accentClass} transition-opacity group-hover:opacity-100`}
           aria-hidden
         />
-        <CardHeader className="pb-2 pt-3">
-          <div className="flex items-start justify-between gap-2">
+        <CardHeader className="min-w-0 max-w-full pb-2 pt-3">
+          <div className="flex min-w-0 max-w-full items-start justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <CardTitle className="font-mono text-lg font-extrabold tracking-tight">
+              <CardTitle className="font-mono text-lg font-extrabold tracking-tight text-foreground">
                 {card.ticker}
               </CardTitle>
               {isInBook ? (
@@ -689,7 +718,7 @@ export function SignalCardItem({
                   data-testid="signal-card-reviewed-badge"
                   aria-label="Reviewed today"
                   title="Reviewed today"
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 text-[10px] font-bold leading-none text-emerald-800 dark:border-emerald-800 dark:bg-[#0d241b] dark:text-emerald-300"
                 >
                   ✓
                 </span>
@@ -705,9 +734,9 @@ export function SignalCardItem({
               {card.signal}
             </Badge>
           </div>
-          {(cleanedDeskLabel || card.signal_type || showHorizons) && (
-            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {(cleanedDeskLabel || card.signal_type || showHorizons || outcomeMeta) && (
+            <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                 {cleanedDeskLabel ? (
                   <span
                     data-testid="signal-card-desk-badge"
@@ -715,6 +744,20 @@ export function SignalCardItem({
                     className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold leading-none text-[var(--al-on-surface)]"
                   >
                     {cleanedDeskLabel}
+                  </span>
+                ) : null}
+                {outcomeMeta && verifiedOutcome ? (
+                  <span
+                    data-testid={`signal-card-outcome-${card.id}`}
+                    data-outcome={verifiedOutcome}
+                    title={`Verified outcome: ${outcomeMeta.label}`}
+                    className={`inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none ${outcomeMeta.badgeClass}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block size-1.5 shrink-0 rounded-full ${outcomeMeta.dotClass}`}
+                    />
+                    <span>{outcomeMeta.label}</span>
                   </span>
                 ) : null}
                 {card.signal_type ? (
@@ -727,15 +770,15 @@ export function SignalCardItem({
             </div>
           )}
           {showDeskSplit ? (
-            <div className="mt-1.5 flex items-center">
+            <div className="mt-1.5 flex min-w-0 max-w-full items-center">
               <DeskConsensusStrip deskSplit={deskSplit} />
             </div>
           ) : null}
         </CardHeader>
 
-        <CardContent className="min-w-0 flex-1 space-y-3">
+        <CardContent className="min-w-0 max-w-full flex-1 space-y-3">
           {displayThesis && (
-            <p className="break-words text-sm leading-relaxed">
+            <p className="min-w-0 max-w-full break-words text-sm leading-relaxed text-[var(--al-on-surface)]">
               {displayThesis}
             </p>
           )}
@@ -758,7 +801,7 @@ export function SignalCardItem({
                     />
                     Catalyst
                   </span>
-                  <p className="mt-0.5 line-clamp-2 break-words">
+                  <p className="mt-0.5 line-clamp-2 break-words text-slate-600 dark:text-slate-300">
                     {displayCatalyst}
                   </p>
                 </div>
@@ -773,7 +816,7 @@ export function SignalCardItem({
                     />
                     Risk
                   </span>
-                  <p className="mt-0.5 line-clamp-2 break-words">
+                  <p className="mt-0.5 line-clamp-2 break-words text-slate-600 dark:text-slate-300">
                     {displayRisk}
                   </p>
                 </div>
@@ -782,9 +825,9 @@ export function SignalCardItem({
           )}
 
           {supplyChainItems.length > 0 || showProvenance ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pt-0.5">
               {supplyChainItems.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex min-w-0 max-w-full flex-wrap gap-1">
                   {supplyChainItems.slice(0, 3).map((s) => (
                     <Badge
                       key={s.ticker}
@@ -805,11 +848,12 @@ export function SignalCardItem({
               )}
 
               {showProvenance ? (
-                <div className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <div className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                   {verifiedSourceCount > 0 ? (
                     <Pill
                       variant="gray"
-                      className="px-2 py-0.5 text-[10px] font-medium normal-case"
+                      data-testid={`signal-card-verified-sources-${card.id}`}
+                      className="px-2 py-0.5 text-[10px] font-medium normal-case text-slate-700 dark:text-slate-200"
                       title={`${verifiedSourceCount} verified ${verifiedSourceCount === 1 ? "source" : "sources"}`}
                     >
                       <ShieldCheck
@@ -823,6 +867,7 @@ export function SignalCardItem({
                   ) : null}
                   {pageIndexSource != null ? (
                     <span
+                      data-testid={`signal-card-pageindex-${card.id}`}
                       title={
                         pageIndexSource.section_path
                           ? `PageIndex: ${pageIndexSource.section_path}`
@@ -841,7 +886,7 @@ export function SignalCardItem({
         </CardContent>
 
         <CardFooter
-          className={`mt-auto flex flex-col items-stretch gap-2 rounded-b-none pt-0 text-xs text-muted-foreground ${
+          className={`mt-auto flex min-w-0 max-w-full flex-col items-stretch gap-2 rounded-b-none border-t-0 bg-transparent pt-0 text-xs text-muted-foreground ${
             onQuickInspect ? "pb-1.5" : "pb-3"
           }`}
         >
@@ -867,7 +912,7 @@ export function SignalCardItem({
             <div className="h-px w-full bg-[var(--al-outline)]" aria-hidden />
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               {card.conviction_stated ? (
                 <ConvictionPips
@@ -883,9 +928,14 @@ export function SignalCardItem({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 tabular-nums">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 tabular-nums">
               {evidencePct != null && (
-                <span className="font-medium text-foreground">{evidencePct}% evidence</span>
+                <span
+                  data-testid={`signal-card-evidence-${card.id}`}
+                  className="font-medium tabular-nums text-foreground"
+                >
+                  {evidencePct}% evidence
+                </span>
               )}
               <span>{formatDateTime(card.created_at)}</span>
             </div>
@@ -897,11 +947,12 @@ export function SignalCardItem({
       <div className="flex min-w-0 max-w-full flex-col gap-2 rounded-b-xl border-t border-[var(--al-outline)] bg-[var(--al-surface)] px-4 py-2.5 text-xs text-muted-foreground">
         {onQuickInspect ? (
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
               #{card.id}
             </span>
             <button
               type="button"
+              data-testid={`signal-card-inspect-${card.id}`}
               onClick={() => onQuickInspect(card)}
               aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
               title={`Quick inspect ${card.ticker} signal #${card.id}`}
@@ -918,7 +969,7 @@ export function SignalCardItem({
           }`}
         >
           {!onQuickInspect ? (
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
               #{card.id}
             </span>
           ) : null}
